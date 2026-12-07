@@ -189,6 +189,47 @@ describe('preprocessMarkdown', () => {
     expect(output).toBe(input)
   })
 
+  it('does not rewrite local file image markdown inside code', () => {
+    const input = [
+      '`![Iceland](file:///tmp/iceland.png)`',
+      '',
+      '```md',
+      '![Iceland](D:\\out\\iceland.png)',
+      '```'
+    ].join('\n')
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toContain('`![Iceland](file:///tmp/iceland.png)`')
+    expect(output).toContain('![Iceland](D:\\out\\iceland.png)')
+    expect(output).not.toContain('#media:')
+    expect(output).not.toContain('#media-image:')
+  })
+
+  it('scans adversarial lines with repeated image openers in linear time', () => {
+    const cases: [string, string][] = [
+      ['unmatched ![', '!['.repeat(25_000)],
+      ['unmatched ![ with trailing valid image', `${'!['.repeat(25_000)}](file:///tmp/ok.png)`],
+      ['multiline unmatched ![ with trailing valid image', `${'![\n'.repeat(60_000)}![ok](file:///tmp/ok.png)`],
+      ['unclosed bare paren', '![a](/tmp/('.repeat(15_000)],
+      ['unclosed angle bracket', `${'![a](<~/shot'.repeat(15_000)}>`],
+      ['unclosed title quote', '![a](/tmp/x "'.repeat(15_000)],
+      ['deeply nested parens with bad tail', `${'![a](/x('.repeat(5_000)}${')'.repeat(5_000)} bad)`]
+    ]
+
+    for (const [label, input] of cases) {
+      const start = performance.now()
+      const output = preprocessMarkdown(input)
+      const elapsedMs = performance.now() - start
+
+      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(250)
+
+      if (input.endsWith('file:///tmp/ok.png)')) {
+        expect(output).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
+      }
+    }
+  })
+
   it('strips orphan numeric citation markers outside code spans', () => {
     const output = preprocessMarkdown('This is the source[0], but keep `items[0]` untouched.')
 

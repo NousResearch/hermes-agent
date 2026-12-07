@@ -743,7 +743,7 @@ function confirmBillingWall(
       detail: copy.detail,
       onConfirm: () => {
         if (block.is_nous) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
         } else if (block.billing_url) {
           openExternalUrl(block.billing_url)
         } else {
@@ -770,7 +770,7 @@ function confirmUsageLimit(usageLimit: UsageLimit, ctx: GatewayEventHandlerConte
       detail: dialog.detail,
       onConfirm: () => {
         if (!dialog.switchValue) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
 
           return
         }
@@ -1134,7 +1134,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       .then(cfg => {
         if (!cfg?.config?.display?.tui_auto_resume_recent) {
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
 
           return
@@ -1152,13 +1152,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
 
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
         })
       })
       .catch(() => {
         patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-        newSession()
+        void newSession()
         scheduleStartupPrompt()
       })
   }

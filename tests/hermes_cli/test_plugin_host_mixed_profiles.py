@@ -56,6 +56,9 @@ def test_create_client_profile_loads_in_process_and_its_sibling_stays_hosted(tmp
         host = getattr(plugins_mod.get_plugin_manager(), "_plugin_host_instance", None)
         if host is not None:
             host.shutdown()
+        for pname in ("mixhosted", "mixlocal"):
+            providers._REGISTRY.pop(pname, None)
+        providers._REGISTRY_GENERATION += 1
         for name in [m for m in sys.modules if m.endswith("_mixpair")]:
             sys.modules.pop(name, None)
 
@@ -88,5 +91,8 @@ def test_a_rescan_keeps_the_hosted_plugin_it_already_loaded(tmp_path, monkeypatc
         host = getattr(plugins_mod.get_plugin_manager(), "_plugin_host_instance", None)
         if host is not None:
             host.shutdown()
+        for pname in ("mixhosted", "mixlocal"):
+            providers._REGISTRY.pop(pname, None)
+        providers._REGISTRY_GENERATION += 1
         for name in [m for m in sys.modules if m.endswith("_mixpair")]:
             sys.modules.pop(name, None)

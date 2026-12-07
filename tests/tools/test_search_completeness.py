@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
 from tools.file_operations_common import ExecuteResult
 from tools.file_tools import _get_file_ops, search_tool

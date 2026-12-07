@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
+from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
 
 logger = logging.getLogger(__name__)
 
@@ -416,16 +417,22 @@ def _read_multiplex_flag(default_home: Path) -> bool:
     return explicit_multiplex_flag(default_home) is True
 
 
-def _write_multiplex_flag(default_home: Path, value: bool) -> None:
-    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml through the config API
-    (same read-guard + nested-set + atomic write ``hermes config set`` uses; no raw YAML edits)."""
-    from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
-    cfg_path = default_home / "config.yaml"
+def set_multiplex_flag(cfg_path: Path, value: bool, write: Callable[[Path, dict], None]) -> None:
+    """Set ``gateway.multiplex_profiles`` in *cfg_path* through the config API (same read-guard +
+    nested-set ``hermes config set`` uses; no raw YAML edits), published by *write*. The only writer of
+    the key's bytes: the gateway's write and the backend move's replay of it (on a private copy, with a
+    writer that touches no Hermes home) must stay byte-identical."""
     user_config = require_readable_config_before_write(cfg_path)
     # A stale top-level alias would shadow the nested key the docs describe.
     user_config.pop("multiplex_profiles", None)
     _set_nested(user_config, "gateway.multiplex_profiles", value)
-    _write_user_config(cfg_path, user_config)
+    write(cfg_path, user_config)
+
+
+def _write_multiplex_flag(default_home: Path, value: bool) -> None:
+    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml with the user-config writer
+    (Hermes home skeleton and write metrics included)."""
+    set_multiplex_flag(default_home / "config.yaml", value, _write_user_config)
 
 
 # --------------------------------------------------------------------------- preflight checks
@@ -494,16 +501,41 @@ def _credential_key_names(platform_value: str) -> str:
     return "/".join(names) or f"the {platform_value} token"
 
 
-def duplicate_credential_lines(configs: list[tuple[str, object]]) -> list[str]:
+class _ExclusiveClaims:
+    """Which profile's adapter claims a platform credential: one declaring ``credential_exclusive=False``
+    (read in its own plugin scope, cached) takes no claim, like ``GatewayRunner._adapter_credential_claim``.
+    Asked only once two profiles hold the same credential, so a host without duplicates imports nothing."""
+
+    def __init__(self, homes: dict[str, Path]) -> None:
+        self._homes = homes
+        self._known: dict[tuple[str, str], bool] = {}
+
+    def claims(self, platform_value: str, profile: str) -> bool:
+        key = (platform_value, profile)
+        if key not in self._known:
+            from hermes_cli.profile_channels import non_exclusive_platforms
+            self._known[key] = not non_exclusive_platforms(self._homes.get(profile), [platform_value])
+        return self._known[key]
+
+    def parking_owner(self, platform_value: str, holders: list[str]) -> Optional[str]:
+        """The earlier holder that parks ``holders[-1]``: the first one that claims, when the last claims too."""
+        if not self.claims(platform_value, holders[-1]):
+            return None
+        return next((p for p in holders[:-1] if self.claims(platform_value, p)), None)
+
+
+def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optional[dict[str, Path]] = None) -> list[str]:
     """One finding per platform credential two profiles both hold, with the remedy. The SINGLE
     source for the migrate preflight, ``hermes doctor`` and ``hermes gateway status``, so all three
     name the same duplicates the same way: profile names + key names only, never a value or hash."""
-    owners: dict[tuple, str] = {}
+    holders: dict[tuple, list[str]] = {}
+    exclusive = _ExclusiveClaims(homes or {})
     lines: list[str] = []
     for name, cfg in configs:  # default first: it wins the claim, like at multiplexer startup
         for claim, platform_value in _credential_claims(cfg).items():
-            owner = owners.setdefault(claim, name)
-            if owner == name:
+            holders.setdefault(claim, []).append(name)
+            owner = exclusive.parking_owner(platform_value, holders[claim]) if len(holders[claim]) > 1 else None
+            if owner is None:
                 continue
             key = _credential_key_names(platform_value)
             lines.append(
@@ -522,18 +554,20 @@ def duplicate_credential_findings() -> list[str]:
     diagnostics that have no migration plan (doctor, gateway status). A profile whose gateway config
     does not load is skipped here — ``build_migration_plan`` reports that one as its own blocker."""
     configs: list[tuple[str, object]] = []
+    homes = dict(_profile_homes())
     with _multiplex_read_mode():
-        for name, home in _profile_homes():
+        for name, home in homes.items():
             with contextlib.suppress(Exception):
                 configs.append((name, _profile_gateway_config(home)))
-    return duplicate_credential_lines(configs)
+    return duplicate_credential_lines(configs, homes)
 
 
 def _check_duplicate_credentials(plan: MigrationPlan, configs: dict[str, object]) -> None:
     """BLOCKER: the same bot credential configured on two profiles — the multiplexer would park
     the duplicate adapter, so one profile's bot would go silent after migration."""
     plan.blockers.extend(duplicate_credential_lines(
-        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs]))
+        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs],
+        {p.name: p.home for p in plan.profiles}))
 
 
 def platform_serves_profile_prefix(platform_value: str, home: Optional[Path] = None) -> bool:

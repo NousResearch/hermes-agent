@@ -37,15 +37,19 @@ import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
+import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
+import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
+  isBlockedRemoteFileMediaPath,
   isFileMediaPath,
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
+  mediaImagePathFromMarkdownHref,
   mediaKind,
   mediaName,
   mediaPathFromMarkdownHref,
@@ -53,6 +57,7 @@ import {
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
+import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
 import { remarkTranscriptDirectives } from '@/lib/transcript-directives'
@@ -62,6 +67,8 @@ import { useForcedTextDirection } from '@/store/text-direction'
 import { ArtifactCard } from './artifact-card'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
+import { GithubPrLink } from './github-pr-link'
+import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
@@ -115,7 +122,12 @@ function useCodePlugin(): CodePlugin | null {
   return plugin
 }
 
-const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTranscriptDirectives, remarkSoftBreaks]
+const REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkTranscriptDirectives,
+  remarkSoftBreaks,
+  remarkWrittenListNumbers
+]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -142,7 +154,9 @@ function useOpenMediaFile(path: string) {
         setOpenFailed(true)
       )
     } else {
-      openExternalLink(mediaExternalUrl(path))
+      // Bare UNC paths (`\\server\share\...`) must reach Electron's local-path
+      // opener verbatim; prepending `file://` produces an invalid empty-host URL.
+      openExternalLink(path.startsWith('\\\\') ? path : mediaExternalUrl(path))
     }
   }
 
@@ -174,7 +188,34 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
+function OpenMediaAttachmentLink({ path }: { path: string }) {
+  const { open, openFailed } = useOpenMediaFile(path)
+  const name = mediaName(path)
+
+  return (
+    <span className="wrap-anywhere">
+      <a
+        className="ref wrap-anywhere"
+        href="#"
+        onClick={event => {
+          event.preventDefault()
+          open()
+        }}
+      >
+        Open {name}
+      </a>
+      {openFailed && <OpenMediaFailedNote name={name} />}
+    </span>
+  )
+}
+
 function MediaAttachment({ path }: { path: string }) {
+  // Never auto-read UNC or remote-host file:// media on render (triggers
+  // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
+  if (isBlockedRemoteFileMediaPath(path)) {
+    return <OpenMediaAttachmentLink path={path} />
+  }
+
   return mediaKind(path) === 'image' ? (
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
@@ -306,7 +347,48 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
   return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
 }
 
-function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+interface TrackedLinkInput {
+  children: ReactNode
+  className?: string
+  props: Omit<ComponentProps<'a'>, 'children' | 'className' | 'href'>
+  target: string
+  text: string
+}
+
+/** A GitHub pull request or Linear issue link: a short label led by its live state glyph, with a
+ *  hover card. A bare URL (or a label that only restates the reference) is shortened; any other
+ *  authored label is kept as written. `null` for every other link. */
+function trackedLinkPreview({ children, className, props, target, text }: TrackedLinkInput) {
+  const prRef = parseGithubPrUrl(target)
+
+  if (prRef) {
+    return (
+      <GithubPrLink className={className} href={target} label={text} prRef={prRef} {...props}>
+        {children}
+      </GithubPrLink>
+    )
+  }
+
+  const issueRef = parseLinearIssueUrl(target)
+
+  if (issueRef) {
+    return (
+      <LinearIssueLink className={className} href={target} issueRef={issueRef} label={text} {...props}>
+        {children}
+      </LinearIssueLink>
+    )
+  }
+
+  return null
+}
+
+function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const mediaImagePath = mediaImagePathFromMarkdownHref(href)
+
+  if (mediaImagePath) {
+    return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+  }
+
   const mediaPath = mediaPathFromMarkdownHref(href)
 
   if (mediaPath) {
@@ -340,8 +422,14 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  if (sessionRef) {
-    return <SessionRefLink value={sessionRef} />
+  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+  const internalLink = renderInternalMarkdownLink(href, children)
+
+  if (internalLink) {
+    return internalLink
   }
 
   const target = href ? normalizeExternalUrl(href) : href
@@ -395,6 +483,12 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     }
   }
 
+  const tracked = trackedLinkPreview({ children, className, props, target, text })
+
+  if (tracked) {
+    return tracked
+  }
+
   // Always pass the link's own text as the fallback label so a bare URL stays
   // fully visible (#121007): previously this was `undefined` when the child
   // text matched the target URL (the bare-autolink case), so PrettyLink fell
@@ -422,6 +516,13 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 // would still fire an image resolve for media we never render as an image.
 export function MarkdownImage(props: ComponentProps<'img'>) {
   const rawSrc = typeof props.src === 'string' ? props.src : ''
+
+  // Never auto-fetch UNC or remote-host file:// targets from markdown: on
+  // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
+  if (isBlockedRemoteFileMediaPath(rawSrc)) {
+    return null
+  }
+
   const kind = rawSrc ? mediaKind(rawSrc) : 'file'
 
   if (kind === 'video' || kind === 'audio') {

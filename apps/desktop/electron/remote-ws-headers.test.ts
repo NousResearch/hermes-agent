@@ -145,7 +145,10 @@ describe('registry gateway WebSocket headers', () => {
 
     expect(result).toBe(expectedUrl)
     expect(mintTicket).toHaveBeenCalledOnce()
-    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders)
+    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders, false)
+    // The user's own open of a Cloud machine asks its mint to wait out the cold start.
+    await handler({ connectionId: 'cloud-one', profile: 'research', wake: true })
+    expect(mintTicket).toHaveBeenLastCalledWith('https://gateway.example', accessHeaders, true)
     expect(store.headersFor(result)).toEqual(accessHeaders)
     expectRequestHeaders(store, result, accessHeaders)
     expectNoHeadersForNearbyUrls(store, result)
@@ -188,7 +191,7 @@ describe('OAuth login and registry extra headers', () => {
   })
 
   it('keeps configured headers inside their gateway path and strips them from redirects outside it', () => {
-    const listeners = []
+    const listeners: Array<(details: unknown, callback: (res: unknown) => void) => void> = []
     let completed = details => details
 
     const oauthSession = {

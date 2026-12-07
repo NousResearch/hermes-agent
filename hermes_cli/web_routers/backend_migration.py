@@ -120,15 +120,20 @@ class Target:
         with _config_profile_scope(self.requested):
             return fn()
 
-    def command(self, flags: str) -> str:
-        """The engine's own spelling for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT`` pinned for
-        a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
+    def _hermes(self) -> str:
+        """The engine's own spelling of ``hermes`` for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT``
+        pinned for a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
         from hermes_cli.gateway_migrate_backends_plan import hermes_command
-        return f"{hermes_command(str(self.home), powershell=os.name == 'nt')} gateway migrate --backends {flags}"
+        return hermes_command(str(self.home), powershell=os.name == 'nt')
+
+    def command(self, flags: str) -> str:
+        """``hermes … gateway migrate --backends FLAGS``, spelled for this home."""
+        return f"{self._hermes()} gateway migrate --backends {flags}"
 
     def commands(self) -> dict:
         """The commands the card shows (it never spells them itself: only the engine knows the root pin)."""
-        return {"status": self.command("--status"), "restore": self.command("--restore")}
+        return {"status": self.command("--status"), "restore": self.command("--restore"),
+                "webapp": f"{self._hermes()} webapp"}
 
 
 def _resolve(profile: Optional[str]) -> Target:

@@ -181,7 +181,9 @@ def recorded_evictions() -> dict[Entry, dict]:
         plugins = selection.get("plugins") or {}
         provider = str((selection.get("memory") or {}).get("provider") or "").strip()
         record, disabled = plugins.get(RECORD), plugins.get("disabled") or []
-        for name in record if isinstance(record, dict) else ():
+        if not isinstance(record, dict):
+            continue
+        for name in record:
             if not isinstance(name, str) or name not in disabled:
                 continue
             try:

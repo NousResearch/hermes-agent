@@ -75,6 +75,18 @@ def test_rate_limited_turn_completes_with_rate_limit_and_reset_time():
         {k: v for k, v in complete.items() if k not in ('content', 'admission_id', 'outcome')})
 
 
+def test_free_plan_limit_keeps_the_same_org_and_reset_on_both_worker_paths():
+    from agent.managed_worker import accept_result, result_frame
+
+    plan = {'org_id': 'org1', 'billing_url': 'https://portal.nousresearch.com/manage-subscription?org_id=org1'}
+    refusal = {**_RATE_LIMITED, 'free_plan_limit': plan}
+    managed, _ = accept_result(result_frame({'final_response': '', 'failed': True, **refusal}))
+    for complete in (_complete(*_authority_turn(Platform.LOCAL, refusal)), _complete('', {'result': managed})):
+        surface = complete['error_surface']
+        assert surface['code'] == 'free_plan_limit' and surface['resets_at'] == _RATE_LIMITED['failure_resets_at']
+        assert surface['billing_url'] == plan['billing_url'] and surface['org_id'] == 'org1'
+
+
 def test_usage_window_refusal_completes_with_the_window_card():
     limit = {'limit': 'weekly', 'suggestions': [{'model': 'nous/free-model', 'label': 'Free model'}]}
     refusal = {'failure_reason': 'billing', 'failure_retryable': False, 'error': 'HTTP 402',
@@ -172,4 +184,224 @@ def test_a_fallback_failing_for_its_own_reason_keeps_its_card(reason):
     assert surface['code'] == reason
     if reason == 'rate_limit':
         assert (surface['retryable'], surface['resets_at']) == (True, 1900000000.0)
+
+
+def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=None):
+    """Run one turn whose pre-agent runtime resolution raises, returning ``(response, captured)``."""
+    from gateway import session_policy
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session import SessionSource
+    from gateway.session_results import execution_result
+    from gateway.turn_context import TurnContext
+    from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
+
+    runner = _gateway_runner()
+    runner._resolve_session_agent_runtime = resolve_fn
+    if policy is not None and monkeypatch is not None:
+        import contextlib
+        monkeypatch.setattr(session_policy, 'policy_for_source', lambda _runner, _source: policy)
+        monkeypatch.setattr(session_policy, 'policy_scope', lambda *_a, **_kw: contextlib.nullcontext())
+    ctx = TurnContext(
+        source=SessionSource(platform=platform, chat_id='sid', user_id='u'),
+        message='hi', history=[], session_id='sid', session_key='key', user_config={},
+        AIAgent=_RecordingAgent, resolve_display_setting=lambda *_a: False,
+        _run_still_current=lambda: True, _hooks_ref=SimpleNamespace(loaded_hooks=False))
+    captured = {}
+    token = execution_result.set(captured)
+    try:
+        turn = TurnRunner(runner, ctx)
+        turn._approval_owner = (SimpleNamespace(sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
+                                                profile_id='p', adopt_agent=lambda *a: None), 'sid', 1)
+        delivered = turn.run_sync()
+    finally:
+        execution_result.reset(token)
+    return delivered['final_response'], captured
+
+
+def _stub_policy(provider: str, model: str):
+    return SimpleNamespace(
+        yolo=False, platform='cli', skills_prompt='', ignore_user_config=True,
+        max_turns=10, model=model, terminal_json='{}',
+        effective=lambda _auth=None: ({'model': {'provider': provider, 'default': model}}, model),
+    )
+
+
+@pytest.mark.parametrize('provider,model', [
+    ('nous', 'google/gemini-4-neon'),
+    ('openai-codex', 'gpt-5.3-codex'),
+    ('xai-oauth', 'grok-4'),
+    ('minimax-oauth', 'MiniMax-M2.7'),
+])
+def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
+    tmp_path, monkeypatch, provider, model
+):
+    """When a user picks an OAuth provider while signed out, resolution fails before any agent
+    exists; the turn must still emit provider + auth_kind='oauth' so Desktop opens sign-in
+    instead of API keys."""
+    from pathlib import Path
+
+    from hermes_cli.models import provider_label
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / 'hermes_home'
+    home.mkdir()
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    for var in ('NOUS_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY', 'MINIMAX_API_KEY'):
+        monkeypatch.delenv(var, raising=False)
+    policy = _stub_policy(provider, model)
+
+    def _real_resolve(**_kwargs):
+        return model, resolve_runtime_provider(requested=provider, target_model=model)
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _real_resolve, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert complete['status'] == 'error'
+    assert (surface['layer'], surface['code'], surface['retryable']) == ('auth', 'auth_permanent', False)
+    assert surface['provider'] == provider
+    assert surface['model'] == model
+    assert surface['auth_kind'] == 'oauth'
+    assert surface['provider_label'] == provider_label(provider)
+    assert 'api_key_env' not in surface
+
+
+def test_missing_api_key_resolution_failure_keeps_api_key_action_and_env(tmp_path, monkeypatch):
+    """Control: an API-key provider failing resolution still directs Desktop to that provider's API key."""
+    from pathlib import Path
+
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    home = tmp_path / 'hermes_home'
+    home.mkdir()
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    for var in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+        monkeypatch.delenv(var, raising=False)
+    policy = _stub_policy('anthropic', 'claude-sonnet-4-6')
+
+    def _real_resolve(**_kwargs):
+        return 'claude-sonnet-4-6', resolve_runtime_provider(requested='anthropic', target_model='claude-sonnet-4-6')
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _real_resolve, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'api_key', 'anthropic')
+    assert surface['api_key_env'] == 'ANTHROPIC_API_KEY'
+    assert surface['model'] == 'claude-sonnet-4-6'
+
+
+def test_unconfigured_profile_resolution_failure_invents_no_provider():
+    """An unconfigured profile (no_provider_configured) must not stamp a bogus provider or auth_kind."""
+    from hermes_cli.auth import AuthError
+
+    def _raise_unconfigured(**_kwargs):
+        raise AuthError("No LLM provider configured", code="no_provider_configured")
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _raise_unconfigured))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['code']) == ('auth', 'auth_permanent')
+    assert 'provider' not in surface and 'auth_kind' not in surface
+
+
+def test_oauth_auth_kind_override_survives_authority_and_managed_worker():
+    """An API-key-tab provider running an OAuth login (e.g. Anthropic sign-in 401, #158828) keeps
+    auth_kind='oauth' through both in-process TurnRunner and managed worker result frames."""
+    from agent.managed_worker import accept_result, result_frame
+
+    anthropic_oauth_401 = {**_AUTH_FAILED, 'auth_kind': 'oauth'}
+    anthropic_identity = {'provider': 'anthropic', 'model': 'claude-sonnet-4-6'}
+
+    in_process = _complete(*_authority_turn(Platform.LOCAL, anthropic_oauth_401, identity=anthropic_identity))
+    assert in_process['error_surface']['auth_kind'] == 'oauth'
+    assert 'api_key_env' not in in_process['error_surface']
+
+    managed_raw = {'final_response': '', 'failed': True, 'completed': False, **anthropic_identity, **anthropic_oauth_401}
+    accepted, usage = accept_result(result_frame(managed_raw))
+    managed = _complete('', {'result': {**accepted, 'local_viewer': True}, 'usage': usage})
+    assert managed['error_surface']['auth_kind'] == 'oauth'
+    assert 'api_key_env' not in managed['error_surface']
+
+
+def test_rate_limited_auth_error_resolution_failure_stays_retryable_rate_limit(monkeypatch):
+    """Cooling credentials after 429 are still valid; resolution must surface rate_limit, not auth_permanent."""
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
+    policy = _stub_policy('anthropic', 'claude-sonnet-4-6')
+
+    def _raise_cooling(**_kwargs):
+        try:
+            raise AuthError(
+                'All Anthropic credentials are cooling down after 429.',
+                provider='anthropic',
+                code=MODEL_RATE_LIMITED_CODE,
+            )
+        except AuthError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _raise_cooling, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['code'], surface['retryable']) == ('provider', 'rate_limit', True)
+    assert surface['provider'] == 'anthropic'
+    assert 'auth_kind' not in surface and 'api_key_env' not in surface
+
+
+@pytest.mark.parametrize('code,expected_code', [
+    ('temporarily_unavailable', 'overloaded'),
+    ('upstream_blocked', 'overloaded'),
+])
+def test_transient_nous_refresh_auth_error_stays_retryable_provider_surface(monkeypatch, code, expected_code):
+    """Nous 503 outage / edge challenge during token refresh keeps credentials valid and never
+    tells Desktop to sign in again; non-local messaging platforms get the user-safe provider reply."""
+    from hermes_cli.auth import AuthError
+
+    policy = _stub_policy('nous', 'google/gemini-4-neon')
+
+    def _raise_transient(**_kwargs):
+        try:
+            raise AuthError(
+                f'Nous Portal edge challenge ({code}, x-vercel-mitigated=challenge).',
+                provider='nous', code=code, retryable=True,
+            )
+        except AuthError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _raise_transient, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['code'], surface['retryable']) == ('provider', expected_code, True)
+    assert surface['provider'] == 'nous'
+    assert 'auth_kind' not in surface and 'api_key_env' not in surface
+
+    # Non-local messaging platform: keep the retryable code, sanitize diagnostics from the chat reply.
+    reply_text, slack_reason, slack_retryable = _resolution_failure_reply_for(
+        Platform.SLACK, _raise_transient
+    )
+    assert (slack_reason, slack_retryable) == (expected_code, True)
+    assert 'x-vercel-mitigated' not in reply_text
+
+
+def _resolution_failure_reply_for(platform, resolve_fn):
+    from gateway.run_turn_runner import _resolution_failure_reply
+
+    try:
+        resolve_fn()
+    except Exception as exc:
+        return _resolution_failure_reply(exc, platform)
+    raise AssertionError('expected resolve_fn to raise')
+
+
+def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override():
+    """Without a session policy, a provider-less failure on the default route must not be blamed
+    on a retained /model override, while an AuthError carrying provider still identifies itself."""
+    from gateway.run_turn_runner import _resolution_failure_identity
+    from hermes_cli.auth import AuthError
+
+    runner = SimpleNamespace(_session_model_override=lambda _key: {'provider': 'nous', 'model': 'google/gemini-4-neon'})
+    assert _resolution_failure_identity(AuthError('Missing Azure API key'), None, runner) == {}
+    assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
+        'provider': 'nous',
+    }
+
+
 

@@ -1,6 +1,6 @@
 """Parity between the approval layer and the in-gateway lifecycle hard block (launchctl verbs)."""
 
-from tools.approval import detect_dangerous_command
+from approval.gate import detect_dangerous_command
 
 
 # launchd verbs that stop, unload or deregister a running gateway. `disable`

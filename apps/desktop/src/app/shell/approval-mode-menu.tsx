@@ -21,7 +21,7 @@ import {
 import { $registryVersion, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { useI18n } from '@/i18n'
-import { Zap, ZapFilled } from '@/lib/icons'
+import { Shield, ShieldOff } from '@/lib/icons'
 import {
   $approvalModes,
   type ApprovalMode,
@@ -116,7 +116,7 @@ export function useApprovalModeStatusbarItem(
 
   if (!hasProfileTarget) {
     return {
-      icon: <Zap className="size-3.5 opacity-70" />,
+      icon: <Shield className="size-3.5 opacity-70" />,
       id: 'approval-mode',
       label: copy.perProfile,
       menuAlign: 'end',
@@ -129,7 +129,7 @@ export function useApprovalModeStatusbarItem(
 
   return {
     className: mode === 'off' ? 'bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: mode === 'off' ? <ZapFilled className="size-3.5" /> : <Zap className="size-3.5 opacity-70" />,
+    icon: mode === 'off' ? <ShieldOff className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
     id: 'approval-mode',
     label: labels[mode],
     menuAlign: 'end',

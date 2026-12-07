@@ -1,11 +1,14 @@
-"""A cross-provider ``switch_model`` with no caller-resolved credential never keeps the previous
-provider's key: the rebuilt client would send that secret to the new endpoint.
+"""A cross-provider ``switch_model`` with no caller-resolved credential must resolve the
+destination's own key — never carry the old provider's key onto the new endpoint — and must
+fail (rolled back) when the hosted destination has no credential at all.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.agent_runtime_helpers import _resolve_switched_provider_key
 from run_agent import AIAgent
 
 
@@ -62,3 +65,56 @@ def test_same_route_reselect_without_a_key_keeps_its_own_key(base_url):
     built = _switch(agent, "openrouter", base_url, None)
     assert agent.api_key == "or-key"
     assert built == ["or-key"]
+def _switch_to_anthropic_keyless(agent):
+    routed = SimpleNamespace(api_key="sk-ant-resolved", base_url="https://api.anthropic.com")
+    with (
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(routed, "claude-sonnet-4-5")),
+        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
+        patch("agent.anthropic_credentials.anthropic_route_is_oauth", return_value=False),
+        patch("hermes_cli.timeouts.get_provider_request_timeout", return_value=None),
+    ):
+        agent.switch_model(
+            new_model="claude-sonnet-4-5", new_provider="anthropic", api_key="",
+            base_url="https://api.anthropic.com", api_mode="anthropic_messages")
+
+
+def test_cross_provider_switch_without_key_resolves_destination_key():
+    agent = _make_agent()
+    _switch_to_anthropic_keyless(agent)
+    assert agent.provider == "anthropic"
+    assert agent.api_key == "sk-ant-resolved"
+    assert agent._anthropic_api_key == "sk-ant-resolved"
+
+
+def test_cross_provider_switch_without_any_credential_rolls_back():
+    agent = _make_agent()
+    empty_pool = SimpleNamespace(has_credentials=lambda: False)
+    with (
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, "claude-sonnet-4-5")),
+        patch("agent.credential_pool.load_pool", return_value=empty_pool),
+        patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
+        patch("hermes_cli.timeouts.get_provider_request_timeout", return_value=None),
+        pytest.raises(ValueError, match="no credentials resolved"),
+    ):
+        agent.switch_model(
+            new_model="claude-sonnet-4-5", new_provider="anthropic", api_key="",
+            base_url="https://api.anthropic.com", api_mode="anthropic_messages")
+    assert agent.provider == "openrouter"
+    assert agent.model == "x-ai/grok-4"
+    assert agent.api_key == "or-key"
+
+
+def test_resolve_switched_key_pool_only_counts_as_connected():
+    pool = SimpleNamespace(has_credentials=lambda: True)
+    with patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, "m")), patch(
+        "agent.credential_pool.load_pool", return_value=pool
+    ):
+        assert _resolve_switched_provider_key("openrouter", "m", "https://openrouter.ai/api/v1", "openai-codex") == ""
+
+
+def test_resolve_switched_key_raises_without_key_or_pool():
+    pool = SimpleNamespace(has_credentials=lambda: False)
+    with patch("agent.auxiliary_client.resolve_provider_client", return_value=(None, "m")), patch(
+        "agent.credential_pool.load_pool", return_value=pool
+    ), pytest.raises(ValueError, match="hermes auth add openrouter"):
+        _resolve_switched_provider_key("openrouter", "m", "https://openrouter.ai/api/v1", "openai-codex")

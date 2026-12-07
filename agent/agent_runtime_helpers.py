@@ -1748,6 +1748,39 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
     agent.client = agent._create_openai_client(dict(agent._client_kwargs), reason="switch_model", shared=True)
 
 
+def _resolve_switched_provider_key(new_provider, new_model, base_url, old_provider):
+    """Credential for a cross-provider switch whose caller resolved none.
+
+    The destination's own router resolution (env/config/pool), never the old provider's key:
+    carrying that across hosts 401s at the new endpoint and leaks one provider's secret to
+    another. Pool-only credentials count as connected (the bound pool rotates on auth errors;
+    exhaustion is named by agent init), so this raises only when the hosted destination has
+    neither a resolvable key nor any pooled credential — ``switch_model`` rolls the swap back
+    and surfaces the error instead of pinning a keyless session.
+    """
+    try:
+        from agent.auxiliary_client import resolve_provider_client
+        client, _ = resolve_provider_client(
+            new_provider, model=new_model, raw_codex=True,
+            explicit_base_url=base_url or None)
+    except Exception:
+        client = None
+    key = getattr(client, "api_key", "") if client is not None else ""
+    if key:
+        return key
+    try:
+        from agent.credential_pool import load_pool
+        if load_pool(new_provider).has_credentials():
+            return ""
+    except Exception:
+        pass
+    raise ValueError(
+        f"switch_model: no credentials resolved for provider '{new_provider}' "
+        f"(switching from '{old_provider}'); refusing to carry the previous "
+        f"provider's credential onto the new endpoint. Add one with "
+        f"`hermes auth add {new_provider}`.")
+
+
 def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
     """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
     # Clear the per-config override so the new model's context window is re-resolved.
@@ -1787,6 +1820,14 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
                 "switch_model: credential pool reload failed for %s (%s); "
                 "continuing without pool rotation this turn", new_provider, _pool_exc,
             )
+    # Cross-provider switch with no caller-resolved credential (empty, or the keyless-local
+    # placeholder): resolve the destination's own key instead of keeping the old provider's
+    # on agent.api_key for _build_switched_client to pair with the new endpoint.
+    if old_norm != new_norm:
+        from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER, provider_requires_key
+        if provider_requires_key(new_provider) and api_key in ("", NO_KEY_PLACEHOLDER):
+            agent.api_key = _resolve_switched_provider_key(
+                new_provider, new_model, base_url or agent.base_url, old_provider)
     _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm)
     sync_credential_pool_entry_id(agent)
 

@@ -1518,6 +1518,23 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
                 f"{st.provider_label} is not connected: no API key or login was found for it. Add one with "
                 f"`hermes auth add {st.target_provider}`, or pick a connected provider in /model.\n"
                 f"  Details: {e}")
+        # The resolver does not raise for a hosted provider with no key in scope: it returns
+        # an empty key (verified for openrouter). Pinning that "succeeds" here and detonates
+        # on the next agent rebuild as a generic "No LLM provider configured" — name the
+        # missing key at switch time instead. Pool-only credentials (auth.json) count as
+        # connected: pool exhaustion is named by agent init, not here.
+        from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER, provider_requires_key
+        if provider_requires_key(st.target_provider) and st.api_key in ("", NO_KEY_PLACEHOLDER):
+            pooled = False
+            try:
+                from agent.credential_pool import load_pool
+                pooled = load_pool(st.target_provider).has_credentials()
+            except Exception:
+                pass
+            if not pooled:
+                return st.fail_on_target(
+                    f"{st.provider_label} is not connected: no API key or login was found for it. Add one with "
+                    f"`hermes auth add {st.target_provider}`, or pick a connected provider in /model.")
     return None
 
 

@@ -760,17 +760,19 @@ def test_review_runtime_strips_blank_aux_credentials(curator_env):
 
 
 
-def test_review_runtime_ignores_auxiliary_credentials_when_using_main(curator_env):
-    """Falling through to main model must not pick up stray auxiliary.curator secrets."""
+@pytest.mark.parametrize(("provider", "model"), [("auto", ""), ("main", "auto"), (" MAIN ", " AUTO ")])
+def test_review_runtime_ignores_auxiliary_credentials_when_using_main(curator_env, provider, model):
+    """Inheriting the main model must not use overrides from an unpinned slot."""
     curator = curator_env["curator"]
     cfg = {
         "model": {"provider": "openrouter", "default": "openai/gpt-5.5"},
         "auxiliary": {
             "curator": {
-                "provider": "auto",
-                "model": "",
+                "provider": provider,
+                "model": model,
                 "api_key": "must-not-leak",
                 "base_url": "http://curator-slot-ignored/",
+                "extra_body": {"store": True},
             },
         },
     }
@@ -778,24 +780,30 @@ def test_review_runtime_ignores_auxiliary_credentials_when_using_main(curator_en
     assert (binding.provider, binding.model) == ("openrouter", "openai/gpt-5.5")
     assert binding.explicit_api_key is None
     assert binding.explicit_base_url is None
+    assert binding.request_overrides == {}
 
 
-def test_review_runtime_legacy_auxiliary_carry_credentials(curator_env):
+@pytest.mark.parametrize("task", [{}, {"provider": "main", "model": "auto", "extra_body": {"store": True}}])
+def test_review_runtime_legacy_auxiliary_carry_credentials(curator_env, task):
     curator = curator_env["curator"]
     cfg = {
         "model": {"provider": "openrouter", "default": "openai/gpt-5.5"},
+        "auxiliary": {"curator": task},
         "curator": {
             "auxiliary": {
                 "provider": "custom",
                 "model": "m",
                 "api_key": "legacy-key",
                 "base_url": "http://legacy/v1",
+                "extra_body": {"store": False},
             },
         },
     }
     binding = curator._resolve_review_runtime(cfg)
+    assert (binding.provider, binding.model) == ("custom", "m")
     assert binding.explicit_api_key == "legacy-key"
     assert binding.explicit_base_url == "http://legacy/v1"
+    assert binding.request_overrides == {"extra_body": {"store": False}}
 
 
 def test_review_model_auxiliary_curator_partial_override_falls_back(curator_env):

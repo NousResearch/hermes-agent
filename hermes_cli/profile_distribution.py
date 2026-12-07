@@ -656,6 +656,13 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
             f"Profile '{canon}' is not a distribution (no {MANIFEST_FILENAME}). "
             "Only profiles installed via `hermes profile install` can be updated."
         )
+    if canon == "default":
+        raise DistributionError(
+            f"Cannot update 'default' — it is the built-in root profile ({target}), and "
+            "distributions are installed and updated as named profiles only. Install this "
+            "distribution under a name instead: hermes profile install "
+            f"{existing_manifest.source or '<source>'} --name <name>"
+        )
     if not existing_manifest.source:
         raise DistributionError(
             f"Profile '{canon}' has no recorded source.  Re-install with "

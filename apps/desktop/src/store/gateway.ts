@@ -49,9 +49,11 @@ import {
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
 import {
+  ACTIVATION_LEASE_MS,
   clearSecondaryLivenessReprobe,
   clearTimer,
   isLegacySecondary,
+  joinedDialOpened,
   type Secondary
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -85,20 +87,6 @@ export type SpawnPriority = 'foreground' | 'background'
 const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
 // ── Secondary (pool) backends ──────────────────────────────────────────────
-// How long a mid-dial activation holds its prune lease: it must outlast every
-// dial the renderer still treats as in flight, or the pruner reaps the switch
-// target mid-dial and the click resolves on a socket that is already closed
-// (#89622's mechanism, one budget change later). The activation dials now carry
-// SOURCE_SWITCH_DIAL_TIMEOUT_MS — the whole remote bring-up chain (ssh connect,
-// the platform/locate/version probes, the remote spawn's ready sentinel, the
-// forward) — so this is DERIVED from it rather than picked independently: at
-// the old 30 s literal, raising the dial budget to 135 s left the switch target
-// prunable for the last ~105 s of a *healthy* dial. The margin covers the
-// settle that releases the lease (the renderer's switch commit). Bounded on
-// purpose: a leaked lease still expires on its own and the reaper reclaims the
-// entry.
-const ACTIVATION_LEASE_MS = SOURCE_SWITCH_DIAL_TIMEOUT_MS + 15_000
-
 // All mutable singletons live in one HMR-stable container (gateway-registry-state.ts).
 const g = gatewayState()
 
@@ -553,9 +541,11 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   }
 
   if (entry.connectPromise) {
-    await entry.connectPromise
+    if (await joinedDialOpened(entry, wake)) {
+      return
+    }
 
-    return
+    return openSecondary(entry, wake)
   }
 
   const pending = (async () => {
@@ -676,6 +666,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   })()
 
   entry.connectPromise = pending
+  entry.connectWakes = wake
 
   try {
     await pending
@@ -858,6 +849,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     openedAt: null,
     activeRequests: 0,
     connectPromise: null,
+    connectWakes: false,
     offEvent: () => {},
     offRequest: () => {},
     offState: () => {},
@@ -1243,7 +1235,7 @@ function reopenAfterRedial(entry: Secondary, wasActive: boolean): void {
   }
 
   reactivatingScopes().add(entry.scope)
-  void ensureGatewayForAgent(entry.connectionId, entry.profile)
+  void ensureGatewayForAgent(entry.connectionId, entry.profile, { wake: false })
     .catch(() => undefined)
     .finally(() => {
       reactivatingScopes().delete(entry.scope)
@@ -1649,10 +1641,11 @@ export async function openGatewayForAgent(
   }
 }
 
+// An activation is the user's own open (rail switch, session resume): it may wake a Cloud machine.
 export async function ensureGatewayForAgent(
   connectionId: null | string,
   profile: string,
-  { signal }: { signal?: AbortSignal } = {}
+  { signal, wake = true }: { signal?: AbortSignal; wake?: boolean } = {}
 ): Promise<boolean> {
   const scope = registryBackendScopeKey(connectionId, profile)
 
@@ -1697,7 +1690,7 @@ export async function ensureGatewayForAgent(
     entry.reconnectAttempt = 0
 
     try {
-      await openSecondary(entry)
+      await openSecondary(entry, wake)
     } catch {
       scheduleReconnect(entry)
     }
@@ -2187,7 +2180,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
         // Through its own door. A route that rides the window's primary
         // socket lands on it, and the profile stays shown (below).
         rides = true
-        await ensureGatewayForAgent('local', key)
+        await ensureGatewayForAgent('local', key, { wake: false })
       }
     } finally {
       reactivatingScopes().delete(scope)

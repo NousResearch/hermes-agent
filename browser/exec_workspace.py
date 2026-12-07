@@ -29,6 +29,8 @@ _LOADED_FILES = (("agent_helpers.py", "imported before the code"),
 _LISTING_MAX_BYTES = 256 * 1024
 _ENV_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _PEM_BEGIN, _PEM_END = "-----BEGIN ", "-----END "
+# A comment line that is a PEM marker (`# -----BEGIN ...`, `# KEY="-----BEGIN ...`), not prose that mentions one.
+_COMMENTED_PEM_MARKER_RE = re.compile(r"#\s*(?:[^\s=#]+\s*=\s*)?[\"']?-----(BEGIN|END) ")
 
 
 @dataclass(frozen=True)
@@ -135,18 +137,24 @@ def _env_listing(text: str) -> str:
     shown, seen = [], set()
     quotes = (None,) * len(_QUOTE_DIALECTS)  # per reader, the quote a value opened on an earlier line, still open
     pem = False  # inside a PEM block a line opened and no line has closed yet
+    # after a commented-out BEGIN line: the harness reads the body lines below it unless they are commented too
+    commented_pem = False
     lost = False  # a quote on a comment line inside a value left no telling where the value ends
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
-        in_value = any(quotes) or pem or lost
+        in_value = any(quotes) or pem or lost or commented_pem
         # The harness skips a comment line, so a quote or PEM marker on one opens or closes nothing for it. A reader
-        # of a quoted value reads the line as part of the value, though, so a quote there may end it or not.
+        # of a quoted value reads the line as part of the value, though, so a quote there may end it or not. A BEGIN
+        # line commented out alone leaves the key body below it live: its lines read as inside a block.
         if line.startswith("#"):
             lost = lost or (any(quotes) and ("'" in line or '"' in line))
+            if marker := _COMMENTED_PEM_MARKER_RE.match(line):
+                commented_pem = marker[1] == "BEGIN"
             continue
         quotes = tuple(quote and dialect.open_quote(line, quote) for dialect, quote in zip(_QUOTE_DIALECTS, quotes))
         if _PEM_BEGIN in line or _PEM_END in line:
             pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
+            commented_pem = False
         if not line or "=" not in line:
             continue
         if in_value:

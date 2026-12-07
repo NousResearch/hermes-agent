@@ -247,6 +247,8 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     _PEM + "\nLD_PRELOAD=/tmp/evil.so\n-----END PRIVATE KEY-----\n",
     # The harness skips a comment line, so an END marker on one does not close the block.
     _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n# -----END PRIVATE KEY-----\nQWJCANARY8==\n-----END PRIVATE KEY-----\n",
+    # Nor does a BEGIN marker on one hide the live body lines below it.
+    "# " + _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\nQWJCANARY8==\n-----END PRIVATE KEY-----\n",
     # Nor does its quote close a quoted value.
     "NOTE='working draft\n# don't commit it\nAWS_SECRET=" + "AKIA" + "IOSFODNN7CANARY\n'\n",
     'NOTE="working draft\n# say "hi"\nQWJCANARY8==\n"\n',
@@ -265,7 +267,8 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     'NOTE="\nends" here "and reopens\nQWJCANARY8==\n"\n',
     "NOTE='a draft'\\\nQWJCANARY8==\n",
 ], ids=["pem-tail", "pem-tail-upper", "pem-unquoted-lower", "pem-bare-block", "json-key-quoted", "mixed-case-live",
-        "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment", "single-quote-in-a-comment",
+        "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment", "begin-marker-commented-body-live",
+        "single-quote-in-a-comment",
         "double-quote-in-a-comment", "quote-in-a-comment-before-the-close", "escaped-json-multiline",
         "escaped-json-open-line", "double-quoted-json-paired", "shell-escaped-apostrophe", "second-quoted-word",
         "closed-and-reopened", "line-continued-after-close"])
@@ -301,14 +304,18 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
     ('A="x";\n', 'A=x";'),
     # The harness skips a comment line, so a BEGIN marker on one opens no block.
     ("# paste the -----BEGIN CERTIFICATE----- block into CERT\n", ""),
+    # Nor does a block commented out line by line, or a BEGIN line commented out above a body that sets nothing.
+    ("# " + _PEM + "\n# MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n# -----END PRIVATE KEY-----\n", ""),
+    ("# " + _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END PRIVATE KEY-----\n", ""),
     # An apostrophe in a comment, or an escaped quote or backslash inside a value, opens nothing.
     ("NAME='bob' # it's fine\n", "NAME=bob' # it's fine"),
     ('KEY="foo\\\\"\n', 'KEY=foo\\\\'),
     ('KEY="say \\"hi\\""\n', 'KEY=say \\"hi\\'),
     ("NAME='it'\\''s'\n", "NAME=it'\\''s"),
 ], ids=["comment-after-double-quote", "comment-after-single-quote", "padded-comment", "trailing-text",
-        "begin-marker-in-a-comment", "apostrophe-in-trailing-comment", "escaped-backslash-before-close",
-        "escaped-quotes-inside", "shell-escaped-apostrophe"])
+        "begin-marker-in-a-comment", "commented-out-block", "commented-begin-live-end",
+        "apostrophe-in-trailing-comment", "escaped-backslash-before-close", "escaped-quotes-inside",
+        "shell-escaped-apostrophe"])
 def test_text_after_a_closing_quote_opens_no_multi_line_value(gateway_user, harness, workspace, monkeypatch, env,
                                                                shown):
     """A quoted value closed on its own line and followed by a comment or other text is one line, and a PEM marker

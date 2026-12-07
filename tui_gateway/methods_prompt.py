@@ -1186,6 +1186,10 @@ def _(rid, params: dict) -> dict:
         if err is not None:
             return err
         if not explicit_page_range and _session_supports_native_pdf(session):
+            from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN
+            with session["history_lock"]:
+                if len(session.get("attached_documents", [])) >= MAX_NATIVE_ATTACHMENTS_PER_TURN:
+                    return _err(rid, 5028, f"Maximum {MAX_NATIVE_ATTACHMENTS_PER_TURN} PDF attachments per turn")
             pdf_bytes = read_file_bounded_nofollow(str(pdf_path), max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
             if pdf_bytes is not None and is_valid_pdf_bytes(pdf_bytes):
                 data_url = f"data:application/pdf;base64,{_b64.b64encode(pdf_bytes).decode('ascii')}"
@@ -1197,6 +1201,8 @@ def _(rid, params: dict) -> dict:
                     return _err(rid, 5028, str(exc))
                 with session["history_lock"]:
                     docs = session.setdefault("attached_documents", [])
+                    if len(docs) >= MAX_NATIVE_ATTACHMENTS_PER_TURN:
+                        return _err(rid, 5028, f"Maximum {MAX_NATIVE_ATTACHMENTS_PER_TURN} PDF attachments per turn")
                     docs.append({
                         "path": str(stored_path),
                         "filename": display_name,

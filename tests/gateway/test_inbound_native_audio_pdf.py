@@ -415,3 +415,49 @@ def test_gateway_inbound_native_media_enforces_count_and_aggregate_byte_caps(tmp
     )
     assert len(mat_parts) == 2
     assert [s["path"] for s in mat_skipped] == clips[2:]
+
+
+def test_turn_references_refusal_does_not_leak_queued_native_media(tmp_path: Path):
+    import asyncio
+    from gateway.config import Platform
+    from gateway.session_context_refs import turn_references
+
+    pdf_path = tmp_path / "spec.pdf"
+    pdf_path.write_bytes(_TINY_PDF)
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+    class _LocalRunner(GatewayInboundMixin):
+        def __init__(self):
+            self._st = SimpleNamespace(persistent=PersistentState())
+
+        def _resolve_session_agent_runtime(self, *, source=None, session_key=None, record_notice: bool = True):
+            return "gemini-2.5-flash", {
+                "provider": "gemini",
+                "base_url": "",
+                "requested_provider": "gemini",
+                "api_mode": "chat_completions",
+            }
+
+        def _session_state(self, session_key):
+            return self._st
+
+        async def _inbound_model_context_length(self, source, session_key):
+            return 128_000
+
+    runner = _LocalRunner()
+    event = SimpleNamespace(message_id="m-refuse")
+    source = SimpleNamespace(platform=Platform.LOCAL)
+
+    async def _refuse_inbound(_runner, _source, _sk, text):
+        return text, "blocked by context policy"
+
+    with patch("hermes_cli.config.load_config", return_value={}), \
+         patch("gateway.session_context_refs._inbound_cwd", return_value=str(tmp_path)), \
+         patch("gateway.session_context_refs.inbound_references", side_effect=_refuse_inbound):
+        out = asyncio.run(
+            turn_references(runner, event, source, "local-refuse", "Check @file:spec.pdf and @file:.env")
+        )
+
+    assert out is None
+    assert getattr(event, "_gateway_turn_refusal", None)
+    assert runner._st.persistent.native_media_attachments == []

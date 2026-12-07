@@ -12,6 +12,7 @@ from contextlib import suppress
 from functools import partial
 
 from agent.native_media_refs import (
+    MAX_NATIVE_ATTACHMENTS_PER_TURN,
     mask_handled_file_refs,
     merge_masked_context_expansion,
     native_media_guidance_notes,
@@ -87,9 +88,6 @@ async def turn_references(runner, event, source, session_key, text):
                 _inbound_cwd(runner, source),
             )
         if queued:
-            persistent = runner._session_state(session_key).persistent
-            existing = list(persistent.native_media_attachments or [])
-            persistent.native_media_attachments = [*existing, *queued]
             masked = mask_handled_file_refs(target, handled_spans)
             if "@" in masked:
                 masked_expanded, refusal = await inbound_references(runner, source, session_key, masked)
@@ -99,9 +97,15 @@ async def turn_references(runner, event, source, session_key, text):
                 expanded = merge_masked_context_expansion(target, masked, masked_expanded)
             else:
                 expanded = target
-            notes = "\n".join(native_media_guidance_notes(queued))
-            if notes:
-                expanded = f"{expanded}\n\n{notes}" if expanded else notes
+            persistent = runner._session_state(session_key).persistent
+            existing = list(persistent.native_media_attachments or [])
+            remaining_slots = max(0, MAX_NATIVE_ATTACHMENTS_PER_TURN - len(existing))
+            accepted = queued[:remaining_slots]
+            if accepted:
+                persistent.native_media_attachments = [*existing, *accepted]
+                notes = "\n".join(native_media_guidance_notes(accepted))
+                if notes:
+                    expanded = f"{expanded}\n\n{notes}" if expanded else notes
         else:
             expanded, refusal = await inbound_references(runner, source, session_key, target)
             if refusal is not None:

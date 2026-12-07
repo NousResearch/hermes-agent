@@ -225,3 +225,32 @@ def test_file_ref_native_media_enforces_aggregate_byte_cap(tmp_path: Path):
     masked = mask_handled_file_refs(prompt, handled)
     assert "@file:a.wav" not in masked and "@file:b.wav" not in masked
     assert "@file:c.wav" in masked
+
+
+def test_collect_turn_native_media_unmasks_span_when_materialization_skips(tmp_path: Path):
+    clean_pdf = tmp_path / "clean.pdf"
+    clean_pdf.write_bytes(b"%PDF-1.4\n(ok)\n%%EOF\n")
+    flaky_pdf = tmp_path / "flaky.pdf"
+    flaky_pdf.write_bytes(b"%PDF-1.4\n(ok2)\n%%EOF\n")
+
+    session = _make_session()
+    agent = _make_agent("gemini", "gemini-2.5-flash")
+    prompt = "Read @file:clean.pdf and @file:flaky.pdf"
+
+    from agent import native_media_refs as nmr
+    real_mat = nmr.materialize_native_media_records
+
+    def _skip_flaky(records, **kwargs):
+        kept = [r for r in records if r.get("filename") != "flaky.pdf"]
+        skipped = [r for r in records if r.get("filename") == "flaky.pdf"]
+        parts, more_skipped = real_mat(kept, **kwargs)
+        return parts, [*skipped, *more_skipped]
+
+    with patch("hermes_cli.config.load_config", return_value={}),          patch("agent.native_media_refs.materialize_native_media_records", side_effect=_skip_flaky):
+        parts, notes, handled = collect_turn_native_media(agent, session, prompt, tmp_path)
+
+    assert len(parts) == 1 and parts[0]["filename"] == "clean.pdf"
+    assert len(notes) == 1 and "clean.pdf" in notes[0]
+    masked = mask_handled_file_refs(prompt, handled)
+    assert "@file:clean.pdf" not in masked
+    assert "@file:flaky.pdf" in masked

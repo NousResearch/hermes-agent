@@ -354,3 +354,30 @@ def test_route_turn_documents_skips_secret_pdf(tmp_path: Path):
 
     assert isinstance(out, str)
     assert "secret.pdf" in out
+
+
+def test_pdf_attach_rejects_beyond_per_turn_cap(tmp_path: Path):
+    from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN
+
+    pdf_path = tmp_path / "extra.pdf"
+    pdf_path.write_bytes(_TINY_PDF)
+    sid = "pdf-cap-test"
+    session = _make_session(tmp_path, sid, provider="solstice", model="gemini-4-neon")
+    session["attached_documents"] = [
+        {"path": str(pdf_path), "filename": f"d{i}.pdf", "mime_type": "application/pdf"}
+        for i in range(MAX_NATIVE_ATTACHMENTS_PER_TURN)
+    ]
+    server._sessions[sid] = session
+    try:
+        with patch("hermes_cli.config.load_config", return_value={"agent": {"pdf_input_mode": "native"}}):
+            resp = server.handle_request({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "pdf.attach",
+                "params": {"session_id": sid, "content_base64": _TINY_PDF_B64, "filename": "extra.pdf"},
+            })
+        assert "error" in resp
+        assert resp["error"]["code"] == 5028
+        assert len(session["attached_documents"]) == MAX_NATIVE_ATTACHMENTS_PER_TURN
+    finally:
+        server._sessions.pop(sid, None)

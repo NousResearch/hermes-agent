@@ -498,4 +498,17 @@ def collect_turn_native_media(
     if skipped:
         skipped_keys = {item.get("path") or item.get("url") for item in skipped}
         queued = [item for item in queued if (item.get("path") or item.get("url")) not in skipped_keys]
+        kept_spans: set[tuple[int, int]] = set()
+        for ref in refs:
+            if (ref.start, ref.end) not in handled_spans:
+                continue
+            if ref.kind == "url":
+                key = normalize_youtube_url(ref.target)
+            else:
+                staged_entry = staged_hits.get(ref.target)
+                entry = staged_entry or _resolve_untracked_media_ref(ref.target, cwd)
+                key = entry.get("path") if entry else None
+            if key and key not in skipped_keys:
+                kept_spans.add((ref.start, ref.end))
+        handled_spans = kept_spans
     return parts, native_media_guidance_notes(queued), handled_spans

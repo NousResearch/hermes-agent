@@ -72,6 +72,8 @@ _GMAIL_SUMMARY = {
     "snippet": (("snippet",), ("preview", "body")),
     "labels": (("labelIds",),),
     "thread": (("threadId",),),
+    # The receiving server's verdict on the sender; important_senders trusts an address only with it.
+    "auth": (("payload", "headers", {"name": "Authentication-Results"}, "value"),),
 }
 
 DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({

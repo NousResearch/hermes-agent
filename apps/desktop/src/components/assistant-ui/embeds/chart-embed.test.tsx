@@ -246,4 +246,15 @@ describe('ChartRenderer', () => {
     expect(line?.getAttribute('d')).toMatch(/^M([\d.]+,[\d.]+)L\1$/)
     expect(line?.getAttribute('stroke-linecap')).toBe('round')
   })
+  it('keeps the outermost scatter points inside the plot instead of on its edge', () => {
+    const { container } = render(<ChartRenderer code={'{"type":"scatter","series":[{"points":[[1,1],[5,5]]}]}'} />)
+
+    const xs = marks(container).map(dot => Number(dot.getAttribute('cx')))
+    const gridlines = [...container.querySelectorAll('svg line')].map(line => Number(line.getAttribute('x1')))
+    const left = Math.min(...gridlines)
+    const right = Math.max(...[...container.querySelectorAll('svg line')].map(line => Number(line.getAttribute('x2'))))
+
+    expect(Math.min(...xs)).toBeGreaterThan(left)
+    expect(Math.max(...xs)).toBeLessThan(right)
+  })
 })

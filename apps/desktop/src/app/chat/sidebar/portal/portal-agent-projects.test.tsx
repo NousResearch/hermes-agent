@@ -966,9 +966,9 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
   })
 
-  it('keeps hydrated project_sessions lanes when a later projects.tree refresh arrives', () => {
+  it('carries hydrated lane rows into a fresh projects.tree lane structure', () => {
     const main = chat('main-chat', 'Main work', projectPath)
-    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const feature = chat('feature-chat', 'Feature work', projectPath)
     const created = createPortalProject(localOwner, 'Hermes Agent')!
     const projectId = created.project.id
     const count = 2
@@ -983,7 +983,10 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
           path: projectPath,
           repos: [
             {
-              groups: twoLanes(main, feature, 'fix-dark-mode'),
+              groups: [
+                { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] },
+                { id: 'feature-lane', label: 'fix-dark-mode', path: projectPath, sessions: [feature] }
+              ],
               id: projectPath,
               label: 'hermes-agent',
               path: projectPath,
@@ -996,7 +999,8 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
       true
     )
 
-    // A later preview-only tree refresh must not clobber the hydrated lanes.
+    // A full tree refresh owns the lane structure (same-root lanes share a path here), so only the
+    // carried hydrated rows can tell main and feature apart.
     setPortalProjectTrees(localOwner, [
       {
         id: projectId,
@@ -1004,7 +1008,11 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
         path: projectPath,
         repos: [
           {
-            groups: [{ id: 'main-only', isMain: true, label: 'main', path: projectPath, sessions: [] }],
+            groups: [
+              { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [] },
+              { id: 'feature-lane', label: 'fix-dark-mode', path: projectPath, sessions: [] },
+              { id: 'new-lane', label: 'new-branch', path: projectPath, sessions: [] }
+            ],
             id: projectPath,
             label: 'hermes-agent',
             path: projectPath,
@@ -1022,6 +1030,7 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
       sessionsByProject: new Map([[projectId, [main, feature]]])
     })
 
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
     expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
   })
 

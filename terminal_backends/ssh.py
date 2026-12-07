@@ -265,7 +265,17 @@ class SSHEnvironment(BaseEnvironment):
 
             # --no-overwrite-dir keeps tar from stamping the staging dir's mode onto
             # existing dirs (e.g. /home/<user>); a umask-002 0775 home breaks sshd StrictModes.
-            ssh_cmd = self._build_ssh_command() + [f"tar xf - --no-overwrite-dir -C {shlex.quote(base)}"]
+            # It is GNU tar only: bsdtar — the default on macOS — rejects the flag and
+            # exits BEFORE reading stdin, so the local tar dies on SIGPIPE and every
+            # upload fails with `tar create failed (rc=-13)` and empty stderr. Probe the
+            # remote tar and use the flag only where it exists. On bsdtar a plain extract
+            # is already safe: it does not restore directory modes unless -p is given.
+            extract_cmd = (
+                "if tar --version 2>/dev/null | grep -q 'GNU tar'; "
+                f"then tar xf - --no-overwrite-dir -C {shlex.quote(base)}; "
+                f"else tar xf - -C {shlex.quote(base)}; fi"
+            )
+            ssh_cmd = self._build_ssh_command() + [extract_cmd]
             tar_proc = subprocess.Popen(["tar", "-chf", "-", "-C", staging, "."], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:

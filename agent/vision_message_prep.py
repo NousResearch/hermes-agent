@@ -138,8 +138,6 @@ class VisionMessagePrepMixin:
             from agent.image_routing import _lookup_supports_vision
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
-            if not provider or not model:
-                return False
             requested_provider = (getattr(self, "requested_provider", "") or "").strip()
             return _lookup_supports_vision(provider, model, load_config(), requested_provider=requested_provider) is True
         except Exception:

@@ -1136,6 +1136,25 @@ export function sessionReadOwnerPin(id: string, profile?: ProfileScope): { conne
   }
 }
 
+function requestedProfileOf(profile?: ProfileScope): string {
+  if (typeof profile === 'string') {
+    return profile.trim()
+  }
+
+  return profile?.profile?.trim() || ''
+}
+
+function ownerProfileMatches(owner: SessionReadOwnerRoute, requested: string): boolean {
+  const target = String(owner.targetProfile || '').trim()
+  const base = String(owner.profile || '').trim()
+
+  if (!target && !base) {
+    return false
+  }
+
+  return requested === target || requested === base
+}
+
 /** Profile-aware connection pin for session-scoped MUTATIONS and mutation
  *  snapshots. Unlike `sessionReadOwnerPin`, this compares the requested profile
  *  against the cached owner's real profile before redirecting, so a copied or
@@ -1161,18 +1180,13 @@ export function sessionMutationOwnerPin(
     return {}
   }
 
-  const targetProfile = String(owner.targetProfile || '').trim()
-  const ownerProfile = String(owner.profile || '').trim()
-  const resolvedProfile = targetProfile || ownerProfile
-  const requested = typeof profile === 'string' ? profile.trim() : profile?.profile?.trim() || ''
+  const requested = requestedProfileOf(profile)
 
   if (requested) {
-    if (!resolvedProfile || (requested !== targetProfile && requested !== ownerProfile)) {
-      return {}
-    }
-
-    return { connectionId }
+    return ownerProfileMatches(owner, requested) ? { connectionId } : {}
   }
+
+  const resolvedProfile = String(owner.targetProfile || owner.profile || '').trim()
 
   return {
     connectionId,

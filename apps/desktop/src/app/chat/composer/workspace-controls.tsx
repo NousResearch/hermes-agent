@@ -44,6 +44,76 @@ const PILL = cn(
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
 
+interface ProjectLabelEntry {
+  cwd: string
+  id: string
+  label: string
+}
+
+const pathSegments = (path: string) => path.split(/[\\/]+/).filter(Boolean)
+
+const lastSegments = (segments: string[], count: number) => segments.slice(-count).join('/').toLowerCase()
+
+function parentFolderCountToTellApart(sameNamePaths: string[][]): number {
+  const deepestParentCount = Math.max(...sameNamePaths.map(segments => segments.length - 1))
+  let parentCount = 1
+
+  while (parentCount < deepestParentCount) {
+    const suffixes = sameNamePaths.map(segments => lastSegments(segments, parentCount + 1))
+
+    if (new Set(suffixes).size === suffixes.length) {
+      break
+    }
+
+    parentCount += 1
+  }
+
+  return parentCount
+}
+
+function nameWithFarthestParent(segments: string[], parentCount: number): null | string {
+  const usableParentCount = Math.min(parentCount, segments.length - 1)
+
+  if (usableParentCount <= 0) {
+    return null
+  }
+
+  const name = segments[segments.length - 1]
+  const farthestParent = segments[segments.length - 1 - usableParentCount]
+
+  return usableParentCount === 1 ? `${farthestParent}/${name}` : `${farthestParent}/.../${name}`
+}
+
+export function prefixDuplicateProjectNamesWithParentFolders(
+  entries: readonly ProjectLabelEntry[]
+): Map<string, string> {
+  const labelById = new Map<string, string>()
+  const entriesByName = new Map<string, ProjectLabelEntry[]>()
+
+  for (const entry of entries) {
+    entriesByName.set(entry.label, [...(entriesByName.get(entry.label) ?? []), entry])
+  }
+
+  for (const sameName of entriesByName.values()) {
+    if (sameName.length < 2) {
+      continue
+    }
+
+    const sameNamePaths = sameName.map(entry => pathSegments(entry.cwd))
+    const parentCount = parentFolderCountToTellApart(sameNamePaths)
+
+    sameName.forEach((entry, index) => {
+      const label = nameWithFarthestParent(sameNamePaths[index], parentCount)
+
+      if (label) {
+        labelById.set(entry.id, label)
+      }
+    })
+  }
+
+  return labelById
+}
+
 export interface ComposerWorkspaceControlsProps {
   busy: boolean
   cwd?: null | string
@@ -111,6 +181,14 @@ export function ComposerProjectPill({
   const pickableProjects = projects
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
+
+  const menuLabels = prefixDuplicateProjectNamesWithParentFolders(
+    pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => ({
+      cwd: projectCwd,
+      id: project.id,
+      label: project.label
+    }))
+  )
 
   const setMenuOpen = (next: boolean) => {
     setOpen(next)
@@ -182,7 +260,7 @@ export function ComposerProjectPill({
                   }}
                 >
                   <FolderOpen className="size-3.5 shrink-0 opacity-70" />
-                  <span className="min-w-0 flex-1 truncate">{project.label}</span>
+                  <span className="min-w-0 flex-1 truncate">{menuLabels.get(project.id) ?? project.label}</span>
                   {isCurrent && <Check className="size-3.5 shrink-0 opacity-80" />}
                 </DropdownMenuItem>
               )

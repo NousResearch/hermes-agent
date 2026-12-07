@@ -126,3 +126,43 @@ def test_connect_route_relists_when_cache_is_cold_and_refuses_unknown_account(ga
 
     refused = http.post("/api/cloud/agents/m1/connect?account=other:org")
     assert refused.status_code == 404 and refused.json()["detail"]["code"] == "unknown_account"
+
+
+def test_reconnect_does_not_overwrite_newer_listing_urls_for_machine_or_siblings(gateway, portal, monkeypatch):
+    from hermes_cli import gateway_connections as store
+    from hermes_cli.cloud_agents import sync
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://old-1.example.test", name="One"),
+        _machine("m2", "https://old-2.example.test", name="Two"),
+    ]})
+    _refresh(http)
+    m1_id = next(r["id"] for r in _rows(home).values() if r["cloudMachineId"] == "m1")
+    store.remove_connection(m1_id)
+
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://new-1.example.test", name="One"),
+        _machine("m2", "https://new-2.example.test", name="Two"),
+    ]})
+
+    real_reconcile = sync.reconcile
+    raced = False
+
+    def racing_reconcile(listing, is_self, held):
+        nonlocal raced
+        if not raced:
+            raced = True
+            # Simulate a background refresh landing after reconnect read the cached entry
+            # and before reconnect's reconcile acquires the registry lock.
+            _refresh(http)
+        return real_reconcile(listing, is_self, held)
+
+    monkeypatch.setattr(sync, "reconcile", racing_reconcile)
+    reconnected = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert reconnected.status_code == 200, reconnected.text
+    assert raced is True
+
+    by_machine = {r["cloudMachineId"]: r for r in _rows(home).values()}
+    assert by_machine["m1"]["url"] == "https://new-1.example.test"
+    assert by_machine["m2"]["url"] == "https://new-2.example.test"

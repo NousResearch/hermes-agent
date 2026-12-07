@@ -379,3 +379,100 @@ async def test_post_restart_reconnect_still_refreshes_policy_and_hooks(tmp_path,
         await conn1.close()
         await conn2.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_cached_inventory_refreshes_volatile_branch_project_and_update_fields(tmp_path, monkeypatch):
+    """Cache hits must still reflect live git branch, project, and update_behind changes."""
+    from gateway import session_local_inventory
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli import banner
+    from tui_gateway import git_probe
+
+    branch = ["main"]
+    project = [{"id": "p1", "slug": "proj-a", "name": "proj-a"}]
+    behind = [None]
+    inventory_calls = []
+    real_inventory = session_local_inventory.session_inventory
+
+    def counting_inventory(*args, **kwargs):
+        inventory_calls.append(1)
+        return real_inventory(*args, **kwargs)
+
+    monkeypatch.setattr(session_local_inventory, "session_inventory", counting_inventory)
+    monkeypatch.setattr(git_probe, "branch", lambda cwd: branch[0])
+    monkeypatch.setattr(session_local_inventory, "_project", lambda cwd: project[0])
+    monkeypatch.setattr(banner, "get_update_result", lambda timeout=0.5: behind[0])
+
+    _home, store, _runner, authority = await _make_authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(authority, object(), {"user_id": "human"})
+    try:
+        created = await _rpc(conn, "session.create", request_id="vol1", source="gui", cwd=str(tmp_path))
+        sid = created["session_id"]
+        assert len(inventory_calls) == 1
+
+        branch[0], project[0], behind[0] = "feature-x", {"id": "p2", "slug": "proj-b", "name": "proj-b"}, 7
+        second = await _rpc(conn, "session.info", session_id=sid)
+        assert len(inventory_calls) == 1, "should hit inventory cache"
+        assert second["branch"] == "feature-x"
+        assert second["project"] == {"id": "p2", "slug": "proj-b", "name": "proj-b"}
+        assert second["update_behind"] == 7
+    finally:
+        await conn.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_fresh_info_rebuilds_after_fresh_ttl_while_live_reconnect_reuses_longer(tmp_path, monkeypatch):
+    """Fresh session.info expires after _FRESH_INVENTORY_TTL_S (30 s) so TTL-driven tool availability
+    changes surface, while live same-epoch reconnects still reuse inside _RECONNECT_INVENTORY_TTL_S."""
+    from gateway import session_controls, session_local_inventory
+    from gateway.session_controls import AuthorityConnection
+
+    now = [1000.0]
+    monkeypatch.setattr(session_controls.time, "monotonic", lambda: now[0])
+    inventory_calls = []
+    real_inventory = session_local_inventory.session_inventory
+
+    def counting_inventory(*args, **kwargs):
+        inventory_calls.append(1)
+        return real_inventory(*args, **kwargs)
+
+    monkeypatch.setattr(session_local_inventory, "session_inventory", counting_inventory)
+
+    _home, store, _runner, authority = await _make_authority(tmp_path, monkeypatch)
+    conn1 = AuthorityConnection(authority, object(), {"user_id": "human"})
+    conn2 = AuthorityConnection(authority, object(), {"user_id": "human"})
+    try:
+        created = await _rpc(conn1, "session.create", request_id="ttl1", source="gui", cwd=str(tmp_path))
+        sid = created["session_id"]
+        replay_epoch = created["replay_epoch"]
+        assert len(inventory_calls) == 1
+
+        # Advance 90 s (past 30 s fresh TTL, inside 300 s live-reconnect TTL):
+        # a live same-epoch reconnect still reuses the cached inventory.
+        now[0] += 90.0
+        replay = await _rpc(
+            conn2, "session.events.since", session_id=sid, replay_epoch=replay_epoch, last_sequence=0,
+        )
+        assert replay["snapshot_required"] is False
+        await _rpc(conn2, "session.resume", session_id=sid)
+        assert len(inventory_calls) == 1
+
+        # A fresh session.info at the same timestamp (90 s > 30 s) rebuilds.
+        await _rpc(conn2, "session.info", session_id=sid)
+        assert len(inventory_calls) == 2
+
+        # Once past the 300 s reconnect TTL too, even a live reconnect rebuilds.
+        now[0] += 305.0
+        conn3 = AuthorityConnection(authority, object(), {"user_id": "human"})
+        try:
+            await _rpc(conn3, "session.events.since", session_id=sid, replay_epoch=replay_epoch, last_sequence=0)
+            await _rpc(conn3, "session.resume", session_id=sid)
+            assert len(inventory_calls) == 3
+        finally:
+            await conn3.close()
+    finally:
+        await conn1.close()
+        await conn2.close()
+        store.close_all_db_handles()

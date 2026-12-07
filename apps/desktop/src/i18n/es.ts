@@ -5029,6 +5029,12 @@ export const esOverrides = {
       label: 'Avanzado',
       description:
         'Para desarrolladores. Terminal, archivos, diferencias, barra de estado y diseños, como los configures.'
+    },
+    actions: {
+      switchToAdvanced: 'Cambiar al modo Avanzado',
+      switchToSimple: 'Cambiar al modo Simple',
+      currentlySimple: 'Modo Simple actual',
+      currentlyAdvanced: 'Modo Avanzado actual'
     }
   },
   zones: {

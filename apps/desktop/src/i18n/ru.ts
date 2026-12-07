@@ -3693,6 +3693,12 @@ export const ruOverrides = {
     advanced: {
       label: 'Расширенный',
       description: 'Для разработчиков. Терминал, файлы, diff, строка состояния и раскладки — как вы их настроили.'
+    },
+    actions: {
+      switchToAdvanced: 'Переключиться в расширенный режим',
+      switchToSimple: 'Переключиться в простой режим',
+      currentlySimple: 'Сейчас простой режим',
+      currentlyAdvanced: 'Сейчас расширенный режим'
     }
   },
   zones: {

@@ -242,6 +242,12 @@ export const zhHantOverrides = {
     advanced: {
       label: '進階',
       description: '面向開發者。終端機、檔案、差異、狀態列和版面配置，按你的設定顯示。'
+    },
+    actions: {
+      switchToAdvanced: '切換到進階模式',
+      switchToSimple: '切換到簡潔模式',
+      currentlySimple: '目前為簡潔模式',
+      currentlyAdvanced: '目前為進階模式'
     }
   },
   zones: zhHantChrome.zones,

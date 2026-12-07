@@ -61,9 +61,16 @@ def _redact_number(value: float, key: Any) -> Any:
     # YAML loads an all-digit credential (``api_key: 918273645546372819``) as an int. Mask it when the
     # text redactor masks its ``"key": n`` form, so numbers follow the string key policy; every other
     # number keeps its type. Both passes run this, because the hard pass keeps numbers too.
-    if not isinstance(key, str):
+    try:
+        literal = json.dumps(value)
+    except ValueError:  # an int past sys.get_int_max_str_digits() has no text form to check or to emit
+        return _MASK
+    from agent.redact import _is_numeric_secret_key
+
+    # The key check first: the full text pass per number made number-heavy payloads ~2.6x slower.
+    if not isinstance(key, str) or not _is_numeric_secret_key(key):
         return value
-    field = json.dumps(key, ensure_ascii=False) + ": " + json.dumps(value)
+    field = json.dumps(key, ensure_ascii=False) + ": " + literal
     return value if _redact(field) == field else _MASK
 
 

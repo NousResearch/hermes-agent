@@ -1144,9 +1144,14 @@ def _redact_python_repr_fields(text: str) -> str:
 def _redact_numeric_field(m: re.Match) -> str:
     """Quote-and-mask a bare number whose key passes the shared JSON/repr credential-key policy."""
     esc, quote, key, sep = m.groups()
-    if not (_JSON_KEY_NAMES_FULL_RE.fullmatch(key) or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", key))):
+    if not _is_numeric_secret_key(key):
         return m.group(0)
     return f"{esc}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
+
+
+def _is_numeric_secret_key(key: str) -> bool:
+    """The key policy ``_NUMERIC_FIELD_RE`` masks under; redact_structured checks it before a text pass."""
+    return bool(_JSON_KEY_NAMES_FULL_RE.fullmatch(key) or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", key)))
 
 
 def _redact_python_diagnostic_repr_fields(text: str) -> str:

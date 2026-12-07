@@ -28,9 +28,10 @@ function fakeSession() {
 }
 
 describe('isPreviewGuestPermissionAllowed', () => {
-  it('allows the fullscreen permissions a media element needs', () => {
+  it('allows fullscreen and clipboard writes so media and Copy buttons keep working', () => {
     expect(isPreviewGuestPermissionAllowed('fullscreen')).toBe(true)
     expect(isPreviewGuestPermissionAllowed('automatic-fullscreen')).toBe(true)
+    expect(isPreviewGuestPermissionAllowed('clipboard-sanitized-write')).toBe(true)
   })
 
   it('denies capture, location, notifications and clipboard reads', () => {

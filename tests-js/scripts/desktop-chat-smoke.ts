@@ -553,6 +553,54 @@ export async function waitForComposerIdle(page: ComposerPage, timeoutMs = 90_000
   ).toEqual({ stopCount: 0, idlePrimaryVisible: true })
 }
 
+const SHIFTED_US_PUNCTUATION = new Set('~!@#$%^&*()_+{}|:"<>?')
+
+interface SmokeKeyboard {
+  down(key: string): Promise<void>
+  press(key: string): Promise<void>
+  type(text: string): Promise<void>
+  up(key: string): Promise<void>
+}
+
+/**
+ * Type a prompt into the focused composer while holding Shift for shifted US
+ * punctuation (notably `?`). Playwright's `keyboard.type('?')` dispatches
+ * `{ key: '?', code: 'Slash', shiftKey: false }`; if a cold-start session
+ * restore temporarily unmounts the composer mid-typing on an older release,
+ * global keybinds resolve that physical `Slash` with `shiftKey: false` to
+ * soft `/` (`composer.focus`) and rewrite `?` into `/`. Uppercase letters are
+ * intentionally left on `keyboard.type` so they never collide with `shift+`
+ * bindings (`shift+x`, legacy `shift+n`), and keeping real `keydown` typing
+ * preserves cold-start typeahead (`unclaimedTypedChars`) across route swaps.
+ */
+export async function typeComposerPrompt(keyboard: SmokeKeyboard, text: string): Promise<void> {
+  let run = ''
+
+  for (const ch of text) {
+    if (!SHIFTED_US_PUNCTUATION.has(ch)) {
+      run += ch
+      continue
+    }
+
+    if (run) {
+      await keyboard.type(run)
+      run = ''
+    }
+
+    await keyboard.down('Shift')
+
+    try {
+      await keyboard.press(ch)
+    } finally {
+      await keyboard.up('Shift')
+    }
+  }
+
+  if (run) {
+    await keyboard.type(run)
+  }
+}
+
 /** Lifecycle belongs to the caller, so this also runs inside the OLD update window. */
 export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeOptions): Promise<DesktopChatReceipt> {
   const { phase, outDir, expectCommit } = options
@@ -611,7 +659,7 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     await expect.poll(async (): Promise<string> => composerText(composer), {
       timeout: 15_000, message: 'The composer must be empty before the checkpoint types (a restored draft must not survive)',
     }).toBe('')
-    await page.keyboard.type(prompt)
+    await typeComposerPrompt(page.keyboard, prompt)
     // The composer clears on submit whether or not a turn was ever started, so
     // the clear-poll below passes vacuously when the editor refused the input.
     // Prove the typing landed before trusting anything downstream of Enter.

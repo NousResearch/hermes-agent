@@ -8,6 +8,7 @@ cursor in one transaction, so a failed tick never skips changes.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional
@@ -81,20 +82,50 @@ def _definition_for(account: WatchAccount) -> WatcherDefinition:
     return _mcp_definition(str(account.mcp_server))
 
 
-def _mcp_definition(server: str) -> WatcherDefinition:
-    """The definition whose feed tool this MCP server exposes (connecting the server first)."""
+# How long a tick waits for an MCP server another thread of this process is still connecting.
+_MCP_CONNECT_WAIT_SECONDS = 60.0
+
+
+def _mcp_status(server: str) -> Optional[dict]:
     from tools.mcp import manager as mcp_manager
+
+    return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == server), None)
+
+
+def _mcp_feed_definition(server: str) -> Optional[WatcherDefinition]:
     from tools.mcp.schema import mcp_prefixed_tool_name
     from tools.registry import registry
 
-    status = next((row for row in mcp_manager.get_mcp_status() if row.get("name") == server), None)
+    return next((d for d in DEFINITIONS.values()
+                 if registry.get_entry(mcp_prefixed_tool_name(server, d.feed.tool)) is not None), None)
+
+
+def _mcp_definition(server: str) -> WatcherDefinition:
+    """The definition whose feed tool this MCP server exposes, connecting the server under the job's
+    profile first. ``discover_mcp_tools`` returns at once, connecting nothing, for a server another
+    thread is still connecting (``connecting``): reading the registry right then found no feed tool
+    and called a healthy server broken. So a connecting server is waited for, and a server that did
+    not connect is a failed read (transient), never "has no feed tools" (a configuration problem)."""
+    from tools.mcp import manager as mcp_manager
+
+    status = _mcp_status(server)
     if status is None:
         raise WatcherBroken(Failure.refused, f"This profile has no MCP server called {server!r}.")
-    if status.get("status") not in ("connected", "lazy"):
-        mcp_manager.discover_mcp_tools(allowed_mcp_names=[server])
-    for definition in DEFINITIONS.values():
-        if registry.get_entry(mcp_prefixed_tool_name(server, definition.feed.tool)) is not None:
+    deadline = time.monotonic() + _MCP_CONNECT_WAIT_SECONDS
+    while True:
+        if status.get("status") not in ("connected", "lazy", "connecting"):
+            mcp_manager.discover_mcp_tools(allowed_mcp_names=[server])
+        definition = _mcp_feed_definition(server)
+        if definition is not None:
             return definition
+        status = _mcp_status(server) or {}
+        state = status.get("status")
+        if state in ("connected", "lazy"):
+            break
+        if state != "connecting" or time.monotonic() > deadline:
+            detail = f": {status['error']}" if status.get("error") else ""
+            raise WatcherBroken(Failure.failed, f"MCP server {server!r} did not connect ({state}){detail}.")
+        time.sleep(0.25)
     feeds = ", ".join(d.feed.tool for d in DEFINITIONS.values())
     raise WatcherBroken(Failure.refused, f"MCP server {server!r} has none of the change-feed tools "
                                          f"Hermes watches ({feeds}).")

@@ -39,4 +39,14 @@ def builtin_runner(script: Any) -> Optional[Callable[[dict], tuple[bool, str]]]:
         return lambda _job: (False, f"Unknown built-in job {name!r}.")
     module_name, _, function = target.partition(":")
     run = getattr(importlib.import_module(module_name), function)
-    return lambda job: run(job, argument)
+
+    def run_and_settle(job: dict) -> tuple[bool, str]:
+        ok, output = run(job, argument)
+        if ok:
+            # A silent success skips the delivery step that resolves incidents for other jobs, so a
+            # watcher that recovered would keep its "broken" incident open forever.
+            from cron.incidents import close_incidents_for_recovered_job
+            close_incidents_for_recovered_job(str(job.get("id") or ""))
+        return ok, output
+
+    return run_and_settle

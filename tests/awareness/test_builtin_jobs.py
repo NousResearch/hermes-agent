@@ -1,0 +1,53 @@
+"""Behaviour contracts for built-in jobs: an MCP watcher waits for a server that is still
+connecting instead of calling it broken, and a built-in run that succeeds resolves its open incident."""
+
+from __future__ import annotations
+
+import pytest
+
+from awareness import pull
+from awareness.watchers import DEFINITIONS
+from cron import builtin_jobs
+from cron.incidents import get_incident, upsert_incident
+
+
+def test_a_connecting_mcp_server_is_waited_for_not_called_broken(monkeypatch):
+    states = iter(["connecting", "connecting", "connected"])
+    current = {"status": "configured"}
+
+    def status(server):
+        return dict(current)
+
+    def feed(server):
+        return DEFINITIONS["gmail"] if current["status"] == "connected" else None
+
+    def advance(seconds):
+        current["status"] = next(states)
+
+    monkeypatch.setattr(pull, "_mcp_status", status)
+    monkeypatch.setattr(pull, "_mcp_feed_definition", feed)
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", lambda **kw: advance(0))
+    monkeypatch.setattr(pull.time, "sleep", advance)
+    assert pull._mcp_definition("mailfeed") is DEFINITIONS["gmail"]
+
+
+def test_a_server_that_did_not_connect_is_a_failed_read_not_a_missing_feed(monkeypatch):
+    monkeypatch.setattr(pull, "_mcp_status", lambda server: {"status": "failed", "error": "exit 1"})
+    monkeypatch.setattr(pull, "_mcp_feed_definition", lambda server: None)
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", lambda **kw: [])
+    with pytest.raises(pull.WatcherBroken) as raised:
+        pull._mcp_definition("mailfeed")
+    assert raised.value.failure.value == "failed" and "did not connect" in str(raised.value)
+
+
+def test_a_successful_builtin_run_resolves_its_open_incident(monkeypatch):
+    outcomes = iter([(False, "Watcher for gmail is broken: signed out"), (True, "")])
+    monkeypatch.setitem(builtin_jobs._RUNNERS, "probe", f"{__name__}:_probe_runner")
+    globals()["_probe_runner"] = lambda job, argument: next(outcomes)
+    runner = builtin_jobs.builtin_runner("hermes-builtin:probe:x")
+    job = {"id": "abc123def456"}
+    ok, error = runner(job)
+    incident_id, _ = upsert_incident(job["id"], error)
+    assert not ok and get_incident(incident_id)["state"] == "detected"
+    assert runner(job) == (True, "")
+    assert get_incident(incident_id)["state"] == "resolved"

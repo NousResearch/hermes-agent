@@ -4,7 +4,9 @@ import { type CatalogEntry, parseCatalog } from './catalog-data'
 import {
   type CatalogFacets,
   catalogSortOptions,
+  catalogSortValues,
   catalogSources,
+  checkedCatalogSort,
   EMPTY_FACETS,
   filterCatalog,
   rankCatalogMatches,
@@ -80,6 +82,16 @@ describe('installed-skill usage and updates', () => {
     ])
     expect(catalogSortOptions(pluginRows, 'plugins', labels, '').map(o => o.value)).not.toContain('relevance')
     expect(catalogSortOptions([], 'plugins', labels).map(o => o.value)).toEqual(['name'])
+  })
+
+  it('never offers an order without data, and always checks one', () => {
+    const sparse = parseCatalog('plugins', [{ name: 'solo', tier: 'community' }])
+    const rich = parseCatalog('plugins', [{ name: 'starred', tier: 'community', stars: 12 }])
+
+    expect(catalogSortValues(sparse, 'plugins', '')).toEqual(['name'])
+    expect(checkedCatalogSort(catalogSortValues(sparse, 'plugins', ''), 'stars')).toBe('name')
+    expect(catalogSortValues(rich, 'plugins', '')).toEqual(['stars', 'name'])
+    expect(checkedCatalogSort(catalogSortValues(rich, 'plugins', ''), 'stars')).toBe('stars')
   })
 
   it('narrows to entries with an update', () => {

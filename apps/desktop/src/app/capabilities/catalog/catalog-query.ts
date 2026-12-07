@@ -279,12 +279,9 @@ export function relatedEntries(entries: CatalogEntry[], entry: CatalogEntry, lim
   return matches
 }
 
-export function catalogSortOptions(
-  entries: CatalogEntry[],
-  kind: CatalogKind,
-  labels: Record<CatalogSort, string>,
-  query?: string
-) {
+/** Sort orders this catalog can actually offer, best-fit first: each is backed by a real field
+ *  (usage, stars, dates) or by the catalog itself (skills' curated `discover`, `name`). */
+export function catalogSortValues(entries: CatalogEntry[], kind: CatalogKind, query?: string): CatalogSort[] {
   const available: Record<CatalogSort, boolean> = {
     // Relevance exists only while a search is active: it is what the query defaults to and what
     // "switch back to the search ranking" means after picking another order.
@@ -297,7 +294,22 @@ export function catalogSortOptions(
     name: true
   }
 
-  return (Object.keys(available) as CatalogSort[])
-    .filter(value => available[value])
-    .map(value => ({ value, label: labels[value] }))
+  return (Object.keys(available) as CatalogSort[]).filter(value => available[value])
+}
+
+/** The option a sort control shows as checked: `value` when it is offered, else the first one
+ *  that is (a sparse local feed can lack `stars`/dates, but never `name`). */
+export const checkedCatalogSort = (values: CatalogSort[], value: CatalogSort): CatalogSort => {
+  const fallback = values[0]
+
+  return !fallback || values.includes(value) ? value : fallback
+}
+
+export function catalogSortOptions(
+  entries: CatalogEntry[],
+  kind: CatalogKind,
+  labels: Record<CatalogSort, string>,
+  query?: string
+) {
+  return catalogSortValues(entries, kind, query).map(value => ({ value, label: labels[value] }))
 }

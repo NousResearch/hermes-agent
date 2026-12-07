@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { type ReactNode, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -449,4 +449,88 @@ it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering 
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(screen.getByRole('button', { name: 'beta' })).toBeTruthy()
   }
+})
+
+const openSortMenu = () =>
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+
+// An explicit sort must leave the discovery shelves: their packBento re-sorts rows by stars, which
+// would ignore the order the user just picked.
+it('leaves the discovery shelves for a flat sorted grid on an explicit sort', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+
+  expect(container.querySelector('.catalog-discovery')).not.toBeNull()
+
+  openSortMenu()
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+
+  await waitFor(() => expect(container.querySelector('.catalog-discovery')).toBeNull())
+  expect(container.querySelector('.catalog-grid')).not.toBeNull()
+  expect(screen.getAllByRole('article')[0]?.querySelector('.catalog-card-title')?.textContent).toBe('memory-0')
+})
+
+// Back must put the sort choice (`auto`) back, not the concrete order it resolved to, or a search
+// after Back stops defaulting to Relevance.
+it('keeps the automatic sort across a category drill-down Back', async () => {
+  $shellChoice.set(true)
+  setup('skills', false, true, memoryShelf())
+  const trail = await drillIntoMemory()
+
+  fireEvent.click(within(trail).getByRole('button', { name: 'Hermes Market' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+    target: { value: 'memory-1' }
+  })
+  openSortMenu()
+  expect((await screen.findByRole('menuitemradio', { name: 'Relevance' })).getAttribute('aria-checked')).toBe('true')
+})
+
+// Clearing a search resets the sort quietly; whitespace typed into an empty box is not a clear, and
+// the Classic selection/detail must survive either way.
+it('keeps a Classic selection when clearing the search resets the sort', async () => {
+  setup('skills')
+
+  const search = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search catalog' })
+  fireEvent.change(search, { target: { value: 'alpha' } })
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+
+  fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+  expect(screen.getByRole('dialog', { name: 'alpha' })).toBeTruthy()
+
+  // Clearing the search must reset the sort quietly: the open detail survives.
+  await act(async () => {
+    fireEvent.change(search, { target: { value: '' } })
+  })
+
+  expect(search.value).toBe('')
+  expect(screen.getByRole('dialog', { name: 'alpha' })).toBeTruthy()
+})
+
+it('never wipes an explicit browse sort for whitespace in an empty search box', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, mixedShelves())
+
+  openSortMenu()
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Name' }))
+  await waitFor(() => expect(container.querySelector('.catalog-discovery')).toBeNull())
+
+  fireEvent.change(screen.getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: ' ' } })
+
+  openSortMenu()
+  expect((await screen.findByRole('menuitemradio', { name: 'Name' })).getAttribute('aria-checked')).toBe('true')
+  expect(container.querySelector('.catalog-discovery')).toBeNull()
+})
+
+// A local-only plugin feed has no stars; the resolved `stars` order is then not offered, so the menu
+// falls back to the first order it can show (Name) instead of rendering with nothing checked.
+it('checks the first available sort when a plugin feed has no stars', async () => {
+  $shellChoice.set(true)
+  setup('plugins', false, true)
+
+  openSortMenu()
+
+  expect(screen.queryByRole('menuitemradio', { name: 'Most starred' })).toBeNull()
+  expect((await screen.findByRole('menuitemradio', { name: 'Name' })).getAttribute('aria-checked')).toBe('true')
 })

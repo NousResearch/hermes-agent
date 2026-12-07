@@ -31,6 +31,10 @@ export function useCatalogFilters(onChange: () => void) {
     onChangeRef.current()
   }, [])
 
+  // Quiet: same state change without the caller's onChange. Clearing a search returns to the
+  // browse default without dropping the Classic selection or its open detail pane.
+  const setSortQuiet = useCallback((value: CatalogSortChoice) => setSortState(value), [])
+
   const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
   const toggleCategory = useCallback((value: string | null) => toggleFacet('categories', value), [toggleFacet])
   const toggleTag = useCallback((value: string | null) => toggleFacet('tags', value), [toggleFacet])
@@ -56,6 +60,7 @@ export function useCatalogFilters(onChange: () => void) {
     facets,
     sort,
     setSort,
+    setSortQuiet,
     toggleSource,
     toggleCategory,
     toggleTag,

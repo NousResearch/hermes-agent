@@ -51,12 +51,15 @@ import { CatalogListRow } from './catalog-list-row'
 import { CATALOG_POINTER_ENABLED, trackCatalogPointer } from './catalog-pointer'
 import {
   catalogCategories,
+  catalogDefaultSort,
   type CatalogFacets,
   type CatalogSort,
   type CatalogSortChoice,
   catalogSortOptions,
+  catalogSortValues,
   catalogSources,
   catalogTags,
+  checkedCatalogSort,
   filterCatalog,
   rankCatalogMatches,
   relatedEntries,
@@ -640,13 +643,14 @@ const CatalogCards = memo(function CatalogCards({
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
 
-/** Discovery shelves show only while browsing everything. */
 /** Shelves (not a flat grid) while nothing narrows or ranks by use the catalog, and also
  *  while only tiers (plugins) or several categories do: Official / Verified
  *  stay their own shelves, Community and multi-category picks keep their
- *  category shelves. One category is a drill-in, so it stays a flat grid. */
+ *  category shelves. One category is a drill-in, so it stays a flat grid. An explicit sort
+ *  (Name, Newest, Recently updated, Most starred…) is a flat sorted grid instead, so the shelves
+ *  never re-pack the rows by their own star order. */
 const isDiscoverView = (facets: CatalogFacets, query: string, kind: CatalogKind, sort: CatalogSort) =>
-  sort !== 'usage' &&
+  sort === catalogDefaultSort(kind) &&
   (kind === 'plugins' || !facets.sources.length) &&
   facets.categories.length !== 1 &&
   !facets.tags.length &&
@@ -1137,7 +1141,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(resetSelection)
-  const { chooseCategory, facets, restore, setSort, sort: sortChoice, toggleCategory, toggleTag } = filters
+  const { chooseCategory, facets, restore, setSort, setSortQuiet, sort: sortChoice, toggleCategory, toggleTag } = filters
 
   // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
   // explicit pick (Name, Newest, …) sticks until the user changes it.
@@ -1200,15 +1204,18 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const handleQueryChange = useCallback(
     (value: string) => {
-      // Clearing the query drops an explicit sort picked while searching: browse shows the kind's
-      // own default again (the `auto` choice), while `relevance` stays the search-time default.
-      if (!value.trim()) {
-        setSort('auto')
+      // Clearing a search drops an explicit sort picked under it: browse shows the kind's own
+      // default again (`auto`) without dropping the Classic selection or its open detail pane.
+      // Whitespace typed into an already-empty box is not a clear and never wipes a browse sort.
+      const next = value.trim()
+
+      if (!next && (query ?? '').trim() && sortChoice !== 'auto') {
+        setSortQuiet('auto')
       }
 
       onQueryChange?.(value)
     },
-    [onQueryChange, setSort]
+    [onQueryChange, query, setSortQuiet, sortChoice]
   )
 
   const searchFor = useCallback(
@@ -1231,10 +1238,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     onChoose: chooseCategory,
     onRestoreFacets: restore,
     onRestoreQuery: restoreQuery,
-    onRestoreSort: filters.setSort,
+    onRestoreSort: setSort,
     query: query ?? '',
     scroller: pageScroller,
-    sort
+    sort: sortChoice
   })
   const { entries: discoveryEntries, facets: discoveryFacets, key: scrollKey, record } = drillShelf(
     active,
@@ -1340,7 +1347,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     $catalogCardView.set(!savedCardView)
   }
   // Row 2's Sort is standalone (beside Filters) for both catalogs; classic keeps its popover select.
-  const sortControl = catalogSortControl(twoRow, kind, visible, sort, setSort, deferredQuery)
+  // A sparse local feed can lack `stars`, so show the first order the control can actually offer.
+  const checkedSort = checkedCatalogSort(catalogSortValues(visible, kind, deferredQuery), sort)
+  const sortControl = catalogSortControl(twoRow, kind, visible, checkedSort, setSort, deferredQuery)
 
 
   if (agentLayout) {

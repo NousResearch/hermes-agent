@@ -135,6 +135,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/connectors` | Connector accounts list: rename, add, reconnect or remove accounts, and show retired ones. See [Slash Commands](../reference/slash-commands.md#tools--skills) for the keys |
 | `/reload` | Re-reads `~/.hermes/.env` into the running TUI process so newly added API keys take effect without a restart |
 | `/mouse [on\|off\|toggle\|wheel\|buttons\|all]` | Pick a mouse tracking preset at runtime (also persists to `display.mouse_tracking` in `config.yaml`). `wheel` (1000+1006) keeps scroll-wheel scrolling without the hover events that make tmux spam "No image in clipboard" over the prompt row; `buttons` adds drag-to-select; `all` is the default with hover-driven UI. |
+| `/images [list\|remove <n>\|clear]` | List the images waiting to be sent, drop one by its chip number, or drop them all. An attached image is a `[[ Image N ]]` chip in the draft, and deleting that text by hand is the other way to unattach it; either path also tells the gateway to stop staging the file. |
 
 Every other slash command (including installed skills, quick commands, and personality toggles) works identically to the classic CLI. See [Slash Commands Reference](../reference/slash-commands.md).
 

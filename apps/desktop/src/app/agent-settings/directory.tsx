@@ -34,6 +34,7 @@ import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-secti
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
+import { useAgentDirectoryCopy } from './directory-copy'
 import { agentMachine } from './landing'
 import { NewAgentButton } from './new-agent-button'
 /** A short roster is scanned, not searched; the field appears once the list outgrows a glance. */
@@ -256,7 +257,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
 /** Bot Mode's New section, from the Bots pane's own dialog and action: an empty section the agents'
  *  menus then file into. Offered only while Bot Mode is loaded. */
 function NewSectionButton() {
-  const b = useBots()
+  const copy = useAgentDirectoryCopy()
   const botMode = useBotModeLoaded()
   const [open, setOpen] = useState(false)
 
@@ -268,9 +269,10 @@ function NewSectionButton() {
     <>
       <Button onClick={() => setOpen(true)} variant="secondary">
         <Codicon name="new-folder" />
-        {b.sections.newSection}
+        {copy.addSection}
       </Button>
       <SectionNameDialog
+        copy={copy.sectionDialog}
         initialName=""
         mode="create"
         onOpenChange={setOpen}
@@ -285,6 +287,7 @@ function NewSectionButton() {
  *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
+  const copy = useAgentDirectoryCopy()
   const frame = usePageFrameCopy()
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
@@ -292,23 +295,28 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const sectionsOf = useAgentSections()
 
   const headerActions = (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <NewSectionButton />
       <Button
         onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
         variant="secondary"
       >
         <Codicon name="cloud-download" />
-        {t.profiles.importProfile}
+        {copy.importAgent}
       </Button>
-      <NewAgentButton />
+      <NewAgentButton label={copy.createAgent} />
     </div>
   )
 
   if (failed) {
     return (
       <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
-        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
+        <PageHeader
+          actions={headerActions}
+          className="agent-directory-header"
+          description={frame.agentsDescription}
+          title={t.profiles.title}
+        />
         <RosterFailure error={failed.error} onRetry={retry} />
       </Panel>
     )
@@ -324,7 +332,12 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   return (
     <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
       <div className="agent-directory-scroll" data-scrolls="">
-        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
+        <PageHeader
+          actions={headerActions}
+          className="agent-directory-header"
+          description={frame.agentsDescription}
+          title={t.profiles.title}
+        />
         {agents.length >= SEARCH_FROM && (
           <SearchField
             aria-label={t.profiles.title}

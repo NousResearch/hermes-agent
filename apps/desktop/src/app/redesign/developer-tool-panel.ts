@@ -1,5 +1,7 @@
 import { computed } from 'nanostores'
 
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import {
   allPaneIds,
   group as createGroup,
@@ -22,6 +24,7 @@ import {
   $layoutTree,
   $narrowViewport,
   $panesWithCloser,
+  $paneVisible,
   $userPlacedPanes,
   activateTreePane,
   closeTreePane,
@@ -29,6 +32,7 @@ import {
   isPaneVisible,
   markActivePreset,
   moveTreePane,
+  noteActiveTreeGroup,
   persistTree,
   restoreTreePane,
   revealTreePane,
@@ -39,10 +43,12 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
-import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $activeOverviewContribution } from '@/store/overview-contributions'
+import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer } from '@/store/tool-panel-panes'
 const TOOLS = ['files', 'review', 'terminal']
@@ -505,6 +511,82 @@ export function toggleDeveloperToolPanel(): boolean {
       hideTool(tool)
     }
   }
+
+  return true
+}
+
+/** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
+export const $overviewPaneVisible = computed(
+  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $narrowOverlayPaneIds],
+  (portal, dockedVisible, narrow, overlays) =>
+    portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
+)
+
+/** Key of the contribution currently displayed in the open Overview pane, or null when Overview is
+ *  closed or showing the built-in single-agent view. */
+export const $activeOverviewKey = computed(
+  [$overviewPaneVisible, $activeOverviewContribution],
+  (open, active) => (open ? (active?.key ?? null) : null)
+)
+
+/** Focus a main-area pane in the layout tree and point Overview's active-content tracker at it. */
+function focusOverviewTargetPane(targetPaneId: string): void {
+  const tree = $layoutTree.get()
+  const group = tree ? findGroupOfPane(tree, targetPaneId) : null
+
+  if (group) {
+    activateTreePane(group.id, targetPaneId)
+    noteActiveTreeGroup(group.id)
+  }
+
+  $lastApprovalContentPane.set(targetPaneId)
+}
+
+/** Toggle the Portal Overview tab in the consolidated side panel (or narrow sheet): opens and fronts
+ *  Overview when closed, behind another tab, or switching from another focused split pane; hides the
+ *  panel only when Overview is already visible for this pane. */
+export function toggleOverviewPane(targetPaneId?: string): boolean {
+  if (!$portalShell.get()) {
+    return false
+  }
+
+  const switchingTarget = Boolean(targetPaneId && $lastApprovalContentPane.get() !== targetPaneId)
+
+  if (targetPaneId) {
+    focusOverviewTargetPane(targetPaneId)
+  }
+
+  if ($narrowViewport.get()) {
+    const open = $narrowOverlayPaneIds.get().has(OVERVIEW_PANE_ID)
+
+    if (!open || switchingTarget) {
+      openOverviewPane()
+      restoreTreePane(OVERVIEW_PANE_ID)
+      togglePaneReveal(OVERVIEW_PANE_ID, 'open')
+
+      return true
+    }
+
+    togglePaneReveal(OVERVIEW_PANE_ID, 'close')
+
+    return true
+  }
+
+  if (isPaneVisible(OVERVIEW_PANE_ID) && !switchingTarget) {
+    if (!hideDeveloperToolPanel(OVERVIEW_PANE_ID)) {
+      closeOverviewPane()
+      setTreePaneHidden(OVERVIEW_PANE_ID, true)
+    }
+
+    return true
+  }
+
+  openOverviewPane()
+  setTreeSideCollapsed('right', false)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
+  revealTreePane(OVERVIEW_PANE_ID)
+  restoreTreePane(OVERVIEW_PANE_ID)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
 
   return true
 }

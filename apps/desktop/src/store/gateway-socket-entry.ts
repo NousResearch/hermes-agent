@@ -1,5 +1,32 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
+
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
+import { CloudSignInRequiredError } from '@/lib/browser-transport'
+import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+
+// How long a mid-dial activation holds its prune lease: it must outlast every
+// dial the renderer still treats as in flight, or the pruner reaps the switch
+// target mid-dial and the click resolves on a socket that is already closed
+// (#89622's mechanism, one budget change later). The activation dials now carry
+// SOURCE_SWITCH_DIAL_TIMEOUT_MS — the whole remote bring-up chain (ssh connect,
+// the platform/locate/version probes, the remote spawn's ready sentinel, the
+// forward) — so this is DERIVED from it rather than picked independently: at
+// the old 30 s literal, raising the dial budget to 135 s left the switch target
+// prunable for the last ~105 s of a *healthy* dial. The margin covers the
+// settle that releases the lease (the renderer's switch commit). Bounded on
+// purpose: a leaked lease still expires on its own and the reaper reclaims the
+// entry.
+export const ACTIVATION_LEASE_MS = SOURCE_SWITCH_DIAL_TIMEOUT_MS + 15_000
+
+// How long ensureActiveGatewayOpen waits out an in-flight secondary
+// activation before reporting the gateway as unavailable.
+export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
+
+/** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
+ *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
+export const parksUntilSignIn = (error: unknown) =>
+  isGatewayReauthRequired(error) || error instanceof CloudSignInRequiredError
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */
 export interface Secondary {
@@ -24,6 +51,8 @@ export interface Secondary {
   openedAt: null | number
   activeRequests: number
   connectPromise: Promise<void> | null
+  /** The in-flight `connectPromise` is the user's own open (`wake`): it may wake a Cloud machine. */
+  connectWakes: boolean
   offEvent: () => void
   offRequest: () => void
   offState: () => void
@@ -78,6 +107,30 @@ export interface Secondary {
    * an orphaned lease self-heals.
    */
   activationLeaseUntil: number
+}
+
+/** Await the dial already in flight for *entry*; true once it opened. A user's open (`wake`) that
+ *  joined a dial which may not wake (a reconnect) gets false when that dial fails, so it redoes the
+ *  dial as its own: a sleeping Cloud machine still wakes and a refused login says so. */
+export async function joinedDialOpened(entry: Secondary, wake: boolean): Promise<boolean> {
+  const joined = entry.connectPromise
+  const redo = wake && !entry.connectWakes
+
+  try {
+    await joined
+
+    return true
+  } catch (error) {
+    if (!redo) {
+      throw error
+    }
+
+    if (entry.connectPromise === joined) {
+      entry.connectPromise = null
+    }
+
+    return false
+  }
 }
 
 export function clearTimer(entry: Secondary): void {

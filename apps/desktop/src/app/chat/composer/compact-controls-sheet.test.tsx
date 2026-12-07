@@ -343,6 +343,22 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
   })
 
+  it('keeps the Workspace row visible inside the compact sheet on a folderless Home chat', async () => {
+    $currentCwd.set('')
+    const onChangeCwd = vi.fn(async () => {})
+    render(<Harness compactControls cwd="" onChangeCwd={onChangeCwd} />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    const projectTrigger = screen.getByTestId('composer-project-pill')
+    expect(projectTrigger.textContent).toContain('Home')
+
+    fireEvent.pointerDown(projectTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 'sess-1'))
+  })
+
   it('closes the sheet when a Git row branch action opens the worktree dialog', async () => {
     seedRepoStatus()
     render(<Harness compactControls />)

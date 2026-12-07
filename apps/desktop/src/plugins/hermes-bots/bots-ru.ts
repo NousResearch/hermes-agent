@@ -41,6 +41,8 @@ export const BOTS_RU: BotsMessages = {
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru,
   waiting: TEAMMATE_WAIT_LOCALES.ru,
   editor: {
+    nameHint: 'Из имени формируется адрес для упоминаний, например @inbox-triage.',
+    titleHint: 'Необязательно. В чатах будет показано вместо имени.',
     nameReserved: name => `Имя «${name}» зарезервировано. Выберите другое.`,
     plugins: 'Плагины',
     pluginsHint: 'Сразу после создания бота выбранные плагины установятся на том же компьютере.',
@@ -122,6 +124,7 @@ export const BOTS_RU: BotsMessages = {
   sections: GROUP_SURFACE_RU.sections,
   bot: {
     ...GROUP_SURFACE_RU.bot,
+    chatEmptyAsk: name => `Что поручить боту «${name}»?`,
     openReasonParked: name => `Бот «${name}» сейчас не запущен на этом компьютере. Попробуйте чуть позже.`,
     openReasonUnreachable: 'Не удалось связаться с компьютером бота. Проверьте, включён ли он и подключён ли к сети.',
     openReasonTimeout: name => `Бот «${name}» не успел ответить. Попробуйте ещё раз.`,

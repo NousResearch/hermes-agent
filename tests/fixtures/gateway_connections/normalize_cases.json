@@ -286,6 +286,40 @@
           "autoDiscovered": true
         }
       ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": " user-1:org-a ",
+          "machineId": " agt_1 "
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": ""
+        },
+        {
+          "accountId": 42,
+          "machineId": "agt_2"
+        },
+        "bad",
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -798,6 +832,29 @@
           "label": "Half link",
           "url": "https://a3.agents.nousresearch.com",
           "authMode": "oauth"
+        }
+      ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
         }
       ]
     }

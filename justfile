@@ -209,12 +209,13 @@ lock:
 ruff +files:
     scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml "$@"
 
-# Pre-commit: oxlint on the given files, from the calling workspace
+# Pre-commit: oxlint on the given files, from the calling workspace. A commit whose staged files
+# are all ignored by the workspace's oxlint config (generated contracts) has nothing to lint.
 [group('hooks')]
 [no-cd]
 [positional-arguments]
 oxlint +files:
-    pnpm exec oxlint "$@"
+    pnpm exec oxlint --no-error-on-unmatched-pattern "$@"
 
 # Pre-push: fast changed-files lint, typecheck (ruff, oxlint, tsrs) and diff guards
 [group('hooks')]

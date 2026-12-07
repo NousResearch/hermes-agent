@@ -6,6 +6,7 @@ import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
 import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
 import { createBrowserCloudBridge } from '@/lib/browser-cloud'
+import { offerNousSignIn } from '@/lib/browser-cloud-open'
 import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
 import { createBrowserFilesBridge } from '@/lib/browser-files'
@@ -25,6 +26,7 @@ import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
+import { onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
@@ -72,6 +74,11 @@ export function installBrowserDesktopBridge(): boolean {
   const relays: BrowserSavedConnections | null = savedConnectionsServed()
     ? createBrowserSavedConnections({ api, bootstrap })
     : null
+
+  // Any relayed request the user made that meets a refused Nous login offers the one sign-in prompt.
+  if (relays) {
+    onCloudSignInRefused(offerNousSignIn)
+  }
 
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID

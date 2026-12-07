@@ -279,6 +279,15 @@ describe('resolveNewSessionCwd', () => {
     expect(resolveNewSessionCwd()).toBe('')
   })
 
+  it('starts a chat in Home even when scoped into a project', () => {
+    $projectTree.set([{ id: 'p_app1', label: 'app1', path: '/work/app1', repos: [] } as never])
+    enterProject('p_app1')
+
+    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
+    applyConfiguredDefaultProjectDir(null)
+    expect(resolveNewSessionCwd()).toBe('')
+  })
+
   it('still falls back to the configured default outside Home', () => {
     expect(resolveNewSessionCwd()).toBe('/home/user/configured')
   })

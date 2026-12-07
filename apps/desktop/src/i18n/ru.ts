@@ -62,6 +62,21 @@ export const ruOverrides = {
     branch: 'Ветка',
     privateRepo: 'Приватный репозиторий'
   },
+  linearIssueLink: {
+    stateTriage: 'Сортировка',
+    stateBacklog: 'Бэклог',
+    stateUnstarted: 'К выполнению',
+    stateStarted: 'В работе',
+    stateCompleted: 'Готово',
+    stateCanceled: 'Отменено',
+    priorityUrgent: 'Срочно',
+    priorityHigh: 'Высокий',
+    priorityMedium: 'Средний',
+    priorityLow: 'Низкий',
+    priority: 'Приоритет',
+    assignee: 'Исполнитель',
+    labels: 'Метки'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',
@@ -3644,6 +3659,7 @@ export const ruOverrides = {
       copyId: 'Копировать ID',
       export: 'Экспорт',
       branchFrom: 'Ветка',
+      branchTag: branch => `ветка ${branch}`,
       rename: 'Переименовать…',
       archive: 'В архив',
       unarchive: 'Восстановить',
@@ -3652,6 +3668,8 @@ export const ruOverrides = {
       hideTabBar: 'Скрыть панель вкладок',
       openInNewTab: 'Открыть в новой вкладке',
       openInSplit: 'Открыть в сплит-виде',
+      alreadyOpen: 'Уже открыто',
+      openInNewTabAlreadyOpen: 'Открыть в новой вкладке, недоступно, уже открыто',
       copyIdFailed: 'Не удалось скопировать ID сеанса',
       sessionActions: 'Действия с сеансом',
       sessionRunning: 'Сеанс выполняется',

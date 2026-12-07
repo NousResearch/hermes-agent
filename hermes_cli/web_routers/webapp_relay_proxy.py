@@ -8,7 +8,9 @@ streamed both ways. Cookies, the browser's own credentials and forwarding header
 headers that describe the body come back, under a sandboxing content policy, and a redirect only
 within the gateway: what it serves never acts on this gateway's origin. A 401 from the gateway means
 the saved credential no longer works there, so the browser gets a 409 ``relay_reconnect`` instead of
-being sent to this gateway's sign-in.
+being sent to this gateway's sign-in. A Hermes Cloud row whose machine pass the portal refuses to
+this install's Nous login (a login without the Cloud scope) answers 409 ``cloud_signin_required``:
+only a new Nous sign-in here helps, and the browser offers it.
 
 Sockets. A relayed socket opens only with this gateway's one-use ``relay`` ticket (``?relay_ticket=``,
 minted by ``POST /api/webapp/socket-ticket?socket=relay``) for the same identity, and is tracked with
@@ -192,8 +194,9 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     return rotated, await once(rotated)
 
 
-def _refusal(error: str, connection_id: str, detail: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail}, status_code=status)
+def _refusal(error: str, connection_id: str, detail: str, status: int, **extra: str) -> JSONResponse:
+    return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail, **extra},
+                        status_code=status)
 
 
 @router.api_route(_PREFIX + "{connection_id}/{path:path}", methods=_METHODS)
@@ -206,6 +209,8 @@ async def relay_http(request: Request, connection_id: str, path: str):
         row = await _resolve(state, connection_id, background=_background(request))
     except reach.Asleep as exc:
         return _refusal("machine_asleep", connection_id, str(exc), 409)
+    except reach.SignInRequired as exc:
+        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:
         return _refusal("relay_reconnect", connection_id, str(exc), 409)
     if row is None:
@@ -219,6 +224,8 @@ async def relay_http(request: Request, connection_id: str, path: str):
     has_body = method not in {"GET", "HEAD", "OPTIONS"} or request.headers.get("content-length") not in (None, "0")
     try:
         sent = await _send(request, row, method, target, headers, has_body)
+    except reach.SignInRequired as exc:
+        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:
         return _refusal("relay_reconnect", connection_id, str(exc), 409)
     except httpx.HTTPError as exc:  # transport failure: the gateway is unreachable from here

@@ -143,7 +143,7 @@ export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
   // the sub actually opens — eagerly running the body's hooks/JSX for every
   // row made opening the menu itself lag on large catalogs.
   return (
-    <DropdownMenuSubContent className="w-52 p-0" sideOffset={4}>
+    <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true" sideOffset={4}>
       <ModelOptionsContent {...props} />
     </DropdownMenuSubContent>
   )
@@ -208,7 +208,9 @@ export function ModelOptionsContent({
     <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
   ) : (
     <>
-      <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.options}</DropdownMenuLabel>
+      <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+        {copy.options}
+      </DropdownMenuLabel>
       {showThinkingToggle ? (
         <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
           {copy.thinking}
@@ -277,7 +279,9 @@ export function ModelOptionsContent({
       {reasoning ? (
         <>
           <DropdownMenuSeparator className="mx-0" />
-          <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.effort}</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+            {copy.effort}
+          </DropdownMenuLabel>
           <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={effortValue}>
             {REASONING_EFFORTS.map(value => (
               <DropdownMenuRadioItem

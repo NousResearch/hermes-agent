@@ -496,6 +496,31 @@ export function requestFreshSession(options: { preserveRoute?: boolean } = {}): 
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
 }
 
+// The last request the chat controller served: it reset to the fresh draft,
+// which also drops ordinary notices.
+const $freshSessionServed = atom(0)
+
+export function markFreshSessionServed(request: number): void {
+  $freshSessionServed.set(Math.max($freshSessionServed.get(), request))
+}
+
+/** Resolves once the chat controller has served fresh-draft `request` (the
+ *  latest by default), so a notice shown after it is not wiped by the reset. */
+export function freshSessionServed(request = $freshSessionRequest.get()): Promise<void> {
+  if ($freshSessionServed.get() >= request) {
+    return Promise.resolve()
+  }
+
+  return new Promise(resolve => {
+    const stop = $freshSessionServed.listen(served => {
+      if (served >= request) {
+        stop()
+        resolve()
+      }
+    })
+  })
+}
+
 // Opening a stored conversation also leaves the failed draft's retry behind.
 // Selection can be an automatic launch resume, not a new draft intent.
 $selectedStoredSessionId.listen(storedId => {

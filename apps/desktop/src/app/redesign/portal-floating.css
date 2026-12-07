@@ -138,6 +138,32 @@
   text-transform: uppercase;
 }
 
+/* Portal model-picker headings (both label rows like Favorites/downloads/Options/Effort and
+   collapsible provider rows): original case, Mona Sans 13/16 Medium, quiet semantic ink. */
+:root[data-shell='portal']
+  :is([data-slot='dropdown-menu-label'], [data-slot='dropdown-menu-item'])[data-model-picker-heading] {
+  min-height: 0;
+  padding: 0.5rem 0.625rem 0.25rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-medium);
+  letter-spacing: 0;
+  line-height: 1.23077;
+  text-transform: none;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-label'][data-model-picker-heading='subheading'] {
+  padding-inline-start: 1.9375rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-label'][data-model-picker-heading='context'] {
+  padding: 0.375rem 0.625rem;
+  line-height: 1.53846;
+}
+
 :root[data-shell='portal']
   :is([data-slot='dropdown-menu-separator'], [data-slot='select-separator'], [data-slot='command-separator']) {
   margin-block: 4px;
@@ -404,14 +430,52 @@
   width: 24rem;
 }
 
-/* The Portal picker's search row (40px search + 40px Filter + 30px provider selector) does not fit
-   21rem: the search collapses to 62px and clips its placeholder to five characters. 26rem gives the
-   search a readable width beside the fixed 96px Filter button and the provider selector, and the
-   stable gutter keeps the row from shifting when the catalog list starts or stops scrolling. The
-   available-width cap above still bounds both on narrow viewports. */
+/* Scoped opaque floating surface (HADESK-532): applies ONLY to the model picker, its route/edit
+   submenus, and the direct effort popover — never replacing --portal-surface-elevated globally. */
+:root[data-shell='portal']
+  :is(
+    [data-slot='dropdown-menu-content'][data-model-picker-surface='true'],
+    [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar']),
+    [data-slot='dropdown-menu-sub-content'][data-model-picker-surface='true']
+  ) {
+  --popover-surface: var(--portal-surface-floating);
+  border: 1px solid var(--portal-stroke-floating-menu);
+  border-radius: var(--portal-radius-floating);
+  background-color: var(--portal-surface-floating);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
+}
+
+/* The Portal picker's search row (equal 40px Search + Filter + All providers) runs at 26rem on
+   desktop and shrinks cleanly inside 16px viewport gutters on narrow screens / enlarged scale. */
 :root[data-shell='portal'] [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar']) {
-  width: 26rem;
-  scrollbar-gutter: stable;
+  box-sizing: border-box;
+  container: model-picker / inline-size;
+  width: min(26rem, calc(100vw / var(--browser-ui-scale, 1) - 2rem));
+  max-width: min(
+    calc(var(--radix-dropdown-menu-content-available-width, 100vw) - 1rem),
+    calc(100vw / var(--browser-ui-scale, 1) - 2rem)
+  );
+  overflow-x: hidden;
+}
+
+:root[data-shell='portal']
+  [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])
+  :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-sub-trigger']):not([data-model-picker-heading]) {
+  min-height: 2.25rem;
+  color: var(--portal-raw-ink-90);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.42857;
+}
+
+@media (pointer: coarse) {
+  :root[data-shell='portal']
+    [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])
+    :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-sub-trigger']):not([data-model-picker-heading]) {
+    min-height: var(--portal-touch-target);
+  }
 }
 
 :root[data-shell='portal'] :is([data-slot='context-menu-content'], [data-slot='context-menu-sub-content']) {

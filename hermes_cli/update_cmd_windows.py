@@ -1423,9 +1423,13 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     ``home`` that is empty proves no runtime and is never matched."""
     import psutil
     from gateway.status import _looks_like_gateway_process, _same_hermes_home, get_process_start_time
+    from hermes_cli.gateway_restart_env import pin_host_profile_selector
     from hermes_cli.update_fleet_scope import gateway_pid_home
-    tail, old = list(entry.get("argv") or [])[1:], int(entry.get("pid") or 0)
+    argv, old = list(entry.get("argv") or []), int(entry.get("pid") or 0)
     home, old_ct = entry.get("home"), entry.get("ct")
+    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``); the home check
+    # below keeps that variant from matching a gateway on any other home.
+    tails = [argv[1:], pin_host_profile_selector(argv)[1:]]
 
     def same_runtime(pid: int) -> bool:
         if "home" not in entry:
@@ -1439,7 +1443,7 @@ def _unmapped_ready_filter(entry: dict, taken: set):
         if pid == old or pid in taken:
             return False
         try:
-            return (list(psutil.Process(pid).cmdline() or [])[1:] == tail and _looks_like_gateway_process(pid)
+            return (list(psutil.Process(pid).cmdline() or [])[1:] in tails and _looks_like_gateway_process(pid)
                     and same_runtime(pid))
         except (psutil.Error, OSError, ValueError):  # exited, access denied, zombie, invalid pid
             return False

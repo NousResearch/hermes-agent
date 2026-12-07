@@ -101,7 +101,15 @@ def test_windows_update_relaunch_keeps_the_host_after_its_record_is_gone(sticky_
     token = update_cmd_windows._pause_windows_gateways_for_update()
     record.alive = False  # the update runs; the host and its rendezvous record are gone
     spawned = _capture_spawns(monkeypatch)
-    update_cmd_windows._relaunch_paused_gateways({}, token["unmapped"])
+    _launched, launched_unmapped = update_cmd_windows._relaunch_paused_gateways({}, token["unmapped"])
+
+    # The readiness check that retires the update's restart debt recognises the gateway it spawned.
+    import psutil
+    respawn = spawned[0][spawned[0].index(str(_OLD_PID)) + 1:]
+    monkeypatch.setattr(psutil, "Process", lambda pid: type("P", (), {"cmdline": lambda self: respawn})())
+    monkeypatch.setattr(update_cmd_windows, "_owned_gateway_pids", lambda pids: pids)
+    monkeypatch.setattr(gateway_status, "_looks_like_gateway_process", lambda pid: True)
+    assert update_cmd_windows._unmapped_ready_filter(launched_unmapped[0], set())([_OLD_PID + 1]) == [_OLD_PID + 1]
 
     assert _respawned_home(monkeypatch, sticky_named_profile, spawned[0]) == sticky_named_profile.resolve()
 

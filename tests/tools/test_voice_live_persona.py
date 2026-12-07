@@ -20,8 +20,8 @@ def test_persona_delegates_corrections_and_never_promises_unstarted_work():
         "Treat it as a new request and delegate it."
     ) in LIVE_PERSONA
     assert (
-        "Never say you are checking, getting or looking something up unless you delegate it in that same turn. "
-        "If you don't have a backend result for a fact, say you'll check and delegate; never answer facts "
+        "Never say you are checking, getting or looking something up. "
+        "If you don't have a backend result for a fact, delegate it; never answer facts "
         "such as schedules, scores, prices or weather from your own knowledge."
     ) in LIVE_PERSONA
 
@@ -30,3 +30,13 @@ def test_user_instructions_still_append_after_the_persona():
     text = live_instructions({"instructions": "Speak a little faster."})
     assert text.startswith(LIVE_PERSONA)
     assert text.endswith("Speak a little faster.")
+
+
+def test_persona_stays_silent_while_waiting():
+    # A permitted "One moment." became a cue on nearly every turn of a long call.
+    assert "waiting cue" not in LIVE_PERSONA
+    assert "One moment" not in LIVE_PERSONA
+    assert (
+        "While the backend works, stay silent: do not announce the handoff, say \"one moment\" "
+        "or narrate what the backend is doing. Desktop shows that it is working."
+    ) in LIVE_PERSONA

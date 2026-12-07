@@ -557,6 +557,8 @@ def test_both_builders_share_one_ping_setting_parser():
     assert listener_ws_ping("0.0.0.0", {}) == (20.0, 20.0)
     assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": 60, "ws_ping_timeout": 40}) == (60.0, 40.0)
     assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": None}) == (None, None)
+    assert listener_ws_ping("0.0.0.0", {"ws_ping_interval": float("inf")}) == (20.0, 20.0)
+    assert listener_ws_ping("0.0.0.0", {"ws_ping_timeout": float("nan")}) == (20.0, 20.0)
     assert listener_ws_ping("::", {"ws_ping_timeout": 0}) == (None, None)
     assert listener_ws_ping("localhost", {"ws_ping_interval": 20}) == (None, None)
 

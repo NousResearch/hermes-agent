@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
+
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from './browser-session-url'
 
 afterEach(() => {
@@ -66,5 +68,22 @@ describe('browser-session-url', () => {
     expect(clearStaleBrowserProfileSearch({ connectionId: 'local', profile: 'home' })).toBe(true)
     expect(window.location.search).toBe('')
     expect(window.location.hash).toBe('#/s-local?profile=home')
+  })
+
+  it('preserves explicit local default owner when leaving a named-profile tab so copied links stay unambiguous on a named-profile gateway', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/')
+
+    const owner = sessionRouteOwnerForWindow({ connectionId: 'local', profile: 'default' })
+    expect(owner).toEqual({ connectionId: 'local', profile: 'default' })
+
+    const route = sessionRoute('shared-1', owner)
+    expect(route).toBe('/shared-1?profile=default')
+
+    window.history.replaceState(null, '', `/?profile=work#${route}`)
+    expect(clearStaleBrowserProfileSearch({ connectionId: 'local', profile: 'default' })).toBe(true)
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#/shared-1?profile=default')
+    expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
   })
 })

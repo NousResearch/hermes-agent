@@ -1,6 +1,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $desktopBoot } from '@/store/boot'
 import {
@@ -260,4 +261,16 @@ it('a direct session URL without ?profile= does not stamp the saved default prof
   expect($activeGatewayProfile.get()).toBe('default')
   expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
   expect(window.location.hash).toBe('#/remote-chat-1?connection=dados-fly&profile=default')
+})
+
+it('a default-profile session link opened on a gateway launched as a named profile keeps its default owner', async () => {
+  const defaultRoute = sessionRoute('shared-1', { connectionId: 'local', profile: 'default' })
+  expect(defaultRoute).toBe('/shared-1?profile=default')
+
+  await bootWebappTab(`/#${defaultRoute}`, 'research')
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
+  expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })

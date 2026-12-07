@@ -190,7 +190,8 @@ def resume_all_lines() -> list[str]:
     """``/cron resume all``: only the jobs ``pause all`` paused; the user's own pauses stay."""
     from cron.pause_all import resume_all
     result = resume_all()
-    out = [_tn("cron.resumed_all", len(result.resumed)) if result.resumed else _t("cron.resumed_all_none")]
+    out = [_tn("cron.resumed_all", len(result.resumed)) if result.resumed
+           else _t("cron.resumed_all_failed_only") if result.failed else _t("cron.resumed_all_none")]
     if result.kept_paused:
         out.append(f"  {_tn('cron.kept_paused', len(result.kept_paused))}")
     out += [f"  {_t('cron.resume_all_failed', name=job.get('name', job['id']), job_id=job['id'], error=error)}"

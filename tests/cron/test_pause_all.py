@@ -43,6 +43,29 @@ def test_resume_all_leaves_the_users_own_pause_paused(three_jobs):
     assert "No jobs were paused" in again[0] and "stays paused" in again[1], again
 
 
+def test_pause_all_reaches_a_recurring_job_stuck_in_error(tmp_path):
+    """A recurring job in ``state=error`` still fires once its next run computes again, so it is paused."""
+    from cron.pause_all import pause_all
+
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("ping", "every 1h", name="stuck")
+        jobs.update_job(job["id"], {"state": "error"})
+        assert [j["id"] for j in pause_all().paused] == [job["id"]]
+        assert not jobs.is_job_runnable(jobs.get_job(job["id"]))
+
+
+def test_resume_all_names_a_job_it_could_not_resume(tmp_path):
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("ping", "every 1h", name="soon")
+        cron_command_lines("pause all")
+        jobs.update_job(job["id"], {"schedule": {"kind": "once", "run_at": "2020-01-01T00:00:00+00:00"}})
+        lines = cron_command_lines("resume all")
+    assert lines[0] == "(x_x) No jobs were resumed.", lines
+    assert lines[1].strip().startswith("(x_x) Still paused: soon"), lines
+
+
 def test_hermes_cron_pause_all_then_resume_all(three_jobs, capsys):
     from hermes_cli.cron import cron_command
 

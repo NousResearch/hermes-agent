@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b 1 taak hervat wat /cron pause all gepouseer het."
       resumed_all_other: "(^_^)b {count} take hervat wat /cron pause all gepouseer het."
       resumed_all_none: "(._.) Geen take is deur /cron pause all gepouseer nie."
+      resumed_all_failed_only: "(x_x) Geen take is hervat nie."
       kept_paused_one: "1 taak wat jy self gepouseer het, bly gepouseer (/cron resume <job_id> hervat dit)."
       kept_paused_other: "{count} take wat jy self gepouseer het, bly gepouseer (/cron resume <job_id> hervat een)."
       resume_all_failed: "(x_x) Steeds gepouseer: {name} ({job_id}): {error}"

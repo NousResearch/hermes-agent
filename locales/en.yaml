@@ -3075,6 +3075,7 @@ cli:
       resumed_all_one: "(^_^)b Resumed 1 job that /cron pause all paused."
       resumed_all_other: "(^_^)b Resumed {count} jobs that /cron pause all paused."
       resumed_all_none: "(._.) No jobs were paused by /cron pause all."
+      resumed_all_failed_only: "(x_x) No jobs were resumed."
       kept_paused_one: "1 job you paused yourself stays paused (/cron resume <job_id> resumes it)."
       kept_paused_other: "{count} jobs you paused yourself stay paused (/cron resume <job_id> resumes one)."
       resume_all_failed: "(x_x) Still paused: {name} ({job_id}): {error}"

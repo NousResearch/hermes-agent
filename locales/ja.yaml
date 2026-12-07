@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b /cron pause all で一時停止した 1 件のジョブを再開しました。"
       resumed_all_other: "(^_^)b /cron pause all で一時停止した {count} 件のジョブを再開しました。"
       resumed_all_none: "(._.) /cron pause all で一時停止したジョブはありません。"
+      resumed_all_failed_only: "(x_x) 再開されたジョブはありません。"
       kept_paused_one: "自分で一時停止した 1 件のジョブは停止したままです(/cron resume <job_id> で再開)。"
       kept_paused_other: "自分で一時停止した {count} 件のジョブは停止したままです(/cron resume <job_id> で個別に再開)。"
       resume_all_failed: "(x_x) 停止したまま: {name} ({job_id}): {error}"

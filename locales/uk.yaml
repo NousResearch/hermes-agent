@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b Відновлено 1 завдання, призупинене /cron pause all."
       resumed_all_other: "(^_^)b Відновлено завдань, призупинених /cron pause all: {count}."
       resumed_all_none: "(._.) /cron pause all не призупиняв жодного завдання."
+      resumed_all_failed_only: "(x_x) Жодне завдання не відновлено."
       kept_paused_one: "1 завдання, яке ви призупинили самі, лишається на паузі (/cron resume <job_id> відновить його)."
       kept_paused_other: "Завдання, які ви призупинили самі, лишаються на паузі: {count} (/cron resume <job_id> відновить одне)."
       resume_all_failed: "(x_x) Досі на паузі: {name} ({job_id}): {error}"

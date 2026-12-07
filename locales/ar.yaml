@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b تم استئناف مهمة واحدة أوقفها /cron pause all."
       resumed_all_other: "(^_^)b تم استئناف {count} مهام أوقفها /cron pause all."
       resumed_all_none: "(._.) لم يوقف /cron pause all أي مهام."
+      resumed_all_failed_only: "(x_x) لم يتم استئناف أي مهام."
       kept_paused_one: "مهمة واحدة أوقفتها بنفسك تبقى متوقفة (/cron resume <job_id> يستأنفها)."
       kept_paused_other: "{count} مهام أوقفتها بنفسك تبقى متوقفة (/cron resume <job_id> يستأنف واحدة)."
       resume_all_failed: "(x_x) لا تزال متوقفة: {name} ({job_id}): {error}"

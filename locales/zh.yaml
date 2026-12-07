@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b 已恢复 1 个由 /cron pause all 暂停的任务。"
       resumed_all_other: "(^_^)b 已恢复 {count} 个由 /cron pause all 暂停的任务。"
       resumed_all_none: "(._.) /cron pause all 没有暂停任何任务。"
+      resumed_all_failed_only: "(x_x) 没有恢复任何任务。"
       kept_paused_one: "你自己暂停的 1 个任务保持暂停（/cron resume <job_id> 可恢复）。"
       kept_paused_other: "你自己暂停的 {count} 个任务保持暂停（/cron resume <job_id> 可逐个恢复）。"
       resume_all_failed: "(x_x) 仍处于暂停：{name} ({job_id})：{error}"

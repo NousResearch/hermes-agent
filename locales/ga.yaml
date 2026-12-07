@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b Atosaíodh 1 jab a chuir /cron pause all ar sos."
       resumed_all_other: "(^_^)b Atosaíodh {count} jab a chuir /cron pause all ar sos."
       resumed_all_none: "(._.) Níor chuir /cron pause all aon jab ar sos."
+      resumed_all_failed_only: "(x_x) Níor atosaíodh aon jab."
       kept_paused_one: "Fanann 1 jab a chuir tú féin ar sos ar sos (atosaíonn /cron resume <job_id> é)."
       kept_paused_other: "Fanann {count} jab a chuir tú féin ar sos ar sos (atosaíonn /cron resume <job_id> ceann acu)."
       resume_all_failed: "(x_x) Fós ar sos: {name} ({job_id}): {error}"

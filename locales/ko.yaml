@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b /cron pause all이 일시 중지한 작업 1개를 재개했습니다."
       resumed_all_other: "(^_^)b /cron pause all이 일시 중지한 작업 {count}개를 재개했습니다."
       resumed_all_none: "(._.) /cron pause all이 일시 중지한 작업이 없습니다."
+      resumed_all_failed_only: "(x_x) 재개된 작업이 없습니다."
       kept_paused_one: "직접 일시 중지한 작업 1개는 계속 일시 중지됩니다(/cron resume <job_id>로 재개)."
       kept_paused_other: "직접 일시 중지한 작업 {count}개는 계속 일시 중지됩니다(/cron resume <job_id>로 하나씩 재개)."
       resume_all_failed: "(x_x) 여전히 일시 중지됨: {name} ({job_id}): {error}"

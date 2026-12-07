@@ -366,7 +366,7 @@ you to the classic CLI or the Routines page). A job literally named `all` is rea
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
 one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as
-paused in `/cron list`, the dashboard and the Routines page.
+paused in `/cron list --all`, the dashboard and the Routines page.
 
 **Name-based lookup.** The mutating verbs (`pause`, `resume`, `run`, `cancel`, `remove`, `edit`) plus the agent's `cronjob_manage` tool now accept a job **name** (case-insensitive) in place of the hex ID. The agent and CLI both prefer an exact ID match if one exists; ambiguous name matches (multiple jobs sharing the same name) are refused with the full list of candidate IDs so you can pick one explicitly. Names are not unique, so this guard is load-bearing — it prevents silently mutating the wrong job when two share a name.
 

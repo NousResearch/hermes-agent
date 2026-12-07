@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b Ripreso 1 job messo in pausa da /cron pause all."
       resumed_all_other: "(^_^)b Ripresi {count} job messi in pausa da /cron pause all."
       resumed_all_none: "(._.) /cron pause all non ha messo in pausa alcun job."
+      resumed_all_failed_only: "(x_x) Nessun job è stato ripreso."
       kept_paused_one: "1 job che hai messo in pausa tu resta in pausa (/cron resume <job_id> lo riprende)."
       kept_paused_other: "{count} job che hai messo in pausa tu restano in pausa (/cron resume <job_id> ne riprende uno)."
       resume_all_failed: "(x_x) Ancora in pausa: {name} ({job_id}): {error}"

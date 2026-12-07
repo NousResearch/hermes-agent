@@ -3266,6 +3266,7 @@ cli:
       resumed_all_one: "(^_^)b 1 tâche reprise, mise en pause par /cron pause all."
       resumed_all_other: "(^_^)b {count} tâches reprises, mises en pause par /cron pause all."
       resumed_all_none: "(._.) Aucune tâche n'a été mise en pause par /cron pause all."
+      resumed_all_failed_only: "(x_x) Aucune tâche n'a été reprise."
       kept_paused_one: "1 tâche que vous avez mise en pause vous-même reste en pause (/cron resume <job_id> la reprend)."
       kept_paused_other: "{count} tâches que vous avez mises en pause vous-même restent en pause (/cron resume <job_id> en reprend une)."
       resume_all_failed: "(x_x) Toujours en pause : {name} ({job_id}) : {error}"

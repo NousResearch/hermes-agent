@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b /cron pause all'ın duraklattığı 1 görev sürdürüldü."
       resumed_all_other: "(^_^)b /cron pause all'ın duraklattığı {count} görev sürdürüldü."
       resumed_all_none: "(._.) /cron pause all hiçbir görevi duraklatmadı."
+      resumed_all_failed_only: "(x_x) Hiçbir görev sürdürülmedi."
       kept_paused_one: "Kendin duraklattığın 1 görev duraklatılmış kalıyor (/cron resume <job_id> onu sürdürür)."
       kept_paused_other: "Kendin duraklattığın {count} görev duraklatılmış kalıyor (/cron resume <job_id> birini sürdürür)."
       resume_all_failed: "(x_x) Hâlâ duraklatılmış: {name} ({job_id}): {error}"

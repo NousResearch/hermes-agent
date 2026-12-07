@@ -2979,6 +2979,7 @@ cli:
       resumed_all_one: "(^_^)b Возобновлена 1 задача, приостановленная /cron pause all."
       resumed_all_other: "(^_^)b Возобновлено задач, приостановленных /cron pause all: {count}."
       resumed_all_none: "(._.) /cron pause all не приостанавливал ни одной задачи."
+      resumed_all_failed_only: "(x_x) Ни одна задача не возобновлена."
       kept_paused_one: "1 задача, которую вы приостановили сами, остаётся на паузе (/cron resume <job_id> возобновит её)."
       kept_paused_other: "Задачи, которые вы приостановили сами, остаются на паузе: {count} (/cron resume <job_id> возобновит одну)."
       resume_all_failed: "(x_x) Всё ещё на паузе: {name} ({job_id}): {error}"

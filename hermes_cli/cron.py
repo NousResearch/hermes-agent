@@ -985,6 +985,7 @@ def cron_resume_all() -> int:
     result = resume_all()
     count, kept = len(result.resumed), len(result.kept_paused)
     head = (f"Resumed {count} job{'s' if count != 1 else ''}" if count
+            else "No jobs were resumed" if result.failed
             else "No jobs were paused by 'hermes cron pause --all'")
     if kept:
         head += f"; {kept} you paused yourself {'stays' if kept == 1 else 'stay'} paused"

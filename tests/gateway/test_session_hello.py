@@ -288,6 +288,53 @@ def test_the_skin_is_resolved_once_per_skin_state_and_its_etag_follows_the_conte
     assert server.skin_etag({}) == ""
 
 
+@pytest.mark.parametrize("config_yaml", [
+    "display: true\n",
+    "display:\n  skin: 123\n",
+    "display:\n  skin: true\n",
+])
+def test_malformed_display_or_skin_config_falls_back_to_default_skin_for_ready_and_etag(
+        tmp_path, monkeypatch, config_yaml):
+    """A malformed display setting (e.g. ``display: true`` or a non-string ``display.skin``)
+    must normalize to the default skin in ``_skin_sig`` just like ``init_skin_from_config``,
+    never raising before ``gateway.ready``."""
+    from tui_gateway import server, ws as ws_mod
+
+    (tmp_path / "config.yaml").write_text(config_yaml, encoding="utf-8")
+    monkeypatch.setattr(server, "_hermes_home", str(tmp_path))
+    monkeypatch.setattr(server, "_cfg_cache", None)
+    monkeypatch.setattr(server, "_skin_resolution", {})
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+
+    assert server._skin_sig()[0] == "default"
+    skin, etag = server.resolve_skin_with_etag()
+    assert skin["name"] == "default"
+    assert etag and etag == server.skin_etag(skin)
+
+    sent = []
+
+    class FakeWS:
+        scope = {}
+
+        async def accept(self, **_kw):
+            pass
+
+        async def send_text(self, line):
+            sent.extend(json.loads(part) for part in line.splitlines() if part.strip())
+
+        async def receive_text(self):
+            raise ws_mod._WebSocketDisconnect()
+
+        async def close(self, **_kw):
+            pass
+
+    asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u"}))
+    ready = sent[0]["params"]["payload"]
+    assert sent[0]["params"]["type"] == "gateway.ready"
+    assert ready["skin"]["name"] == "default"
+    assert ready["skin_etag"] == etag
+
+
 @pytest.mark.asyncio
 async def test_client_hello_routes_sibling_profile_watermarks_without_leaking_launch_profile(tmp_path, monkeypatch):
     """On a host-scoped (multiplexed) connection, session_profiles routes each watermark to its

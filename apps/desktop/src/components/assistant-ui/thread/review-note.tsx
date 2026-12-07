@@ -215,12 +215,14 @@ const SPARKLE_RATE = 0.4
 const SPARKLE_MIN_LIFE = 90
 const SPARKLE_MAX_LIFE = 220
 
-/** Spawn rate (sparkles per ms) at `t`: steady on the sweep, tapering on the last letters. */
-function spawnRate(t: number): number {
+/** Spawn rate (sparkles per ms) at `t`: steady on the sweep, tapering to zero in time for every
+ *  newly spawned sparkle to finish by `REVIEW_ENTRANCE_TIMING.sparkleSettle`. */
+export function sparkleSpawnRate(t: number): number {
   const { delay } = REVIEW_ENTRANCE_TIMING.titleSweep
   const sweepEnd = delay + SWEEP_DURATION
+  const spawnCutoff = Math.max(sweepEnd, REVIEW_ENTRANCE_TIMING.sparkleSettle - SPARKLE_MIN_LIFE)
 
-  if (t < delay) {
+  if (t < delay || t >= spawnCutoff) {
     return 0
   }
 
@@ -229,9 +231,20 @@ function spawnRate(t: number): number {
     return SPARKLE_RATE * Math.min(1, reviewSweepEdges(t).lead / 0.25)
   }
 
-  const tail = (t - sweepEnd) / Math.max(1, REVIEW_ENTRANCE_TIMING.sparkleSettle - SPARKLE_MAX_LIFE - sweepEnd)
+  const tail = (t - sweepEnd) / Math.max(1, spawnCutoff - sweepEnd)
 
   return tail >= 1 ? 0 : SPARKLE_RATE * (1 - tail) * (1 - tail)
+}
+
+/** Lifetime (ms) for a sparkle born at `t`, capped so `t + life <= sparkleSettle`. */
+export function sparkleLifetime(t: number, sample = Math.random()): number {
+  const remaining = REVIEW_ENTRANCE_TIMING.sparkleSettle - t
+
+  if (remaining <= 0) {
+    return 0
+  }
+
+  return Math.min(SPARKLE_MIN_LIFE + sample * (SPARKLE_MAX_LIFE - SPARKLE_MIN_LIFE), remaining)
 }
 
 /**
@@ -290,6 +303,12 @@ const ReviewSparkles: FC<{ offset: number; titleRef: RefObject<HTMLSpanElement |
     let frame = 0
 
     const spawn = (t: number) => {
+      const life = sparkleLifetime(t)
+
+      if (life <= 0) {
+        return
+      }
+
       const { lead, trail } = reviewSweepEdges(t)
       const front = Math.min(1, Math.max(lead, 0.06))
       const back = Math.max(0, Math.min(1, trail))
@@ -302,7 +321,7 @@ const ReviewSparkles: FC<{ offset: number; titleRef: RefObject<HTMLSpanElement |
 
       sparkles.push({
         born: t,
-        life: SPARKLE_MIN_LIFE + Math.random() * (SPARKLE_MAX_LIFE - SPARKLE_MIN_LIFE),
+        life,
         x,
         y,
         drift: -(0.004 + Math.random() * 0.018),
@@ -318,7 +337,7 @@ const ReviewSparkles: FC<{ offset: number; titleRef: RefObject<HTMLSpanElement |
       const dt = Math.max(0, t - last)
       last = t
 
-      carry += spawnRate(t) * dt
+      carry += sparkleSpawnRate(t) * dt
 
       while (carry >= 1) {
         carry -= 1

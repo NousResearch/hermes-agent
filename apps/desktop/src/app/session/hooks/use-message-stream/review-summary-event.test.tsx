@@ -10,8 +10,13 @@ const SID = 'session-1'
 
 let stream: MessageStreamHarness
 
-function emit(type: GatewayEvent['type'], payload: GatewayEvent['payload'] = {}, sessionId = SID) {
-  act(() => stream.handleEvent({ payload, session_id: sessionId, type }))
+function emit(
+  type: GatewayEvent['type'],
+  payload: GatewayEvent['payload'] = {},
+  sessionId = SID,
+  extra: Partial<GatewayEvent> = {}
+) {
+  act(() => stream.handleEvent({ payload, session_id: sessionId, type, ...extra }))
 }
 
 describe('review.summary event', () => {
@@ -33,6 +38,16 @@ describe('review.summary event', () => {
     expect(message?.role).toBe('system')
     expect(stream.text()).toBe("review:Self-improvement review: Skill 'linear' created")
     expect(claimReviewEntrance(message!.id)).toBe(0)
+  })
+
+  it('appends a replayed review row without marking it for entrance playback', () => {
+    emit('review.summary', { text: "💾 Self-improvement review: Skill 'linear' created" }, SID, { replayed: true })
+
+    const message = stream.state(SID).messages.at(-1)
+
+    expect(message?.role).toBe('system')
+    expect(stream.text()).toBe("review:Self-improvement review: Skill 'linear' created")
+    expect(claimReviewEntrance(message!.id)).toBeNull()
   })
 
   it('marks nothing for an empty summary', () => {

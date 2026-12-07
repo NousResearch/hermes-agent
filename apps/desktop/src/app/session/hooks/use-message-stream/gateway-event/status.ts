@@ -100,6 +100,12 @@ function recoverGatewayErrorSurface(rawSurface: unknown, errorMessage: string): 
 
 /** status.update / review.summary / notification.show / notification.clear /
  *  error — the status-and-notice tail of the dispatcher. */
+function markLiveReviewArrival(id: string, replayed?: boolean): void {
+  if (!replayed) {
+    markReviewArrival(id)
+  }
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -263,8 +269,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       const id = `review-summary-${Date.now()}`
 
       // Only this live arrival earns the row's one-shot entrance (HADESK-590);
-      // remounts, chat switches and reloads render it settled.
-      markReviewArrival(id)
+      // reconnect replays, remounts, chat switches and reloads render it settled.
+      markLiveReviewArrival(id, event.replayed)
       flushQueuedDeltas(sessionId)
       updateSessionState(sessionId, state => ({
         ...state,

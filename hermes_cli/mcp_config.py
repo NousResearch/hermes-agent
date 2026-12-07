@@ -280,6 +280,8 @@ def _remove_mcp_server(name: str) -> bool:
     if not servers:
         config.pop("mcp_servers", None)
     save_config(config)
+    from tools.mcp.auth import HermesTokenStorage
+    HermesTokenStorage(name).forget_configured_client()  # a re-added entry with the same name starts unbound
     return True
 
 

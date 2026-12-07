@@ -242,7 +242,8 @@ def _model_json(model: Any) -> dict:
 
 class HermesTokenStorage:
     """Persist OAuth state as ``HERMES_HOME/mcp-tokens/<server_name>`` + ``.json`` (tokens),
-    ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused)."""
+    ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused),
+    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to)."""
 
     def __init__(self, server_name: str, *, hermes_home: str | Path | None = None):
         self._server_name = _safe_filename(server_name)
@@ -257,6 +258,7 @@ class HermesTokenStorage:
     _client_info_path = partialmethod(_path, ".client.json")
     _meta_path = partialmethod(_path, ".meta.json")
     _cimd_rejected_path = partialmethod(_path, ".cimd-off")
+    _client_binding_path = partialmethod(_path, ".client-binding.json")
 
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
@@ -412,6 +414,42 @@ class HermesTokenStorage:
         except OSError as exc:
             logger.debug("Could not record CIMD rejection at %s: %s", path, exc)
 
+    def configured_client_issuer(self, client_id: str) -> str | None:
+        """The authorization server a configured ``oauth.client_id`` first signed in with, or None.
+        Kept by ``remove()``: a re-login must not hand the configured secret to a server it moved to."""
+        return self._configured_client_field(client_id, "issuer")
+
+    def configured_client_evidence(self, client_id: str) -> str | None:
+        """For an unbound configured client signed in before bindings existed: the issuer its tokens
+        recorded, kept by ``remove()`` until the next discovery settles the binding from it."""
+        return None if self.configured_client_issuer(client_id) else self._configured_client_field(client_id, "evidence")
+
+    def _configured_client_field(self, client_id: str, key: str) -> str | None:
+        data = _read_json(self._client_binding_path())
+        value = data.get(key) if isinstance(data, dict) and data.get("client_id") == client_id else None
+        return value if isinstance(value, str) and value else None
+
+    def bind_configured_client(self, client_id: str, issuer: str) -> None:
+        """Record *issuer* for the configured client unless one is already recorded for it."""
+        if self.configured_client_issuer(client_id) is None:
+            _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
+
+    def record_configured_client_evidence(self) -> None:
+        """A client stored by a Hermes from before bindings existed carries no issuer, but its tokens
+        record the one that issued them: keep that as evidence (``configured_client_evidence``) before
+        a wipe or a rewrite loses it. Never touches an existing binding file."""
+        if self._client_binding_path().exists():
+            return
+        client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
+        client_id = client.get("client_id") if isinstance(client, dict) and not client.get("issuer") else None
+        recorded = tokens.get("hermes_issuer") if isinstance(tokens, dict) else None
+        if isinstance(client_id, str) and client_id and isinstance(recorded, str) and recorded:
+            _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})
+
+    def forget_configured_client(self) -> None:
+        """Drop the configured-client binding (the server entry itself was removed)."""
+        self._client_binding_path().unlink(missing_ok=True)
+
     def cimd_rejected(self) -> bool:
         """True when this server has refused our metadata document before."""
         return self._cimd_rejected_path().exists()
@@ -422,6 +460,7 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
+        self.record_configured_client_evidence()
         for p in (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
                   *(() if keep_metadata else (self._meta_path(),))):
             p.unlink(missing_ok=True)

@@ -14,6 +14,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -22,7 +23,7 @@ import anyio
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
-from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _safe_filename, remove_oauth_tokens
+from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger(__name__)
@@ -293,6 +294,46 @@ def bind_issuer_from_context(context: Any) -> None:
         storage.bind_issuer(issuer)
 
 
+def _metadata_names_server(metadata: Any, advertised: str) -> bool:
+    """Whether *metadata* is the advertised server's own document, in an issuer shape the sign-in flow
+    accepts: the advertised issuer itself, its origin (``metadata_issued_by_origin``), or the Entra
+    multi-tenant template. Another origin can claim none of these."""
+    from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+    issuer, parts = str(getattr(metadata, "issuer", "") or ""), urlsplit(advertised)
+    return (issuers_match(issuer, advertised) or issuer.rstrip("/") == f"{parts.scheme}://{parts.netloc}"
+            or entra_issuer_template_matches(metadata, advertised))
+
+
+def bind_configured_client(context: Any, client_id: str | None, issuer: str | None) -> None:
+    """Record that the configured ``oauth.client_id`` belongs to authorization server *issuer*, so its
+    secret is never presented to another one (``_maybe_preregister_client``). *issuer* is the string the
+    SDK compares stored credentials against (SEP-2352: the PRM-advertised server, or the resource origin
+    on a server without PRM), taken right after a sign-in, never from a refresh: a refresh has no proof
+    of which server the client belongs to. The live client record is stamped too: this process keeps
+    using it until the next provider build."""
+    storage, info = getattr(context, "storage", None), getattr(context, "client_info", None)
+    if not (client_id and issuer and isinstance(storage, HermesTokenStorage)
+            and info is not None and info.client_id == client_id):
+        return
+    storage.bind_configured_client(client_id, str(issuer))
+    if info.issuer is None:
+        context.client_info = info.model_copy(update={"issuer": storage.configured_client_issuer(client_id)})
+        _write_json(storage._client_info_path(), _model_json(context.client_info))
+
+
+def settle_configured_client_evidence(storage: Any, client_id: str | None, advertised: str | None) -> str | None:
+    """The binding for a configured client signed in before bindings existed, from the issuer its tokens
+    recorded (``HermesTokenStorage.record_configured_client_evidence``): *advertised* when the recorded
+    issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template), else
+    the recorded issuer itself, so the SDK registers a new client at the new server (also when nothing is
+    advertised to compare with). None without evidence."""
+    recorded = (storage.configured_client_evidence(client_id)
+                if isinstance(storage, HermesTokenStorage) and client_id else None)
+    if not recorded:
+        return None
+    return advertised if advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised) else recorded
+
+
 def enforce_refresh_token_issuer(context: Any) -> None:
     """Refuse to reuse a refresh token minted by a different issuer.
 
@@ -339,6 +380,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
+        "configured_client_id": cfg.get("client_id") or None,
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -392,6 +434,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         server_name: str = "",
         preregistered: bool = False,
         hermes_home: str = "",
+        configured_client_id: str | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -404,6 +447,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self._hermes_server_name = server_name
         self._hermes_home = hermes_home
         self._hermes_preregistered = preregistered
+        # oauth.client_id from config: its first successful sign-in binds it to that authorization server.
+        self._hermes_configured_client_id = configured_client_id
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
@@ -432,6 +477,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 self._log_nonfatal("pre-flight metadata discovery", exc)
             else:
                 enforce_refresh_token_issuer(self.context)
+
+    def _expected_issuer(self) -> str:
+        """Settle a pending configured-client binding (a sign-in from before bindings existed) against
+        the issuer the SDK is about to check stored credentials against, on the PRM and legacy paths alike."""
+        expected = super()._expected_issuer()
+        storage, client_id = self._hermes_storage(), self._hermes_configured_client_id
+        bind_configured_client(self.context, client_id, settle_configured_client_evidence(storage, client_id, expected))
+        return expected
 
     def _hermes_pin_configured_scope(self) -> None:
         """Request exactly ``oauth.scope`` when it is set. Scopes the SDK would add from ``scopes_supported``
@@ -811,6 +864,19 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except (HTTPError, OAuthTokenError):
             raise OAuthTokenError("Invalid token response") from None
         await self._store_tokens(token_response)
+        bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer())
+
+    def _hermes_signed_in_issuer(self) -> str | None:
+        """The SDK's expected issuer for the sign-in that just succeeded, when this process can prove it:
+        the PRM-advertised server, or on a server without PRM the resource origin, accepted only when the
+        authorization server's metadata names that origin (a step-up that reused cached metadata has no
+        advertised server, and the origin is then not proven to be the one)."""
+        from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+        if self.context.auth_server_url:
+            return str(self.context.auth_server_url)
+        origin, meta = super()._expected_issuer(), self.context.oauth_metadata
+        # No metadata at all: the SDK's token request went to its fallback endpoint on that origin.
+        return origin if meta is None or issuers_match(str(meta.issuer), origin) else None
 
     async def _handle_refresh_response(self, response) -> bool:
         """Accept any 2xx refresh response; never log the body.

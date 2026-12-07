@@ -259,6 +259,155 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
 
 
+class _MovingAuthServer:
+    """One MCP resource whose protected-resource metadata names ``current`` (None: no PRM, the resource
+    origin is its own authorization server), every authorization server reachable, and every ``/token``
+    POST logged as ``(origin, client_id, carried the configured secret)``. Drives the real provider and
+    the real SDK flow over a mock transport; discovery prefetch goes through the same transport."""
+
+    MCP_URL, SECRET = "https://mcp.example.com/mcp", "s3cret-configured"
+
+    def __init__(self, hermes_home, monkeypatch, name: str = "srv") -> None:
+        import httpx2
+
+        self.httpx2, self.home, self.name = httpx2, hermes_home, name
+        self.current: str | None = "https://as1.example.com"
+        self.serve_metadata = True
+        self.token_posts: list[tuple[str, str, bool]] = []
+        mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
+                               HTTPError=httpx2.HTTPError)
+        monkeypatch.setattr("tools.mcp.connection.sdk_httpx", lambda: mock)
+
+    def _transport(self):
+        return self.httpx2.MockTransport(self._handle)
+
+    def _handle(self, request):
+        response, url = self.httpx2.Response, urlsplit(str(request.url))
+        origin = f"{url.scheme}://{url.netloc}"
+        if origin == "https://mcp.example.com" and url.path.startswith("/.well-known/oauth-protected-resource"):
+            if self.current is None:
+                return response(404)
+            return response(200, json={"resource": self.MCP_URL, "authorization_servers": [self.current]})
+        if url.path == "/mcp":
+            if request.headers.get("authorization") == f"Bearer at-{self.current or origin}":
+                return response(200, json={"ok": True})
+            prm = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+            return response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{prm}"'})
+        if url.path.startswith("/.well-known/"):
+            if not self.serve_metadata and origin == "https://mcp.example.com":
+                return response(404)
+            return response(200, json={
+                "issuer": origin, "authorization_endpoint": f"{origin}/authorize", "token_endpoint": f"{origin}/token",
+                "registration_endpoint": f"{origin}/register", "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"]})
+        if url.path == "/register":
+            return response(201, json={**json.loads(request.content), "client_id": f"dcr-{url.netloc}",
+                                       "token_endpoint_auth_method": "none"})
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        self.token_posts.append((origin, form.get("client_id", ""), form.get("client_secret") == self.SECRET))
+        return response(200, json={"access_token": f"at-{origin}", "token_type": "Bearer", "expires_in": 3600})
+
+    def provider(self):
+        from mcp.shared.auth import AuthorizationCodeResult
+        from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, build_provider_kwargs
+
+        oauth = {"client_id": "configured", "client_secret": self.SECRET}
+        cfg, storage = prepare_oauth_config(self.name, self.MCP_URL, oauth)
+        kwargs = build_provider_kwargs(cfg, storage, ssh_proxy_hint=False)
+        seen: dict[str, str] = {}
+
+        async def redirect(auth_url: str) -> None:
+            parts = urlsplit(auth_url)
+            seen.update(state=parse_qs(parts.query)["state"][0], iss=f"{parts.scheme}://{parts.netloc}")
+
+        async def callback():
+            return AuthorizationCodeResult(code="code", state=seen["state"],
+                                           iss=seen["iss"] if self.serve_metadata else None)
+
+        kwargs.update(redirect_handler=redirect, callback_handler=callback)
+        return HermesMCPOAuthProvider(server_name=self.name, server_url=self.MCP_URL,
+                                      hermes_home=str(self.home.path), **kwargs)
+
+    def connect(self, provider=None) -> None:
+        async def _get() -> None:
+            async with self.httpx2.AsyncClient(transport=self._transport(), auth=provider or self.provider()) as client:
+                assert (await client.get(self.MCP_URL)).status_code == 200
+
+        asyncio.run(_get())
+
+    def login_wipe(self) -> None:  # what `hermes mcp login` clears before its flow
+        HermesTokenStorage(self.name).remove(keep_metadata=True)
+
+    def secret_posts_outside(self, allowed: str) -> list[tuple[str, str, bool]]:
+        return [post for post in self.token_posts if post[2] and post[0] != allowed]
+
+
+def test_configured_client_secret_is_never_sent_to_another_authorization_server(hermes_home, monkeypatch) -> None:
+    """A configured ``oauth.client_id``/``client_secret`` signs in once with AS1. When the MCP server
+    later names AS2, no ``/token`` POST to AS2 carries the secret (a new client is registered there):
+    not on a live reconnect, not after ``hermes mcp login`` wipes stored state, not after a restart.
+    Back at AS1 the configured client signs in again."""
+    srv = _MovingAuthServer(hermes_home, monkeypatch)
+    live = srv.provider()
+    srv.connect(live)
+    assert srv.token_posts == [("https://as1.example.com", "configured", True)]
+
+    srv.current = "https://as2.example.com"
+    srv.connect(live)  # same process: the client it just signed in with is bound already
+    srv.login_wipe()
+    srv.connect()
+    token_count = len(srv.token_posts)
+    srv.connect()  # restart: the AS2 registration is kept, no new sign-in
+    assert len(srv.token_posts) == token_count
+    assert [p for p in srv.token_posts if p[0] != "https://as1.example.com"] == [
+        ("https://as2.example.com", "dcr-as2.example.com", False)] * 2
+
+    srv.current = "https://as1.example.com"
+    srv.login_wipe()
+    srv.connect()
+    assert srv.token_posts[-1] == ("https://as1.example.com", "configured", True)
+
+
+def test_configured_client_binding_covers_servers_without_prm_and_pre_binding_sign_ins(hermes_home, monkeypatch) -> None:
+    """The secret stays home on the two paths a binding made only from PRM at sign-in would miss: a
+    server with no protected-resource metadata (its own origin is the authorization server), and a
+    client signed in before bindings existed (refreshes never bind; its tokens' recorded issuer does)."""
+    for name, serve_metadata in (("legacy", True), ("legacy_no_metadata", False)):
+        legacy = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        legacy.current, legacy.serve_metadata = None, serve_metadata
+        live = legacy.provider()
+        legacy.connect(live)
+        assert legacy.token_posts == [("https://mcp.example.com", "configured", True)], name
+        legacy.current = "https://as2.example.com"  # the server starts naming an external one
+        legacy.connect(live)
+        legacy.login_wipe()
+        legacy.connect()
+        assert legacy.secret_posts_outside("https://mcp.example.com") == [], name
+
+    as1, as2 = "https://as1.example.com", "https://as2.example.com"
+    for name, moved_to, login_first in (("upgraded", as1, False), ("upgraded_moved", as2, False),
+                                        ("upgraded_login", as2, True), ("upgraded_to_no_prm", None, False)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.connect()
+        storage = HermesTokenStorage(name)
+        storage._client_binding_path().unlink()  # the state a pre-binding Hermes left behind
+        client = json.loads(storage._client_info_path().read_text())
+        client.pop("issuer")
+        storage._client_info_path().write_text(json.dumps(client))
+        srv.current = moved_to
+        if login_first:
+            srv.login_wipe()
+        srv.connect()
+        srv.current = as2
+        srv.login_wipe()
+        srv.connect()
+        assert srv.secret_posts_outside(as1) == [], name
+        srv.current = as1
+        srv.login_wipe()
+        srv.connect()
+        assert srv.token_posts[-1] == (as1, "configured", True), name
+
+
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(bad_iss_cfg) as oauth_srv:

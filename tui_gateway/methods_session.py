@@ -560,9 +560,10 @@ class _Resume:
         return None if live is None else _resume_reuse_live(self, *live)
 
     def restore(self):
-        """``(sanitized model history, display history, raw history)`` for a cold/eager resume."""
-        raw, display = self.read_history()
-        return canonicalize_replay_history(raw), display, raw
+        """``(sanitized model history, display history, raw history, ancestor display prefix)`` for a
+        cold/eager resume, read as one retryable unit."""
+        raw, display, prefix = self.read_history()
+        return canonicalize_replay_history(raw), display, raw, prefix
 
     def info(self, cwd: str, overrides: dict) -> dict:
         return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "",
@@ -578,7 +579,8 @@ class _Resume:
 
     def read_history(self) -> tuple:
         """One lineage SELECT, two projections: model-fed copy alternation-repaired (healed once
-        here instead of every turn's pre-request repair), display copy verbatim.
+        here instead of every turn's pre-request repair), display copy verbatim; then the ancestor
+        display prefix, all inside one retry.
 
         Read-only mount: an ended row stays ended — resume must not clear ``ended_at``/``end_reason``
         with no new activity, or the DB-derived liveness paints a finalized session live the moment
@@ -588,11 +590,6 @@ class _Resume:
         here — with #128508 the reopen no longer runs on this path and the marked row would stay
         active and visible until the next send."""
         return _resume_read_history(self.persistence, self.target, omit_messages=self.omit_messages)
-
-    def display_prefix(self) -> list:
-        """Ancestor display rows (model-fed history drops a dangling tool-call tail — display keeps it)."""
-        return [] if self.omit_messages else [
-            m.as_openai_message() for m in self.persistence.lineage.ancestor_display_prefix(self.target)]
 
 
 def _find_live_unpersisted(needle: str, home) -> str:
@@ -863,12 +860,12 @@ def _resume_cold(ctx: _Resume) -> dict:
     prompt beats it. Unlike lazy, restores full ancestor history + persisted runtime identity."""
     sid, source, cwd = ctx.mint()
     try:
-        history, display_history, raw_history = ctx.restore()
+        history, display_history, raw_history, display_prefix = ctx.restore()
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     with _profile_build_scope(ctx.profile_home):
         overrides = _stored_session_runtime_overrides(ctx.found)
-    record = ctx.record(source, cwd, history, overrides, display_history_prefix=ctx.display_prefix(),
+    record = ctx.record(source, cwd, history, overrides, display_history_prefix=display_prefix,
                         todo_state=_todo_state_from_history(history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
@@ -884,8 +881,7 @@ def _resume_eager(ctx: _Resume) -> dict:
     sid, source, _cwd = ctx.mint()
     with _profile_build_scope(ctx.profile_home):
         try:
-            history, display_history, raw_history = ctx.restore()
-            display_history_prefix = ctx.display_prefix()
+            history, display_history, raw_history, display_history_prefix = ctx.restore()
             # Profile db so turns persist to the right state.db; stored runtime identity so switching chats does
             # not inherit another chat's global model.
             stored_runtime_overrides = _stored_session_runtime_overrides(ctx.found)

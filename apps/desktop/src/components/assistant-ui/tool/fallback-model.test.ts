@@ -50,6 +50,20 @@ describe('buildToolView image handling', () => {
 
     expect(buildToolView(part({ result: { url } }), '').imageUrl).toBe(url)
   })
+
+  it('refuses UNC and remote-host file:// image paths in tool results', () => {
+    expect(
+      buildToolView(part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl
+    ).toBe('')
+  })
 })
 
 describe('buildToolView terminal exit-code status', () => {

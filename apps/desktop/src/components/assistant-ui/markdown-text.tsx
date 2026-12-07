@@ -45,6 +45,7 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
@@ -480,6 +481,13 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 // would still fire an image resolve for media we never render as an image.
 export function MarkdownImage(props: ComponentProps<'img'>) {
   const rawSrc = typeof props.src === 'string' ? props.src : ''
+
+  // Never auto-fetch UNC or remote-host file:// targets from markdown: on
+  // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
+  if (rawSrc && isFileMediaPath(rawSrc.trim()) && !isLocalFilesystemImageTarget(rawSrc)) {
+    return null
+  }
+
   const kind = rawSrc ? mediaKind(rawSrc) : 'file'
 
   if (kind === 'video' || kind === 'audio') {

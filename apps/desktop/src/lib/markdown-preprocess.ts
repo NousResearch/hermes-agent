@@ -2,7 +2,7 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
@@ -222,14 +222,16 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
-// Filesystem prefixes recognized on Markdown image destinations (`![alt](target)`):
-// POSIX absolute (`/` but not protocol-relative `//`), `file://`, `~/`, Windows
-// drive (`C:\`, `C:/`), and UNC (`\\host\share`). Streamdown's rehype-sanitize
-// and rehype-harden strip `file:`/`C:`/`\\` and block `~/` relative image URLs
-// into `[Image blocked: ...]` before MarkdownImage runs, and percent-encode
-// spaces inside `<...>`. Routing them through `#media-image:` preserves alt
-// text, literal spaces, and balanced parentheses while resolving at view time.
-const FILESYSTEM_IMAGE_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
+// Local filesystem prefixes recognized on Markdown image destinations
+// (`![alt](target)`): POSIX absolute (`/` but not `//` or `/\`), local
+// `file:///` (empty host only), `~/`, and Windows drive (`C:\`, `C:/`).
+// Remote UNC (`\\host\share`) and remote-host `file://host/...` are excluded
+// intentionally so untrusted markdown cannot trigger silent Windows SMB/NTLM
+// connections on render. Streamdown's rehype-sanitize/rehype-harden strip
+// `file:`/`C:` and block `~/` into `[Image blocked: ...]` before MarkdownImage
+// runs, and percent-encode spaces inside `<...>`. Routing local targets through
+// `#media-image:` preserves alt text, literal spaces, and balanced parentheses.
+const LOCAL_FILESYSTEM_IMAGE_PREFIX_RE = /^(?:file:\/\/\/(?![/\\])|\/(?![/\\])|~\/|[a-z]:[\\/])/i
 
 interface LineImageIndex {
   closeBracket: Map<number, number>
@@ -390,13 +392,13 @@ function parseFilesystemImageAt(
   const destStart = skipHorizontalSpaces(line, altClose + 2)
   const prefixProbeStart = line[destStart] === '<' ? destStart + 1 : destStart
 
-  if (!FILESYSTEM_IMAGE_TARGET_RE.test(line.slice(prefixProbeStart, prefixProbeStart + 8))) {
+  if (!LOCAL_FILESYSTEM_IMAGE_PREFIX_RE.test(line.slice(prefixProbeStart, prefixProbeStart + 9))) {
     return null
   }
 
   const parsed = parseImageDestination(line, destStart, lineIndex)
 
-  if (!parsed || !FILESYSTEM_IMAGE_TARGET_RE.test(parsed.target)) {
+  if (!parsed || !isLocalFilesystemImageTarget(parsed.target)) {
     return null
   }
 

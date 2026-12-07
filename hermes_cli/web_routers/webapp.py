@@ -245,28 +245,75 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
     PLUGIN_SOCKET: ("gateway_ticket", True),
 }
 
+#: One dial, one ticket — but a reconnect burst dials one socket per session, so the ROUND TRIP is
+#: worth batching. 64 is well past the largest burst measured on a real wake (9, #165247) and bounds
+#: one request's mint work.
+MAX_BATCH_TICKETS = 64
 
-@router.post("/api/webapp/socket-ticket")
-async def issue_socket_ticket(request: Request, socket: str = "", profile: str | None = None,
-                              plugin: str | None = None, connection_id: str | None = None):
-    """The browser's one-use ticket for one dial of *socket* on this same origin: ``gateway`` for
-    ``/api/ws`` (also offered as the ``hermes-gateway-ticket.`` subprotocol), ``host-terminal`` for
-    ``/api/host-terminal``, ``speak-stream`` and ``transcribe-stream`` for ``/api/audio/<name>``,
-    ``relay`` for ``/api/relay/<id>/...``, and ``plugin`` for ``/api/plugins/<plugin>/...`` (offered
-    only as the ``hermes-plugin-ticket.`` subprotocol). The upgrade gate redeems it as this caller's
-    login; it opens that socket and nothing else, so the browser mints one per dial. A ``gateway``
-    or ``plugin`` ticket minted with *profile* binds it so the socket answers for *profile*, never
-    for the gateway's launch profile."""
-    from hermes_cli.config import get_process_hermes_home
-    from hermes_cli.web_server_cron import _cron_profile_home
-    from hermes_cli.web_server_profiles import _is_current_profile
 
+def _refuse_oversized_batch(asked: int) -> None:
+    """429 for a batch the REQUEST asks for, before a list of that size is built for it.
+
+    ``asked`` is a number out of the body, never the length of a list built from the body:
+    ``[socket] * count`` is a count-sized allocation this process pays before any cap could refuse
+    it, for a body of ~50 bytes.
+    """
+    if asked > MAX_BATCH_TICKETS:
+        raise HTTPException(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+
+
+async def _batch_socket_names(request: Request, socket: str) -> list[str] | None:
+    """The sockets one POST asks for, in order — None for the body-less single-ticket query form.
+
+    Body: ``{"sockets": [name, ...]}`` (one ticket per entry) or ``{"socket": name, "count": n}``
+    (n dials of that socket; ``socket`` defaults to the query's). Nothing else is accepted: a batch
+    names sockets explicitly, so a typo is a 400 rather than a silence. ``count`` is bounded from the
+    number itself, before it is materialised, so ``{"socket": "gateway", "count": 1000000000}`` is a
+    429 rather than a count-sized list.
+    """
+    raw = await request.body()
+    if not raw:
+        return None
+    try:
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(400, "Batch ticket body is not JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Batch ticket body must be an object")
+    count, names = body.get("count"), body.get("sockets")
+    if count is not None:
+        if names is not None:
+            raise HTTPException(400, "Batch ticket takes {sockets: [...]} or {socket, count}, not both")
+        if type(count) is not int or count < 1:
+            raise HTTPException(400, "count must be a positive integer")
+        _refuse_oversized_batch(count)
+        names = [body.get("socket") or socket] * count
+    if not isinstance(names, list) or not names:
+        raise HTTPException(400, "Batch ticket needs {sockets: [...]} or {socket, count}")
+    _refuse_oversized_batch(len(names))
+    if not all(isinstance(name, str) and name for name in names):
+        raise HTTPException(400, "Unknown socket")
+    return names
+
+
+def _check_socket_surface(request: Request, socket: str) -> bool:
+    """400 for a socket no ticket opens, 404 when this surface mints none; whether it checks a profile."""
     if socket not in SOCKET_TICKETS:
         raise HTTPException(400, "Unknown socket")
     surface, checks_profile = SOCKET_TICKETS[socket]
     if not getattr(policy(request.app.state), surface):
         raise HTTPException(404, f"Webapp {socket} tickets are unavailable on this surface")
-    identity, session_token = _ticket_principal(request)
+    return checks_profile
+
+
+def _ticket_scope(socket: str, checks_profile: bool, profile: str | None, plugin: str | None,
+                  connection_id: str | None) -> dict:
+    """What one *socket* ticket is bound to (``mint_socket_ticket``'s scope keywords), validated:
+    400/404 for a plugin, connection or profile the ticket cannot answer for."""
+    from hermes_cli.config import get_process_hermes_home
+    from hermes_cli.web_server_cron import _cron_profile_home
+    from hermes_cli.web_server_profiles import _is_current_profile
+
     validated_plugin: str | None = None
     if socket == PLUGIN_SOCKET or (socket == RELAY_SOCKET and plugin is not None):
         validated_plugin = validate_plugin_id(plugin)
@@ -309,9 +356,57 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
             remote_profile = ""
     elif connection_id is not None:
         raise HTTPException(400, "Connection scope is only valid for relayed plugin tickets")
-    return _socket_ticket_response(request, identity, socket, session_token,
-                                   profile_home=profile_home, plugin=validated_plugin,
-                                   remote_profile=remote_profile, connection_id=validated_connection)
+    return {"profile_home": profile_home, "plugin": validated_plugin, "remote_profile": remote_profile,
+            "connection_id": validated_connection}
+
+
+@router.post("/api/webapp/socket-ticket")
+async def issue_socket_ticket(request: Request, socket: str = "", profile: str | None = None,
+                              plugin: str | None = None, connection_id: str | None = None):
+    """The browser's one-use ticket for one dial of *socket* on this same origin: ``gateway`` for
+    ``/api/ws`` (also offered as the ``hermes-gateway-ticket.`` subprotocol), ``host-terminal`` for
+    ``/api/host-terminal``, ``speak-stream`` and ``transcribe-stream`` for ``/api/audio/<name>``,
+    ``relay`` for ``/api/relay/<id>/...``, and ``plugin`` for ``/api/plugins/<plugin>/...`` (offered
+    only as the ``hermes-plugin-ticket.`` subprotocol). The upgrade gate redeems it as this caller's
+    login; it opens that socket and nothing else, so the browser mints one per dial. A ``gateway``
+    or ``plugin`` ticket minted with *profile* binds it so the socket answers for *profile*, never
+    for the gateway's launch profile.
+
+    A reconnect burst can mint all of its tickets in ONE request: post ``{"sockets": [name, ...]}``
+    or ``{"socket": name, "count": n}`` and read ``{"tickets": [{socket, ticket, ttl_seconds}, ...]}``
+    back in the order asked. Every ticket keeps every property of the single form — single use, 30 s
+    TTL, this caller's identity, this surface's policy, its own audit line at redemption — because
+    the batch changes the round trip, not the grant. A batch carries no *plugin* or *connection_id*
+    scope (400): those bind one plugin and one saved connection per ticket. A body-less request keeps
+    the original single-ticket answer.
+    """
+    names = await _batch_socket_names(request, socket)
+    if names is None:
+        checks_profile = _check_socket_surface(request, socket)
+        identity, session_token = _ticket_principal(request)
+        scope = _ticket_scope(socket, checks_profile, profile, plugin, connection_id)
+        return _socket_ticket_response(request, identity, socket, session_token, **scope)
+    if plugin is not None or connection_id is not None:
+        raise HTTPException(400, "Plugin and connection scopes are minted one ticket per request")
+    checks = {name: _check_socket_surface(request, name) for name in names}
+    identity, session_token = _ticket_principal(request)
+    # Every name is validated before the first ticket exists: a refused batch mints nothing.
+    scopes = {name: _ticket_scope(name, checks[name], profile, None, None) for name in checks}
+    return _batch_ticket_response(request, identity, session_token, names, scopes)
+
+
+def _batch_ticket_response(request: Request, identity: dict, session_token: str | None, names: list[str],
+                           scopes: dict[str, dict]) -> JSONResponse:
+    """One ``mint_socket_ticket`` per named socket, in order: batching is the round trip, never the
+    credential — each is the same single-use ticket the single form mints, with its own grant."""
+    from hermes_cli.dashboard_auth.ws_tickets import TTL_SECONDS
+    from hermes_cli.webapp_sign_in import sign_in_of
+
+    sign_in = sign_in_of(request)
+    tickets = [{"socket": name, "ticket": mint_socket_ticket(identity, name, session_token=session_token,
+                                                              sign_in=sign_in, **scopes[name]),
+                "ttl_seconds": TTL_SECONDS} for name in names]
+    return JSONResponse({"tickets": tickets, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/webapp/window-session")

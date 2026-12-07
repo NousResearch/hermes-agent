@@ -1560,7 +1560,7 @@ class SearchMixin:
             reads.append(
                 f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
-                f"echo $((o - s)); tail -c +$((s + 1)) {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
+                f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self._fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
             window = _match_window(out, half, span)

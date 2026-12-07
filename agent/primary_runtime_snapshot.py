@@ -46,6 +46,18 @@ def _snapshot_primary_runtime(agent):
         })
 
 
+def live_pool_entry(agent, rt: dict[str, Any]) -> Any:
+    """The pool entry the primary holds now when a rotation replaced ``rt``'s key since the snapshot
+    was taken; None when nothing rotated or the bound pool is not the primary's."""
+    pool, entry_id = getattr(agent, "_credential_pool", None), getattr(agent, "_credential_pool_entry_id", None)
+    if pool is None or not entry_id or getattr(agent, "api_key", None) == rt.get("api_key"):
+        return None
+    from agent.credential_pool import credential_pool_matches_provider
+    if not credential_pool_matches_provider(pool, rt.get("provider"), base_url=rt.get("base_url")):
+        return None
+    return next((e for e in pool.entries() if getattr(e, "id", None) == entry_id), None)
+
+
 def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
     """The ``_primary_runtime`` record that persists a switch across turns."""
     cc = getattr(agent, "context_compressor", None) or None

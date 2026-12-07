@@ -42,6 +42,7 @@ vi.mock('@/store/profile', async importOriginal => {
 })
 
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { patchPortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalNonExplicitShelfSessions,
@@ -113,6 +114,32 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     id: 'p_big',
     name: 'Big',
     path: '/repo'
+  }
+
+  /** A 26-chat project paged to the end: page 1 is s-26..s-2, the tail row is s-01, no cursor left. */
+  function seedFullyPagedProject(projectId: string) {
+    const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${26 - i}`, 1_700_000_000 + (26 - i) * 10))
+    const lastRow = makeSession('s-01', 1_700_000_010)
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: projectId,
+        nextCursor: 'cur-1',
+        previewSessions: page1,
+        sessionCount: 26,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+    appendPortalProjectSessionsPage(owner, projectId, [lastRow], {
+      hasMore: false,
+      nextCursor: null,
+      sessionCount: 26,
+      sessionIds: [lastRow.id]
+    })
+
+    return { key: portalProjectCacheKey(owner, projectId), lastRow, page1 }
   }
 
   beforeEach(() => {
@@ -413,6 +440,257 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(afterExternalDelete?.sessions).toHaveLength(25)
     expect(afterExternalDelete?.nextCursor).toBe('cur-1c')
     expect(afterExternalDelete?.sessionCount).toBe(58)
+  })
+
+  it('re-enables Load older on a fully paged project when the backend total grows without any new row on page 1 or the shelf', () => {
+    const { key, lastRow, page1 } = seedFullyPagedProject('p_grow')
+
+    const fullyPaged = $portalProjectSessions.get()[key]
+    expect(fullyPaged?.sessions).toHaveLength(26)
+    expect(fullyPaged?.hasMore).toBe(false)
+    expect(fullyPaged?.nextCursor).toBeNull()
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow',
+        nextCursor: 'cur-1b',
+        previewSessions: page1,
+        sessionCount: 27,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterGrowth = $portalProjectSessions.get()[key]
+    expect(afterGrowth?.sessions).toHaveLength(25)
+    expect(afterGrowth?.hasMore).toBe(true)
+    expect(afterGrowth?.nextCursor).toBe('cur-1b')
+    expect(afterGrowth?.sessionCount).toBe(27)
+
+    const hiddenOlder = makeSession('s-hidden', 1_700_000_015)
+
+    appendPortalProjectSessionsPage(owner, 'p_grow', [hiddenOlder, lastRow], {
+      expectedCursor: 'cur-1b',
+      hasMore: false,
+      nextCursor: null,
+      sessionCount: 27,
+      sessionIds: [hiddenOlder.id, lastRow.id]
+    })
+
+    const afterLoadOlder = $portalProjectSessions.get()[key]
+    const expectedIds = [...page1, hiddenOlder, lastRow].map(r => r.id)
+    expect(afterLoadOlder?.sessions?.map(r => r.id).sort()).toEqual(expectedIds.sort())
+    expect(afterLoadOlder?.hasMore).toBe(false)
+    expect(afterLoadOlder?.nextCursor).toBeNull()
+  })
+
+  it('keeps the loaded older tail of a fully paged project when the total grows only by a new chat on page 1', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_new')
+    const brandNew = makeSession('s-27', 1_700_000_270)
+
+    const refreshedPage1 = [brandNew, ...page1.slice(0, 24)]
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_new',
+        nextCursor: 'cur-1b',
+        previewSessions: refreshedPage1,
+        sessionCount: 27,
+        sessionIds: refreshedPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterNewChat = $portalProjectSessions.get()[key]
+    const ids = afterNewChat?.sessions?.map(r => r.id)
+    expect(ids).toContain('s-01')
+    expect(ids).toContain('s-2')
+    expect(afterNewChat?.sessions).toHaveLength(27)
+    expect(afterNewChat?.sessionCount).toBe(27)
+    expect(afterNewChat?.hasMore).toBe(false)
+    expect(afterNewChat?.nextCursor).toBeNull()
+  })
+
+  it('keeps the loaded older tail when a session delta already inserted the new chat before the head refresh', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_delta')
+    const brandNew = makeSession('s-27', 1_700_000_270, { project_id: 'p_grow_delta' })
+
+    patchPortalProjectSessionRow(owner, brandNew)
+
+    const afterDelta = $portalProjectSessions.get()[key]
+    expect(afterDelta?.sessions).toHaveLength(27)
+    expect(afterDelta?.sessionCount).toBe(26)
+
+    const refreshedPage1 = [brandNew, ...page1.slice(0, 24)]
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_delta',
+        nextCursor: 'cur-1b',
+        previewSessions: refreshedPage1,
+        sessionCount: 27,
+        sessionIds: refreshedPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterHeadRefresh = $portalProjectSessions.get()[key]
+    const ids = afterHeadRefresh?.sessions?.map(r => r.id)
+    expect(ids).toContain('s-01')
+    expect(ids).toContain('s-2')
+    expect(afterHeadRefresh?.sessions).toHaveLength(27)
+    expect(afterHeadRefresh?.hasMore).toBe(false)
+    expect(afterHeadRefresh?.nextCursor).toBeNull()
+  })
+
+  it('keeps the loaded older tail when the only new head row is removed locally before the head refresh lands', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_removed')
+    const brandNew = makeSession('s-27', 1_700_000_270)
+
+    tombstoneSessions([brandNew.id])
+
+    const refreshedPage1 = [brandNew, ...page1.slice(0, 24)]
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_removed',
+        nextCursor: 'cur-1b',
+        previewSessions: refreshedPage1,
+        sessionCount: 27,
+        sessionIds: refreshedPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterHeadRefresh = $portalProjectSessions.get()[key]
+    const ids = afterHeadRefresh?.sessions?.map(r => r.id)
+    expect(ids).not.toContain('s-27')
+    expect(ids).toContain('s-01')
+    expect(ids).toContain('s-2')
+    expect(afterHeadRefresh?.hasMore).toBe(false)
+    expect(afterHeadRefresh?.nextCursor).toBeNull()
+  })
+
+  it('reopens paging when a delta-inserted chat is removed and an unseen older chat joins', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_delta_removed')
+    const brandNew = makeSession('s-27', 1_700_000_270, { project_id: 'p_grow_delta_removed' })
+
+    patchPortalProjectSessionRow(owner, brandNew)
+
+    const afterDelta = $portalProjectSessions.get()[key]
+    expect(afterDelta?.sessions).toHaveLength(27)
+    expect(afterDelta?.sessionCount).toBe(26)
+
+    tombstoneSessions([brandNew.id])
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_delta_removed',
+        nextCursor: 'cur-1b',
+        previewSessions: page1,
+        sessionCount: 27,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterHeadRefresh = $portalProjectSessions.get()[key]
+    expect(afterHeadRefresh?.hasMore).toBe(true)
+    expect(afterHeadRefresh?.nextCursor).toBe('cur-1b')
+  })
+
+  it('reopens paging when an existing page-1 chat is removed locally while an unseen older chat joins', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_page1_removed')
+
+    tombstoneSessions(['s-20'])
+
+    // The backend has not processed the removal yet, so its page 1 still lists s-20.
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_page1_removed',
+        nextCursor: 'cur-1b',
+        previewSessions: page1,
+        sessionCount: 27,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterHeadRefresh = $portalProjectSessions.get()[key]
+    expect(afterHeadRefresh?.hasMore).toBe(true)
+    expect(afterHeadRefresh?.nextCursor).toBe('cur-1b')
+  })
+
+  it('reopens paging when a locally removed page-1 chat survives one refresh and an unseen older chat joins on the next', () => {
+    const { key, page1 } = seedFullyPagedProject('p_grow_removed_twice')
+
+    tombstoneSessions(['s-20'])
+
+    // The backend has not processed the removal on either refresh, so its page 1 still lists s-20.
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_removed_twice',
+        nextCursor: 'cur-1b',
+        previewSessions: page1,
+        sessionCount: 26,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_removed_twice',
+        nextCursor: 'cur-1c',
+        previewSessions: page1,
+        sessionCount: 27,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterSecondRefresh = $portalProjectSessions.get()[key]
+    expect(afterSecondRefresh?.hasMore).toBe(true)
+    expect(afterSecondRefresh?.nextCursor).toBe('cur-1c')
+  })
+
+  it('reopens paging when a fully paged project with excluded rows grows and the excluded rows surface on page 1', () => {
+    const walked85 = Array.from({ length: 85 }, (_, i) => makeSession(`s-${85 - i}`, 1_700_000_000 + (85 - i) * 10))
+    const excluded1 = makeSession('s-86', 1_700_000_000 + 86 * 10)
+    const excluded2 = makeSession('s-87', 1_700_000_000 + 87 * 10)
+    const key = portalProjectCacheKey(owner, 'p_grow_excluded')
+
+    // s-86 and s-87 are in the authoritative total of 87 but were never paged in.
+    setPortalProjectSessionsLoaded(owner, 'p_grow_excluded', walked85, walked85.map(r => r.id), 87, {
+      hasMore: false,
+      nextCursor: null,
+      shelfSessions: []
+    })
+
+    const refreshedPage1 = [excluded2, excluded1, ...walked85.slice(0, 23)]
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_grow_excluded',
+        nextCursor: 'cur-1b',
+        previewSessions: refreshedPage1,
+        sessionCount: 88,
+        sessionIds: refreshedPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const afterHeadRefresh = $portalProjectSessions.get()[key]
+    expect(afterHeadRefresh?.hasMore).toBe(true)
+    expect(afterHeadRefresh?.nextCursor).toBe('cur-1b')
   })
 
   it('resets Portal caches to fresh page 1 + fresh cursor when >=25 new chats arrive with zero overlap', () => {

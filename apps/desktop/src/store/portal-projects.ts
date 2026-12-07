@@ -741,10 +741,72 @@ function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean 
   return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
 }
 
+/** Counts rows that share no identity with an earlier row, so repeated copies and lineage aliases
+ *  of one conversation count once. */
+function countDistinctConversations(rows: readonly SessionInfo[]): number {
+  const seenIds = new Set<string>()
+  let count = 0
+
+  for (const row of rows) {
+    if (!rowSharesIdentity(row, seenIds)) {
+      count += 1
+    }
+
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        seenIds.add(id)
+      }
+    }
+  }
+
+  return count
+}
+
+interface PagedTailContext {
+  hadLoadedTail: boolean
+  locallyRemovedCount: number
+  removedNow: ReadonlySet<string>
+  survivingPrev: readonly SessionInfo[]
+}
+
+/** True when a head refresh makes the cached older tail stale: the backend total shrank by more
+ *  than local removals explain, or, for an exhausted cache with a loaded tail, the total grew past
+ *  the cached baseline and the cached conversations plus the reply's page 1 and shelf still fall
+ *  short of the new total. */
+function isStalePagedTail(
+  prev: PortalProjectBackendSessions | undefined,
+  input: PagedPortalHeadInput,
+  ctx: PagedTailContext
+): boolean {
+  if (prev === undefined) {
+    return false
+  }
+
+  const unexpectedShrink = input.freshSessionCount < Math.max(0, prev.sessionCount - ctx.locallyRemovedCount)
+  // A live delta can insert a chat without updating `sessionCount`, so the distinct surviving cached
+  // conversation count floors the baseline. Once the total grows past it, reopen paging if the cached
+  // conversations plus every conversation in this reply still cannot account for the new total.
+  const survivingKnownRows = [
+    ...ctx.survivingPrev,
+    ...(prev.shelfSessions ?? []).filter(
+      row => !isCachedPortalRowRemoved(row, ctx.removedNow, prev.tailRemovalSnapshot)
+    )
+  ]
+  const growthBaseline = Math.max(prev.sessionCount, countDistinctConversations(survivingKnownRows))
+  const unexplainedGrowth =
+    prev.hasMore === false &&
+    ctx.hadLoadedTail &&
+    input.freshSessionCount > growthBaseline &&
+    countDistinctConversations([...survivingKnownRows, ...input.freshRows, ...input.shelfSessions]) <
+      input.freshSessionCount
+
+  return unexpectedShrink || unexplainedGrowth
+}
+
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
- *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
- *  a >=page-size burst leaves no overlap with previously loaded rows (preventing permanent gaps). */
+ *  drops stale tails (`isStalePagedTail`), and resets to page 1 + fresh cursor when a >=page-size
+ *  burst leaves no overlap with previously loaded rows (preventing permanent gaps). */
 function mergePagedPortalProjectHead(
   prev: PortalProjectBackendSessions | undefined,
   input: PagedPortalHeadInput
@@ -765,8 +827,7 @@ function mergePagedPortalProjectHead(
   const prevIds = new Set(survivingPrev.map(row => row.id))
   const overlapsPrev = freshRows.some(row => prevIds.has(row.id))
   const contiguous = !input.hasMore || overlapsPrev
-  const unexpectedShrink =
-    prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
+  const staleTail = isStalePagedTail(prev, input, { hadLoadedTail, locallyRemovedCount, removedNow, survivingPrev })
   const freshShelfByIdentity = new Map<string, SessionInfo>()
 
   for (const row of shelfSessions) {
@@ -778,7 +839,7 @@ function mergePagedPortalProjectHead(
   }
 
   const olderTail =
-    hadLoadedTail && contiguous && !unexpectedShrink
+    hadLoadedTail && contiguous && !staleTail
       ? survivingPrev
           .filter(row => !rowSharesIdentity(row, freshIds))
           .map(row => {

@@ -198,7 +198,7 @@ def test_codex_override_never_runs_on_the_default_providers_endpoint(store_facto
             "base_url": "https://inference-api.nousresearch.com/v1"}
     calls = iter([RuntimeError("refresh blip"), codex if codex_on_turn == "recovers" else RuntimeError("gone")])
 
-    def _for_provider(provider, target_model=None, base_url=None):
+    def _for_provider(provider, target_model=None):
         assert provider == "openai-codex"
         nxt = next(calls)
         if isinstance(nxt, Exception):

@@ -55,3 +55,16 @@ def test_agent_keeps_its_own_pool_when_a_sibling_is_listed_first(tmp_path, monke
                     skip_memory=True)
     assert agent.api_key == key
     assert getattr(agent._credential_pool, "provider", None) == pool
+
+
+def test_placeholder_api_key_beside_the_shared_key_env_keeps_the_entry_as_owner(tmp_path, monkeypatch):
+    """A placeholder ``api_key`` is never seeded beside ``key_env``, so it does not make the entry another
+    account: the bare route keeps the entry's pool (and its backup rows)."""
+    monkeypatch.setenv("ACCOUNT_KEY", MAIN_KEY)
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "key_env": "ACCOUNT_KEY"},
+        "custom_providers": [{"name": "Own", "base_url": URL, "api_key": "dummy", "key_env": "ACCOUNT_KEY"}],
+    })
+    from agent.custom_entry_pool import bare_custom_owner
+
+    assert (bare_custom_owner(URL) or ("",))[0] == "own"

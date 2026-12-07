@@ -240,10 +240,13 @@ def _entry_holds_credential(entry: dict[str, Any], literal: str, key_env: str) -
     ``key_env`` (``hermes model`` writes ``model.api_key: ${VAR}`` beside ``key_env: VAR``). A
     ``key_cmd`` mints its own token, so it is another account's."""
     from agent.credential_pool import get_env_prefer_dotenv
+    from hermes_cli.auth import has_usable_secret
     if str(entry.get("key_cmd") or "").strip():
         return False
-    # The entry's raw ``api_key`` is what its ``config:<name>`` pool row carries, unresolved or not.
-    entry_literal, entry_env = str(entry.get("api_key") or "").strip(), _key_env_name(entry)
+    # The entry's raw ``api_key`` is what its ``config:<name>`` pool row carries, unresolved or not;
+    # a placeholder beside ``key_env`` is never seeded (``_seed_custom_pool``), so it is no key.
+    raw, entry_env = str(entry.get("api_key") or "").strip(), _key_env_name(entry)
+    entry_literal = raw if has_usable_secret(raw) or not entry_env else ""
     if not literal and not entry_literal and key_env and entry_env == key_env:
         return True
     key = literal or (get_env_prefer_dotenv(key_env).strip() if key_env else "")

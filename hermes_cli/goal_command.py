@@ -89,7 +89,10 @@ def _gate_add(mgr, arg):
     while match := _FREEZE_FLAG.match(arg):
         quoted = match.group(1) if match.group(1) is not None else match.group(2)
         values = [quoted] if quoted is not None else match.group(3).split(",")
-        freeze.extend(p for p in values if p)
+        if not all(values):
+            # Dropping it would add the gate with less protection than was asked for.
+            raise ValueError("--freeze needs a path")
+        freeze.extend(values)
         arg = arg[match.end():]
     gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
     frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if freeze else "")

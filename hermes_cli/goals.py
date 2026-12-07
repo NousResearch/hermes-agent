@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import threading
@@ -58,10 +59,12 @@ DEFAULT_GATE_MAX_RETRIES = 3
 _MAX_BARRIER_WAIT_S = 30 * 60
 # Bounded tail of a failed gate's combined stdout/stderr fed back to the agent.
 _GATE_OUTPUT_TAIL_CHARS = 3000
-# ``/goal gate add --freeze <path>``: caches the gate's own run writes inside a frozen tree, so they
-# never count as an edit; the file cap keeps one hash pass bounded at every turn boundary.
-_FREEZE_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-_FREEZE_SKIP_SUFFIXES = (".pyc", ".pyo")
+# ``/goal gate add --freeze <path>``: the cache directories a check regenerates on every run are the
+# only entries left out of the digest (their contents are never read by a frozen gate, which gets a
+# private bytecode prefix); everything else, stray ``.pyc`` files included, is hashed. A tree holding
+# a repository (``.git``) is refused at add time: its hooks and config run code yet change on every
+# commit. The entry cap keeps one hash pass bounded at every turn boundary.
+_FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
 _FREEZE_MAX_FILES = 10_000
 
 
@@ -397,14 +400,20 @@ class GoalGate:
 
 
 def _file_sha256(path: Path) -> str:
+    # Non-blocking open + fstat: an entry swapped for a FIFO after the type scan must not hang the
+    # hash pass; anything but a regular file reads as changed.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError(f"{path} is no longer a regular file")
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with os.fdopen(fd, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
 
 
-def _freeze_entries(root: Path, path: str, allow_links: bool):
+def _freeze_entries(root: Path, path: str, adding: bool):
     """``(kind, relative path, value)`` for every entry under ``root``, read with ``lstat`` so
     nothing is followed and only regular files are opened (a FIFO would block the hash pass).
     A symlink records its target text; at add time one is refused, because what it points to
@@ -419,8 +428,10 @@ def _freeze_entries(root: Path, path: str, allow_links: bool):
             count += 1
             if count > _FREEZE_MAX_FILES:
                 raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} entries; freeze a narrower path")
+            if adding and entry.name == ".git":
+                raise ValueError(f"{path} contains a repository ({rel}); freeze the test files, not the repo")
             if entry.is_symlink():
-                if not allow_links:
+                if adding:
                     raise ValueError(f"{path} contains a symlink ({rel}); freeze the path it points to instead")
                 yield "link", rel, os.readlink(entry.path)
             elif entry.is_dir(follow_symlinks=False):
@@ -428,24 +439,23 @@ def _freeze_entries(root: Path, path: str, allow_links: bool):
                     yield "dir", rel, ""
                     stack.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
-                if not entry.name.endswith(_FREEZE_SKIP_SUFFIXES):
-                    yield "file", rel, _file_sha256(Path(entry.path))
+                yield "file", rel, _file_sha256(Path(entry.path))
             else:
                 yield "special", rel, ""
 
 
-def freeze_digest(path: str, cwd: Optional[str], *, allow_links: bool = True) -> str:
+def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str:
     """SHA-256 of a file, or of every entry under a directory (names, types, file contents,
     symlink targets), so an added, removed, retyped or edited entry anywhere changes the digest.
     Raises ``FileNotFoundError`` for a missing path, ``ValueError`` past ``_FREEZE_MAX_FILES``
-    entries or (``allow_links=False``) for a symlink inside the tree."""
+    entries or, when ``adding``, for a symlink or repository inside the tree."""
     root = (Path(cwd or ".") / Path(path).expanduser()).resolve()
     if root.is_file():
         return _file_sha256(root)
     if not root.is_dir():
         raise FileNotFoundError(f"no such file or directory: {path}")
     h = hashlib.sha256()
-    for kind, rel, value in _freeze_entries(root, path, allow_links):
+    for kind, rel, value in _freeze_entries(root, path, adding):
         h.update(f"{kind}\0{rel}\0{value}\n".encode())
     return h.hexdigest()
 
@@ -493,23 +503,25 @@ def _gate_env(gate: GoalGate):
 def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
     """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
     the process and counts as exit code -1."""
-    with _gate_env(gate) as env:
-        try:
-            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding of
-            # one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader thread and
-            # the tail the agent needs arrives empty.
+    try:
+        # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
+        # is a failed gate the loop reports, not an exception that ends the goal check.
+        with _gate_env(gate) as env:
+            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
+            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
+            # thread and the tail the agent needs arrives empty.
             proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
                 gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
                 check=False,
             )
-            combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-            return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
-        except subprocess.TimeoutExpired as exc:
-            out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
-            return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
-        except Exception as exc:
-            return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
+        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+        return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
+    except subprocess.TimeoutExpired as exc:
+        out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
+        return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
+    except Exception as exc:
+        return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
 
 
 # ── Goal state ────────────────────────────────────────────────────────
@@ -1369,7 +1381,7 @@ class GoalManager:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
                 try:
-                    frozen[path] = freeze_digest(path, cwd, allow_links=False)
+                    frozen[path] = freeze_digest(path, cwd, adding=True)
                 except OSError as exc:
                     raise ValueError(f"cannot freeze {path}: {exc}") from exc
         gate = GoalGate(
@@ -1437,8 +1449,8 @@ class GoalManager:
                     "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
                 passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
-                # Re-check after the run: a file swapped in while the command ran would otherwise
-                # pass on the hash taken before it started.
+                # Re-check after the run: catches a frozen file left changed by the time the
+                # command exits. A swap restored before exit is not caught (that needs a snapshot).
                 changed = gate.changed_frozen_paths(gate_cwd) if passed else []
                 if changed:
                     passed, exit_code, tail = False, -1, (

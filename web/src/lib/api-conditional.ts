@@ -23,7 +23,7 @@ export type ConditionalFetcher = <T>(
     ifNoneMatch?: string;
     onEtag: (etag: string | null) => void;
   },
-) => Promise<T>;
+) => Promise<T | typeof HTTP_NOT_MODIFIED>;
 
 export interface ConditionalGet {
   /** GET `url`, revalidating with the stored ETag when there is one. */
@@ -42,20 +42,23 @@ export function createConditionalGet(fetcher: ConditionalFetcher): ConditionalGe
     async get<T>(url: string): Promise<T> {
       const cached = entries.get(url) as { etag: string; value: T } | undefined;
       let etag: string | null = null;
-      const result = await fetcher<T | typeof HTTP_NOT_MODIFIED>(url, {
+      const result = await fetcher<T>(url, {
         ...(cached ? { ifNoneMatch: cached.etag } : {}),
         onEtag: (value) => {
           etag = value;
         },
       });
 
-      if (result === HTTP_NOT_MODIFIED && cached) {
-        return cached.value;
+      if (result === HTTP_NOT_MODIFIED) {
+        if (cached) {
+          return cached.value;
+        }
+        throw new Error(`Unexpected 304 Not Modified without cached payload for ${url}`);
       }
 
       if (etag) {
         entries.delete(url); // re-insert refreshes eviction recency
-        entries.set(url, { etag, value: result as T });
+        entries.set(url, { etag, value: result });
         while (entries.size > MAX_ENTRIES) {
           const oldest = entries.keys().next().value;
 
@@ -64,7 +67,7 @@ export function createConditionalGet(fetcher: ConditionalFetcher): ConditionalGe
         }
       }
 
-      return result as T;
+      return result;
     },
     reset() {
       entries.clear();

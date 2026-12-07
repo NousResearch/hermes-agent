@@ -16,6 +16,7 @@ import {
   HTTP_NOT_MODIFIED,
   __resetConditionalCacheForTests,
 } from "./api";
+import { createConditionalGet } from "./api-conditional";
 
 beforeEach(() => {
   __resetConditionalCacheForTests();
@@ -53,11 +54,14 @@ describe("fetchJSON conditional support", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await fetchJSON("/api/sessions?limit=20", undefined, {
+    const result = await fetchJSON<{ total: number }>("/api/sessions?limit=20", undefined, {
       ifNoneMatch: '"abc"',
     });
 
     expect(result).toBe(HTTP_NOT_MODIFIED);
+    if (result !== HTTP_NOT_MODIFIED) {
+      expect.unreachable(`expected 304 sentinel, got total=${result.total}`);
+    }
     const headers = fetchMock.mock.calls[0][1]?.headers;
     expect(headers).toBeInstanceOf(Headers);
     expect((headers as Headers).get("if-none-match")).toBe('"abc"');
@@ -74,11 +78,20 @@ describe("fetchJSON conditional support", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const seen: Array<string | null> = [];
-    await fetchJSON("/api/sessions?limit=20", undefined, {
+    const body = await fetchJSON<{ ok: boolean }>("/api/sessions?limit=20", undefined, {
       onEtag: (etag) => seen.push(etag),
     });
 
+    expect(body.ok).toBe(true);
     expect(seen).toEqual(['"v1"']);
+  });
+
+  it("rejects an unexpected 304 when no cached entry exists", async () => {
+    const conditional = createConditionalGet(async () => HTTP_NOT_MODIFIED);
+
+    await expect(conditional.get<{ total: number }>("/api/sessions")).rejects.toThrow(
+      /Unexpected 304 Not Modified/,
+    );
   });
 });
 

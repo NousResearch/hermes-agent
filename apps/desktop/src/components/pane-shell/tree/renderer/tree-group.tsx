@@ -554,7 +554,8 @@ interface ZoneMenuHit {
   stripGap: boolean
 }
 
-/** What a right-click in a zone landed on. */
+/** What a right-click in a zone landed on. A touch/pen hold opens the menu
+ *  from a pointer timer with no contextmenu, so its press resolves it too. */
 function zoneMenuHit(target: HTMLElement): ZoneMenuHit {
   const chip = target.closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined
 
@@ -853,6 +854,7 @@ export function TreeGroup({
       // PREVIOUS target, and landing on the uncloseable workspace dropped
       // Close from the menu for a pane that closes fine.
       onContextMenu={e => setMenuHit(zoneMenuHit(e.target as HTMLElement))}
+      onPointerDownCapture={e => e.pointerType !== 'mouse' && setMenuHit(zoneMenuHit(e.target as HTMLElement))}
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >

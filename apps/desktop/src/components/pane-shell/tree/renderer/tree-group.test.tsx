@@ -617,6 +617,28 @@ describe('TreeGroup', () => {
     // A tab still answers with its own menu.
     fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"]')!, { button: 2 })
     expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload', 'Close', 'Close others']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A touch hold opens the menu with no contextmenu event, so its own press
+    // decides: a body hold after a gap right-click is the tab's menu again.
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() })
+    )
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    const hold = (target: Element) =>
+      act(() => {
+        fireEvent.pointerDown(target, { button: 0, pointerType: 'touch' })
+        vi.advanceTimersByTime(800)
+        fireEvent.pointerUp(target, { button: 0, pointerType: 'touch' })
+      })
+
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-zone-tabstrip="gap-zone"]')!, { button: 2 })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    hold(screen.getByText('tool-b', { selector: '[data-zone-body] div' }))
+    expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload']))
     $layoutTree.set(null)
   })
 

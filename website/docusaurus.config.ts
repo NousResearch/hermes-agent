@@ -167,10 +167,16 @@ const config: Config = {
         },
         blog: false,
         sitemap: {
-          // The public host 308s /docs/plugins/* to /marketplace/* and
-          // robots.txt disallows /docs/search, so neither belongs in the
-          // sitemap; /docs/skills is a redirect to /docs/user-guide/skills.
-          ignorePatterns: ['/docs/plugins/**', '/docs/search', '/docs/skills*'],
+          // The public host 308s /docs/plugins/* to /marketplace/*, robots.txt
+          // disallows /docs/search and /docs/zh-Hans/search, and /docs/skills
+          // is a redirect to /docs/user-guide/skills, so none of them belong
+          // in the sitemap.
+          ignorePatterns: [
+            '/docs/plugins/**',
+            '/docs/search',
+            '/docs/zh-Hans/search',
+            '/docs/skills*',
+          ],
           // The host 308s category-index URLs with a trailing slash
           // (/docs/, /docs/integrations/, ...) to the slashless form, so the
           // sitemap must emit them without it. Do not use the global

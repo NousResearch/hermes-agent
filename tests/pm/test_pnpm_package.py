@@ -62,6 +62,9 @@ def test_drift_skips_the_build_only_pnpm_on_a_sealed_install(tmp_path, monkeypat
     from pm import install, registry
 
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "tools"))  # no host store answers for pnpm
+    # A target that requires pnpm up front (Termux's on_demand makes it optional everywhere).
+    monkeypatch.setattr(install, "current_target", lambda: "linux-x64")
+    monkeypatch.setattr("pm.store.current_target", lambda: "linux-x64")
     monkeypatch.setattr(install.paths, "facts_path", lambda: tmp_path / "facts.json")
     monkeypatch.setattr(install.paths, "runtime_facts_path", lambda: tmp_path / "runtime-facts.json")
     (tmp_path / "facts.json").write_text("{}", encoding="utf-8")

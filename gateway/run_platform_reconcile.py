@@ -34,7 +34,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -65,13 +65,23 @@ class BuildPrint:
     can share a manifest name; it used to be the registration alone, so a platform another plugin took
     over kept its old adapter); ``env`` = the profile ``.env`` values the platform owns
     (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
-    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt)."""
+    config. ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
+    taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
+    (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
+    once they are met, never while they stay unmet, and a built adapter never restarts over its probe."""
     config: str
     env: Optional[str] = None
+    ready: Optional[bool] = None
 
     def differs(self, other: BuildPrint) -> bool:
         return self.config != other.config or (
-            self.env is not None and other.env is not None and self.env != other.env)
+            self.env is not None and other.env is not None and self.env != other.env) or (
+            self.ready is False and other.ready is True)
+
+    def built(self) -> BuildPrint:
+        """This print once an adapter was built from it: its requirements no longer decide anything."""
+        return replace(self, ready=None) if self.ready is not None else self
 
 
 def _digest(material: Any) -> str:
@@ -107,9 +117,20 @@ def _platform_owner(name: str) -> str:
     return str(getattr(entry, "plugin_name", "") or "")
 
 
+def _requirements_met(entry: Any) -> Optional[bool]:
+    """The registered entry's passive requirements probe (no install); None without an entry."""
+    check = getattr(entry, "check_fn", None) if entry is not None else None
+    if check is None:
+        return None
+    with _log_suppressed(logging.DEBUG, "check_fn for %s raised", getattr(entry, "name", "?"), exc_info=True):
+        return bool(check())
+    return False
+
+
 def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
-    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry): run off-loop."""
+    (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry, runs the entry's
+    requirements probe): run off-loop."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import settled_plugin_registrations
     # Read between sweeps: mid force-reload (another plugin installed or enabled) every plugin platform is
@@ -130,7 +151,7 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     prefixes = platform_env_prefixes(platform.value)
     owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
-    return BuildPrint(config, _digest(owned))
+    return BuildPrint(config, _digest(owned), _requirements_met(entry))
 
 
 @dataclass(frozen=True)
@@ -562,6 +583,7 @@ class GatewayPlatformReconcileMixin:
         prints[platform] = build_print
         adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
+            prints[platform] = build_print.built()
             # Under multiplexing the default profile needs the same whole-handler runtime scope as a
             # secondary (authorization and prompt rendering run before the agent-turn scope).
             self._wire_adapter_handlers(adapter)
@@ -752,7 +774,7 @@ class GatewayPlatformReconcileMixin:
         prints = getattr(self, "_profile_build_prints", None)
         if prints is None:
             prints = self._profile_build_prints = {}
-        prints.setdefault(profile_name, {})[platform] = build_print
+        prints.setdefault(profile_name, {})[platform] = build_print.built()
 
     def _secondary_build_print(self, profile_home: Path, platform, platform_config) -> BuildPrint:
         """Blocking; call inside the profile's scope (its plugin registry decides ``registered``)."""

@@ -47,6 +47,7 @@ import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
 import { responseMessageRole, ResponseMessages } from './response-group'
+import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
@@ -416,39 +417,6 @@ export function liveTailStart(
   const ceiling = Math.max(0, groups.length - maxGroups)
 
   return Math.min(floor, Math.max(ceiling, start))
-}
-
-/**
- * React identity of the row a message opens. A stored row's renderer id is
- * built from its position in the page it was read from, so every newest-page
- * re-read that slides the window hands every row in it a new id. Keyed by
- * that id, each settled turn remounted the whole page: a remounted row is a
- * new element with no remembered size, so an off-screen one drops to the
- * contain-intrinsic-size placeholder, the transcript height jumps, and the
- * scrollTop clamp reads as a scroll-up to use-stick-to-bottom (the view stops
- * following). The durable row id is the same row in every page.
- */
-export function transcriptRowKey(message: { id: string; metadata?: { custom?: Record<string, unknown> } }): string {
-  const rowId = message.metadata?.custom?.rowId
-
-  return typeof rowId === 'number' ? `row:${rowId}` : message.id
-}
-
-/**
- * Per-message React keys, indexed like thread.messages. Two rendered messages
- * can carry one durable row (hydration splits a stored row it renders in
- * parts); the later copy keeps its own renderer id as its key.
- */
-export function turnRowKeys(rowKeySignature: string, structuralSignature: string): string[] {
-  const seen = new Set<string>()
-  const ids = structuralSignature.split('\n').map(row => row.split(':')[1])
-
-  return rowKeySignature.split('\n').map((key, index) => {
-    const unique = seen.has(key) ? (ids[index] ?? key) : key
-    seen.add(unique)
-
-    return unique
-  })
 }
 
 /** A group's React key: its first message's row key, as the rows render it. */
@@ -826,7 +794,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
-  const rowKeySignature = useAuiState(s => s.thread.messages.map(transcriptRowKey).join('\n'))
+  const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
+  const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
@@ -973,10 +942,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // clamp looks like a user scroll-up to use-stick-to-bottom.
   const fullPage = renderBudget >= paneBudget
 
-  const rowKeys = useMemo(
-    () => turnRowKeys(rowKeySignature, structuralSignature),
-    [rowKeySignature, structuralSignature]
-  )
+  const rowKeys = useMemo(() => rowKeyLedger.resolve(identitySignature), [identitySignature, rowKeyLedger])
 
   const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
   const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
@@ -1754,7 +1720,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
               {emptyPlaceholder}
             </div>
           ) : (
-            rows
+            <TranscriptRowKeysContext value={rowKeyLedger}>{rows}</TranscriptRowKeysContext>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

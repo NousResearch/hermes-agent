@@ -139,3 +139,20 @@ describe('Make it yours appearance modes', () => {
     expect(isDark()).toBe(false)
   })
 })
+
+describe('Make it yours artwork strip', () => {
+  it('leaves vertical wheel input to the page, even while the strip has room to scroll', () => {
+    systemDark = true
+    const { container } = renderModes()
+    const track = container.querySelector<HTMLElement>('.discovery-artworks-track')!
+
+    Object.defineProperty(track, 'scrollWidth', { configurable: true, value: 2000 })
+    Object.defineProperty(track, 'clientWidth', { configurable: true, value: 600 })
+
+    const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 })
+    track.dispatchEvent(wheel)
+
+    expect(wheel.defaultPrevented).toBe(false)
+    expect(track.scrollLeft).toBe(0)
+  })
+})

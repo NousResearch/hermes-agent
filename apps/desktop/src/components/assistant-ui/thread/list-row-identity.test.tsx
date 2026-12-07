@@ -49,8 +49,8 @@ function storedTurns(pageOffset: number, turns = 4): ThreadMessage[] {
   }).flat()
 }
 
-function Harness({ messages }: { messages: ThreadMessage[] }) {
-  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages, onNew: async () => {} })
+function Harness({ isRunning = false, messages }: { isRunning?: boolean; messages: ThreadMessage[] }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning, messages, onNew: async () => {} })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -59,6 +59,49 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
       </TranscriptWindowProvider>
     </AssistantRuntimeProvider>
   )
+}
+
+const assistantMeta = (custom: Record<string, unknown>) => ({
+  unstable_state: null,
+  unstable_annotations: [],
+  unstable_data: [],
+  steps: [],
+  custom
+})
+
+/**
+ * One turn as it goes from streaming to settled: live ids while it streams, the
+ * same ids bound to their durable rows at completion, then the stored rows under
+ * their own renderer ids once the background refresh re-reads the transcript.
+ */
+function settlingTurn(phase: 'live' | 'bound' | 'stored'): ThreadMessage[] {
+  const live = phase === 'live'
+  const stored = phase === 'stored'
+  const rows = (rowId: number) => (live ? {} : { rowId })
+  const status = live ? { type: 'running' as const } : { type: 'complete' as const, reason: 'stop' as const }
+
+  return [
+    {
+      id: stored ? '1796608018.44-0-user' : 'user-7d3f',
+      role: 'user',
+      content: [{ type: 'text', text: 'write me a long poem about new york' }],
+      attachments: [],
+      createdAt,
+      metadata: { custom: rows(13) }
+    } as ThreadMessage,
+    {
+      id: stored ? '1796608030.58-1-assistant' : 'assistant-stream-1796608021907-1',
+      role: 'assistant',
+      // Reasoning streams first; the answer lands with the settle.
+      content: [
+        { type: 'reasoning', text: 'Stanzas about the river first.' },
+        ...(live ? [] : [{ type: 'text', text: 'Dawn comes up over the East River', sourceRowId: 14 }])
+      ],
+      status,
+      createdAt,
+      metadata: assistantMeta(rows(14))
+    } as unknown as ThreadMessage
+  ]
 }
 
 const turnRows = (container: HTMLElement) => [
@@ -94,5 +137,32 @@ describe('transcript row identity', () => {
       'prompt 2',
       'prompt 3'
     ])
+  })
+
+  it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {
+    // Remounted at settle, the reasoning preview the reader watched snapped shut
+    // above them and everything below jumped up.
+    const settle = async () =>
+      act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+
+    const { container, rerender } = render(<Harness isRunning messages={settlingTurn('live')} />)
+    await settle()
+
+    const [liveRow] = turnRows(container)
+    expect(container.textContent).toContain('Stanzas about the river first.')
+
+    rerender(<Harness messages={settlingTurn('bound')} />)
+    await settle()
+
+    expect(turnRows(container)[0]).toBe(liveRow)
+
+    rerender(<Harness messages={settlingTurn('stored')} />)
+    await settle()
+
+    expect(turnRows(container)[0]).toBe(liveRow)
+    expect(container.textContent).toContain('Stanzas about the river first.')
+    expect(container.textContent).toContain('Dawn comes up over the East River')
   })
 })

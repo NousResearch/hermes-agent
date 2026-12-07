@@ -368,6 +368,13 @@ def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatc
                                     authorize_gate=lambda: None)
     assert refused.error and "symlink" in refused.output  # its target could change unseen
     (tests_dir / "linked").unlink()
+    (tests_dir / ".git").mkdir()
+    refused = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+                                    authorize_gate=lambda: None)
+    assert refused.error and "repository" in refused.output  # hooks/config execute, yet churn
+    (tests_dir / ".git").rmdir()
+    empty = dispatch_goal_command(mgr, 'gate add --freeze "" true', authorize_gate=lambda: None)
+    assert empty.error and mgr.state.gates == []  # never a gate with less protection than asked
     added = dispatch_goal_command(mgr, f'gate add --freeze "tests" "{sys.executable}" tests/check.py',
                                   authorize_gate=lambda: None)
     assert not added.error, added.output

@@ -42,9 +42,13 @@ async function measure(page: Page) {
         .map(el => el.getBoundingClientRect().toJSON() as DOMRect)
 
     const name = [...document.querySelectorAll('[data-portal-composer] .portal-composer-model-name')].find(visible)
+    const caret = document.querySelector('[data-portal-composer] [data-testid="model-pill"] .portal-composer-pill-caret')
 
     return {
       actions: boxes('.portal-composer-mic, .portal-composer-more, [data-slot="composer-trailing-actions"] button'),
+      // The caret is an <svg>, not an HTMLElement: read its box directly.
+      caret: caret ? caret.getBoundingClientRect().width > 0 : false,
+      effort: boxes('[data-testid="reasoning-pill"]').length > 0,
       field: boxes('.portal-composer-field')[0] ?? null,
       name: name ? { text: name.textContent ?? '', width: name.getBoundingClientRect().width } : null,
       pill: boxes('[data-testid="model-pill"]')[0] ?? null,
@@ -89,6 +93,15 @@ async function sweep(page: Page, leg: string, draft: string) {
 
     expect(overlaps(m.field!, m.pill!), label).toBe(false)
 
+    // One dropdown cue per lane: the Effort pill's ▾ while it is in the lane, the model pill's own
+    // caret once Effort folds into `…` (it used to be dropped from the DOM, leaving no chevron).
+    expect(m.caret, label).toBe(!m.effort)
+
+    if (m.surface!.width <= 520) {
+      expect(m.effort, label).toBe(false)
+      expect(m.caret, label).toBe(true)
+    }
+
     for (const action of m.actions) {
       expect(overlaps(m.pill!, action), label).toBe(false)
     }
@@ -128,6 +141,9 @@ test('the composer keeps the model name visible from wide down to a 320px card, 
 
     await expect(pill).toContainText('Mock Model', { timeout: 60_000 })
     await expect(pill).toHaveAttribute('aria-label', /mock-model/, { timeout: 60_000 })
+    // The scripted model offers reasoning effort, so the wide lane shows Effort and hides the model caret.
+    await expect(page.locator('[data-portal-composer] [data-testid="reasoning-pill"]')).toBeVisible({ timeout: 60_000 })
+    await expect(pill).toHaveAttribute('data-caret-hidden', 'true')
 
     const input = composer(page)
 

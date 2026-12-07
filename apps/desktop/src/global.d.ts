@@ -56,6 +56,9 @@ declare global {
         payload: {
           connectionId?: null | string
           profile?: null | string
+          /** The store's dial says whether it is the user's own open (true) or automatic (false):
+           *  an automatic one never wakes a sleeping Hermes Cloud machine. */
+          wake?: boolean
         },
         options?: { signal?: AbortSignal }
       ) => Promise<GatewayWsUrlResult>

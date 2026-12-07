@@ -7,7 +7,7 @@ import type {
   HermesApiRequest,
   HermesConnection
 } from '@/global'
-import { reachCloudMachine } from '@/lib/browser-cloud-open'
+import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud-open'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -385,11 +385,18 @@ export function createBrowserConnectionBridge({
     },
     getGatewayWsUrl,
     getGatewayWsUrlFor: async (
-      payload: { connectionId?: null | string; profile?: null | string },
+      payload: { connectionId?: null | string; profile?: null | string; wake?: boolean },
       options?: { signal?: AbortSignal }
     ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
+
+        // The store's automatic dial (`wake: false`: a redial after this gateway restarted, a nudge)
+        // must not wake a sleeping Cloud machine: its socket's ticket mint would. The user's open
+        // (`wake: true`) already reached it (getConnectionFor).
+        if (payload.wake === false) {
+          await confirmCloudMachineAwake(relays!, connectionId)
+        }
 
         // As for this gateway's own: the dial would open, then close without a reason to show. A
         // profile created there since the last roster read is not in the set yet, so the set is read

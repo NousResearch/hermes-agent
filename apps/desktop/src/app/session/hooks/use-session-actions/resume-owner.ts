@@ -130,3 +130,5 @@ export function primaryResumeParams(
     ...(sessionProfile ? { profile: sessionProfile } : {})
   }
 }
+
+export { sessionRouteOwnerForWindow } from '@/lib/browser-session-url'

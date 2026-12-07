@@ -27,6 +27,7 @@ interface HarnessProps {
   freshDraftReady: boolean
   gatewayState: string
   locationPathname: string
+  locationSearch?: string
   resumeSession: (
     sessionId: string,
     focus: boolean,
@@ -990,5 +991,122 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       _resetSessionOwnerHintsForTests({ storage: true })
       window.history.replaceState(null, '', '/#/')
     }
+  })
+
+  it('resumes a remote hash route owner without localStorage hints and strips stale ?profile= on Webapp', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=hermes-contributor#/remote-1?connection=dados-fly&profile=default')
+
+    try {
+      render(
+        <RouteResumeHarness
+          activeSessionId={null}
+          activeSessionIdRef={activeSessionIdRef}
+          creatingSessionRef={creatingSessionRef}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/remote-1"
+          locationSearch="?connection=dados-fly&profile=default"
+          resumeSession={resumeSession}
+          routedSessionId="remote-1"
+          runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+          selectedStoredSessionId={null}
+          selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+          startFreshSessionDraft={startFreshSessionDraft}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledWith('remote-1', true, {
+        connectionId: 'dados-fly',
+        profile: 'default'
+      })
+      expect(window.location.search).toBe('')
+      expect(window.location.hash).toBe('#/remote-1?connection=dados-fly&profile=default')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('re-resumes when the same session id switches route owners, while ignoring unrelated query churn', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-1' }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'shared-id' }
+    const runtimeMap = new Map([['shared-id', 'runtime-1']])
+
+    const { rerender } = render(
+      <RouteResumeHarness
+        activeSessionId="runtime-1"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/shared-id"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId="shared-id"
+        runtimeIdByStoredSessionIdRef={{ current: runtimeMap }}
+        selectedStoredSessionId="shared-id"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    // Unrelated query params do not trigger spurious re-resumes.
+    rerender(
+      <RouteResumeHarness
+        activeSessionId="runtime-1"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/shared-id"
+        locationSearch="?e2e-route-churn=1"
+        resumeSession={resumeSession}
+        routedSessionId="shared-id"
+        runtimeIdByStoredSessionIdRef={{ current: runtimeMap }}
+        selectedStoredSessionId="shared-id"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+    expect(resumeSession).not.toHaveBeenCalled()
+
+    // Switching the same id onto a remote owner triggers a fresh resume with that owner.
+    rerender(
+      <RouteResumeHarness
+        activeSessionId="runtime-1"
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/shared-id"
+        locationSearch="?connection=mini&profile=research"
+        resumeSession={resumeSession}
+        routedSessionId="shared-id"
+        runtimeIdByStoredSessionIdRef={{ current: runtimeMap }}
+        selectedStoredSessionId="shared-id"
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+    expect(resumeSession).toHaveBeenCalledTimes(1)
+    expect(resumeSession).toHaveBeenCalledWith('shared-id', true, {
+      connectionId: 'mini',
+      profile: 'research'
+    })
   })
 })

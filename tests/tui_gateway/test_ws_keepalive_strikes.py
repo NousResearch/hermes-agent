@@ -188,11 +188,11 @@ class _DropsFirstThenAnswers(_ScriptedWsClient):
         return ping_index >= 1
 
 
-class _AnswersFirstThenMisses(_ScriptedWsClient):
-    """Answers ping #0, then misses every one after: two consecutive strikes, then death."""
+class _MissesFirstAnswersSecondThenMisses(_ScriptedWsClient):
+    """Misses ping #0 (strike 1), answers ping #1 (resets streak), then misses pings #2 and #3."""
 
     def answer(self, ping_index, payload):
-        return ping_index < 1
+        return ping_index == 1
 
 
 def _budget(strikes: int) -> float:
@@ -269,18 +269,19 @@ def test_two_consecutive_misses_kill_at_interval_plus_two_timeouts():
 
 
 def test_a_miss_reset_by_a_pong_does_not_count_toward_the_second_strike():
-    """pong(reset) -> miss -> miss kills at the SECOND miss's deadline, not at the third cycle's:
-    the counter is consecutive, and a mid-life pong buys a full fresh budget, not extra grace."""
+    """miss(strike 1) -> pong(reset) -> miss(strike 1) -> miss(strike 2) kills only after ping #3's
+    timeout, proving handle_pong clears _missed_pongs back to zero."""
     protocol = _require_strike_transport()
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
-        client = _AnswersFirstThenMisses(_upgraded_raw_socket(port))
+        client = _MissesFirstAnswersSecondThenMisses(_upgraded_raw_socket(port))
         try:
-            # pong@cycle1 then two misses = 3 cycles of deadline
+            # I + T (miss #0, immediate re-ping #1 answered) + I + 2*T (miss #2, miss #3) = 2*I + 3*T
+            expected = 2 * PING_INTERVAL_S + 3 * PING_TIMEOUT_S
             life = _pump_until_logged(client, lines, what="the post-reset second consecutive miss's teardown",
-                                      timeout=_budget(3) + 3.0)
-            assert client._dropped == 2 and len(client.ping_times) == 3, client.ping_times
-            assert _budget(3) - 0.3 <= life <= _budget(3) + 1.5, (
-                f"kill at {life:.2f}s sits outside the consecutive-strike arithmetic")
+                                      timeout=expected + 3.0)
+            assert client._dropped == 3 and len(client.ping_times) == 4, client.ping_times
+            assert expected - 0.25 <= life <= expected + 1.5, (
+                f"kill at {life:.2f}s sits outside the post-reset consecutive-strike budget ({expected:.2f}s)")
         finally:
             client.sock.close()
 

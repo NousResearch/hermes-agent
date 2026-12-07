@@ -6,7 +6,7 @@ description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hin
 
 # Memory Providers
 
-External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
+External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, NeoCore, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
 
 ## Quick Start
 
@@ -701,6 +701,42 @@ Supermemory used to ship inside the Hermes tree (and as the `hermes-agent[superm
 
 What changes on disk: the plugin appears in `~/.hermes/plugins/supermemory/` and `config.yaml` gains `plugins.enabled: [supermemory]`. The Supermemory SDK is installed from the plugin's own package metadata, so the `hermes-agent[supermemory]` extra is no longer needed. `memory.provider`, `$HERMES_HOME/supermemory.json`, the `SUPERMEMORY_*` keys in `.env` and the memories stored in your Supermemory account are untouched. Verify with `hermes memory status` (provider active) and `hermes plugins list` (plugin installed and enabled).
 
+### NeoCore
+
+:::info Plugin catalog
+NeoCore is maintained by [VincentPorquet777](https://github.com/VincentPorquet777/neocore) and installed from the [plugin catalog](./plugins.md). Source and full settings reference: [integrations/hermes](https://github.com/VincentPorquet777/neocore/tree/main/integrations/hermes). The Python package is `neocore-memory` on PyPI.
+:::
+
+Local memory shared with your other AI tools. Your own Hermes conversations use the same NeoCore memory that Claude Code, Codex, Cursor and other MCP clients use on the machine (or your own NeoCore memory server). Before each turn it recalls dated, verbatim excerpts and facts with zero model calls (BM25 plus a local bge-small embedding model). On a machine with an NVIDIA GPU or Apple silicon, an optional local relevance model (NeoSift) keeps only the excerpts that help. Group chats and other people keep a separate memory per chat.
+
+| | |
+|---|---|
+| **Best for** | One memory across Hermes and your coding agents, with fast local recall and no API key |
+| **Requires** | `hermes plugins install neocore`. Optional: a 65 MB embedding model (downloaded once, hash-checked); NeoSift needs a GPU and about 2-3 GB |
+| **Data storage** | Local SQLite (`~/.neocore` for your own conversations, `$HERMES_HOME/neocore/` for other chats), or your own NeoCore server |
+| **Cost** | Free (open-source, Apache-2.0) |
+
+**Tools:** in your own conversations, `neocore_search`, `neocore_open`, `neocore_timeline`, `neocore_facts`, `neocore_profile`, `neocore_remember` and `neocore_feedback`. In other people's conversations, `neocore_search` over that chat's memory and `neocore_forget` (deletes one message by id; a hash-only audit record stays).
+
+**Setup:**
+```bash
+hermes plugins install neocore   # from the plugin catalog
+hermes memory setup              # select "neocore"
+# Or manually:
+hermes config set memory.provider neocore
+```
+
+**Config:** `$HERMES_HOME/neocore/config.json`
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `shared` | `auto` | `auto`: your own conversations use the machine's NeoCore memory shared with Claude Code and Codex. `off`: Hermes keeps a memory of its own |
+| `owners` | empty | Your messaging ids, comma separated (e.g. `telegram:123456789`). Direct messages from them join the shared memory |
+| `scope` | `auto` | Memory for everyone else: `auto` (per chat), `profile`, `chat` or `user` |
+| `budget_chars` | `8000` | Most recalled text added before a turn in a chat's own memory |
+| `dense_recall` | `true` | Also match by meaning. `false`: word matching only, no download |
+| `neosift` | `auto` | Local relevance filter on a GPU or Apple silicon. `off`: never |
+
 ### ByteRover and RetainDB (Hermes Labs)
 
 :::caution Hermes Labs plugins: not supported
@@ -783,6 +819,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **Hindsight** (plugin catalog) | Cloud/Local | Free/Paid | 3 | `hermes plugins install hindsight` | Knowledge graph + reflect synthesis |
 | **Holographic** (plugin catalog) | Local | Free | 2 | `hermes plugins install holographic` | HRR algebra + trust scoring |
 | **Supermemory** (plugin catalog) | Cloud/Self-hosted | Free/Paid | 4 | `hermes plugins install supermemory` | Context fencing + session graph ingest + multi-container |
+| **NeoCore** (plugin catalog) | Local/Self-hosted | Free | 7 | `hermes plugins install neocore` | One memory shared with Claude Code and Codex + zero-model-call recall |
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
@@ -791,7 +828,7 @@ package command. Restart Hermes after successful dependency preparation.
 
 Each provider's data is isolated per [profile](../profiles.md):
 
-- **Local storage providers** (Holographic, ByteRover) use `$HERMES_HOME/` paths which differ per profile
+- **Local storage providers** (Holographic, ByteRover) use `$HERMES_HOME/` paths which differ per profile. NeoCore keeps other people's chats under `$HERMES_HOME/neocore/`; with `shared: auto`, the owner's conversations use one machine-wide memory (`~/.neocore`) shared by every profile, and `shared: off` keeps them per profile
 - **Config file providers** (Honcho, Mem0, Hindsight, Supermemory) store config in `$HERMES_HOME/` so each profile has its own credentials
 - **Cloud providers** (RetainDB) auto-derive profile-scoped project names
 - **Env var providers** (OpenViking) are configured via each profile's `.env` file

@@ -49,8 +49,10 @@ const STATUS_TIMEOUT_MS = 20_000
 const CHANGE_TIMEOUT_MS = 90_000
 
 const HERMES_NOT_INSTALLED = 'Hermes is not installed on this computer'
-// argparse's answer when the CLI predates `gateway service-status`.
-const OLDER_CLI_STDERR = /invalid choice|unrecognized arguments/i
+// The CLI's answer (exit 2) when it predates `gateway service-status`: Hermes' parser prints
+// "hermes gateway: 'service-status' is not a `hermes gateway` command."; stock argparse wording is kept
+// for builds older than that parser.
+const OLDER_CLI_STDERR = /'service-status' is not a `[^`]*` command|invalid choice|unrecognized arguments/i
 
 const BACKENDS = new Set(['launchd', 'systemd', 'windows'])
 const CHOICES = new Set(['decline', 'install'])
@@ -209,14 +211,15 @@ export function createGatewayService(options: Options) {
 
     const next = await readStatus()
 
+    // Every window learns the state the machine is actually in, even when the change did not land.
+    broadcast(next)
+
     // A command can exit 0 yet leave login startup unchanged (e.g. a Startup entry it could not remove).
     if (next.enabled !== enabled) {
       throw new Error(
         `Start at login is still ${next.enabled ? 'on' : 'off'} after trying to turn it ${enabled ? 'on' : 'off'}`
       )
     }
-
-    broadcast(next)
 
     return next
   }
@@ -234,9 +237,10 @@ export function createGatewayService(options: Options) {
 
 export type GatewayService = ReturnType<typeof createGatewayService>
 
-/** Whether a window's connection is this computer's gateway: a registry-scoped route must name the
- *  local connection; any other window follows its profile's route, where no remote route means local.
- *  Anything that cannot be resolved counts as remote. */
+/** Whether a window's connection is this computer's gateway. A registry-scoped route must name the
+ *  local connection. Any other window, including one with no pinned route, falls through to
+ *  `remoteRouteFor(profile)`: no remote route configured means local. Only a check that throws fails
+ *  closed and counts as remote. */
 export function windowTargetsLocalGateway(
   route: WindowConnectionRoute | null | undefined,
   remoteRouteFor: (profile: string | undefined) => unknown
@@ -250,6 +254,33 @@ export function windowTargetsLocalGateway(
   } catch {
     return false
   }
+}
+
+/** main.ts wiring: the default profile's local CLI runner, and IPC gated on the window's route. */
+export function registerLocalGatewayService(options: {
+  log: (message: string) => void
+  resolveBackend: (args: string[]) => Promise<GatewayServiceBackend & { bootstrap?: unknown }>
+  cwd: () => string
+  home: string
+  parentEnv: () => NodeJS.ProcessEnv
+  routeFor: (webContentsId: number) => WindowConnectionRoute | null | undefined
+  remoteRouteFor: (profile: string | undefined) => unknown
+}) {
+  const run = gatewayServiceRunner({
+    // A bootstrap backend means Hermes is not installed yet; the runner reports that as unsupported.
+    resolveBackend: async args => {
+      const backend = await options.resolveBackend(args)
+
+      return backend.bootstrap ? null : backend
+    },
+    cwd: options.cwd,
+    home: options.home,
+    parentEnv: options.parentEnv
+  })
+
+  registerGatewayServiceIpc(createGatewayService({ log: options.log, run }), id =>
+    windowTargetsLocalGateway(options.routeFor(id), options.remoteRouteFor)
+  )
 }
 
 /** The main process, not the renderer, decides locality: a remote, SSH or cloud window never reads or

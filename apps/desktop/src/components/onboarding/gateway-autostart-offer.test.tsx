@@ -227,17 +227,38 @@ test('an unchecked choice survives a switch to another onboarding panel', async 
   expect(api.set).toHaveBeenCalledTimes(1)
 })
 
-test('finishing before the first status read settles still applies the choice once it resolves', async () => {
+test('finishing before the offer renders installs nothing, even after the slow read resolves', async () => {
   const { api, reads } = controlledBridge()
   render(<Harness />)
 
   await waitFor(() => expect(reads).toHaveLength(1))
+  expect(screen.queryByRole('switch', { name: copy.title })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
   expect(finished).toHaveBeenCalledTimes(1)
-  expect(api.set).not.toHaveBeenCalled()
 
   await act(async () => reads[0](status()))
-  await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
+  await act(async () => undefined)
+  expect(api.set).not.toHaveBeenCalled()
+  // The offer is still open for the next completion: nothing was settled on the user's behalf.
+  expect(await screen.findByRole('switch', { name: copy.title })).toBeTruthy()
+})
+
+test('two panels attaching while the first read is in flight share one get()', async () => {
+  const { api, reads } = controlledBridge()
+  render(
+    <>
+      <Harness />
+      <Harness />
+    </>
+  )
+
+  await waitFor(() => expect(reads).toHaveLength(1))
+  await act(async () => undefined)
+  expect(api.get).toHaveBeenCalledTimes(1)
+
+  await act(async () => reads[0](status()))
+  expect(await screen.findAllByRole('switch', { name: copy.title })).toHaveLength(2)
+  expect(api.get).toHaveBeenCalledTimes(1)
 })
 
 test('a late status read never reopens a choice a newer onChanged settled', async () => {

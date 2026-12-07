@@ -11,6 +11,22 @@ from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
 
 
+@pytest.fixture(autouse=True)
+def isolated_kanban_home(tmp_path, monkeypatch):
+    """Keep acceptance fixtures off a dispatcher's live board.
+
+    ``HERMES_HOME`` alone is not isolation: a worker's ``HERMES_KANBAN_DB``
+    pin takes precedence. The executable path assertion makes that leak fail
+    the test before any fake ``acme/repo`` task can be created.
+    """
+    home = tmp_path / "kanban-home"
+    for var in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    assert kb.kanban_db_path() == home / "kanban.db"
+
+
 @pytest.fixture
 def github(tmp_path, monkeypatch):
     state = {"conclusion": "success", "head": "a" * 40, "reads": 0, "requests": []}

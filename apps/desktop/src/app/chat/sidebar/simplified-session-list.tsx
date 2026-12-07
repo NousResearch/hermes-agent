@@ -41,10 +41,10 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
@@ -80,6 +80,7 @@ import {
   subagentPopoverIdFor
 } from './portal/portal-subagent-popover'
 import { PortalTypeLabel } from './portal/portal-type-label'
+import { NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -772,24 +773,28 @@ function StoredSessionRow({
  *  the draft tab that owns the unsent prompt (HADESK-587). */
 function ProvisionalSessionRow({
   onResumeSession,
-  row
+  row,
+  selected
 }: {
   onResumeSession: (id: string, row?: SessionInfo) => void
   row: SessionInfo
+  selected: boolean
 }) {
   const title = sessionTitle(row)
 
   return (
     <div
+      aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
       data-provisional="true"
+      data-session-key={sessionRowKey(row)}
       onClick={() => onResumeSession(row.id, row)}
     >
       <SessionRowMark row={row} state="idle" />
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
       </span>
-      <RowButton aria-label={title} className="portal-session-open">
+      <RowButton aria-current={selected ? 'page' : undefined} aria-label={title} className="portal-session-open">
         <span className="portal-session-title" data-slot="session-title">
           {title}
         </span>
@@ -805,7 +810,7 @@ function ProvisionalSessionRow({
  *  provisional row stays a light, history-free placeholder. */
 function SessionRow(props: SessionRowProps) {
   return props.row.provisional ? (
-    <ProvisionalSessionRow onResumeSession={props.onResumeSession} row={props.row} />
+    <ProvisionalSessionRow onResumeSession={props.onResumeSession} row={props.row} selected={props.selected} />
   ) : (
     <StoredSessionRow {...props} />
   )
@@ -862,6 +867,19 @@ export function SimplifiedSessionList({
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
+  const freshDraftReady = useStore($freshDraftReady)
+  const focusedPaneId = useStore($focusedTreePaneId)
+  // The sessionless main draft has no stored id to match: it is selected while
+  // the fresh draft is the chat on screen (main workspace focused, no session).
+  const mainDraftSelected =
+    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+  const isRowSelected = (row: SessionInfo) => {
+    if (!row.provisional) {
+      return isSelected(row)
+    }
+
+    return row.id === NEW_SESSION_DRAFT_ID ? mainDraftSelected : row.id === activeSessionId
+  }
   const dots = useStore($sessionDotStateById)
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
@@ -901,7 +919,7 @@ export function SimplifiedSessionList({
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
   const opened = orderedClusters
-    .filter(cluster => clusterRows(cluster).some(isSelected))
+    .filter(cluster => clusterRows(cluster).some(isRowSelected))
     .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
@@ -920,7 +938,7 @@ export function SimplifiedSessionList({
   }
 
   const keep = (row: SessionInfo) =>
-    isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
+    row.provisional || isRowSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
     orderedClusters,
@@ -942,11 +960,14 @@ export function SimplifiedSessionList({
       mergeVisibleReorder(
         orderedClusters.map(cluster => sessionRowKey(cluster.parent)),
         keys
-      ).flatMap(key => {
-        const cluster = clusterByParentKey.get(key)
+      )
+        .flatMap(key => {
+          const cluster = clusterByParentKey.get(key)
 
-        return cluster ? clusterRows(cluster) : []
-      })
+          return cluster ? clusterRows(cluster) : []
+        })
+        // A provisional draft has no place in the persisted arrangement.
+        .filter(row => !row.provisional)
     )
   }
 
@@ -967,7 +988,7 @@ export function SimplifiedSessionList({
   const droppable = (key: string) => {
     const row = byKey.get(key)
 
-    return Boolean(row && !props.ambiguousIds.has(row.id) && !props.pinPending?.(row))
+    return Boolean(row && !row.provisional && !props.ambiguousIds.has(row.id) && !props.pinPending?.(row))
   }
 
   // Let go over Pinned, a chat is pinned: the row menu's Pin, by hand.
@@ -989,27 +1010,37 @@ export function SimplifiedSessionList({
 
   const lists = partitionClusters(shown).map((clusters, part) => {
     const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
+    // Draft rows are selectable but never arrangeable: they have no persisted
+    // chat identity, so keyboard moves and drags may not name them.
+    const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
+    const sortableIndex = new Map(sortableKeys.map((key, index) => [key, index]))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
     const pinnable = reorder && !props.showAgent && part === 1
-    const unpinnable = reorder && props.showAgent && clusters.length > 0
-    const sortable = reorder && (clusters.length > 1 || pinnable || unpinnable)
-    const Row = sortable ? SortableSessionRow : SessionRow
+    const unpinnable = reorder && props.showAgent && sortableKeys.length > 0
+    const sortable = reorder && sortableKeys.length > 0 && (sortableKeys.length > 1 || pinnable || unpinnable)
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
     const renderCluster = (index: number) => {
       const cluster = clusters[index]
       const parentKey = keys[index]
+      const rowSortable = sortable && !cluster.parent.provisional
+      const Row = rowSortable ? SortableSessionRow : SessionRow
+      const moveIndex = sortableIndex.get(parentKey)
       const parentRow = (
         <Row
           {...props}
           key={parentKey}
           now={now}
-          onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
+          onMove={
+            rowSortable && moveIndex !== undefined
+              ? step => move(sortableKeys, moveIndex, step, document.activeElement as HTMLElement)
+              : undefined
+          }
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
-          selected={isSelected(cluster.parent)}
+          selected={isRowSelected(cluster.parent)}
           surface={surface}
         />
       )
@@ -1074,7 +1105,7 @@ export function SimplifiedSessionList({
     return (
       <Fragment key={part}>
         {sortable ? (
-          <ReorderableList ids={keys} onReorder={commit} outside={outside} sensors={sensors}>
+          <ReorderableList ids={sortableKeys} onReorder={commit} outside={outside} sensors={sensors}>
             {list}
           </ReorderableList>
         ) : (

@@ -7,7 +7,15 @@ import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/p
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile, $newChatProfile, $newChatRoute, normalizeProfileKey, resolveNewChatOwnerRoute } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  $newChatConnectionId,
+  $newChatProfile,
+  $newChatRoute,
+  type AgentProfileRoute,
+  normalizeProfileKey,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
 import {
   $activeSessionId,
   $cronSessions,
@@ -44,6 +52,18 @@ interface ProvisionalChatInput {
   untitledLabel: string
 }
 
+/** One owner resolution for every provisional row: the exact registry route
+ *  `resolveNewChatOwnerRoute` reports, with the route's backend alias
+ *  (`targetProfile`) winning over its display name. A row keyed by the alias
+ *  lands under the agent card the backend serves; keying it by the display
+ *  name would mint a phantom second card for the same agent. */
+function ownerFromRoute(route: AgentProfileRoute | null, fallbackProfile: null | string): DraftOwner {
+  return {
+    connectionId: route?.connectionId ?? null,
+    profile: normalizeProfileKey(route?.targetProfile || route?.profile || fallbackProfile)
+  }
+}
+
 /** The provisional rows a new-chat state contributes to the sidebar:
  *
  *  - one for the main tab's sessionless fresh draft, and
@@ -51,7 +71,10 @@ interface ProvisionalChatInput {
  *
  *  A stub is dropped the moment its first send lists a real row, so the same id
  *  promotes in place instead of duplicating. A stub whose tab has been closed is
- *  never rendered: an unsent chat has no history and no agent chat count. */
+ *  never rendered: an unsent chat has no history and no agent chat count. A
+ *  hidden (bot/messaging), archived, archived-adjacent, or already-titled row is
+ *  not a draft at all: it lives in this atom only so owner lookups can reach it,
+ *  and painting it as "Untitled chat" would masquerade a real chat as unsent. */
 export function collectProvisionalChats(input: ProvisionalChatInput): SessionInfo[] {
   const rows: SessionInfo[] = []
   const openTileIds = new Set(input.tiles.map(tile => tile.storedSessionId))
@@ -88,6 +111,18 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
       continue
     }
 
+    if (
+      stub.hidden ||
+      stub.is_internal_child ||
+      stub.archived ||
+      stub.title?.trim() ||
+      stub.preview?.trim() ||
+      stub.message_count > 0 ||
+      stub.tool_call_count > 0
+    ) {
+      continue
+    }
+
     rows.push({ ...stub, preview: null, provisional: true, title: input.untitledLabel })
   }
 
@@ -108,9 +143,8 @@ export function mainDraftOwner(): DraftOwner | null {
   }
 
   const route = resolveNewChatOwnerRoute()
-  const profile = normalizeProfileKey(route?.profile || $newChatProfile.get() || $activeGatewayProfile.get())
 
-  return { connectionId: route?.connectionId ?? null, profile }
+  return ownerFromRoute(route, $newChatProfile.get() || $activeGatewayProfile.get())
 }
 
 /** Live store snapshot for non-React callers and tests. */
@@ -127,10 +161,32 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
   })
 }
 
+/** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
+ *  reads: the explicit agent route, the profile pick, the source captured with
+ *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
+function useDraftOwner(): DraftOwner {
+  const route = useStore($newChatRoute)
+  const newChatProfile = useStore($newChatProfile)
+  const newChatConnection = useStore($newChatConnectionId)
+  const activeProfile = useStore($activeGatewayProfile)
+  const activeConnection = useStore($activeConnectionId)
+
+  return useMemo(() => {
+    // These subscribed values all feed `resolveNewChatOwnerRoute()`; naming
+    // them here keys the memo on an intent the resolver reads without params.
+    void route
+    void newChatConnection
+    void activeConnection
+
+    return ownerFromRoute(resolveNewChatOwnerRoute(), newChatProfile || activeProfile)
+  }, [activeConnection, activeProfile, newChatConnection, newChatProfile, route])
+}
+
 /** The sidebar's provisional rows, subscribed to the stores that move them. */
 export function useProvisionalChats(): SessionInfo[] {
   const { t } = useI18n()
   const untitledLabel = t.sidebar.row.untitledPlaceholder
+  const draftOwner = useDraftOwner()
   const stubs = useStore($unlistedSessionOwnerRows)
   const tiles = useStore($sessionTiles)
   const sessions = useStore($sessions)
@@ -141,21 +197,12 @@ export function useProvisionalChats(): SessionInfo[] {
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const activeSessionId = useStore($activeSessionId)
   const workspaceIsPage = useStore($workspaceIsPage)
-  const newChatRoute = useStore($newChatRoute)
-  const newChatProfile = useStore($newChatProfile)
-  const activeProfile = useStore($activeGatewayProfile)
-  const activeConnection = useStore($activeConnectionId)
 
   return useMemo(() => {
     // The envelope (fresh draft, page, pin) lives in the same atoms the hook
     // subscribes to, so a session picked mid-render already closes the row.
     const mainDraft =
-      freshDraftReady && !selectedStoredSessionId && !activeSessionId && !workspaceIsPage
-        ? {
-            connectionId: newChatRoute?.connectionId ?? activeConnection ?? null,
-            profile: normalizeProfileKey(newChatRoute?.profile || newChatProfile || activeProfile)
-          }
-        : null
+      freshDraftReady && !selectedStoredSessionId && !activeSessionId && !workspaceIsPage ? draftOwner : null
 
     return collectProvisionalChats({
       mainDraft,
@@ -166,14 +213,11 @@ export function useProvisionalChats(): SessionInfo[] {
       untitledLabel
     })
   }, [
-    activeConnection,
-    activeProfile,
     activeSessionId,
     cron,
+    draftOwner,
     freshDraftReady,
     messaging,
-    newChatProfile,
-    newChatRoute,
     removed,
     selectedStoredSessionId,
     sessions,

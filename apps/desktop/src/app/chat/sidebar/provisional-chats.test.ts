@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { $workspaceIsPage } from '@/app/routes'
 import { $draftTitles } from '@/store/composer'
-import { $activeGatewayProfile, $newChatProfile, $newChatRoute } from '@/store/profile'
+import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   $sessions,
   $unlistedSessionOwnerRows,
@@ -18,7 +20,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID } from './provisional-chats'
+import { collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID, useProvisionalChats } from './provisional-chats'
 
 const LABEL = 'Untitled chat'
 
@@ -27,6 +29,7 @@ const reset = () => {
   $workspaceIsPage.set(false)
   $newChatRoute.set(null)
   $newChatProfile.set(null)
+  $newChatConnectionId.set(null)
   $activeGatewayProfile.set('default')
   setSelectedStoredSessionId(null)
   setActiveSessionId(null)
@@ -159,5 +162,52 @@ describe('provisional new-chat rows (HADESK-587)', () => {
 
     expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
     expect($sessions.get()).toHaveLength(1)
+  })
+
+  it('never paints a hidden, archived, internal, or already-named unlisted row as a draft', () => {
+    const hidden = makeSessionInfo({ hidden: true, id: 'hidden-bot', profile: 'research' })
+    const archived = makeSessionInfo({ archived: true, id: 'archived-chat', profile: 'research' })
+    const internal = makeSessionInfo({ id: 'delegate-child', is_internal_child: true, profile: 'research' })
+    const titled = makeSessionInfo({ id: 'titled-chat', profile: 'research', title: 'Real title' })
+    const previewed = makeSessionInfo({ id: 'previewed-chat', preview: 'hello', profile: 'research' })
+    const withMessages = makeSessionInfo({ id: 'messaged-chat', message_count: 2, profile: 'research' })
+    const draft = makeSessionInfo({ id: 'draft-1', profile: 'research' })
+
+    setUnlistedSessionOwnerRows([hidden, archived, internal, titled, previewed, withMessages, draft])
+    $sessionTiles.set(
+      [hidden, archived, internal, titled, previewed, withMessages, draft].map(row => ({
+        storedSessionId: row.id
+      }))
+    )
+
+    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual(['draft-1'])
+  })
+
+  it('lands a route on its backend targetProfile, not the alias display name', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'remote-x', profile: 'research', targetProfile: 'default' })
+
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([
+      { connection_id: 'remote-x', profile: 'default', provisional: true }
+    ])
+  })
+
+  it('resolves a profile pick captured on another connection', () => {
+    setFreshDraftReady(true)
+    $newChatProfile.set('analyst')
+    $newChatConnectionId.set('remote-y')
+
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([
+      { connection_id: 'remote-y', profile: 'analyst', provisional: true }
+    ])
+  })
+
+  it('keeps its row subscribed to the captured connection and target profile', () => {
+    setFreshDraftReady(true)
+    $newChatRoute.set({ connectionId: 'remote-x', profile: 'research', targetProfile: 'default' })
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'remote-x', profile: 'default' }])
   })
 })

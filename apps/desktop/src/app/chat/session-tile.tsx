@@ -762,12 +762,16 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
  *  per keystroke would re-render the strip, and holding the draft's text here
  *  would let the registered name already match the row that lands on send —
  *  skipping the re-register that hands the tab back to this string. */
-function tileTitle(storedSessionId: string): string {
+export function tileTitle(storedSessionId: string): string {
   const stored = tileStoredRow(storedSessionId)
   const explicit = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.workspaceTabTitle
 
   if (!stored) {
-    return explicit || NEW_SESSION_TITLE
+    if (explicit) {
+      return explicit
+    }
+
+    return $portalShell.get() ? runtimeTranslations().sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE
   }
 
   // An unsent draft's stub (or a listed row whose first send has not named it)
@@ -780,19 +784,16 @@ function tileTitle(storedSessionId: string): string {
   return sessionTitle(stored)
 }
 
-/** Whether a tile's stored row is still waiting for the first send to name it:
- *  an unlisted draft stub, or a listed row with neither title nor preview. */
-function tileAwaitsTitle(stored: SessionInfo | undefined, storedSessionId: string): boolean {
-  if (
-    !stored ||
-    (!stored.title?.trim() && !stored.preview?.trim())
-  ) {
+/** Whether a tile's stored row is still waiting for the first send to name it.
+ *  An unlisted row is NOT automatically a draft: `$unlistedSessionOwnerRows`
+ *  also parks hidden Bot Chat transcripts for owner lookups, and their real
+ *  title must reach the tab. */
+export function tileAwaitsTitle(stored: SessionInfo | undefined): boolean {
+  if (!stored) {
     return true
   }
 
-  // An unlisted draft stub is not a listed conversation yet: its blank title
-  // must not be mistaken for the chat's name while its first send is pending.
-  return $unlistedSessionOwnerRows.get().some(row => row.id === storedSessionId)
+  return !stored.title?.trim() && !stored.preview?.trim()
 }
 
 /** The tile's workspace scope — the same fields `workspaceOwnerTitle` reads,
@@ -821,7 +822,7 @@ function tileDragPayload(storedSessionId: string): SessionDragPayload {
   const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
 
   const title =
-    stored && !tileAwaitsTitle(stored, storedSessionId)
+    stored && !tileAwaitsTitle(stored)
       ? sessionTitle(stored)
       : tile?.workspaceTabTitle ||
         draftTitleFor(storedSessionId) ||
@@ -1110,6 +1111,9 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     // A draft stub leaving this atom is the first-send promotion: the tab must
     // re-sync from its localized placeholder to the now-listed chat's title.
     $unlistedSessionOwnerRows,
+    // A shell switch changes the localized draft placeholder and the draft
+    // presentation rule, so the strip re-registers its tab labels.
+    $portalShell,
     $projectTree,
     $workspaceOwnerLabels
   ],
@@ -1130,7 +1134,7 @@ export const watchSessionTiles = paneMirror<SessionTile>({
     const explicit = $sessionTiles.get().some(
       tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle
     )
-    const awaitsTitle = tileAwaitsTitle(stored, storedSessionId)
+    const awaitsTitle = tileAwaitsTitle(stored)
 
     if (explicit || (stored && !awaitsTitle)) {
       return null

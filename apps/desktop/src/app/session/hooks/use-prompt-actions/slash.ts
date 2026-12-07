@@ -171,7 +171,7 @@ interface SlashCommandDeps {
   requestGateway: GatewayRequest
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: () => void
+  startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
   updateSessionState: (
     sessionId: string,
@@ -666,9 +666,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
-        new: async () => {
+        // `/new <name>` titles the new chat, as in the CLI and TUI.
+        new: async ({ arg }) => {
           prepareDefaultNewSession()
-          startFreshSessionDraft()
+          startFreshSessionDraft({ title: arg })
         },
         branch: async () => {
           await branchCurrentSession()

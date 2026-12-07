@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
+import { $apiRequestScope } from '@/api/client'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
@@ -76,10 +77,14 @@ import { $gatewayRestarting } from '@/store/system-actions'
 import {
   $backendUpdateApply,
   $backendUpdateStatus,
+  $backendUpdateStatusScope,
   $desktopVersion,
+  $desktopVersionScope,
   $updateApply,
   $updateStatus,
-  openUpdateOverlayFor
+  backendStatusScopeKey,
+  openUpdateOverlayFor,
+  versionScopeKey
 } from '@/store/updates'
 import type { FreeTierStatus, StatusResponse, UsageStats } from '@/types/hermes'
 
@@ -281,12 +286,15 @@ export function useStatusbarItems({
   // and comes back when the setup ends.
   const freeTierSignInOpen = useStore($freeTierSignInOpen)
   const trialModel = freeTierTrialModel(freeTier)
+  const apiRequestScope = useStore($apiRequestScope)
   const updateStatus = useStore($updateStatus)
   const updateApply = useStore($updateApply)
   const backendUpdateStatus = useStore($backendUpdateStatus)
+  const backendUpdateStatusScope = useStore($backendUpdateStatusScope)
   const backendUpdateApply = useStore($backendUpdateApply)
   const backendUpdateWait = useStore($backendUpdateWait)
   const desktopVersion = useStore($desktopVersion)
+  const desktopVersionScope = useStore($desktopVersionScope)
   const connection = useStore($connection)
   const cloudOwnsUpdates = useStore($cloudOwnsUpdates)
 
@@ -562,20 +570,27 @@ export function useStatusbarItems({
         cloudOwnsBackend: cloudOwnsUpdates.backend,
         connectionMode: connection?.mode,
         copy,
-        desktopBackendVersion: desktopVersion?.backendVersion,
+        desktopBackendVersion:
+          desktopVersionScope === versionScopeKey(connection, apiRequestScope)
+            ? desktopVersion?.backendVersion
+            : undefined,
         rollbackBody,
-        status: backendUpdateStatus,
+        status:
+          backendUpdateStatusScope === backendStatusScopeKey(connection, apiRequestScope) ? backendUpdateStatus : null,
         statusVersion: statusSnapshot?.version,
         waitCopy: t.updates.wait,
         waitingCount: backendUpdateWait.activeWork.length,
         waitingForIdle: backendUpdateWait.waitingForIdle
       }),
     [
+      apiRequestScope,
       cloudOwnsUpdates.backend,
-      connection?.mode,
+      connection,
       desktopVersion?.backendVersion,
+      desktopVersionScope,
       statusSnapshot?.version,
       backendUpdateStatus,
+      backendUpdateStatusScope,
       rollbackBody,
       backendUpdateApply.applying,
       backendUpdateApply.message,

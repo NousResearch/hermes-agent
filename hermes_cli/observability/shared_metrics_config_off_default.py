@@ -7,7 +7,8 @@ shipped empty section (a custom provider, a personality) reports as that section
 Not a change the user made, so never reported:
 
 * a value equal to today's default, read the way the runtime reads it (``"yes"``/``1`` for ``true``,
-  ``""`` for ``null``), and a ``${VAR}`` template, whose value is unknown here;
+  a blank key for ``null``, ``""`` or an empty list; ``[]`` where the default is ``null`` is a change),
+  and a ``${VAR}`` template, whose value is unknown here;
 * bookkeeping Hermes writes on its own (:data:`_NOT_SETTINGS`), and the ``telemetry`` section every
   reporter has switched on.
 
@@ -88,8 +89,10 @@ def _is_default(value: Any, default: Any) -> bool:
             word = value.strip().lower()
             return word in (_ON if default else _OFF)
         return isinstance(value, (bool, int)) and bool(value) is default
-    if default in (None, "", [], {}) and value in (None, "", [], {}):
-        return True
+    if default is None or default == "":  # unset: a blank key reads the same; [] or {} is a choice
+        return value is None or value == ""
+    if default in ([], {}):  # an empty collection: a blank key reads the same
+        return value is None or value == default
     if isinstance(value, str) and isinstance(default, str):
         return value.strip() == default
     return value == default

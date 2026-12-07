@@ -309,13 +309,15 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
     # Nor does a block commented out line by line, or a BEGIN line commented out above a body that sets nothing.
     ("# " + _PEM + "\n# MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n# -----END PRIVATE KEY-----\n", ""),
     ("# " + _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END PRIVATE KEY-----\n", ""),
+    # Nor does a key commented out whole on one line, its BEGIN and END markers on that line.
+    ('# JWT_KEY="' + _PEM + '\\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\\n-----END PRIVATE KEY-----"\n', ""),
     # An apostrophe in a comment, or an escaped quote or backslash inside a value, opens nothing.
     ("NAME='bob' # it's fine\n", "NAME=bob' # it's fine"),
     ('KEY="foo\\\\"\n', 'KEY=foo\\\\'),
     ('KEY="say \\"hi\\""\n', 'KEY=say \\"hi\\'),
     ("NAME='it'\\''s'\n", "NAME=it'\\''s"),
 ], ids=["comment-after-double-quote", "comment-after-single-quote", "padded-comment", "trailing-text",
-        "begin-marker-in-a-comment", "commented-out-block", "commented-begin-live-end",
+        "begin-marker-in-a-comment", "commented-out-block", "commented-begin-live-end", "commented-one-line-key",
         "apostrophe-in-trailing-comment", "escaped-backslash-before-close", "escaped-quotes-inside",
         "shell-escaped-apostrophe"])
 def test_text_after_a_closing_quote_opens_no_multi_line_value(gateway_user, harness, workspace, monkeypatch, env,

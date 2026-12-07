@@ -145,11 +145,12 @@ def _env_listing(text: str) -> str:
         in_value = any(quotes) or pem or lost or commented_pem
         # The harness skips a comment line, so a quote or PEM marker on one opens or closes nothing for it. A reader
         # of a quoted value reads the line as part of the value, though, so a quote there may end it or not. A BEGIN
-        # line commented out alone leaves the key body below it live: its lines read as inside a block.
+        # line commented out alone leaves the key body below it live: its lines read as inside a block. A key
+        # commented out whole on one line (`# KEY="-----BEGIN ...\n...-----END ..."`) leaves nothing open.
         if line.startswith("#"):
             lost = lost or (any(quotes) and ("'" in line or '"' in line))
-            if marker := _COMMENTED_PEM_MARKER_RE.match(line):
-                commented_pem = marker[1] == "BEGIN"
+            if _COMMENTED_PEM_MARKER_RE.match(line):
+                commented_pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
             continue
         quotes = tuple(quote and dialect.open_quote(line, quote) for dialect, quote in zip(_QUOTE_DIALECTS, quotes))
         if _PEM_BEGIN in line or _PEM_END in line:

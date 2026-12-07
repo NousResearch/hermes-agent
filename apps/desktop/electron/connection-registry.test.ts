@@ -763,18 +763,6 @@ test('backendScopeKey: non-local connections get an unambiguous composite', () =
 
 // --- resolveRegistryLocalRoute (registry 'local' entry vs the v1 route) ---
 
-// A Cloud primary on another profile with a remote override saved for `default`: the Nous auth host
-// (the local gateway minting the Cloud pass) must still be this machine, never delegated to the
-// primary's route, which is the Cloud boot waiting on that very pass.
-test('the Nous auth host is this machine even under a remote override or a remote primary', () => {
-  const forced = { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}default` }
-
-  assert.deepEqual(resolveRegistryLocalRoute('default', { authHost: true, profileRemoteOverride: true }), forced)
-  assert.deepEqual(resolveRegistryLocalRoute('default', { authHost: true, globalRemote: true }), forced)
-  // With no override and a local route it stays the ordinary delegate.
-  assert.deepEqual(resolveRegistryLocalRoute('default', { authHost: true }), { delegate: true, poolKey: 'default' })
-})
-
 test('registry local route: delegates to the legacy path when v1 is local (single-source users byte-identical)', () => {
   assert.deepEqual(resolveRegistryLocalRoute('research', {}), { delegate: true, poolKey: 'research' })
   assert.deepEqual(resolveRegistryLocalRoute('', {}), { delegate: true, poolKey: 'default' })

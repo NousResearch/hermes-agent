@@ -1252,11 +1252,11 @@ def _refuse_unimplemented_requests(cls: type) -> type:
     for attr, member in inspect.getmembers(acp.Agent):
         route = getattr(member, "__route__", None)
         if getattr(route, "kind", None) == "request" and not any(attr in vars(base) for base in implementers):
-            setattr(cls, attr, refusal(route.method))
+            setattr(cls, attr, refusal(getattr(route, "method", attr)))
     if not any("ext_method" in vars(base) for base in implementers):
         async def ext_method(self, method, params):
             raise acp.RequestError.method_not_found(f"_{method}")
-        cls.ext_method = ext_method
+        cls.ext_method = ext_method  # ty: ignore[unresolved-attribute] -- patching the decorated class itself
     return cls
 
 

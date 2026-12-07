@@ -89,6 +89,21 @@ async def test_computer_use_capture_and_click_run_on_the_users_computer(device_c
         shot = cap.get("screenshot_path")
         assert shot and os.path.getsize(shot) > 1000, cap  # the user's screen, fetched back as a PNG
         assert Path(shot).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        # The daemon dies under us: that call fails (its outcome is unknown, so it is not replayed) and the next
+        # one starts a fresh daemon instead of reusing the dead socket.
+        import re
+        sock = re.search(r"--socket '?([^' ]+\.sock)", " ".join(r["params"]["command"] for r in
+                                                              client.requests("device.exec"))).group(1)
+        await asyncio.to_thread(subprocess.run, ["cua-driver", "stop", "--socket", sock], env=screen,
+                                capture_output=True, check=False)
+        serves = sum(" serve " in r["params"]["command"] for r in client.requests("device.exec"))
+        dead = await asyncio.to_thread(_call, chat, "computer_use", {"action": "capture", "mode": "vision",
+                                                                       "app": "screen", "device": "user"})
+        assert "error" in json.dumps(dead).lower(), dead
+        again = await asyncio.to_thread(_call, chat, "computer_use", {"action": "capture", "mode": "vision",
+                                                                        "app": "screen", "device": "user"})
+        assert again.get("screenshot_path"), again
+        assert sum(" serve " in r["params"]["command"] for r in client.requests("device.exec")) > serves
         await asyncio.to_thread(_release, chat)
         assert any("cua-driver stop --socket" in r["params"]["command"] for r in client.requests("device.exec"))
     finally:

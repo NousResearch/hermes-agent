@@ -127,6 +127,12 @@ class DeviceEnvironment(BaseEnvironment):
         computer (a sudo there with no terminal fails plainly), and the macOS ``open`` ladder is this host's."""
         return command, None
 
+    def can_run_unasked(self) -> bool:
+        """True when work outside a tool call would run without asking the user (a standing grant is held)."""
+        call = current_call.get()
+        held = call.current() if call is not None else None
+        return (held is not None or self._route.grants.standing() is not None) and self._route.connected()
+
     @staticmethod
     def not_run(result: dict) -> bool:
         """True when an ``execute`` result is the app's refusal (or no answer), not the command's own output:

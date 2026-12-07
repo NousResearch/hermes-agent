@@ -116,6 +116,9 @@ def _resolve_system_prompt_total_chars() -> int:
 
         raw = (load_config() or {}).get("plugins", {}).get("system_prompt_total_chars")
     except Exception:  # a config problem must never break prompt rendering
+        logger.warning(
+            "Could not read plugins.system_prompt_total_chars from config; using the default "
+            "aggregate system-prompt budget (%d chars)", default, exc_info=True)
         return default
     if raw is None:
         return default

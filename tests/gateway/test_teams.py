@@ -539,7 +539,7 @@ class TestTeamsMessageHandling:
         personal = self._make_activity(
             conversation_id="19:personal@thread.v2", conversation_type="personal")
         await adapter._on_message(self._make_ctx(personal))
-        assert adapter._observed_group_chats == {target}
+        assert adapter._observed_group_chats == {target: "aad-456"}
 
 
     @pytest.mark.anyio
@@ -1126,6 +1126,44 @@ class TestTeamsStandaloneSend:
             await _teams_mod._paged_members(SimpleNamespace(get_paged_members=unavailable), "target")
 
     @pytest.mark.asyncio
+    async def test_revoked_observer_cannot_resolve_name_mention(self):
+        target = "19:authorized@thread.v2"
+        lookup = AsyncMock(return_value=SimpleNamespace(members=[], continuation_token=None))
+        app = SimpleNamespace(api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)), send=AsyncMock())
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda sender_id, chat_type, chat_id: False
+        result = await adapter.send(target, "[[teams-mention-name:Jane Doe]]")
+        assert result.success is False
+        lookup.assert_not_awaited()
+        app.send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_revoked_during_member_lookup_cannot_resolve_name_mention(self, monkeypatch):
+        target = "19:authorized@thread.v2"
+        authorized = True
+
+        async def revoke_while_lookup(*args, **kwargs):
+            nonlocal authorized
+            authorized = False
+            return SimpleNamespace(members=[], continuation_token=None)
+
+        lookup = AsyncMock(side_effect=revoke_while_lookup)
+        app = SimpleNamespace(api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)), send=AsyncMock())
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda *_: authorized
+
+        result = await adapter.send(target, "[[teams-mention-name:Jane Doe]]")
+
+        assert result.success is False
+        lookup.assert_awaited_once()
+        app.send.assert_not_awaited()
+        assert target not in adapter._observed_group_chats
+
+    @pytest.mark.asyncio
     async def test_name_mention_is_group_target_scoped_and_fails_before_any_send(self, monkeypatch):
         target = "19:authorized@thread.v2"
         aad_id = "11111111-2222-3333-4444-555555555555"
@@ -1140,10 +1178,11 @@ class TestTeamsStandaloneSend:
 
         assert (await adapter.send(target, content)).success is False
         lookup.assert_not_awaited()
-        adapter._observed_group_chats.add("other")
+        adapter._observed_group_chats["other"] = "observer"
         assert (await adapter.send(target, content)).success is False
         lookup.assert_not_awaited()
-        adapter._observed_group_chats.add(target)
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda *_: True
         result = await adapter.send(target, content)
         assert result.success is True
         lookup.assert_awaited_once_with(target, page_size=100, continuation_token=None)
@@ -1193,7 +1232,8 @@ class TestTeamsStandaloneSend:
         )
         adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
         adapter._app = app
-        adapter._observed_group_chats.add(target)
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda *_: True
 
         for chat_id in ("19:other@thread.v2", "19:dm@thread.v2", "19:another-group@thread.v2"):
             await adapter.send(chat_id, "[[teams-mention-name:Jane Doe]]")
@@ -1214,7 +1254,8 @@ class TestTeamsStandaloneSend:
         )
         adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
         adapter._app = app
-        adapter._observed_group_chats.add(target)
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda *_: True
 
         result = await adapter.send(
             target,
@@ -1236,7 +1277,8 @@ class TestTeamsStandaloneSend:
         )
         adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
         adapter._app = app
-        adapter._observed_group_chats.add(target)
+        adapter._observed_group_chats[target] = "observer"
+        adapter._is_sender_authorized = lambda *_: True
         log_calls = []
         monkeypatch.setattr(_teams_mod.logger, "debug", lambda *args, **kwargs: log_calls.append((args, kwargs)))
         monkeypatch.setattr(_teams_mod.logger, "info", lambda *args, **kwargs: log_calls.append((args, kwargs)))

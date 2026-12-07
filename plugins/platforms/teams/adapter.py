@@ -444,7 +444,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # chat_id → ConversationReference so proactive cards use the right conversation type.
         self._conv_refs: dict[str, Any] = {}
         # In-memory proof that the authenticated inbound transport observed this chat as groupChat.
-        self._observed_group_chats: set[str] = set()
+        self._observed_group_chats: dict[str, str] = {}
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
@@ -642,7 +642,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if (conv_id and conv_id == target_chat_id and _TEAMS_CONV_ID_RE.fullmatch(target_chat_id)
                 and getattr(conv, "conversation_type", None) == "groupChat"
                 and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
-            self._observed_group_chats.add(conv_id)
+            self._observed_group_chats[conv_id] = str(source.user_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []
@@ -859,8 +859,15 @@ class TeamsAdapter(BasePlatformAdapter):
             if (not isinstance(target, str) or not target or not _TEAMS_CONV_ID_RE.fullmatch(target)
                     or chat_id != target or chat_id not in self._observed_group_chats):
                 return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
+            observer_id = self._observed_group_chats.get(chat_id)
+            if not observer_id or self._is_sender_authorized(observer_id, "group", chat_id) is not True:
+                self._observed_group_chats.pop(chat_id, None)
+                return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
             try:
                 members = await _paged_members(self._app.api.conversations, chat_id)
+                if self._is_sender_authorized(observer_id, "group", chat_id) is not True:
+                    self._observed_group_chats.pop(chat_id, None)
+                    return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
                 for match in reversed(matches):
                     name = match.group(1)
                     aad_id = _resolve_member_name(members, name)
@@ -868,6 +875,7 @@ class TeamsAdapter(BasePlatformAdapter):
                         raise ValueError("member could not be resolved")
                     formatted = formatted[:match.start()] + f"[[teams-mention:{aad_id}|{name}]]" + formatted[match.end():]
             except Exception:  # health: allow BLE001 -- every SDK lookup failure must fail closed before delivery
+                self._observed_group_chats.pop(chat_id, None)
                 return SendResult(success=False, retryable=False, error="Teams mention resolution failed")
         last_message_id = None
         for chunk in self.truncate_message(formatted):

@@ -445,8 +445,10 @@ class SessionRelay:
         raw_ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
         query_home = self._query_profile_home(profile) if profile else None
         if raw_ticket_home:
-            ticket_home = Path(raw_ticket_home).resolve()
-            if query_home is not None and query_home.resolve() != ticket_home:
+            # Dial the ticket's own path: run-elsewhere markers are checked against the root it
+            # lives under, which a symlinked profile's resolved target would lose.
+            ticket_home = Path(raw_ticket_home)
+            if query_home is not None and query_home.resolve() != ticket_home.resolve():
                 raise TicketProfileMismatch(f"ticket profile mismatch for profile={profile!r}")
             return ticket_home
         return query_home if query_home is not None else self.home

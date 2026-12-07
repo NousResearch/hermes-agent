@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest'
+
+import { parseChartSpec } from './chart-spec'
+
+describe('parseChartSpec', () => {
+  it('reads a bar chart over categories', () => {
+    expect(parseChartSpec('{"type":"bar","x":["Mon","Tue"],"series":[{"name":"Tasks","values":[4,7]}]}')).toEqual({
+      kind: 'category',
+      series: [{ name: 'Tasks', values: [4, 7] }],
+      title: '',
+      type: 'bar',
+      x: ['Mon', 'Tue']
+    })
+  })
+
+  it.each(['line', 'area'])('keeps the %s type', type => {
+    expect(parseChartSpec(`{"type":"${type}","x":["a"],"series":[{"values":[1]}]}`)?.type).toBe(type)
+  })
+
+  it.each(['pie', 'BAR', '', 3])('rejects the unsupported type %j', type => {
+    expect(parseChartSpec(JSON.stringify({ series: [{ values: [1] }], type, x: ['a'] }))).toBeNull()
+  })
+
+  it('keeps null values as gaps and reads numeric categories as labels', () => {
+    const spec = parseChartSpec('{"type":"line","x":[2024,2025,2026],"series":[{"name":"Rev","values":[1.5,null,-2]}]}')
+
+    expect(spec).toMatchObject({ series: [{ values: [1.5, null, -2] }], x: ['2024', '2025', '2026'] })
+  })
+
+  it.each([
+    ['a value that is a string', { series: [{ values: ['4'] }], x: ['a'] }],
+    ['a value count that differs from x', { series: [{ values: [1, 2] }], x: ['a'] }],
+    ['an object category', { series: [{ values: [1] }], x: [{}] }],
+    ['no series', { series: [], x: ['a'] }],
+    ['no categories', { series: [{ values: [] }], x: [] }],
+    ['only gaps', { series: [{ values: [null] }], x: ['a'] }],
+    ['a series name that is not text', { series: [{ name: 3, values: [1] }], x: ['a'] }]
+  ])('rejects %s', (_label, body) => {
+    expect(parseChartSpec(JSON.stringify({ type: 'bar', ...body }))).toBeNull()
+  })
+
+  it('rejects text that is not JSON, such as a half-streamed block', () => {
+    expect(parseChartSpec('{"type":"bar","x":["Mon"')).toBeNull()
+  })
+
+  it('ignores keys it does not know', () => {
+    expect(parseChartSpec('{"type":"bar","colors":["red"],"x":["a"],"series":[{"values":[1],"color":"red"}]}')).toEqual(
+      {
+        kind: 'category',
+        series: [{ name: '', values: [1] }],
+        title: '',
+        type: 'bar',
+        x: ['a']
+      }
+    )
+  })
+  it('reads a scatter chart from x/y points, with no categories needed', () => {
+    expect(parseChartSpec('{"type":"scatter","series":[{"name":"Runs","points":[[1,2.5],[3,-4]]}]}')).toEqual({
+      kind: 'points',
+      series: [
+        {
+          name: 'Runs',
+          points: [
+            [1, 2.5],
+            [3, -4]
+          ]
+        }
+      ],
+      title: '',
+      type: 'scatter'
+    })
+  })
+
+  it.each([
+    ['a point with one number', [[1]]],
+    ['a point with a text coordinate', [['1', 2]]],
+    ['a null point', [null]],
+    ['no points', []]
+  ])('rejects a scatter series with %s', (_label, points) => {
+    expect(parseChartSpec(JSON.stringify({ series: [{ points }], type: 'scatter' }))).toBeNull()
+  })
+  describe('limits', () => {
+    const bar = (seriesCount: number, length: number) =>
+      JSON.stringify({
+        series: Array.from({ length: seriesCount }, (_, i) => ({ name: `s${i}`, values: Array(length).fill(1) })),
+        type: 'bar',
+        x: Array.from({ length }, (_, i) => `x${i}`)
+      })
+
+    it('accepts 7 series of 500 values', () => {
+      expect(parseChartSpec(bar(7, 500))).not.toBeNull()
+    })
+
+    it('rejects an 8th series, one per app chart color', () => {
+      expect(parseChartSpec(bar(8, 1))).toBeNull()
+    })
+
+    it('rejects a 501st value', () => {
+      expect(parseChartSpec(bar(1, 501))).toBeNull()
+    })
+
+    it('rejects a scatter series of 501 points', () => {
+      const points = Array.from({ length: 501 }, (_, i) => [i, i])
+
+      expect(parseChartSpec(JSON.stringify({ series: [{ points }], type: 'scatter' }))).toBeNull()
+    })
+
+    it('rejects source over 64 KB before parsing it', () => {
+      const padded = `{"type":"bar","x":["a"],"series":[{"values":[1]}],"title":"${'t'.repeat(64 * 1024)}"}`
+
+      expect(parseChartSpec(padded)).toBeNull()
+    })
+  })
+})

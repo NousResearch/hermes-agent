@@ -4441,6 +4441,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoomOut: string
     resetZoom: string
     imagePreviewFailed: string
+    chartLabel: string
+    chartShowChart: string
+    chartShowData: string
     imageAttach: string
     imageWriteFailed: string
     imageAttachFailed: string

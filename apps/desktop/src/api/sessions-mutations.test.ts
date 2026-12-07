@@ -321,3 +321,147 @@ it('does not redirect a bare-profile edit onto another profile owner sharing the
     }
   ])
 })
+
+it('uses the cached owner targetProfile on snapshot query and PATCH body when profile and targetProfile differ', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 3 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setSessionOwnerResolver(id =>
+    id === 'aliased-1'
+      ? { connectionId: 'remote-b', profile: 'office', targetProfile: 'research' }
+      : undefined
+  )
+
+  try {
+    await setSessionArchived('aliased-1', true, 'office')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toHaveLength(2)
+  expect(seen[0]).toMatchObject({
+    connectionId: 'remote-b',
+    path: '/api/sessions/aliased-1/mutation-snapshot?profile=research',
+    profile: 'research'
+  })
+  expect(seen[1]).toMatchObject({
+    body: expect.objectContaining({ archived: true, profile: 'research' }),
+    connectionId: 'remote-b',
+    method: 'PATCH',
+    path: '/api/sessions/aliased-1',
+    profile: 'research'
+  })
+})
+
+it('translates bare profile to targetProfile even when the owning connection is already ambient', async () => {
+  const seen: Array<{
+    body?: unknown
+    connectionId?: null | string
+    method?: string
+    path: string
+    profile?: null | string
+  }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      body: request.body,
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 5, runtime_revision: 4 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  // Ambient connection in this suite is 'owner'; owner is also on 'owner'
+  // with desktop profile 'office' mapped to backend targetProfile 'research'.
+  setSessionOwnerResolver(id =>
+    id === 'ambient-aliased-1'
+      ? { connectionId: 'owner', profile: 'office', targetProfile: 'research' }
+      : undefined
+  )
+
+  try {
+    await setSessionArchived('ambient-aliased-1', true, 'office')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toHaveLength(2)
+  expect(seen[0]).toMatchObject({
+    path: '/api/sessions/ambient-aliased-1/mutation-snapshot?profile=research',
+    profile: 'research'
+  })
+  expect(seen[1]).toMatchObject({
+    body: expect.objectContaining({ archived: true, profile: 'research' }),
+    method: 'PATCH',
+    path: '/api/sessions/ambient-aliased-1',
+    profile: 'research'
+  })
+})
+
+it('still pins a known local owner when the ambient connection is unknown (untagged remote primary)', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 6, runtime_revision: 5 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setApiRequestConnection(null)
+  setSessionOwnerResolver(id => (id === 'local-row-1' ? { connectionId: 'local', profile: 'laptop' } : undefined))
+
+  try {
+    await setSessionArchived('local-row-1', true, 'laptop')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'local',
+      method: undefined,
+      path: '/api/sessions/local-row-1/mutation-snapshot?profile=laptop',
+      profile: 'laptop'
+    },
+    {
+      connectionId: 'local',
+      method: 'PATCH',
+      path: '/api/sessions/local-row-1',
+      profile: 'laptop'
+    }
+  ])
+})

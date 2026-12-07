@@ -104,6 +104,43 @@ describe('SessionsSettings unarchive', () => {
       })
     )
   })
+
+  it('removes only the restored owner copy when two gateways share an archived session id', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'local',
+        id: 'shared-arch-1',
+        profile: 'default',
+        source: 'desktop',
+        title: 'Local archived copy'
+      },
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'shared-arch-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived copy'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const buttons = await screen.findAllByRole('button', { name: en.settings.sessions.unarchive })
+    expect(buttons).toHaveLength(2)
+
+    await act(async () => fireEvent.click(buttons[1]!))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('shared-arch-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+    expect(screen.queryByText('Remote archived copy')).toBeNull()
+    expect(screen.getByText('Local archived copy')).toBeTruthy()
+  })
 })
 
 describe('SessionsSettings archive deep link', () => {

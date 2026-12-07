@@ -1155,6 +1155,24 @@ function ownerProfileMatches(owner: SessionReadOwnerRoute, requested: string): b
   return requested === target || requested === base
 }
 
+function buildMutationPinOverride(
+  connectionId: string,
+  resolvedProfile: string,
+  requested: string,
+  needsConnectionOverride: boolean
+): { connectionId?: string; profile?: string } {
+  const needsProfileOverride = Boolean(resolvedProfile && resolvedProfile !== requested)
+
+  if (!needsConnectionOverride && !needsProfileOverride) {
+    return {}
+  }
+
+  return {
+    ...(needsConnectionOverride ? { connectionId } : {}),
+    ...(needsProfileOverride ? { profile: resolvedProfile } : {})
+  }
+}
+
 /** Profile-aware connection pin for session-scoped MUTATIONS and mutation
  *  snapshots. Unlike `sessionReadOwnerPin`, this compares the requested profile
  *  against the cached owner's real profile before redirecting, so a copied or
@@ -1175,18 +1193,19 @@ export function sessionMutationOwnerPin(
   }
 
   const connectionId = String(owner.connectionId ?? '').trim()
-
-  if (!connectionId || connectionId === (ambientOwnerConnectionId() ?? 'local')) {
-    return {}
-  }
-
+  const needsConnectionOverride = Boolean(connectionId && connectionId !== ambientOwnerConnectionId())
   const requested = requestedProfileOf(profile)
+  const resolvedProfile = String(owner.targetProfile || owner.profile || '').trim()
 
   if (requested) {
-    return ownerProfileMatches(owner, requested) ? { connectionId } : {}
+    return ownerProfileMatches(owner, requested)
+      ? buildMutationPinOverride(connectionId, resolvedProfile, requested, needsConnectionOverride)
+      : {}
   }
 
-  const resolvedProfile = String(owner.targetProfile || owner.profile || '').trim()
+  if (!needsConnectionOverride) {
+    return {}
+  }
 
   return {
     connectionId,

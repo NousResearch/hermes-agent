@@ -50,6 +50,7 @@ from tools.mcp.policy import (
     _strike,
     _trust_gate_check,
     classify_retry_safety,
+    read_only_refusal,
 )
 
 logger = logging.getLogger("tools.mcp.client")
@@ -690,7 +691,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         server, error = None, _check_circuit_breaker(server_name)
         if error is None:
             server, error = _acquire_call_server(server_name, tool_timeout)
-        if server is None:
+        if server is None or (error := read_only_refusal(server_name, tool_name)) is not None:
             for charge in booked:
                 charge.refund()
             return error

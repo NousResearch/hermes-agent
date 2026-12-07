@@ -335,13 +335,6 @@ def _get_connected_server_for_call(server_name: str) -> Optional[_conn.MCPServer
         return _store.servers.get(key)
 
 
-def connect_server_for_call(server_name: str) -> bool:
-    """Start a lazy server or wake a recycled stdio one, as a tool call would; True when a live session
-    exists afterwards, so the tool annotations recorded for it are the server's current ones."""
-    server = _get_connected_server_for_call(server_name)
-    return server is not None and server.session is not None
-
-
 async def _discover_and_register_server(name: str, config: dict) -> list[str]:
     """Connect one server, register its tools; return the registered names."""
     claimed: list[_conn.MCPServerTask] = []

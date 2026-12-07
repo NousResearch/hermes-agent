@@ -254,15 +254,25 @@ def _entry_holds_credential(entry: dict[str, Any], literal: str, key_env: str) -
     return bool(key) and own == key
 
 
+def bare_custom_owns_keyed_pool(base_url: Optional[str], pool_provider: str) -> bool:
+    """Whether ``pool_provider`` (a durable ``providers.<key>`` slug) owns bare ``custom`` on ``base_url``."""
+    from agent.credential_pool import _normalize_custom_pool_name
+    owner = bare_custom_owner(base_url)
+    return owner is not None and _normalize_custom_pool_name(str(owner[1].get("provider_key") or "")) == pool_provider
+
+
 def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider: Optional[str],
                          base_url: Optional[str]) -> bool:
     """``credential_pool_matches_provider`` for a live runtime: a named entry's runtime carries
     ``provider: custom`` and its entry in ``requested_provider``, whose own pool is not the bare
     route's owner when entries share the URL."""
     from agent.credential_pool import credential_pool_matches_provider
+    prov = str(provider or "").strip().lower()
+    if prov == "custom" and (name := custom_runtime_name(provider, requested_provider, base_url)):
+        return credential_pool_matches_provider(pool, name, base_url=base_url)
     requested = requested_provider.strip().lower() if isinstance(requested_provider, str) else ""
     return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
-        requested and requested != str(provider or "").strip().lower()
+        requested and requested != prov
         and credential_pool_matches_provider(pool, requested, base_url=base_url))
 
 

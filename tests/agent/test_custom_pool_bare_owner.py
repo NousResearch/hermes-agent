@@ -68,3 +68,46 @@ def test_placeholder_api_key_beside_the_shared_key_env_keeps_the_entry_as_owner(
     from agent.custom_entry_pool import bare_custom_owner
 
     assert (bare_custom_owner(URL) or ("",))[0] == "own"
+
+
+def test_bare_custom_with_own_key_rejects_same_url_durable_provider_pool(tmp_path, monkeypatch):
+    """A durable ``providers.<key>`` pool for another account is rejected by the init pool gate."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+        "providers": {"second": {"name": "Second", "base_url": URL, "api_key": SECOND_KEY}},
+    })
+    from agent.credential_pool import CredentialPool, PooledCredential
+    from run_agent import AIAgent
+
+    entry = PooledCredential(id="s1", provider="second", label="Second", auth_type="api_key",
+                             priority=0, access_token=SECOND_KEY, source="config:second", base_url=URL)
+    agent = AIAgent(model="m", provider="custom", requested_provider="custom", base_url=URL, api_key=MAIN_KEY,
+                    credential_pool=CredentialPool("second", [entry]), quiet_mode=True,
+                    skip_context_files=True, skip_memory=True)
+    assert agent._credential_pool is None
+
+
+def test_named_custom_agent_rejects_sibling_same_url_pool(tmp_path, monkeypatch):
+    """A named custom runtime never accepts a sibling account's pool on the same URL."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m"},
+        "providers": {
+            "first": {"name": "First", "base_url": URL, "api_key": MAIN_KEY},
+            "second": {"name": "Second", "base_url": URL, "api_key": SECOND_KEY},
+        },
+    })
+    from agent.credential_pool import CredentialPool, PooledCredential
+    from run_agent import AIAgent
+
+    first_entry = PooledCredential(id="f1", provider="first", label="First", auth_type="api_key",
+                                   priority=0, access_token=MAIN_KEY, source="config:first", base_url=URL)
+    second_entry = PooledCredential(id="s1", provider="second", label="Second", auth_type="api_key",
+                                    priority=0, access_token=SECOND_KEY, source="config:second", base_url=URL)
+    wrong = AIAgent(model="m", provider="custom", requested_provider="custom:second", base_url=URL,
+                    api_key=SECOND_KEY, credential_pool=CredentialPool("first", [first_entry]),
+                    quiet_mode=True, skip_context_files=True, skip_memory=True)
+    own = AIAgent(model="m", provider="custom", requested_provider="custom:second", base_url=URL,
+                  api_key=SECOND_KEY, credential_pool=CredentialPool("second", [second_entry]),
+                  quiet_mode=True, skip_context_files=True, skip_memory=True)
+    assert wrong._credential_pool is None
+    assert getattr(own._credential_pool, "provider", None) == "second"

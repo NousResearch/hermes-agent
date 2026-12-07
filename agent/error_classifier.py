@@ -393,6 +393,10 @@ _MODEL_NOT_FOUND_PATTERNS = (
     # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
     # billing wording, the account's balance/tier is not what rejected the call.
     "is no longer free",
+    # Any other model-level retirement: the id left the catalog, so a different model is the fix
+    # and the failure must reach the fallback chain instead of classifying unknown and retrying.
+    "has been retired", "model is retired", "model retired",
+    "model has been discontinued", "model is no longer available", "model no longer available",
 )
 
 # Qwen/vLLM chat-template "No user query found". Shared by the invalid-body

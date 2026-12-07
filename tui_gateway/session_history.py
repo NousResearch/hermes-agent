@@ -15,6 +15,23 @@ _DISCORD_TRIGGERING_NOTE_RE = re.compile(
 )
 
 
+# Compatibility for the shorter historical preamble. Use the saved transport ID
+# and the original blank-line boundary before treating a full line as metadata.
+_LEGACY_DISCORD_TRIGGERING_NOTE_RE = re.compile(
+    r"^\[Triggering message id: `([0-9]+)` \u2014 only needed for an explicit message action\. "
+    r"Hermes sends your final reply to this conversation automatically\.\](?:\r?\n){2,}",
+    re.MULTILINE,
+)
+
+
+def _strip_legacy_discord_triggering_note(text: str, message_id: str | None) -> str:
+    if message_id:
+        for match in _LEGACY_DISCORD_TRIGGERING_NOTE_RE.finditer(text):
+            if match[1] == message_id:
+                return text[:match.start()] + text[match.end():]
+    return text
+
+
 def _bridged_tool_labels(name: str, args: dict) -> list[dict]:
     from agent.display import tool_labels_for_call
 
@@ -326,6 +343,9 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             continue
         if role == "user":
             content_text = _DISCORD_TRIGGERING_NOTE_RE.sub(r"\1", content_text)
+            content_text = _strip_legacy_discord_triggering_note(
+                content_text, m.get("platform_message_id") or m.get("message_id"),
+            )
             # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
             content_text = withheld_prompt_text(m) or content_text
         if role == "user" and m.get("display_kind") == STEER_DISPLAY_KIND:

@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-from agent.tool_executor import _ConcurrentToolAuthorizationGate
+from agent.tool_executor.authz import _ConcurrentToolAuthorizationGate
 from approval import gate as approval_mod
 from approval import context as approval_context
 from approval import human_wait as approval_human_wait

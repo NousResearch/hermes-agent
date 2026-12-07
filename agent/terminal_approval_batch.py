@@ -94,7 +94,7 @@ class _TerminalSlot:
 
 class _TerminalBatch:
     def __init__(self, agent, messages, task_id, parsed):
-        from agent.tool_executor import _ConcurrentToolAuthorizationGate
+        from agent.tool_executor.authz import _ConcurrentToolAuthorizationGate
         from agent.daemon_pool import DaemonThreadPoolExecutor
         self.agent, self.messages, self.task_id = agent, messages, task_id
         self.cancelled = threading.Event()

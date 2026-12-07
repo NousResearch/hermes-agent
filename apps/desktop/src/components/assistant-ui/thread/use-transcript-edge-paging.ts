@@ -1,7 +1,9 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import type { Animation } from 'use-stick-to-bottom'
 
 import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
 
+import { threadJumpAnimation } from './jump-scroll'
 import {
   BOTTOM_EDGE_PX,
   resolveShowEarlierAction,
@@ -51,7 +53,7 @@ interface TranscriptEdgePagingOptions {
   loadSettledRef: MutableRefObject<boolean>
   restoreFromBottomRef: MutableRefObject<number | null>
   cancelRestoreRef: MutableRefObject<(() => void) | null>
-  jumpRestoreRef: MutableRefObject<(() => void) | null>
+  jumpRestoreRef: MutableRefObject<((animation: Animation) => void) | null>
   stopScroll: () => void
   showEarlier: () => void
   expandNewerWindow: () => void | Promise<boolean>
@@ -194,7 +196,7 @@ export function useTranscriptEdgePaging({
       }
 
       returnToLatest()
-      jumpRestoreRef.current?.()
+      jumpRestoreRef.current?.(threadJumpAnimation())
 
       return true
     },

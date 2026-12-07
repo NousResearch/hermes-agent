@@ -16,7 +16,12 @@ import {
   useRef,
   useState
 } from 'react'
-import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
+import {
+  type Animation,
+  type GetTargetScrollTop,
+  type ScrollToBottom,
+  useStickToBottom
+} from 'use-stick-to-bottom'
 
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -46,6 +51,7 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { threadJumpAnimation } from './jump-scroll'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdSessionSwitching } from './session-switching'
@@ -585,12 +591,12 @@ function useThreadBottomFollow({
 }: {
   isAtBottom: boolean
   isHistorical: boolean
-  jumpRestoreRef: React.MutableRefObject<(() => void) | null>
+  jumpRestoreRef: React.MutableRefObject<((animation: Animation) => void) | null>
   paneVisible: boolean
   returnToLatest?: () => void
   scrollRef: React.RefObject<HTMLElement | null>
   scrollSessionId: string | null
-  scrollToBottomUnlessSelecting: () => unknown
+  scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
 }) {
   useEffect(() => {
     const atBottom = isAtBottom && !isHistorical
@@ -625,7 +631,9 @@ function useThreadBottomFollow({
     [paneVisible, scrollSessionId]
   )
 
-  // Floating jump button (outside this subtree) → return to the bottom.
+  // Floating jump button (outside this subtree) → return to the bottom. Both
+  // the armed-restore path and the plain path use the same spring; reduced
+  // motion still jumps instantly.
   useEffect(
     () =>
       onScrollToBottomRequest(() => {
@@ -633,10 +641,12 @@ function useThreadBottomFollow({
           returnToLatest?.()
         }
 
+        const animation = threadJumpAnimation()
+
         if (jumpRestoreRef.current) {
-          jumpRestoreRef.current()
+          jumpRestoreRef.current(animation)
         } else {
-          void scrollToBottomUnlessSelecting()
+          void scrollToBottomUnlessSelecting({ animation })
         }
       }, scrollSessionId),
     [isHistorical, jumpRestoreRef, returnToLatest, scrollSessionId, scrollToBottomUnlessSelecting]
@@ -655,7 +665,7 @@ function useThreadBottomFollow({
     () =>
       subscribeToThreadForeground(
         () => isAtBottom,
-        () => void scrollToBottomUnlessSelecting()
+        () => void scrollToBottomUnlessSelecting('instant')
       ),
     [isAtBottom, scrollToBottomUnlessSelecting]
   )
@@ -751,14 +761,14 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
 function useThreadRunStartSnap(
   cancelRestoreRef: RefObject<(() => void) | null>,
   scrollRef: RefObject<HTMLElement | null>,
-  scrollToBottomUnlessSelecting: () => unknown
+  scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
 ): void {
   useAuiEvent('thread.runStart', () => {
     cancelRestoreRef.current?.()
     const el = scrollRef.current
 
     if (el && shouldSnapOnRunStart(el.scrollHeight - el.scrollTop - el.clientHeight)) {
-      scrollToBottomUnlessSelecting()
+      scrollToBottomUnlessSelecting('instant')
     }
   })
 }
@@ -878,7 +888,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const [restoreGrowTick, setRestoreGrowTick] = useState(0)
   const windowRequestRef = useRef<object | null>(null)
   const windowCommitRef = useRef<string | null>(null)
-  const jumpRestoreRef = useRef<(() => void) | null>(null)
+  const jumpRestoreRef = useRef<((animation: Animation) => void) | null>(null)
   const isRunning = useAuiState(s => s.thread.isRunning)
   // Read by the resize-pin callback so a turn boundary doesn't rebuild its
   // scroll listener and ResizeObserver.
@@ -1365,7 +1375,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       cancelRestore()
     }
 
-    jumpRestoreRef.current = () => {
+    jumpRestoreRef.current = (animation: Animation) => {
       cancelRestore()
       // A jump replaces reading intent, including an in-flight prepend anchor.
       // Re-arm resize protection: deferred markdown may grow after this click.
@@ -1374,18 +1384,30 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       liveScrollStateRef.current = target
       restoreActive = true
 
+      const instant = animation === 'instant'
+
+      // The library owns scrollTop for a smooth jump — writing the target here
+      // would be the snap this control is meant to avoid. An instant jump (the
+      // reduced-motion fallback) still pins synchronously.
       applyRestoreRef.current = () => {
-        applyTarget(el)
+        if (instant) {
+          applyTarget(el)
+        } else {
+          void scrollToBottomUnlessSelecting({ animation })
+        }
       }
 
       loadSettledRef.current = true
-      applyTarget(el)
+
+      if (instant) {
+        applyTarget(el)
+      }
 
       if (contentRef.current) {
         resizeObserver.observe(contentRef.current)
       }
 
-      void scrollToBottomUnlessSelecting('instant')
+      void scrollToBottomUnlessSelecting({ animation })
     }
 
     el.addEventListener('wheel', onWheel, { passive: true })

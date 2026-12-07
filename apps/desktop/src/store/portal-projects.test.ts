@@ -517,12 +517,9 @@ describe('portal-projects store', () => {
 
     // 1. Explicit backend project_id claims pathless & overrides folder prefix.
     expect(
-      resolvePortalProjectForSession(
-        entry,
-        { cwd: null, id: 's-pathless', project_id: 'p_bundles' },
-        ownerMap,
-        { backendSupportsProjectId: true }
-      )
+      resolvePortalProjectForSession(entry, { cwd: null, id: 's-pathless', project_id: 'p_bundles' }, ownerMap, {
+        backendSupportsProjectId: true
+      })
     ).toBe('p_bundles')
     expect(
       resolvePortalProjectForSession(
@@ -545,12 +542,9 @@ describe('portal-projects store', () => {
 
     // 3. On a project_id-capable backend, unimported legacy localStorage entry stays inert.
     expect(
-      resolvePortalProjectForSession(
-        entry,
-        { cwd: null, id: 's-legacy-only', project_id: null },
-        ownerMap,
-        { backendSupportsProjectId: true }
-      )
+      resolvePortalProjectForSession(entry, { cwd: null, id: 's-legacy-only', project_id: null }, ownerMap, {
+        backendSupportsProjectId: true
+      })
     ).toBeNull()
 
     // 4. Archived project_id falls back to active folder prefix; unarchiving restores ownership.
@@ -609,9 +603,7 @@ describe('portal-projects store', () => {
       { id: 'p_bundles', name: 'Bundles' },
       { id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }
     ])
-    $sessions.set([
-      { cwd: '/work/other', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never
-    ])
+    $sessions.set([{ cwd: '/work/other', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
     setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_repo', revision: 2 })
     requestGatewayForAgent.mockResolvedValue({ projects: [] })
 
@@ -644,11 +636,7 @@ describe('portal-projects store', () => {
       fallbackProject: null,
       storedProjectId: null
     })
-    expect(setSessionProjectMembershipRemote).toHaveBeenLastCalledWith(
-      's-1',
-      { state: 'auto' },
-      { profile: 'default' }
-    )
+    expect(setSessionProjectMembershipRemote).toHaveBeenLastCalledWith('s-1', { state: 'auto' }, { profile: 'default' })
     expect($sessions.get()[0].project_id).toBeNull()
 
     // On refusal, moveSessionToPortalProjectSynced resolves false and rolls back optimistic state

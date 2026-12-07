@@ -46,7 +46,9 @@ function OptionGlyph({ option }: { option: FilterOption }) {
     return <span aria-hidden className={cn('shrink-0', option.dot)} />
   }
 
-  return option.icon ? <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" /> : null
+  return option.icon ? (
+    <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" />
+  ) : null
 }
 
 /** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */

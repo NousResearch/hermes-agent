@@ -249,13 +249,7 @@ export function CredentialKeyCard({
             }
           }}
         >
-          <KeyField
-            expanded={expanded}
-            info={info}
-            placeholder={placeholder}
-            rowProps={rowProps}
-            varKey={varKey}
-          />
+          <KeyField expanded={expanded} info={info} placeholder={placeholder} rowProps={rowProps} varKey={varKey} />
         </div>
 
         {expandable && expanded && (

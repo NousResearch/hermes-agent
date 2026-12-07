@@ -28,8 +28,9 @@ from persistence_assembly import close_stores_under
 class _DesktopDevice:
     """A connection that declared the user's computer and answers ``device.*`` itself."""
 
-    def __init__(self, loop, *, deny=False, scope="once"):
+    def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
+        self.env = env  # the environment the "app" runs commands with (None: this process's)
         self.deny = deny
         self.scope = scope
         self.frames = []
@@ -80,7 +81,7 @@ class _DesktopDevice:
             return {"error": {"code": 4403, "message": "no such grant"}}
         argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True, text=True)
+                                stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
         self._procs[params["exec_id"]] = proc
         try:
             out, _ = proc.communicate(params.get("stdin"), timeout=params["timeout_s"])
@@ -174,6 +175,7 @@ async def _close(chat):
     from tools.terminal_tool import cleanup_all_environments
     with owner_scope(chat.client.connection.authority):
         await chat.client.connection.close()
+    chat.client.closed = True
     await asyncio.to_thread(cleanup_all_environments)
     close_stores_under(chat.authority.persistence.scope.profile_dir)
     for _, home in chat.homes:

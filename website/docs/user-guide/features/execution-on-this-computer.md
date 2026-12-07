@@ -78,10 +78,22 @@ process tree on a timeout or when the agent's turn is interrupted.
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as
   for the agent's own machine.
 
-## Not covered yet
+## Computer use on your computer
 
-`computer_use` (driving your computer's apps) is not offered with `device="user"`; it acts only on
-the agent's own machine.
+When the Desktop app finds [cua-driver](./computer-use.md) on your computer, `computer_use` gains the
+same `device` parameter: `computer_use(action="capture", device="user")` takes a screenshot of your
+screen, and clicks, typing and scrolling land there. Each `computer_use` call is one action under
+your setting (one card with **Ask every time**).
+
+- The driver runs on your computer as you: Hermes starts a private `cua-driver serve` daemon there on
+  the first call (a socket in your temp folder) and stops it when the chat's computer-use session ends.
+  It always runs in cua-driver's standard permission mode, even when the agent's approvals are
+  bypassed (`/yolo`), and the `bounded` mode (a capability manifest on the agent's machine) is refused.
+- Screenshots are written to a file on your computer and read back through the app; nothing is
+  captured unless the agent asks.
+- When the agent's own machine has no computer-use driver (a cloud machine, say), `computer_use` is
+  still offered, for `device="user"` only.
+- Tested on Linux (X11). The same commands run on macOS and Windows where cua-driver supports them.
 
 ## For developers
 

@@ -67,10 +67,10 @@ afterEach(() => {
 describe('desktop connection metrics', () => {
   it('reports each finished day once, as counts and types only', async () => {
     noteConnectionInUse('scope-local', null, DAY1)
-    noteConnectionSwitch('ssh', 'switch', 'failed_dial', DAY1)
+    noteConnectionSwitch('ssh', false, 'failed_dial', DAY1)
     // A switch that lands before the new profile's collection switch is read waits for it.
     releaseConnectionScope()
-    noteConnectionSwitch('ssh', 'switch', 'ok', DAY1)
+    noteConnectionSwitch('ssh', false, 'ok', DAY1)
     noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
 
     const { calls, request } = recorder()
@@ -118,7 +118,7 @@ describe('desktop connection metrics', () => {
   it('a profile that turns collection off takes back only what it contributed', async () => {
     noteConnectionInUse('scope-local', null, DAY1)
     noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
-    noteConnectionSwitch('ssh', 'launch', 'timed_out', DAY1)
+    noteConnectionSwitch('ssh', true, 'timed_out', DAY1)
     purgeConnectionMetrics('scope-ssh')
 
     const { calls, request } = recorder()

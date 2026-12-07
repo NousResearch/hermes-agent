@@ -13,7 +13,11 @@ import {
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
-import { noteConnectionSwitch } from '@/store/desktop-connection-metrics'
+import {
+  type ConnectionSwitchStage,
+  noteConnectionSwitch,
+  noteConnectionSwitchFailure
+} from '@/store/desktop-connection-metrics'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
 import {
@@ -812,8 +816,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
   }
 
   // Which stage a failure belongs to, for the connect-outcome count (no label or error text leaves).
-  let failedStage: 'failed_activate' | 'failed_dial' | 'failed_sign_in' = 'failed_dial'
-  const trigger = restoreOnBoot ? 'launch' : 'switch'
+  let failedStage: ConnectionSwitchStage = 'failed_dial'
 
   try {
     const timeoutMessage = `Timed out connecting to "${targetConnection.label}".`
@@ -857,7 +860,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
-    noteConnectionSwitch(targetConnection.kind, trigger, 'ok')
+    noteConnectionSwitch(targetConnection.kind, restoreOnBoot, 'ok')
     await rememberConnection(connectionId)
 
     if (revision === switchRevision) {
@@ -875,11 +878,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
-    // An abandoned pick (aborted by the user, not by a timeout) is not a failed connect.
-    if (isTimeoutError(error) || !activation.signal.aborted) {
-      noteConnectionSwitch(targetConnection.kind, trigger, isTimeoutError(error) ? 'timed_out' : failedStage)
-    }
-
+    noteConnectionSwitchFailure(targetConnection.kind, restoreOnBoot, failedStage, error, activation.signal.aborted)
     throw error
   } finally {
     releaseTentativeRehome(revision)

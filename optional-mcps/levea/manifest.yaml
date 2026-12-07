@@ -3,7 +3,7 @@
 manifest_version: 1
 
 name: levea
-description: Autonomous AI video editing — captions, clips, B-roll, reframe, motion graphics, export.
+description: Autonomous AI video editing — captions, clips, B-roll, 6-mode 9:16 reframe, After Effects motion graphics & 3D rigs, export.
 source: https://github.com/brajendrak00068/agentic-ai-video-production
 
 # Official vendor-hosted remote MCP (Streamable HTTP, stateless). Hermes sends

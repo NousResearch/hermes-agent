@@ -653,6 +653,87 @@ def test_leftover_marker_fails_closed_when_config_yaml_is_malformed_or_runs_unde
     assert "profiles/broken-cfg/plugins/langfuse/keep.txt" in stdlib_snap["entries"]
 
 
+@pytest.mark.parametrize(
+    "config_yaml",
+    [
+        "  plugins:\n    disabled:\n      - weixin\n",
+        "plugins: {<<: {disabled: [weixin]}}\n",
+        "plugins:\n  <<: *defaults\n",
+        "<<: *base\nplugins:\n  enabled: []\n",
+        "model: [unterminated\n",
+        "model: [}\n",
+        'model: "unclosed\n',
+        "agent:\n  tags: [unterminated\n",
+    ],
+)
+def test_config_yaml_edge_cases_indented_root_merge_keys_and_malformed_unrelated_keys_protect_plugin(
+    home, config_yaml
+):
+    profile = home / "profiles" / "yaml-edge"
+    p_dir = profile / "plugins" / "weixin"
+    p_dir.mkdir(parents=True)
+    (p_dir / "keep.txt").write_text("user data\n", encoding="utf-8")
+    (profile / "cache").mkdir(parents=True)
+    (profile / "cache" / "default-plugins.installing-weixin").write_text("", encoding="utf-8")
+    (profile / "config.yaml").write_text(config_yaml, encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert "profiles/yaml-edge/plugins/weixin/keep.txt" in snap["entries"]
+
+
+def test_manifest_apostrophe_and_malformed_manifest_protect_plugin_and_metadata(home):
+    profile = home / "profiles" / "manifest-edge"
+    p_dir = profile / "plugins" / "mobile-dir"
+    p_dir.mkdir(parents=True)
+    (p_dir / "plugin.yaml").write_text(
+        "description: It's a connector\nname: mobile-custom\n",
+        encoding="utf-8",
+    )
+    (p_dir / "keep.txt").write_text("user\n", encoding="utf-8")
+    meta = profile / "plugins" / ".install-metadata.json"
+    meta.write_text(
+        json.dumps({"mobile-dir": {"catalog": {"name": "hermes-mobile-app-connector"}}}),
+        encoding="utf-8",
+    )
+    (profile / "cache").mkdir(parents=True)
+    (profile / "cache" / "default-plugins.installing-hermes-mobile-app-connector").write_text("", encoding="utf-8")
+    (profile / "config.yaml").write_text("plugins:\n  disabled:\n    - mobile-custom\n", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert "profiles/manifest-edge/plugins/mobile-dir/keep.txt" in snap["entries"]
+    assert "mobile-dir" in snap["entries"]["profiles/manifest-edge/plugins/.install-metadata.json"]["install_metadata"]
+
+    (profile / "config.yaml").write_text("model: test\n", encoding="utf-8")
+    (p_dir / "plugin.yaml").write_text("name: [unterminated\n", encoding="utf-8")
+    snap_bad_yaml = vpp.snapshot_home(str(home))
+    assert "profiles/manifest-edge/plugins/mobile-dir/keep.txt" in snap_bad_yaml["entries"]
+    assert (
+        "mobile-dir"
+        in snap_bad_yaml["entries"]["profiles/manifest-edge/plugins/.install-metadata.json"]["install_metadata"]
+    )
+
+    (p_dir / "plugin.yaml").unlink()
+    (p_dir / "plugin.json").write_text("{broken", encoding="utf-8")
+    snap_bad_json = vpp.snapshot_home(str(home))
+    assert "profiles/manifest-edge/plugins/mobile-dir/keep.txt" in snap_bad_json["entries"]
+
+
+def test_unrelated_indentless_sequence_in_config_yaml_still_allows_in_flight_exclusion(home):
+    profile = home / "profiles" / "indentless-seq"
+    connector = profile / "plugins" / "hermes-mobile-app-connector"
+    connector.mkdir(parents=True)
+    (connector / "plugin.yaml").write_text("name: hermes-mobile-app-connector\n", encoding="utf-8")
+    (profile / "cache").mkdir(parents=True)
+    (profile / "cache" / "default-plugins.installing-hermes-mobile-app-connector").write_text("", encoding="utf-8")
+    (profile / "config.yaml").write_text(
+        "toolsets:\n- terminal\n- file\nmodel: anthropic/claude\n",
+        encoding="utf-8",
+    )
+
+    snap = vpp.snapshot_home(str(home))
+    assert not any("hermes-mobile-app-connector" in k for k in snap["entries"])
+
+
 def test_install_metadata_additive_update_tolerated_but_loss_or_tampering_fails(home):
     meta = home / "plugins" / ".install-metadata.json"
     initial = {

@@ -33,6 +33,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -66,6 +67,8 @@ _LEFT_CORE_ROWS_SOURCE = Path(__file__).resolve().parents[3] / "hermes_cli" / "l
 _LEGACY_KEYS_CACHE: dict[str, set[str]] | None = None
 _RECORDED_CONFIG_KEYS = frozenset({"_default_plugins_installed", "_left_core_installed"})
 _NULL_SCALARS = frozenset({"", "null", "Null", "NULL", "~"})
+_BLOCK_SCALAR_HEADER_RE = re.compile(r"^[|>][+-]?[1-9]?[+-]?$")
+_QUOTE_START_PREDECESSORS = frozenset({" ", "\t", ",", "[", "{", ":"})
 
 
 class ScanError(Exception):
@@ -188,6 +191,17 @@ def _legacy_plugin_keys() -> dict[str, set[str]]:
     return keys
 
 
+def _is_yaml_quote_start(text: str, i: int) -> bool:
+    return i == 0 or text[i - 1] in _QUOTE_START_PREDECESSORS
+
+
+def _yaml_line_indent(raw: str) -> int:
+    lead = raw[: len(raw) - len(raw.lstrip(" \t"))]
+    if "\t" in lead:
+        raise ValueError("tab indentation in YAML")
+    return len(lead)
+
+
 def _advance_yaml_quote(text: str, i: int, quote: str) -> tuple[int, str | None]:
     ch = text[i]
     if quote == "'":
@@ -211,7 +225,7 @@ def _strip_yaml_comment(raw: str) -> str:
             i, quote = _advance_yaml_quote(raw, i, quote)
             continue
         ch = raw[i]
-        if ch in ("'", '"'):
+        if ch in ("'", '"') and _is_yaml_quote_start(raw, i):
             quote = ch
         elif ch == "#" and (i == 0 or raw[i - 1] in (" ", "\t")):
             return raw[:i].rstrip()
@@ -245,63 +259,66 @@ def _split_top_level(text: str, sep: str) -> list[str]:
     parts: list[str] = []
     start = 0
     quote: str | None = None
-    depth = 0
+    stack: list[str] = []
     i = 0
     while i < len(text):
         if quote is not None:
             i, quote = _advance_yaml_quote(text, i, quote)
             continue
         ch = text[i]
-        if ch in ("'", '"'):
+        if ch in ("'", '"') and _is_yaml_quote_start(text, i):
             quote = ch
-        elif ch in ("[", "{"):
-            depth += 1
+        elif ch == "[":
+            stack.append("]")
+        elif ch == "{":
+            stack.append("}")
         elif ch in ("]", "}"):
-            depth -= 1
-            if depth < 0:
+            if not stack or stack.pop() != ch:
                 raise ValueError("unbalanced flow bracket")
-        elif ch == sep and depth == 0:
+        elif ch == sep and not stack:
             parts.append(text[start:i])
             start = i + 1
         i += 1
-    if quote is not None or depth != 0:
+    if quote is not None or stack:
         raise ValueError("unclosed flow expression")
     parts.append(text[start:])
     return parts
 
 
-def _flow_depth_delta(text: str) -> int:
+def _scan_flow_brackets(text: str, stack: list[str]) -> None:
     quote: str | None = None
-    delta = 0
     i = 0
     while i < len(text):
         if quote is not None:
             i, quote = _advance_yaml_quote(text, i, quote)
             continue
         ch = text[i]
-        if ch in ("'", '"'):
+        if ch in ("'", '"') and _is_yaml_quote_start(text, i):
             quote = ch
-        elif ch in ("[", "{"):
-            delta += 1
+        elif ch == "[":
+            stack.append("]")
+        elif ch == "{":
+            stack.append("}")
         elif ch in ("]", "}"):
-            delta -= 1
+            if not stack or stack.pop() != ch:
+                raise ValueError("mismatched flow bracket")
         i += 1
     if quote is not None:
         raise ValueError("unclosed YAML quote")
-    return delta
 
 
 def _collect_flow_value(lines: list[str], start: int, first: str) -> tuple[str, int]:
     chunks = [_strip_yaml_comment(first).strip()]
-    depth = _flow_depth_delta(chunks[0])
+    stack: list[str] = []
+    _scan_flow_brackets(chunks[0], stack)
     idx = start + 1
-    while depth > 0 and idx < len(lines):
+    while stack and idx < len(lines):
         part = _strip_yaml_comment(lines[idx]).strip()
         if part:
             chunks.append(part)
-            depth += _flow_depth_delta(part)
+            _scan_flow_brackets(part, stack)
         idx += 1
-    if depth != 0:
+    if stack:
         raise ValueError("unclosed flow collection")
     return " ".join(chunks), idx
 
@@ -333,7 +350,7 @@ def _split_yaml_kv(line: str, *, flow: bool = False) -> tuple[str, str] | None:
             i, quote = _advance_yaml_quote(stripped, i, quote)
             continue
         ch = stripped[i]
-        if ch in ("'", '"'):
+        if ch in ("'", '"') and _is_yaml_quote_start(stripped, i):
             quote = ch
         elif ch == ":" and (
             i + 1 == n
@@ -361,6 +378,8 @@ def _parse_flow_plugins_mapping(text: str) -> tuple[set[str], set[str]]:
         if kv is None:
             raise ValueError("malformed flow mapping pair")
         key = _parse_yaml_scalar(kv[0])
+        if key == "<<":
+            raise ValueError("unsupported YAML merge key")
         if key not in ("enabled", "disabled"):
             continue
         val = kv[1].strip()
@@ -374,6 +393,67 @@ def _parse_flow_plugins_mapping(text: str) -> tuple[set[str], set[str]]:
     return enabled, disabled
 
 
+def _skip_block_scalar(lines: list[str], start: int, key_indent: int) -> int:
+    idx = start
+    while idx < len(lines):
+        raw = lines[idx]
+        if raw.strip():
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent <= key_indent:
+                break
+        idx += 1
+    return idx
+
+
+def _validate_yaml_inline_value(lines: list[str], idx: int, key_indent: int, rest: str) -> int:
+    if not rest:
+        return idx + 1
+    if rest[0] in ("|", ">"):
+        if not _BLOCK_SCALAR_HEADER_RE.fullmatch(rest):
+            raise ValueError("malformed YAML block scalar header")
+        return _skip_block_scalar(lines, idx + 1, key_indent)
+    if rest[0] in ("[", "{"):
+        _, nxt = _collect_flow_value(lines, idx, rest)
+        return nxt
+    if rest[0] in ("]", "}"):
+        raise ValueError("unexpected closing flow bracket")
+    if rest[0] in ('"', "'"):
+        _parse_yaml_scalar(rest)
+    return idx + 1
+
+
+def _skip_yaml_unrelated_value(lines: list[str], idx: int, key_indent: int, rest: str) -> int:
+    if rest:
+        return _validate_yaml_inline_value(lines, idx, key_indent, rest)
+    idx += 1
+    while idx < len(lines):
+        raw = lines[idx]
+        if not raw.strip() or raw.lstrip(" ").startswith("#"):
+            idx += 1
+            continue
+        indent = _yaml_line_indent(raw)
+        stripped = raw[indent:]
+        if indent < key_indent:
+            break
+        is_item = stripped == "-" or stripped.startswith("- ")
+        if indent == key_indent:
+            if not is_item:
+                break
+            item = _strip_yaml_comment(stripped[1:]).strip()
+            idx = _validate_yaml_inline_value(lines, idx, indent, item)
+            continue
+        if is_item:
+            item = _strip_yaml_comment(stripped[1:]).strip()
+            idx = _validate_yaml_inline_value(lines, idx, indent, item)
+            continue
+        kv = _split_yaml_kv(stripped)
+        if kv is not None:
+            idx = _validate_yaml_inline_value(lines, idx, indent, kv[1])
+        else:
+            idx = _validate_yaml_inline_value(lines, idx, indent, _strip_yaml_comment(stripped).strip())
+    return idx
+
+
 def _collect_block_string_list(lines: list[str], start: int, key_indent: int) -> tuple[set[str], int]:
     out: set[str] = set()
     idx = start
@@ -383,9 +463,7 @@ def _collect_block_string_list(lines: list[str], start: int, key_indent: int) ->
         if not raw.strip() or raw.lstrip(" ").startswith("#"):
             idx += 1
             continue
-        if raw.startswith("\t") or "\t" in raw[: len(raw) - len(raw.lstrip(" \t"))]:
-            raise ValueError("tab indentation in YAML")
-        indent = len(raw) - len(raw.lstrip(" "))
+        indent = _yaml_line_indent(raw)
         stripped = raw[indent:]
         if indent < key_indent:
             break
@@ -394,14 +472,7 @@ def _collect_block_string_list(lines: list[str], start: int, key_indent: int) ->
             break
         if list_indent is None:
             if not is_item:
-                idx += 1
-                while idx < len(lines):
-                    nxt = lines[idx]
-                    if nxt.strip() and not nxt.lstrip(" ").startswith("#"):
-                        if len(nxt) - len(nxt.lstrip(" ")) <= key_indent:
-                            break
-                    idx += 1
-                return set(), idx
+                return set(), _skip_yaml_unrelated_value(lines, idx - 1, key_indent, "")
             list_indent = indent
         if indent < list_indent or (indent == list_indent and not is_item):
             break
@@ -426,10 +497,10 @@ def _parse_yaml_list_value(lines: list[str], idx: int, key_indent: int, rest: st
         return set(), idx + 1
     if rest[0] in ("&", "*", "!"):
         raise ValueError("unsupported YAML anchor/alias")
-    return set(), idx + 1
+    return set(), _validate_yaml_inline_value(lines, idx, key_indent, rest)
 
 
-def _parse_plugins_block(lines: list[str], start: int) -> tuple[set[str], set[str], int]:
+def _parse_plugins_block(lines: list[str], start: int, parent_indent: int) -> tuple[set[str], set[str], int]:
     enabled: set[str] = set()
     disabled: set[str] = set()
     idx = start
@@ -439,28 +510,26 @@ def _parse_plugins_block(lines: list[str], start: int) -> tuple[set[str], set[st
         if not raw.strip() or raw.lstrip(" ").startswith("#"):
             idx += 1
             continue
-        lead = raw[: len(raw) - len(raw.lstrip(" \t"))]
-        if "\t" in lead:
-            raise ValueError("tab indentation in YAML")
-        indent = len(lead)
-        if indent == 0:
+        indent = _yaml_line_indent(raw)
+        if indent <= parent_indent:
             break
         if map_indent is None:
             map_indent = indent
         if indent < map_indent:
             break
         if indent > map_indent:
-            idx += 1
-            continue
+            raise ValueError("unexpected indentation in plugins mapping")
         kv = _split_yaml_kv(raw[indent:])
         if kv is None:
             raise ValueError("malformed plugins mapping line")
         key = _parse_yaml_scalar(kv[0])
+        if key == "<<":
+            raise ValueError("unsupported YAML merge key")
         if key in ("enabled", "disabled"):
             vals, idx = _parse_yaml_list_value(lines, idx, map_indent, kv[1])
             (enabled if key == "enabled" else disabled).update(vals)
             continue
-        idx += 1
+        idx = _skip_yaml_unrelated_value(lines, idx, map_indent, kv[1])
     return enabled, disabled, idx
 
 
@@ -470,6 +539,8 @@ def _extract_json_config_selections(data: object) -> tuple[set[str], set[str], s
     plugins = data.get("plugins")
     enabled: set[str] = set()
     disabled: set[str] = set()
+    if plugins is not None and not isinstance(plugins, dict):
+        return None
     if isinstance(plugins, dict):
         if isinstance(plugins.get("enabled"), list):
             enabled.update(x for x in plugins["enabled"] if isinstance(x, str) and x)
@@ -483,9 +554,14 @@ def _extract_json_config_selections(data: object) -> tuple[set[str], set[str], s
     return enabled, disabled, recorded
 
 
-def _parse_plugins_value(lines: list[str], idx: int, rest: str) -> tuple[set[str], set[str], int]:
+def _parse_plugins_value(
+    lines: list[str],
+    idx: int,
+    parent_indent: int,
+    rest: str,
+) -> tuple[set[str], set[str], int]:
     if not rest:
-        return _parse_plugins_block(lines, idx + 1)
+        return _parse_plugins_block(lines, idx + 1, parent_indent)
     if rest.startswith("{"):
         flow, nxt = _collect_flow_value(lines, idx, rest)
         en, dis = _parse_flow_plugins_mapping(flow)
@@ -501,7 +577,7 @@ def _parse_yaml_config_selections(text: str) -> tuple[set[str], set[str], set[st
     recorded: set[str] = set()
     lines = text.splitlines()
     idx = 0
-    seen_content = False
+    root_indent: int | None = None
     try:
         while idx < len(lines):
             raw = lines[idx]
@@ -510,27 +586,30 @@ def _parse_yaml_config_selections(text: str) -> tuple[set[str], set[str], set[st
                 idx += 1
                 continue
             if s == "---":
-                if seen_content:
+                if root_indent is not None:
                     return None
                 idx += 1
                 continue
-            seen_content = True
-            if raw[0] in (" ", "\t"):
-                idx += 1
-                continue
-            kv = _split_yaml_kv(raw)
+            indent = _yaml_line_indent(raw)
+            if root_indent is None:
+                root_indent = indent
+            if indent != root_indent:
+                return None
+            kv = _split_yaml_kv(raw[indent:])
             if kv is None:
                 return None
             key = _parse_yaml_scalar(kv[0])
+            if key == "<<":
+                return None
             if key in _RECORDED_CONFIG_KEYS:
-                vals, idx = _parse_yaml_list_value(lines, idx, 0, kv[1])
+                vals, idx = _parse_yaml_list_value(lines, idx, root_indent, kv[1])
                 recorded.update(vals)
             elif key == "plugins":
-                en, dis, idx = _parse_plugins_value(lines, idx, kv[1])
+                en, dis, idx = _parse_plugins_value(lines, idx, root_indent, kv[1])
                 enabled.update(en)
                 disabled.update(dis)
             else:
-                idx += 1
+                idx = _skip_yaml_unrelated_value(lines, idx, root_indent, kv[1])
     except ValueError:
         return None
     return enabled, disabled, recorded
@@ -564,36 +643,80 @@ def _read_profile_plugin_selections(profile_home: str) -> tuple[set[str], set[st
     return _parse_yaml_config_selections(text)
 
 
+def _parse_yaml_manifest_name(text: str) -> tuple[str | None, bool]:
+    stripped = text.strip()
+    if not stripped:
+        return None, True
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            return None, False
+        if not isinstance(data, dict):
+            return None, False
+        name = data.get("name")
+        return (name if isinstance(name, str) and name else None), True
+    lines = text.splitlines()
+    idx = 0
+    root_indent: int | None = None
+    found_name: str | None = None
+    try:
+        while idx < len(lines):
+            raw = lines[idx]
+            s = raw.strip()
+            if not s or s.startswith("#") or s == "...":
+                idx += 1
+                continue
+            if s == "---":
+                if root_indent is not None:
+                    return None, False
+                idx += 1
+                continue
+            indent = _yaml_line_indent(raw)
+            if root_indent is None:
+                root_indent = indent
+            if indent != root_indent:
+                return None, False
+            kv = _split_yaml_kv(raw[indent:])
+            if kv is None:
+                return None, False
+            key = _parse_yaml_scalar(kv[0])
+            if key == "<<":
+                return None, False
+            if key == "name":
+                found_name = _parse_yaml_scalar(kv[1])
+                idx += 1
+            else:
+                idx = _skip_yaml_unrelated_value(lines, idx, root_indent, kv[1])
+    except ValueError:
+        return None, False
+    return found_name, True
+
+
 def _manifest_name_in_dir(plugin_dir: str) -> tuple[str | None, bool]:
     for filename in ("plugin.yaml", "plugin.yml"):
         path = os.path.join(plugin_dir, filename)
         if not _lstat_exists(path):
             continue
         try:
-            with open(path, "r", encoding="utf-8-sig") as fh:
-                lines = fh.read(MAX_METADATA_BYTES).splitlines()
+            with open(path, "rb") as fh:
+                raw_bytes = fh.read(MAX_METADATA_BYTES + 1)
+            if len(raw_bytes) > MAX_METADATA_BYTES:
+                return None, False
+            text = raw_bytes.decode("utf-8-sig")
         except (OSError, UnicodeDecodeError):
             return None, False
-        for raw in lines:
-            if not raw.strip() or raw[0] in (" ", "\t", "#"):
-                continue
-            try:
-                kv = _split_yaml_kv(raw)
-                if kv and _parse_yaml_scalar(kv[0]) == "name":
-                    return _parse_yaml_scalar(kv[1]), True
-            except ValueError:
-                return None, True
-        return None, True
+        return _parse_yaml_manifest_name(text)
     json_path = os.path.join(plugin_dir, "plugin.json")
     if _lstat_exists(json_path):
         try:
             with open(json_path, "r", encoding="utf-8-sig") as fh:
                 data = json.load(fh)
-        except OSError:
+        except (OSError, ValueError):
             return None, False
-        except ValueError:
-            return None, True
-        name = data.get("name") if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None, False
+        name = data.get("name")
         return (name if isinstance(name, str) and name else None), True
     return None, True
 

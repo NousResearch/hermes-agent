@@ -22,10 +22,11 @@ _MARKER_TOKEN_RE = re.compile(r"SCHEDULED_UNTIL")
 _MARKER_SEP_RE = re.compile(r"\s*[=:]\s*")
 _MARKER_INSTANT_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}"                                # date
-    r"(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d{1,6})?"      # optional time
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:[.,]\d{1,6})?"     # optional time
     r"(?:Z|z|[+-]\d{2}:?\d{2})?)?"                      # optional offset
 )
 # What may follow the instant without changing it (``... - <why>``, quotes).
+_MARKER_UNREAD_RE = re.compile(r"[.,:]?\d|:|[Tt]\d")
 _MARKER_TAIL_PUNCT = ",;)]}>.\"'`"
 _MARKER_LEAD_PUNCT = "`'\"([<{"
 
@@ -67,10 +68,13 @@ def parse_scheduled_marker(text: Optional[str]) -> tuple[Optional[str], Optional
     if tail and not tail[0].isspace() and tail[0] not in _MARKER_TAIL_PUNCT:
         return _marker_token(value), None
     after = tail.lstrip()
-    if after[:1].isdigit() or after[:1] in (":", "T", "t"):
+    # More instant after the match (``9:20`` after a date, ``T14:20``, a 7th
+    # fraction digit) means it was not read in full; prose after it is fine.
+    if _MARKER_UNREAD_RE.match(after):
         return _marker_token(value), None
     raw = instant.group(0)
-    return raw, parse_until_iso(raw[:-1] + "+00:00" if raw[-1] in "Zz" else raw)
+    stamp = raw.replace(",", ".")
+    return raw, parse_until_iso(stamp[:-1] + "+00:00" if stamp[-1] in "Zz" else stamp)
 
 
 def resolve_deadline(reason: Optional[str], until: Optional[str]) -> Optional[int]:
@@ -99,8 +103,10 @@ def backfill_scheduled_deadlines(conn: sqlite3.Connection) -> None:
     ``kanban_schedule`` tool has always told workers to write). Run once, when
     the column is first added; unreadable markers stay event-parks."""
     rows = conn.execute(
-        "SELECT t.id, e.payload FROM tasks t JOIN task_events e ON e.id = ("
-        "  SELECT MAX(id) FROM task_events WHERE task_id = t.id AND kind = 'scheduled')"
+        # rowid, not id: a drifted legacy board still has TEXT event ids here
+        # (rebuilt later in the migration), where MAX(id) ranks e-9 over e-10.
+        "SELECT t.id, e.payload FROM tasks t JOIN task_events e ON e.rowid = ("
+        "  SELECT MAX(rowid) FROM task_events WHERE task_id = t.id AND kind = 'scheduled')"
         " WHERE t.status = 'scheduled' AND t.scheduled_until IS NULL"
     ).fetchall()
     for task_id, payload in rows:

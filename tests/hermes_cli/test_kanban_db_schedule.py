@@ -90,6 +90,8 @@ def test_unreadable_reason_marker_refuses_the_park(kanban_home, reason):
     ("SCHEDULED_UNTIL=2026-10-20 14:20:00+00:00 - vendor window", "2026-10-20T14:20:00+00:00"),
     ("next try SCHEDULED_UNTIL: `2026-10-20T14:20Z`.", "2026-10-20T14:20:00+00:00"),
     ("SCHEDULED_UNTIL=2026-10-20", "2026-10-20T00:00:00"),
+    ("SCHEDULED_UNTIL=2026-10-20T14:20:00Z try again", "2026-10-20T14:20:00+00:00"),
+    ("SCHEDULED_UNTIL=2026-10-20T14:20:00,123456-08:00", "2026-10-20T14:20:00.123456-08:00"),
 ])
 def test_marker_forms_keep_their_time(reason, stamp):
     expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
@@ -223,3 +225,24 @@ def test_wake_reclaims_dangling_open_run(kanban_home):
         task = kb.get_task(conn, t)
         assert (task.status, task.current_run_id, task.scheduled_until) == ("ready", None, None)
         assert _woken_events(conn, t)
+
+
+def test_upgrade_backfill_reads_the_latest_park_on_text_event_ids(kanban_home):
+    """A drifted legacy board keeps TEXT event ids until the rebuild later in
+    the migration; the backfill must still take the newest park's marker."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        assert kb.schedule_task(conn, t, reason=f"SCHEDULED_UNTIL={FUTURE}")
+        conn.execute("ALTER TABLE tasks DROP COLUMN scheduled_until")
+        conn.execute("DROP TABLE task_events")
+        conn.execute(
+            "CREATE TABLE task_events (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, run_id INTEGER, "
+            "kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL)")
+        for eid, until in (("e-9", PAST), ("e-10", FUTURE)):
+            conn.execute(
+                "INSERT INTO task_events (id, task_id, kind, payload, created_at) VALUES (?, ?, 'scheduled', ?, 0)",
+                (eid, t, f'{{"reason": "SCHEDULED_UNTIL={until}"}}'))
+        conn.execute("ALTER TABLE tasks ADD COLUMN scheduled_until INTEGER")
+        kbs.backfill_scheduled_deadlines(conn)
+        assert kb.get_task(conn, t).scheduled_until == int(
+            datetime.datetime.fromisoformat(FUTURE).timestamp())

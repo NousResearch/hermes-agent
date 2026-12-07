@@ -157,7 +157,7 @@ def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) ->
     from gateway.run import _resolve_runtime_agent_kwargs_for_provider
 
     runtime = _resolve_runtime_agent_kwargs_for_provider(
-        override["provider"], target_model=override.get("model") or None)
+        override["provider"], target_model=override.get("model") or None, base_url=override.get("base_url"))
     if managed_oauth:
         if (runtime.get("provider") != override["provider"]
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")

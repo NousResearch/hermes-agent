@@ -8,6 +8,7 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
@@ -262,8 +263,21 @@ def _coerce_number(value: str, integer_only: bool = False):
     if f != f or f in (float("inf"), float("-inf")):
         return value  # not JSON-serializable
     if f == int(f):
-        return int(f)
+        # The float may have rounded ("9007199254740993e0") or underflowed ("1e-500") onto an
+        # integer: return an int only when the literal itself is that exact integer.
+        exact = _exact_integer(value)
+        if exact is not None:
+            return exact
     return value if integer_only else f
+
+
+def _exact_integer(value: str) -> int | None:
+    """The integer *value* spells exactly (``"1e3"``, ``"2.0"``), or ``None`` when it is not one."""
+    try:
+        d = Decimal(value.strip())
+    except InvalidOperation:
+        return None
+    return int(d) if d.is_finite() and d == d.to_integral_value() else None
 
 
 def _coerce_boolean(value: str):

@@ -52,6 +52,9 @@ def test_stringified_terminal_notify_reaches_handler_as_its_union_type(monkeypat
         # A large integer id keeps full precision (no float round-trip).
         ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "1550136568038035536", 1550136568038035536),
         ({"type": "integer"}, "1550136568038035536", 1550136568038035536),
+        # A float that rounded or underflowed onto an integer is never passed on as that integer.
+        ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "9007199254740993e0", 9007199254740993),
+        ({"anyOf": [{"type": "integer"}, {"type": "null"}]}, "1e-500", "1e-500"),
         # A string branch makes the string already valid: never reinterpreted.
         ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, "007", "007"),
         # Unresolvable branch: left alone, no crash.

@@ -27,6 +27,7 @@ class ApprovalAdmissions:
 
     TTL_SECONDS = 3600
     MAX_RECEIPTS = 1024
+    MAX_RECEIPTS_PER_SCOPE = 256
     MAX_PENDING_PER_SCOPE = 64
 
     def __init__(self):
@@ -45,9 +46,14 @@ class ApprovalAdmissions:
                 return ("replay" if receipt.fingerprint == fingerprint else "conflict"), receipt
             if len(self._receipts) >= self.MAX_RECEIPTS:
                 return "full", None
-            pending = sum(1 for (owner, _), entry in self._receipts.items()
-                          if owner == scope and entry.completed_at is None)
-            if pending >= self.MAX_PENDING_PER_SCOPE:
+            scoped_count = 0
+            pending_count = 0
+            for (owner, _), entry in self._receipts.items():
+                if owner == scope:
+                    scoped_count += 1
+                    if entry.completed_at is None:
+                        pending_count += 1
+            if scoped_count >= self.MAX_RECEIPTS_PER_SCOPE or pending_count >= self.MAX_PENDING_PER_SCOPE:
                 return "full", None
             receipt = self._receipts[identity] = _Receipt(fingerprint)
             return "reserved", receipt

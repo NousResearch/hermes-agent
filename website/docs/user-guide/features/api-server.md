@@ -694,8 +694,9 @@ flags) under that key returns 409 `idempotency_key_conflict`. Authentication,
 current room permissions, and run ownership are checked before replay.
 
 Each adapter holds up to 1024 approval receipts. Each authenticated scope can
-hold up to 64 pending or ambiguous receipts. Successful receipts expire after
-3600 seconds and remain available for replay even at the pending limit.
+hold up to 256 receipts, including up to 64 pending or ambiguous receipts.
+Successful receipts remain available for replay until they expire after
+3600 seconds, even when a limit has been reached.
 An error or cancellation before the approval is dispatched releases the key for
 retry. A legacy resolver that confirms it answered no prompt also releases the
 key. If dispatch started and its outcome is uncertain, the key stays reserved

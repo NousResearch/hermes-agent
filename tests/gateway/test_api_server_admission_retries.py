@@ -95,6 +95,7 @@ async def test_every_approval_input_conflicts(api, monkeypatch, changed):
 @pytest.mark.asyncio
 async def test_same_key_is_independent_between_profiles_and_run_urls(api, monkeypatch):
     adapter, client = api
+    monkeypatch.setattr(adapter._run_admissions, "MAX_RECEIPTS_PER_SCOPE", 1)
     for profile in ("alpha", "beta"):
         for suffix in ("one", "two"):
             run = profile + suffix

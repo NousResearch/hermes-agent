@@ -51,6 +51,22 @@ def test_pending_receipt_budget_is_scoped_and_preserves_replays(monkeypatch):
     assert state.reserve("one", "first", "fp") == ("replay", first)
 
 
+def test_completed_receipt_counts_toward_scope_budget_until_expiry(monkeypatch):
+    state = admissions.ApprovalAdmissions()
+    monkeypatch.setattr(state, "MAX_RECEIPTS_PER_SCOPE", 1)
+    monkeypatch.setattr(admissions.time, "monotonic", lambda: 0)
+    outcome, receipt = state.reserve("one", "first", "fp")
+    assert outcome == "reserved"
+    state.complete("one", "first", receipt, web.json_response({"resolved": 1}))
+
+    assert state.reserve("one", "second", "fp")[0] == "full"
+    assert state.reserve("one", "first", "fp") == ("replay", receipt)
+    assert state.reserve("two", "first", "fp")[0] == "reserved"
+
+    monkeypatch.setattr(admissions.time, "monotonic", lambda: state.TTL_SECONDS)
+    assert state.reserve("one", "second", "fp")[0] == "reserved"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("room", [True, False])
 async def test_authority_approval_requires_text_choice(room):

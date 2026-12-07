@@ -13,6 +13,7 @@ import {
   captureNewChatSource,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  newSessionInAgent,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -24,6 +25,7 @@ import {
   getSessionOwnerHint,
   setActiveSessionId,
   setConnection,
+  setSessionOwnerHint,
   setSessions
 } from '@/store/session'
 
@@ -77,7 +79,7 @@ function mountActions() {
   return { ...result, navigate, requestGateway }
 }
 
-function mountSlashCommand(startFreshSessionDraft: () => void) {
+function mountSlashCommand(startFreshSessionDraft: () => void, routedStoredSessionId: null | string = null) {
   return renderHook(() =>
     useSlashCommand({
       activeSessionIdRef: { current: 'existing-runtime' },
@@ -86,7 +88,7 @@ function mountSlashCommand(startFreshSessionDraft: () => void) {
       startFreshSessionDraft,
       requestGateway: vi.fn(async () => ({})),
       copy: {},
-      getRoutedStoredSessionId: () => null,
+      getRoutedStoredSessionId: () => routedStoredSessionId,
       getRuntimeIdForStoredSession: () => null
     } as never)
   )
@@ -279,6 +281,24 @@ describe('generic new session default routing', () => {
     }
   )
 
+  it("starts /new typed in a chat with that chat's agent ahead of the saved default", async () => {
+    const { result } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    setSessionOwnerHint('open-chat', { connectionId: 'previous', profile: 'chosen' })
+    const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'open-chat')
+
+    await act(() => slash.result.current('/new'))
+    await act(() => result.current.createBackendSessionForSend())
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'previous',
+      'chosen',
+      'session.create',
+      expect.objectContaining({ profile: 'chosen' }),
+      ...FOREGROUND_CREATE_DIAL
+    )
+  })
+
   it.each([
     { connectionId: 'lab', profile: 'research' },
     { connectionId: 'local', profile: 'personal' }
@@ -305,5 +325,36 @@ describe('generic new session default routing', () => {
       profile: expected.profile
     })
     expect(requestGateway).not.toHaveBeenCalled()
+  })
+
+  // HADESK-560: a saved default is the startup profile; once the user picks an
+  // owner in this window, generic New session follows that pick.
+  it.each(['draft', 'slash', 'tile'])('keeps an agent pick ahead of the saved default for a %s', async action => {
+    const { result } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    act(() => newSessionInAgent({ connectionId: 'previous', profile: 'chosen' }))
+
+    if (action === 'tile') {
+      await act(() => result.current.openNewSessionTile('right'))
+    } else {
+      if (action === 'slash') {
+        const slash = mountSlashCommand(result.current.startFreshSessionDraft)
+
+        await act(() => slash.result.current('/new'))
+      } else {
+        act(() => result.current.selectSidebarItem({ action: 'new-session' } as never))
+      }
+
+      await act(() => result.current.createBackendSessionForSend())
+    }
+
+    expect(ensureGatewayAgent).not.toHaveBeenCalledWith('lab', 'research')
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'previous',
+      'chosen',
+      'session.create',
+      expect.objectContaining({ profile: 'chosen' }),
+      ...FOREGROUND_CREATE_DIAL
+    )
   })
 })

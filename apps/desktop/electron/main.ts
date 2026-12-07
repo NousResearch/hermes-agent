@@ -689,10 +689,10 @@ import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
 import {
   bindGeometryPersistence,
+  chromeMinHeight,
   computeWindowOptions,
   debounce,
   sanitizeWindowState,
-  MIN_HEIGHT as WINDOW_MIN_HEIGHT,
   MIN_WIDTH as WINDOW_MIN_WIDTH,
   windowSize
 } from './window-state'
@@ -11808,7 +11808,7 @@ function createInstanceWindow(
   const win = new BrowserWindow({
     ...nextInstanceBounds(source),
     minWidth: WINDOW_MIN_WIDTH,
-    minHeight: WINDOW_MIN_HEIGHT,
+    minHeight: chromeMinHeight(),
     title: 'Hermes',
     titleBarStyle: 'hidden',
     titleBarOverlay: getTitleBarOverlayOptions(),
@@ -12891,7 +12891,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       screen.getAllDisplays()
     ),
     minWidth: WINDOW_MIN_WIDTH,
-    minHeight: WINDOW_MIN_HEIGHT,
+    minHeight: chromeMinHeight(),
     title: 'Hermes',
     // Frameless title bar on every platform so the renderer can paint the
     // "hide sidebar" button (and other left-side titlebar tools) flush with

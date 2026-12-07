@@ -20,6 +20,7 @@ from agent.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
 from agent.conversation_loop import _run_phase
 from agent.token_density import note_server_token_count
+from agent.turn_api_request import build_api_request
 from agent.turn_context import _preflight_request_tokens
 from agent.turn_overflow import _calibrated_request_tokens, _Recovery, _recover_context_length
 from agent.turn_request_assembly import assemble_api_request
@@ -265,3 +266,34 @@ def test_an_overflow_quoting_the_route_aware_estimate_never_reads_as_a_denser_to
     )
     _calibrated_request_tokens(st, f"prompt is too long: {provider_count} tokens > 200000 maximum")
     assert agent.context_compressor.server_token_ratio == 1.0
+
+
+def test_a_model_that_rejected_images_is_measured_on_the_text_it_is_sent():
+    """Send-time image stripping for a model that rejected images happens after assembly; the images
+    it never receives must leave the denominator too, or their price hides a denser tokenizer."""
+    agent = _route_agent("local")
+    agent._image_rejecting_models.add(("custom", "qwen4-35b"))
+    agent._empty_content_retries, agent._is_user_initiated_turn = 0, False
+    messages: list[dict] = []
+    for i in range(6):
+        messages += [
+            {"role": "user", "content": [{"type": "text", "text": f"look at screenshot {i}"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 4000}}]},
+            {"role": "assistant", "content": f"screenshot {i} shows the build log " + "wind tide sample " * 120},
+        ]
+    messages.append({"role": "user", "content": "and now?"})
+    agent._cached_system_prompt = "You are Hermes."
+    state = SimpleNamespace(
+        messages=messages, current_turn_user_idx=len(messages) - 1, _ext_prefetch_cache="", _plugin_user_context="",
+        moa_config=None, active_system_prompt="You are Hermes.", original_user_message="and now?",
+        pending_moa_prepared_request=None, request_logger=None, system_message="You are Hermes.",
+        total_chars=0, retry_count=0, api_call_count=1, api_request_id="r", api_start_time=time.time(),
+        effective_task_id="t", turn_id="u",
+    )
+    _run_phase(assemble_api_request, agent, state)
+    with patch.object(agent, "_dump_api_request_debug", lambda *a, **k: None):
+        _run_phase(build_api_request, agent, state)
+    sent_text = estimate_request_tokens_rough(state.api_messages, tools=agent.tools or None)
+
+    note_server_token_count(agent.context_compressor, 2 * sent_text, state.sent_request_tokens)
+    assert agent.context_compressor.server_token_ratio == pytest.approx(2.0, abs=0.05)

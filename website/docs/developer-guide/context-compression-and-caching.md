@@ -383,7 +383,8 @@ tokens`, OpenAI, SGLang, Gemini), divided by the estimate request assembly made 
 request on its route (`AssembledRequest.sent_request_tokens`). That estimate prices replayed
 reasoning at its billed size on every carrier: native Anthropic signed thinking, signed or
 encrypted `reasoning_details` on a chat-completions relay (Claude through OpenRouter or Nous
-Portal), and Codex encrypted items. A generic re-estimate of the messages skips those carriers, and
+Portal), and Codex encrypted items; images stripped at send time for a model that rejected them
+leave it too. A generic re-estimate of the messages skips those carriers, and
 the provider still counts them, so the gap read as about 2x density and halved the tail of every
 thinking session. The tail budget is divided by that ratio, so a compaction keeps the tail it
 intends in the server's tokens instead of twice that, which left a 65K local session at the window

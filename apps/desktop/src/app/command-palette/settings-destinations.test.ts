@@ -81,3 +81,29 @@ it('lists every config section and standalone destination once', () => {
   expect(ids).toContain('set-sessions')
   expect(ids).toContain('set-gateway')
 })
+
+it('adds Usage and System to the redesign search with the moved Command Center terms', () => {
+  const rows = items(true)
+  const usage = rows.find(row => row.tab === 'usage')!
+  const system = rows.find(row => row.tab === 'system')!
+
+  expect([usage.label, usage.id]).toEqual(['Usage', 'set-usage'])
+  expect([usage.label, usage.id]).toEqual([rail.usage, 'set-usage'])
+  expect(usage.label).toBe('Usage')
+  expect(system.label).toBe('System')
+  expect(matches(usage, 'command center')).toBe(true)
+  expect(matches(usage, 'tokens')).toBe(true)
+  expect(matches(system, 'command center')).toBe(true)
+  expect(matches(system, 'logs')).toBe(true)
+  expect(matches(system, 'maintenance')).toBe(true)
+  expect(matches(system, 'doctor')).toBe(true)
+  expect(matches(system, 'troubleshooting')).toBe(true)
+})
+
+it('keeps classic free of the redesign-only Usage and System destinations', () => {
+  const tabs = items(false).map(row => row.tab)
+
+  expect(tabs).not.toContain('usage')
+  expect(tabs).not.toContain('system')
+})
+

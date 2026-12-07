@@ -10,7 +10,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,7 +49,7 @@ _authorization_requested = contextvars.ContextVar("_mcp_oauth_authorization_requ
 
 
 @contextmanager
-def request_authorization() -> Iterator[None]:
+def request_authorization() -> Generator[None, None, None]:
     """Authorize even when the server never challenges: Google's hosted Gmail/Calendar/Drive MCP servers
     answer ``initialize`` and ``tools/list`` anonymously and only want a token for ``tools/call``, so the
     login probe never saw the 401 that starts the SDK flow and ended with no token (#89412, #137289).
@@ -66,7 +66,7 @@ def request_authorization() -> Iterator[None]:
 
 
 @contextmanager
-def interactive_login() -> Iterator[None]:
+def interactive_login() -> Generator[None, None, None]:
     """The login mode of every interactive MCP sign-in: ``hermes mcp login``, the dashboard's
     ``/api/mcp/{name}/oauth/start`` worker and the Desktop/TUI gateway's ``mcp.oauth.*`` sessions.
     The user is present (no TTY needed) and the sign-in starts even on a server that never
@@ -343,11 +343,16 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     }
 
 
-try:
+if TYPE_CHECKING:
     from mcp.client.auth.oauth2 import OAuthClientProvider as _SDKOAuthClientProvider
-    _SDK_BASES: tuple = (_SDKOAuthClientProvider,)
-except ImportError:
-    _SDK_BASES = ()
+    _SDK_AVAILABLE = True
+else:
+    try:
+        from mcp.client.auth.oauth2 import OAuthClientProvider as _SDKOAuthClientProvider
+        _SDK_AVAILABLE = True
+    except ImportError:
+        _SDKOAuthClientProvider = object
+        _SDK_AVAILABLE = False
 
 
 def _config_fingerprint(oauth_config: Optional[dict]) -> str:
@@ -376,7 +381,7 @@ class _ProviderEntry:
             self.config_fingerprint = _config_fingerprint(self.oauth_config)
 
 
-class HermesMCPOAuthProvider(*_SDK_BASES):
+class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
 
     def __init__(
@@ -391,7 +396,7 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
     ):
         super().__init__(*args, **kwargs)
         # mcp 2.x uses a task-owned anyio.Lock held across the yielded request; HTTPX may close from another task.
-        self.context.lock = anyio.Semaphore(1, max_value=1)
+        self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
@@ -490,7 +495,7 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
                 result = result.model_copy(update={"iss": issuer})
             return result
 
-        _with_normalized_iss._hermes_redirect_iss = True
+        _with_normalized_iss._hermes_redirect_iss = True  # ty: ignore[missing-attribute]  # idempotency marker read via getattr on wrapped handler
         self.context.callback_handler = _with_normalized_iss
 
     async def _perform_authorization_code_grant(self):
@@ -508,10 +513,12 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
         if issuer not in _ISS_OMITTING_ISSUERS:
             return
         inner = self.context.callback_handler
+        if inner is None:
+            return
 
         async def _fill_iss():
             result = await inner()
-            if getattr(result, "iss", None) is None and getattr(result, "code", None):
+            if getattr(result, "iss", None) is None and getattr(result, "code", None) and self.context.oauth_metadata is not None:
                 self._hermes_logger.warning(
                     "MCP OAuth: %s omitted the iss parameter it advertises; accepting the redirect for that issuer only", issuer)
                 result = result.model_copy(update={"iss": str(self.context.oauth_metadata.issuer)})
@@ -543,7 +550,7 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
             query.setdefault("prompt", "consent")
             await inner(urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)))
 
-        _with_offline_access._hermes_offline_access = True
+        _with_offline_access._hermes_offline_access = True  # ty: ignore[missing-attribute]  # idempotency marker read via getattr on wrapped handler
         self.context.redirect_handler = _with_offline_access
 
     async def _hermes_accept_origin_issued_metadata(self, response):
@@ -876,7 +883,8 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
         ):
             return True
         self.context.current_tokens = previous_tokens
-        self.context.update_token_expiry(previous_tokens)
+        if previous_tokens is not None:
+            self.context.update_token_expiry(previous_tokens)
         return False
 
 
@@ -1037,6 +1045,8 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
                         if thrown is not None:
                             exc, thrown = thrown, None
                             out = await inner.athrow(exc)
+                        elif sent is None:
+                            out = await anext(inner)
                         else:
                             out = await inner.asend(sent)
                     except StopAsyncIteration:
@@ -1116,7 +1126,7 @@ class HermesMCPOAuthProvider(*_SDK_BASES):
             self._persist_oauth_metadata_if_changed()
 
 
-_HERMES_PROVIDER_CLS: Optional[type] = HermesMCPOAuthProvider if _SDK_BASES else None
+_HERMES_PROVIDER_CLS: Optional[type] = HermesMCPOAuthProvider if _SDK_AVAILABLE else None
 
 
 class MCPOAuthManager:
@@ -1242,7 +1252,7 @@ class MCPOAuthManager:
             can_refresh = await self.invalidate_if_disk_changed(server_name, hermes_home=hermes_home)
             if not can_refresh:
                 try:
-                    can_refresh = bool(entry.provider.context.can_refresh_token())
+                    can_refresh = bool(entry.provider.context.can_refresh_token()) if entry.provider is not None else False
                 except Exception:
                     can_refresh = False
         except Exception as exc:

@@ -25,9 +25,17 @@
   padding-inline: var(--page-content-inset);
 }
 
-/* A drill-down draws the header itself, so its first row clears the floating window chrome. */
+/* A drill-down draws the header itself: its breadcrumb takes the top band, so the H1 lands at the
+   shared 48px and the header's 24 to the content is the page gap (HADESK-387). */
 :root[data-shell='portal'] .conn-page[data-owns-header='true'] {
-  padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top));
+  gap: var(--portal-page-header-gap);
+  padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb));
+}
+
+:root[data-shell='portal'] .conn-page-head {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
 }
 
 /* ── Header ────────────────────────────────────────────────────────────────────────────────── */
@@ -51,49 +59,16 @@
 
 :root[data-shell='portal'] .conn-subtitle {
   margin: 0;
-  color: var(--portal-text-secondary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  letter-spacing: var(--portal-tracking-ui);
-  line-height: 1.5;
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: 0;
+  line-height: var(--portal-settings-section-line);
 }
 
 :root[data-shell='portal'] .conn-subtitle-divider {
   color: var(--portal-text-quaternary);
-}
-
-:root[data-shell='portal'] .conn-back-link {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 0.375rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--portal-radius-control);
-  background: none;
-  color: var(--portal-text-brand);
-  cursor: pointer;
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-ui);
-  line-height: 1.4;
-}
-
-:root[data-shell='portal'] .conn-back-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-:root[data-shell='portal'] .conn-back-link:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
-}
-
-/* The arrow points along the reading direction, so RTL mirrors it. */
-:root[data-shell='portal'] .conn-back-glyph:dir(rtl) {
-  transform: scaleX(-1);
 }
 
 /* ── Notices and banners ───────────────────────────────────────────────────────────────────── */
@@ -193,21 +168,13 @@
   flex: 1 1 20rem;
   align-items: center;
   gap: 0.625rem;
-  height: 2.5rem;
+  min-height: 2.25rem;
   padding-inline: 0.75rem;
-  border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border: 1px solid var(--portal-stroke-field);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-field);
   color: var(--portal-text-secondary);
   transition: border-color var(--portal-motion-fast) var(--portal-ease);
-}
-
-:root[data-shell='portal'].dark .conn-search {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 5%, transparent);
-}
-
-:root[data-shell='portal']:not(.dark) .conn-search {
-  border-color: var(--portal-stroke-field);
 }
 
 :root[data-shell='portal'] .conn-search:focus-within {
@@ -241,8 +208,8 @@
 :root[data-shell='portal'] .conn-search-clear {
   display: grid;
   flex-shrink: 0;
-  width: 1.25rem;
-  height: 1.25rem;
+  width: var(--portal-target-min);
+  height: var(--portal-target-min);
   place-items: center;
   padding: 0;
   border: 0;
@@ -284,7 +251,7 @@
   gap: 0.5rem;
   padding-inline: 1rem;
   border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-control);
   box-shadow: none;
   color: var(--portal-text-primary);
@@ -345,7 +312,7 @@
   gap: 0.375rem;
   padding-inline: 0.875rem;
   border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-control);
   box-shadow: none;
   color: var(--portal-text-primary);
@@ -459,6 +426,7 @@
   display: inline-flex;
   align-items: center;
   height: auto;
+  min-height: var(--portal-target-min);
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -521,6 +489,9 @@
 }
 
 :root[data-shell='portal'] .conn-filter-clear {
+  display: inline-flex;
+  min-height: var(--portal-target-min);
+  align-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -689,7 +660,7 @@
   margin-top: 0.25rem;
   padding: 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: var(--portal-surface-field);
 }
 
@@ -713,7 +684,7 @@
   background: none;
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-type-body-size);
   letter-spacing: var(--portal-tracking-ui);
   outline: none;
 }
@@ -802,7 +773,7 @@
   width: 100%;
   height: 2.5rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
   font-family: var(--portal-font-body);
@@ -818,7 +789,7 @@
 :root[data-shell='portal'] .conn-primary {
   height: 2.5rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
   font-family: var(--portal-font-body);
@@ -902,38 +873,18 @@
   background: var(--portal-surface-brand);
 }
 
-/* ── Sections, card surfaces and app rows ──────────────────────────────────────────────────── */
+/* ── Sections, card surfaces and app rows (HADESK-379: shared PageSection & PageCard) ──────── */
 
 :root[data-shell='portal'] .conn-sections {
   display: flex;
   flex-direction: column;
   gap: 2.25rem;
   min-width: 0;
-}
-:root[data-shell='portal'] .conn-section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-:root[data-shell='portal'] .conn-section-head {
-  display: flex;
-  min-height: 1.5rem;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-inline: 0;
-}
-
-:root[data-shell='portal'] .conn-section-title {
-  margin: 0;
-  color: var(--portal-text-primary);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-semibold);
-  letter-spacing: var(--portal-tracking-ui);
-  line-height: 1.3;
+  /* The directory follows the pane, not the window: with the sidebar open or a split stage the
+     card narrows while the viewport stays wide, so the grid asks its own wrapper how much room
+     it has. (A named `container` here establishes layout containment; `.conn-sections` holds no
+     fixed or sticky descendants — the sheet portals to `<body>` — so that is inert.) */
+  container: conn-sections / inline-size;
 }
 
 :root[data-shell='portal'] .conn-section-link {
@@ -961,39 +912,57 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
-:root[data-shell='portal'] .conn-section-count {
-  flex-shrink: 0;
+:root[data-shell='portal'] .conn-section-note {
+  margin: 0;
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-ui-size);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.3;
 }
 
-:root[data-shell='portal'] .conn-card-surface {
-  padding: 1.5rem 2rem;
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
-}
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 2rem;
-  row-gap: 1rem;
+  row-gap: 0.25rem;
+}
+
+/* Two-up holds while the card can seat two readable rows. Below 40rem of pane the card is
+   narrower than two comfortable columns and every name truncates, so it folds to one column.
+   The breakpoint is the wrapper's inline size, not the viewport's, so a wide window with the
+   sidebar open (or a split stage) collapses exactly as a narrow window does. A one-item
+   section keeps its half-width card in the wide grid, and the fold leaves it full width, as
+   the 640px viewport rule below already does. */
+@container conn-sections (max-width: 40rem) {
+  :root[data-shell='portal'] .conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 :root[data-shell='portal'] .conn-app-row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   min-width: 0;
   align-items: center;
   gap: 0.875rem;
-  margin-inline: -0.5rem;
-  padding: 0.375rem 0.5rem;
-  border-radius: var(--portal-radius-surface);
+  margin-inline: 0;
+  padding: var(--portal-settings-row-pad) 0;
+  border-radius: var(--portal-radius-control);
+}
+
+:root[data-shell='portal'] .conn-app-row::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0.25rem -0.5rem;
+  border-radius: var(--portal-radius-control);
+  background: transparent;
+  pointer-events: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
 }
 
-:root[data-shell='portal'] .conn-app-row:hover {
+:root[data-shell='portal'] .conn-app-row:hover::before {
   background: var(--portal-surface-row-hover);
 }
 
@@ -1006,7 +975,7 @@
   gap: 0.875rem;
   padding: 0;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: none;
   color: inherit;
   cursor: pointer;
@@ -1080,7 +1049,7 @@
 
 :root[data-shell='portal'] .conn-cta-btn,
 :root[data-shell='portal'] :is(button, a)[data-size][data-variant][data-variant='secondary'].conn-cta-btn {
-  height: 1.5rem;
+  height: var(--portal-target-min);
   flex-shrink: 0;
   padding-inline: 0.5625rem;
   border: 0;
@@ -1135,9 +1104,7 @@
   flex-direction: column;
   align-items: center;
   gap: 0.5rem;
-  padding: 3.5rem 1rem;
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
+  padding-block: 3.5rem;
   text-align: center;
 }
 
@@ -1177,8 +1144,8 @@
   pointer-events: none;
 }
 
-:root[data-shell='portal'] .conn-skeleton-row:hover {
-  background: none;
+:root[data-shell='portal'] .conn-skeleton-row:hover::before {
+  background: transparent;
 }
 
 :root[data-shell='portal'] .conn-skeleton-tile {
@@ -1219,8 +1186,7 @@
 /* ── Narrow viewports (breakpoints.ts compact: max-width 639.98px) ────────────────────────── */
 
 @media (max-width: 639.98px) {
-  :root[data-shell='portal'] .conn-page,
-  :root[data-shell='portal'] .conn-tools-page {
+  :root[data-shell='portal'] .conn-page {
     gap: 1.25rem;
   }
 
@@ -1228,26 +1194,21 @@
     padding-block: 1rem var(--portal-page-end-space);
   }
 
-  :root[data-shell='portal'] .conn-page[data-owns-header='true'],
   :root[data-shell='portal'] .conn-tools-page {
-    padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top));
+    padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb));
+  }
+
+  :root[data-shell='portal'] .conn-page[data-owns-header='true'] {
+    gap: var(--portal-page-header-gap);
+    padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb));
   }
 
   :root[data-shell='portal'] .conn-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  :root[data-shell='portal'] .conn-section-head,
   :root[data-shell='portal'] .conn-tools-group-header {
     padding-inline: 0;
-  }
-
-  :root[data-shell='portal'] .conn-card-surface {
-    padding: 1rem;
-  }
-
-  :root[data-shell='portal'] .conn-app-row {
-    margin-inline: 0;
   }
 
   :root[data-shell='portal'] .conn-toolbar,
@@ -1281,11 +1242,6 @@
   :root[data-shell='portal'] .conn-tool-row,
   :root[data-shell='portal'] .conn-tools-row-main,
   :root[data-shell='portal'] .conn-tool-details {
-    padding-inline: 1rem;
-  }
-
-  :root[data-shell='portal'] .conn-dirty-bar,
-  :root[data-shell='portal'] .conn-save-bar {
     padding-inline: 1rem;
   }
 

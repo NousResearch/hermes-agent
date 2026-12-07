@@ -217,7 +217,7 @@ def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = 
         for ts_key, label in entries:
             status = color("✓ enabled", Colors.GREEN) if ts_key in enabled_toolsets else color("✗ disabled", Colors.RED)
             print(f"  {status}  {ts_key}  {color(label, Colors.DIM)}")
-            if ts_key in (stripped or {}) and ts_key in enabled_toolsets:
+            if stripped and ts_key in stripped and ts_key in enabled_toolsets:
                 tools, by, hint = stripped[ts_key]
                 print(color(f"      ⚠ {', '.join(tools)} removed by agent.disabled_toolsets: {', '.join(by)} ({hint})",
                             Colors.YELLOW))

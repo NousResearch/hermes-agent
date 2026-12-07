@@ -762,6 +762,19 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
 }
 
 /**
+ * A user turn the gateway stored that then failed: the prompt has its row id (from the
+ * submit receipt, or the stored row on a refresh) and an error closed the turn. It IS
+ * in backend history, so it keeps its ordinal, and a retry rewinds it and admits the
+ * prompt anew instead of appending a second copy below the failure (#111868 made
+ * every admitted prompt durable before its turn runs).
+ */
+export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: number): boolean {
+  const next = messages[index + 1]
+
+  return messages[index]?.rowId !== undefined && next?.role === 'assistant' && Boolean(next.error)
+}
+
+/**
  * A user turn whose submit failed: the optimistic bubble stayed in the
  * transcript (followed by an assistant error), but the turn never reached the
  * gateway, so it does not exist in backend history. Every backend-facing
@@ -770,14 +783,8 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  */
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
   const next = messages[index + 1]
-  // A free-plan refusal comes AFTER admission. The receipt (live) or SQLite
-  // row id (hydrated) proves this particular prompt exists, even when an
-  // earlier turn has identical text. Rewind that row, don't append a duplicate.
-  if (next?.errorSurface?.code === 'free_plan_limit' && messages[index].rowId !== undefined) {
-    return false
-  }
 
-  return next?.role === 'assistant' && Boolean(next.error)
+  return next?.role === 'assistant' && Boolean(next.error) && !isAdmittedFailedTurn(messages, index)
 }
 
 /**

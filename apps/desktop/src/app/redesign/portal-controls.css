@@ -22,6 +22,19 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* The same ring for every other control (HADESK-322): a plain button or link that styles no focus of
+   its own (the Agents page's "Open in Settings") took the browser's default ring. The base layer
+   puts this under every unlayered rule and Tailwind utility, so a control that draws its own focus
+   (a `focus-visible:outline-hidden` ring, a row's inset fill) keeps it; this only replaces the
+   browser default. */
+@layer base {
+  :root[data-shell='portal']
+    :where(button, a[href], summary, [role='button'], [role='link'], [role='tab']):focus-visible {
+    outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+    outline-offset: var(--portal-focus-ring-offset);
+  }
+}
+
 :root[data-shell='portal']
   :is(
     :is(button, a)[data-size][data-variant][data-variant='secondary'],
@@ -138,7 +151,7 @@
    footer's action height so the row reads as one line. */
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  :is([data-slot='dialog-footer'], .agent-history-preview-actions)
+  [data-slot='dialog-footer']
   :is(button, a)[data-size][data-variant]:is([data-size='default'], [data-size='lg']):not(
     [data-variant='link'],
     [data-variant='text'],
@@ -225,11 +238,28 @@
   background-color: var(--portal-surface-control-hover);
 }
 
-/* ── Text fields and select triggers ──────────────────────────────────────── */
-
+/* ── Text fields and select triggers ────────────────────────────────────────
+   ONE field contract (radius, stroke, fill, focus ring) for every field on every Portal surface:
+   pages, zone pages, dialogs, sheets and cards. A field is matched by its own data slot, never by a
+   class a caller happens to pass — a sniffed utility (`[class~='border-0']`) missed the important
+   `border-0!` form and silently dropped the field out of the contract, leaving a chrome-less
+   "ghost" input beside a real one 20px away. Opting out of the chrome is explicit:
+   `[data-field='bare']`. The scope list names every Portal surface that hosts a field — pages, zone
+   pages, dialogs — plus the card family, so a field inside a card follows the contract wherever the
+   card is mounted. */
 :root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
-  :is([data-slot='input']:not([class~='border-0']), [data-slot='input-group'], [data-slot='textarea']) {
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ) {
   border-color: var(--portal-stroke-field);
   border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-field);
@@ -238,37 +268,198 @@
 }
 
 :root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
-  :is([data-slot='input']:not([class~='border-0']), [data-slot='input-group']) {
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is([data-slot='input'], [data-slot='input-group']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ) {
   min-height: 2.25rem;
   padding-inline: 0.75rem;
 }
 
 :root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
   :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea'])::placeholder {
   color: var(--ui-text-quaternary);
 }
 
 :root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
-  :is([data-slot='input']:not([class~='border-0']), [data-slot='input-group'], [data-slot='textarea']):hover {
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ):hover {
   border-color: var(--portal-raw-ink-22);
 }
 
 :root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
   :is(
-    [data-slot='input']:not([class~='border-0']),
-    [data-slot='input-group'],
-    [data-slot='textarea'],
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='textarea']:not([data-field='bare']),
     [data-slot='select-trigger']
   ):is(:focus-visible, :focus-within, [data-state='open']) {
   border-color: var(--portal-text-brand);
   box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-slot='dialog-content']) [data-slot='select-trigger'] {
+/* Field sizes (U23): a field's size (`data-field-size`, components/ui/control.ts) is its height.
+   Default is the 36px above; xs, sm and lg take their own step, and the classic padding gives way so
+   the height is the size's, not the padding's. */
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='select-trigger']
+  )[data-field-size='xs'] {
+  min-height: 1.5rem;
+  padding-block: 0;
+  padding-inline: 0.5rem;
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='select-trigger']
+  )[data-field-size='sm'] {
+  min-height: 1.75rem;
+  padding-block: 0;
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='select-trigger']
+  )[data-field-size='lg'] {
+  min-height: 2.5rem;
+  padding-block: 0;
+}
+
+/* An invalid field (U23): the danger family's 50% stroke at rest, and its ink and ring in focus.
+   Declared after hover and focus so it holds through both; an adorned input's group takes it from
+   the field inside. */
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='textarea']:not([data-field='bare']),
+    [data-slot='select-trigger']
+  ):is([aria-invalid='true'], :has(> [aria-invalid='true'])) {
+  border-color: var(--portal-stroke-danger);
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  :is(
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
+    [data-slot='input-group']:not([data-field='bare']),
+    [data-slot='textarea']:not([data-field='bare']),
+    [data-slot='select-trigger']
+  ):is([aria-invalid='true'], :has(> [aria-invalid='true'])):is(:focus-visible, :focus-within, [data-state='open']) {
+  border-color: var(--portal-text-danger);
+  box-shadow: inset 0 0 0 0.5px var(--portal-text-danger);
+}
+
+/* The one explicit opt-out from the field chrome (an in-place rename, a chrome-less log view).
+   Declared here, with the contract it opts out of, so the bare look stays one rule. */
+:root[data-shell='portal'] [data-field='bare'] {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  [data-slot='select-trigger'] {
   min-height: 2.25rem;
   gap: 0.625rem;
   padding-inline: 1rem 0.75rem;
@@ -280,7 +471,17 @@
   line-height: 1.4;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-slot='dialog-content']) [data-slot='select-trigger']:hover {
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  [data-slot='select-trigger']:hover {
   border-color: var(--portal-raw-ink-40);
 }
 
@@ -432,20 +633,97 @@
   border-color: var(--portal-stroke-checkbox-hover);
 }
 
-/* ── Badges and kbd keys ──────────────────────────────────────────────────── */
+/* ── Badges, alerts and kbd keys ──────────────────────────────────────────── */
 
 :root[data-shell='portal'] [data-slot='badge'] {
   border-radius: var(--portal-radius-chip);
 }
 
+/* Badge tones (U21): status badges wear the status inks on their own tint, brand badges the brand
+   roles; muted and outline stay neutral. Keyed on the Badge's `data-variant`, so the classic tones
+   (the skin's primary, Tailwind emerald and amber) never reach the redesign. */
+:root[data-shell='portal'] [data-slot='badge'][data-variant='default'] {
+  background-color: var(--portal-surface-brand-card);
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] [data-slot='badge'][data-variant='solid'] {
+  background-color: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] [data-slot='badge'][data-variant='success'] {
+  background-color: var(--portal-badge-online-fill);
+  color: var(--portal-status-online);
+}
+
+:root[data-shell='portal'] [data-slot='badge'][data-variant='warn'] {
+  background-color: var(--portal-badge-pending-fill);
+  color: var(--portal-status-pending);
+}
+
+:root[data-shell='portal'] [data-slot='badge'][data-variant='destructive'] {
+  background-color: var(--portal-surface-danger);
+  color: var(--portal-text-danger);
+}
+
+/* Alerts (U22): a notice on a page or in a dialog is the redesign card (ink 2 under an ink 5
+   hairline, r4, flat); its variant speaks through the icon's one status ink, so warning and success
+   read apart. Toasts and the chat keep their own surfaces. */
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'] {
+  border-color: var(--portal-stroke-alert);
+  border-radius: var(--portal-radius-card);
+  background-color: var(--portal-surface-alert);
+  box-shadow: none;
+}
+
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert']
+  > svg {
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'][data-variant='warning']
+  > svg {
+  color: var(--portal-status-pending);
+}
+
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'][data-variant='success']
+  > svg {
+  color: var(--portal-status-online);
+}
+
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'][data-variant='destructive']
+  > svg {
+  color: var(--portal-text-danger);
+}
+
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'][data-variant='destructive']:not(:has(> svg)) {
+  border-color: var(--portal-stroke-danger);
+  color: var(--portal-text-danger);
+}
+
+/* Keycaps (U9, 1038:7401): ink 4 under a 1px ink 14 rim, r3, at the 11px keycap size. */
 :root[data-shell='portal']
   :is([data-page-surface], .hermes-floating-surface, [data-slot='dialog-content'])
   [data-slot='kbd'] {
-  border-color: var(--portal-stroke-control);
+  border-color: var(--portal-stroke-keycap);
   border-radius: var(--portal-radius-control);
-  background-color: var(--portal-raw-ink-4);
+  background-color: var(--portal-surface-keycap);
   box-shadow: none;
   color: var(--ui-text-secondary);
+  font-size: var(--portal-type-keycap-size);
 }
 
 /* A settings row's picker button (language, model) is a select in the design (856:3456). */
@@ -496,6 +774,18 @@
   [data-slot='search-field'][data-variant='box']
   input {
   font-size: var(--portal-type-body-size);
+}
+
+/* The page-level Settings search (settings-page-search.tsx) fills that box's full width, and its
+   glyph inherits the shared field's muted-foreground/70 — a second veil over the hint ink that
+   lands at 4.1:1 on the dark field and 3.4:1 on the light one, under AA. Take the hint ink whole
+   (the same rung the placeholder uses) so the glyph clears AA in both modes: 7.0:1 dark, 6.9:1
+   light. */
+:root[data-shell='portal']
+  [data-slot='settings-page-search']
+  [data-slot='search-field'][data-variant='box']
+  > svg {
+  color: var(--portal-text-tertiary);
 }
 
 /* Keep classic Badges on the portal micro scale instead of fractional 9.6px / 10.4px sizes. */
@@ -587,7 +877,7 @@
     overflow: visible;
   }
 
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status > span:last-child {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status .portal-status-value {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -606,6 +896,16 @@
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] #root [data-slot='composer-rich-input'] {
     font-size: max(var(--portal-type-field-touch-min), var(--conversation-text-font-size));
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    :is(#root, body > :not(#root))
+    [data-portal-composer]
+    [data-slot='composer-rich-input'] {
+    font-size: max(
+      var(--portal-type-field-touch-min),
+      calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1))
+    );
   }
 }
 

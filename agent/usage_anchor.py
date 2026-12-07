@@ -129,7 +129,9 @@ def anchored_reading(messages: list[dict[str, Any]], anchor: Any, *, charge_stal
     """``(tokens, context_source)`` from *anchor* while it still prices *messages*, else None: exact
     (``provider_usage``) at its own position, ``provider_usage_plus_estimate`` once messages followed."""
     anchor = _serialize(anchor)
-    used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking) if anchor else None
+    if not anchor:
+        return None
+    used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking)
     if used is None:
         return None
     delta = messages[anchor["base_count"]:]

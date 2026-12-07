@@ -30,11 +30,16 @@ interface SkillCatalogProps {
   profile: ProfileScope
   query?: string
   onQueryChange?: (value: string) => void
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
-  renderInstalledDetail: (skill: SkillInfo) => ReactNode
-  renderInstalledAction?: (skill: SkillInfo) => ReactNode
+  renderDetailPane?: (skill: SkillInfo) => ReactNode
+  onDetailEscape?: () => boolean
+  onDetailExit?: () => void
+  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
+  renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -123,9 +128,14 @@ function ScopedSkillCatalog({
   profile,
   query,
   onQueryChange,
+  drilldownActive,
+  onDrilldownChange,
   actions,
   installedPending,
   notice,
+  renderDetailPane,
+  onDetailEscape,
+  onDetailExit,
   renderInstalledDetail,
   renderInstalledAction
 }: SkillCatalogProps) {
@@ -253,6 +263,7 @@ function ScopedSkillCatalog({
       actions={actions}
       agentLayout={agentLayout}
       detailSuppressed={!!providerAction.state}
+      drilldownActive={drilldownActive}
       installedEntries={supplementalEntries(catalog, ...providers.entries)}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -289,16 +300,24 @@ function ScopedSkillCatalog({
           />
         </>
       }
+      onDetailEscape={onDetailEscape}
+      onDetailExit={onDetailExit}
+      onDrilldownChange={onDrilldownChange}
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}
-      renderInstalledAction={entry => {
+      renderDetailPane={entry => {
+        const skill = catalog.skillsById.get(entry.id)
+
+        return skill && renderDetailPane ? renderDetailPane(skill) : null
+      }}
+      renderInstalledAction={(entry, surface) => {
         if (entry.provider) { return <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} /> }
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill && !skill.provider && renderInstalledAction ? renderInstalledAction(skill) : null
+        return skill && !skill.provider && renderInstalledAction ? renderInstalledAction(skill, surface) : null
       }}
-      renderInstalledDetail={entry => {
+      renderInstalledDetail={(entry, inDialog) => {
         if (entry.provider) { return <ProviderDetail entry={entry} key={entry.id} profile={profile} /> }
         const skill = catalog.skillsById.get(entry.id)
 
@@ -306,7 +325,7 @@ function ScopedSkillCatalog({
           return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
         }
 
-        return skill ? renderInstalledDetail(skill) : null
+        return skill ? renderInstalledDetail(skill, inDialog) : null
       }}
       searchHints={searchHints}
       sourceMore={providers.sourceMore}

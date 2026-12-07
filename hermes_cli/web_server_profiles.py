@@ -384,7 +384,7 @@ def _hub_action_name(verb: str, key: str, profile: Optional[str] = None) -> str:
     row-level actions overwrite each other. Slug (readable) + hash (collision-proof)."""
     slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:48] or "skill"
     profile_key = (profile or "current").strip().lower()
-    digest = hashlib.sha1(f"{profile_key}:{key}".encode()).hexdigest()[:8]
+    digest = hashlib.sha1(f"{profile_key}:{key}".encode(), usedforsecurity=False).hexdigest()[:8]
     name = f"skills-{verb}-{slug}-{digest}"
     _ACTION_LOG_FILES.setdefault(name, f"action-{name}.log")
     return name

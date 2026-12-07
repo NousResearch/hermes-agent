@@ -62,7 +62,7 @@ afterEach(() => {
   setSidebarOpen(true)
 })
 
-it('keeps global navigation while the sidebar is closed, and picking Chats from a page shows it whole', () => {
+it('keeps global navigation while the sidebar is closed, and picking Chats from a page leaves it folded', () => {
   mount()
   act(() => setSidebarOpen(false))
   expect(screen.getByRole('navigation', { name: 'Hermes' })).toBeTruthy()
@@ -71,8 +71,9 @@ it('keeps global navigation while the sidebar is closed, and picking Chats from 
   expect($routeCollapsedPanes.get().has('sessions')).toBe(true)
   expect($sidebarOpen.get()).toBe(false)
   fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+  // Back on Chats the route stops collapsing the pane; the user's own fold still stands.
   expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
-  expect($sidebarOpen.get()).toBe(true)
+  expect($sidebarOpen.get()).toBe(false)
 })
 
 it('collapses sessions on global pages without hiding them, so an attempted reveal cannot show them', () => {

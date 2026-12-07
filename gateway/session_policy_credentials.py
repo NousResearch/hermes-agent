@@ -48,7 +48,7 @@ def _route_paths(policy):
     else:
         selected = named_custom_provider_config_path(provider, config)
     entry = _defined(config, selected) if selected else _ABSENT
-    if isinstance(entry, dict):
+    if selected and isinstance(entry, dict):
         paths |= {selected + (field,) for field in entry}
     return paths
 

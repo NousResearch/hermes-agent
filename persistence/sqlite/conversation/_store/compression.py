@@ -14,7 +14,7 @@ from persistence.sqlite.conversation._store.messages import _carry_parent_timest
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _DELEGATE_CHILD_SQL, _ENDED_ROW_SQL, _sql_session_last_active,
 )
-from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._holder import ReadHolder, StoreHolder
 
 
 logger = logging.getLogger("hermes_state")
@@ -76,7 +76,10 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # conversation-level provenance. Without these a continued item
                                    # would leave the Inbox the moment its chat compressed, or re-badge
                                    # as unread on the rotation.
-                                   "cron_inbox", "cron_inbox_continued")
+                                   "cron_inbox", "cron_inbox_continued",
+                                   # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
+                                   # without it a rotation empties the composer's branch list.
+                                   "_worktrees")
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -605,7 +608,7 @@ def get_compression_recovery_deadline(holder: StoreHolder, session_id: str) -> f
     return _read_session_number(holder, "compression_recovery_deadline", session_id, float, 0.0)
 
 
-def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, deadline: float) -> None:
+def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, deadline: Optional[float]) -> None:
     """Persist the anti-thrash recovery deadline; ``0`` / ``None`` disarms it."""
     if not session_id:
         return
@@ -700,7 +703,7 @@ def finalize_orphaned_compression_sessions(holder: StoreHolder) -> int:
     ) or 0
 
 
-def get_compression_chain(holder: StoreHolder, session_id: str) -> list[str]:
+def get_compression_chain(holder: ReadHolder, session_id: str) -> list[str]:
     """Walk the compression-continuation chain forward: root-first through the tip (``[session_id]``
     when no continuation); ``get_compression_tip`` is the last element. A continuation is a child of
     a session with ``end_reason='compression'``. The old ``child.started_at >= parent.ended_at`` test
@@ -722,7 +725,7 @@ def get_compression_chain(holder: StoreHolder, session_id: str) -> list[str]:
     return _walk_compression_chain(session_id, step)
 
 
-def get_compression_tip(holder: StoreHolder, session_id: str) -> Optional[str]:
+def get_compression_tip(holder: ReadHolder, session_id: str) -> Optional[str]:
     """Live tip of a compression chain (``get_compression_chain`` semantics); the input
     id when no continuation exists."""
     chain = get_compression_chain(holder, session_id)
@@ -735,7 +738,7 @@ def _compression_tip_on(holder: StoreHolder, conn, session_id: str) -> str:
     return _walk_compression_chain(session_id, lambda current: conn.execute(_CHAIN_STEP_SQL, (current,)).fetchone())[-1]
 
 
-def _is_compression_child_row(holder: StoreHolder, child: dict[str, Any]) -> bool:
+def _is_compression_child_row(holder: ReadHolder, child: dict[str, Any]) -> bool:
     from persistence.sqlite.conversation._store.sessions import get_session
     parent_id = child.get("parent_session_id")
     # A reset fork of a compression-ended parent is its own conversation, not the continuation (#114271).
@@ -745,7 +748,7 @@ def _is_compression_child_row(holder: StoreHolder, child: dict[str, Any]) -> boo
     return bool(parent and parent.get("end_reason") == "compression")
 
 
-def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
+def get_compression_lineage(holder: ReadHolder, session_id: str) -> list[str]:
     """Return compression ancestors through tip in chronological order."""
     from persistence.sqlite.conversation._store.sessions import get_session
     session = get_session(holder, session_id)
@@ -779,15 +782,15 @@ def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
     return lineage if session_id in lineage else [session_id]
 
 
-def get_tool_rotation_root(holder: StoreHolder, session_id: str) -> str:
+def get_tool_rotation_root(holder: ReadHolder, session_id: str) -> str:
     """Root of a ``--source tool`` run's compression chain. ``get_compression_lineage`` treats every ``tool`` row as a
     fork, but rotation copies the parent's source onto its continuation, so climb only hops where both rows are
     ``tool`` and the child is an unmarked continuation of a compression-ended parent. A ``tool`` fork of another
     source's session keeps its own id."""
     from persistence.sqlite.conversation._store.sessions import get_session
     row, seen = get_session(holder, session_id), {session_id}
-    while row and row.get("source") == "tool" and (parent_id := row.get("parent_session_id")) not in seen:
-        parent = get_session(holder, parent_id) if parent_id else None
+    while row and row.get("source") == "tool" and (parent_id := row.get("parent_session_id")) and parent_id not in seen:
+        parent = get_session(holder, parent_id)
         if not parent or parent.get("source") != "tool" or not _is_compression_child_row(holder, {**row, "source": None}):
             break
         seen.add(parent_id)

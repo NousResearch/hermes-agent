@@ -311,10 +311,12 @@ def _committed_lease_expiry(db, store, session_id: str, holder: str, floor: floa
     reader = None if store is not None else getattr(db, "session_turn_lease_expires_at", None)
     if store is not None or callable(reader):
         try:
-            committed = (
-                store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
-                if store is not None else reader(session_id, holder)
-            )
+            if store is not None:
+                committed = store.coordination.turn_lease_expires_at(session_id=session_id, holder=holder)
+            elif callable(reader):
+                committed = reader(session_id, holder)
+            else:
+                committed = None
             if isinstance(committed, (int, float)):
                 return float(committed)
         except Exception:

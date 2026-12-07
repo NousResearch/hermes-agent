@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
+
+if TYPE_CHECKING:
+    from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
 from tools.connectors.gateway.config import ensure_guest_identity, operation_session_key
@@ -46,12 +49,12 @@ NOTE = (
 GUEST_SETUP_FAILED = "GUEST_SETUP_FAILED"
 
 # The connect request's ``initiator``: manage_connections, the Connectors page, the card's Try again.
-AGENT_TOOL = "agent_tool"
-DESKTOP_PAGE = "desktop_page"
-CARD_RETRY = "card_retry"
+AGENT_TOOL: Literal["agent_tool"] = "agent_tool"
+DESKTOP_PAGE: Literal["desktop_page"] = "desktop_page"
+CARD_RETRY: Literal["card_retry"] = "card_retry"
 
 
-def managed_client(*, creates_guest: bool, initiator: Optional[str] = AGENT_TOOL, call: Optional[Any] = None):
+def managed_client(*, creates_guest: bool, initiator: Optional[ConnectorInitiator] = AGENT_TOOL, call: Optional[Any] = None):
     """The real gateway client for a user action. ``creates_guest`` is the caller's declaration that
     it may create the guest identity when the user has none (a connect, an explicit list); a page
     read passes False and holds a token already. ``initiator`` names who asked, so every link the
@@ -384,6 +387,8 @@ def _rename_result(target: HostedTarget) -> str:
         found = f"Its accounts are: {', '.join(names)}." if names else f"The user has no {target.name} account."
         what = "No" if not matches else "More than one"
         return tool_error(f"{what} {target.name} account is called {target.alias!r}. {found}")
+    if not target.to:
+        return tool_error(f"Renaming {target.name} account {target.alias!r} requires a new name.")
     try:
         account = PortalConnectorClient().rename_account(matches[0]["connectionId"], target.to)
     except IdempotencyConflict:

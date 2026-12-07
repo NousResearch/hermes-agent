@@ -6,6 +6,7 @@
 
 :where(:root[data-shell='portal']) .portal-page-header {
   display: grid;
+  flex-shrink: 0;
   min-width: 0;
   /* The tab row scrolls sideways on a phone; its content must not widen the column. */
   grid-template-columns: minmax(0, 1fr);
@@ -15,6 +16,17 @@
 :where(:root[data-shell='portal']) .portal-page-header[data-tabs] {
   gap: var(--portal-page-header-gap);
   margin-bottom: var(--portal-page-header-gap);
+}
+
+/* The breadcrumb and the title block travel together as one grid item, so the header's gap only ever
+   separates that block from the tab bar. The pane, not the window, decides when the title block
+   stacks: the same page is wide on its own and narrow beside the 280px sidebar, and a phone-width
+   rule alone never fires there. */
+:where(:root[data-shell='portal']) .portal-page-header-block {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  container: portal-header / inline-size;
 }
 
 :where(:root[data-shell='portal']) .portal-page-header-title {
@@ -29,7 +41,7 @@
 }
 
 /* With tabs the block always reserves the agent header's height (877:4166), description or not. */
-:where(:root[data-shell='portal']) .portal-page-header[data-tabs] > .portal-page-header-title {
+:where(:root[data-shell='portal']) .portal-page-header[data-tabs] .portal-page-header-block > .portal-page-header-title {
   min-height: var(--portal-page-title-block);
 }
 
@@ -66,7 +78,7 @@
   grid-area: eyebrow;
   margin-bottom: 0.25rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
@@ -105,9 +117,11 @@
   grid-area: description;
   min-width: 0;
   margin-top: 0.375rem;
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
 :where(:root[data-shell='portal']) .portal-page-header-actions {
@@ -117,6 +131,75 @@
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+
+/* Every page stacks its title block once the pane is narrower than a phone column. The threshold
+   sits below Global Settings' 584px inner column, so Settings Home and Command Center keep their
+   H1, search and segmented control inline on desktop windows. The H1 gets its own full-width row,
+   the description follows, and the actions take the next row at the inline start, wrapping by
+   themselves. The DOM order is already title → description → actions, so the visual order needs no
+   reordering and screen readers read the same order. Above 520px the two-column H1 row above holds:
+   the title and the actions share one line with the description under them. */
+@container portal-header (max-width: 520px) {
+  :where(:root[data-shell='portal']) .portal-page-header-title {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'description'
+      'actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header-title[data-leading] {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'leading title'
+      'leading description'
+      'actions actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header-title[data-eyebrow] {
+    grid-template-areas:
+      'eyebrow'
+      'title'
+      'description'
+      'actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header-title[data-leading][data-eyebrow] {
+    grid-template-areas:
+      'leading eyebrow'
+      'leading title'
+      'leading description'
+      'actions actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-top: 1rem;
+  }
+}
+
+/* The Agents directory carries three actions (Add section, Import agent from file…, Create agent):
+   roughly 520px of non-shrinking buttons on the H1's row. It therefore stacks from 760px, keeping
+   the H1 full-width with room to spare, while every other page keeps the inline row above 520px.
+   `agent-directory-header` is the opt-in directory.tsx puts on its PageHeader. */
+@container portal-header (max-width: 760px) {
+  :where(:root[data-shell='portal'])
+    .portal-page-header.agent-directory-header
+    .portal-page-header-title {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'description'
+      'actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header.agent-directory-header .portal-page-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-top: 1rem;
+  }
 }
 
 /* ── Tabs (Foundations 03.1, HADESK-236) ──
@@ -245,27 +328,45 @@
 }
 
 
-/* Page destination breadcrumb (HADESK-265 / Figma 2663:16689: Mona Sans 14/20 Regular @0.72). */
+/* Page destination breadcrumb (HADESK-387, Foundations 03): 12/16 in 60% ink, 8px above the H1;
+   parent steps are 90%-ink links, underlined under the pointer; `›` separates the steps and the
+   current page is plain text. */
 :root[data-shell='portal'] .portal-page-breadcrumb {
-  display: inline-flex;
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.375rem;
-  margin-bottom: 0.375rem;
-  color: var(--portal-nav-ink);
+  margin-bottom: var(--portal-breadcrumb-gap);
+  color: var(--portal-breadcrumb-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-regular);
-  line-height: 1.4286;
+  line-height: var(--portal-breadcrumb-line);
+}
+
+:root[data-shell='portal'] .portal-page-breadcrumb-step {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link {
-  color: var(--portal-nav-ink);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
   cursor: pointer;
-  transition: color var(--portal-motion-fast) var(--portal-ease);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {
-  color: var(--portal-nav-ink-active);
+  color: var(--portal-breadcrumb-link-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:focus-visible {
@@ -274,8 +375,16 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+:root[data-shell='portal'] .portal-page-breadcrumb-current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-breadcrumb-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 :root[data-shell='portal'] .portal-page-breadcrumb-sep {
-  color: var(--portal-text-quaternary);
+  color: var(--portal-breadcrumb-ink);
 }
 :where(:root[data-shell='portal']) .portal-page-tabs-more:focus-visible {
   border-radius: var(--portal-radius-control);
@@ -335,47 +444,10 @@
   color: inherit;
 }
 
-/* Compact (breakpoints.ts: max-width 639.98px): the actions take their own row under the titles and
-   the tabs keep their own widths in one scrolling row. */
+/* Compact (breakpoints.ts: max-width 639.98px): the tabs keep their own widths in one scrolling row.
+   The title block itself stacks from the `portal-header` container query above, which also covers a
+   wide window whose page pane is narrow. */
 @media (max-width: 639.98px) {
-  :where(:root[data-shell='portal']) .portal-page-header-title {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'title'
-      'description'
-      'actions';
-  }
-
-  :where(:root[data-shell='portal']) .portal-page-header-title[data-leading] {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas:
-      'leading title'
-      'leading description'
-      'actions actions';
-  }
-
-  :where(:root[data-shell='portal']) .portal-page-header-title[data-eyebrow] {
-    grid-template-areas:
-      'eyebrow'
-      'title'
-      'description'
-      'actions';
-  }
-
-  :where(:root[data-shell='portal']) .portal-page-header-title[data-leading][data-eyebrow] {
-    grid-template-areas:
-      'leading eyebrow'
-      'leading title'
-      'leading description'
-      'actions actions';
-  }
-
-  :where(:root[data-shell='portal']) .portal-page-header-actions {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    margin-top: 1rem;
-  }
-
   /* One row always: a second row orphans the last tab under its own rail. The tabs keep their own
      widths, and a list wider than the phone scrolls sideways. */
   :where(:root[data-shell='portal']) .portal-page-tabs-list {
@@ -416,6 +488,7 @@
   /* token-exempt: pins above scrolling catalog/connector cards whose internal action buttons use z-10 */
   z-index: 20;
   display: block;
+  flex-shrink: 0;
   container: page-tab-bar / inline-size;
   min-height: 3rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
@@ -435,6 +508,19 @@
 :where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible]) {
   border-bottom-color: var(--portal-stroke-divider);
   background: var(--portal-surface-stage);
+}
+
+/* A bar sticks below its scroller's top padding (the agent page's breadcrumb band), and the content
+   scrolled past it still paints in that band, sliced along the bar's top edge (HADESK-393). Once
+   pinned, the bar is stuck, so everything above it is that band: fill it up to the scroller's edge,
+   which clips the overreach. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible])::before {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: 100vh;
+  background: var(--portal-surface-stage);
+  content: '';
 }
 
 /* The page hero's "content paints above the artwork" rule (page-hero.css) gives every following
@@ -585,6 +671,7 @@
 /* A zero-height marker where the title block ends (usePageStickyTitle): it must not add rhythm. */
 :where(:root[data-shell='portal']) .portal-page-header-sentinel {
   display: block;
+  flex-shrink: 0;
   height: 1px;
   margin-top: -1px;
   pointer-events: none;

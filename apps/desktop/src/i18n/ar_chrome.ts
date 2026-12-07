@@ -303,6 +303,7 @@ export const arChrome = {
     showMoreIn: (count, label) => `إظهار ${count} أخرى في ${label}`,
     loading: 'جار التحميل...',
     loadMore: 'تحميل المزيد',
+    loadOlder: 'تحميل الأقدم',
     loadCount: step => `تحميل ${step} أخرى`,
     row: {
       pin: 'تثبيت',
@@ -313,6 +314,7 @@ export const arChrome = {
       copyId: 'نسخ المعرف',
       export: 'تصدير',
       branchFrom: 'فرع',
+      branchTag: branch => `الفرع ${branch}`,
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',
@@ -350,6 +352,8 @@ export const arChrome = {
       hideTabBar: 'إخفاء شريط التبويبات',
       openInNewTab: 'فتح في تبويب جديد',
       openInSplit: 'فتح في تقسيم',
+      alreadyOpen: 'مفتوح بالفعل',
+      openInNewTabAlreadyOpen: 'فتح في تبويب جديد، غير متاح، مفتوح بالفعل',
       ownedByProfile: profile => `مملوكة للملف الشخصي ${profile}`,
       untitledChat: id => `محادثة ${id}`,
       handoffOrigin: platform => `قادمة من ${platform}`,
@@ -429,7 +433,8 @@ export const arChrome = {
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
       daybreak: 'Daybreak',
-      daybreakFailed: 'فشل تحديث Daybreak'
+      daybreakFailed: 'فشل تحديث Daybreak',
+      extendedContext: (size: string) => `سياق ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'الاتصال',
@@ -449,6 +454,16 @@ export const arChrome = {
       viewAllLogs: 'عرض كل السجلات',
       messagingPlatforms: 'منصات المراسلة',
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
+
+      address: 'العنوان',
+      deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
+      expandAgentsFor: device => `توسيع وكلاء ${device}`,
+      collapseAgentsFor: device => `طي وكلاء ${device}`,
+      openInSettings: 'فتح في الإعدادات',
+      ordering: 'الترتيب',
+      troubleshootConnection: 'استكشاف مشكلات الاتصال وإصلاحها',
+      viewActivity: 'عرض النشاط',
+      reconnectDevice: 'إعادة الاتصال بهذا الجهاز',
       checkAgain: 'تحقّق مجددًا',
       switchToMachine: 'التبديل إلى هذه البوابة',
       machineSettings: 'البوابات',

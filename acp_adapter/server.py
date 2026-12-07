@@ -774,10 +774,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 return user_text, user_content
             idle, interrupted_prompt = _take_interrupted_prompt(state)
             if interrupted_prompt:
-                return (_attach_interrupted_prompt(interrupted_prompt, steer_text),) * 2
+                attached = _attach_interrupted_prompt(interrupted_prompt, steer_text)
+                return attached, attached
             return (steer_text, steer_text) if idle else (user_text, user_content)
         if not user_text.startswith("/") and (interrupted_prompt := _take_interrupted_prompt(state)[1]):
-            return (_attach_interrupted_prompt(interrupted_prompt, user_text),) * 2
+            attached = _attach_interrupted_prompt(interrupted_prompt, user_text)
+            return attached, attached
         return user_text, user_content
 
     def _claim_turn_or_queue(

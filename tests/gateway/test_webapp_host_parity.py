@@ -24,27 +24,27 @@ SERVED = {
     "127.0.0.1": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": False,
         "launch_url": "http://127.0.0.1:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "127.0.0.1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "::1": {
         "api_origin": "http://[::1]:{port}", "auth_required": False,
         "launch_url": "http://[::1]:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "localhost": {
         "api_origin": "<the address localhost resolves to>", "auth_required": False,
         "launch_url": "http://localhost:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None, "bind_host": "localhost"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "0.0.0.0": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": True,
         "launch_url": "http://127.0.0.1:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "0.0.0.0"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
     "::": {
         "api_origin": "http://[::1]:{port}", "auth_required": True,
         "launch_url": "http://[::1]:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
 }
 

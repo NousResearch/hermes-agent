@@ -1,13 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ChangeEvent, ReactNode } from 'react'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -38,13 +38,13 @@ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
-import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
+import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
+import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
-import { ConfigField } from './config-field'
+import { type ConfigSettingsDraft, ConfigSettingsDraftContext, saveDraftSnapshot } from './config-draft'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -54,7 +54,6 @@ import { FallbackModelsField } from './fallback-models-field'
 import {
   clearsEnabledToolsets,
   configFieldValue,
-  diffConfig,
   enumOptionsFor,
   getNested,
   isExternalMemoryProvider,
@@ -62,11 +61,13 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { HostGatedConfigField } from './host-gated-config-field'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import { OnboardingSettings } from './onboarding-settings'
+import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
@@ -74,9 +75,13 @@ import { QuickEntrySettings } from './quick-entry-settings'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
+import { SettingsPageSearchField, SettingsPageSearchResults, useSettingsPageSearch } from './settings-page-search'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import type { SettingsSearchEntry } from './settings-search'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { openEnclosingDisclosures } from './use-deep-link-highlight'
+import { settingsSubpages } from './subpages'
+import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
 const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
@@ -208,6 +213,35 @@ function agentPageShowsField(sectionId: string, key: string): boolean {
   return sectionId !== 'advanced' || AGENT_LIMIT_PAGES.has(configSubpageForField('advanced', key) ?? '')
 }
 
+/** The hidden rail's Advanced destinations, one click apart on the redesign's global page. */
+function AdvancedSubpageTabs({
+  enabled,
+  onChange,
+  subpage
+}: {
+  enabled: boolean
+  onChange: (page: string) => void
+  subpage?: string
+}) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+
+  if (!enabled || !redesign) {
+    return null
+  }
+
+  const pages = settingsSubpages('config:advanced')
+
+  return (
+    <SettingsSubviewTabs
+      label={t.settings.sections.advanced}
+      onChange={onChange}
+      tabs={pages.map(page => ({ id: page.id, label: t.settings.subpages[page.labelKey] }))}
+      value={subpage ?? pages[0]?.id ?? 'desktop'}
+    />
+  )
+}
+
 function ConfigSettingsInner({
   activeSectionId,
   subpage,
@@ -218,7 +252,7 @@ function ConfigSettingsInner({
   importInputRef,
   scopeProfile
 }: ConfigSettingsProps & { scopeProfile: string | undefined }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const pages = useSettingsPagesCopy()
   const owner = useSettingsOwner()
   const redesign = usePortalShell()
@@ -239,6 +273,7 @@ function ConfigSettingsInner({
     refetch: refetchConfig,
     writeScope
   } = useHermesConfigRecord(requestScope)
+  const queryClient = useQueryClient()
 
   const desktopReadAloud = useStore($autoSpeakReplies)
 
@@ -287,12 +322,41 @@ function ConfigSettingsInner({
         writeScope: owner ?? writeScope ?? scopeProfile,
         version: 0,
         savedVersion: 0,
+        removals: [],
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
       setConfig(loadedConfig)
     }
   }, [loadedConfig, draft, owner, writeScope, scopeProfile])
+
+  // The seed above runs once. When another surface saves (Agent Overview,
+  // Tools & Keys, …) this page's retained draft must adopt the new record —
+  // otherwise navigating back to Voice shows the provider from when the page
+  // first mounted. Only a clean draft may adopt it: any unsaved edit (version
+  // ahead of savedVersion, or a pending removal) is left alone, and so is a
+  // save still in flight (savedVersion advances only once it resolves).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
+  useEffect(() => {
+    const pending = draft.current
+
+    if (!loadedConfig || !pending) {
+      return
+    }
+
+    if (pending.version !== pending.savedVersion || pending.removals.length > 0) {
+      return
+    }
+
+    if (loadedConfig === pending.baseline) {
+      return
+    }
+
+    pending.config = loadedConfig
+    pending.baseline = loadedConfig
+    savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
+    setConfig(loadedConfig)
+  }, [loadedConfig, draft])
 
   // A profile switch invalidates (but doesn't clear) the shared config query, so
   // the local draft would otherwise keep profile A's data and autosave it into
@@ -356,19 +420,12 @@ function ConfigSettingsInner({
         }
 
         try {
-          const patch = diffConfig(pending.baseline, snapshot)
-          const result = await saveHermesConfig(patch, pending.writeScope)
+          const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
-          if (!result.ok) {
-            throw new Error(c.autosaveFailed)
-          }
-
-          // The saved snapshot becomes the new baseline, so the next autosave
-          // diffs against what's actually on disk instead of the page-load
-          // (or last-baseline) copy — otherwise reverting a field to its
-          // pre-save value diffs to nothing and the revert never reaches disk.
-          pending.baseline = snapshot
-          pending.savedVersion = v
+          // A background GET that started before this PUT can resolve afterwards
+          // and paint the pre-save record over the draft (the resync effect
+          // adopts any clean loadedConfig). Drop it before caching our write.
+          await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
@@ -410,12 +467,16 @@ function ConfigSettingsInner({
 
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
-  }, [config, draft, editsActiveAgent, onConfigSaved, owner, saveVersion])
+  }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
-  const applyConfig = (next: HermesConfigRecord) => {
+  /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
+  const applyConfig = (next: HermesConfigRecord, removed: readonly string[][] = []) => {
     if (!draft.current) {
       return
     }
+
+    const version = draft.current.version + 1
+    draft.current.removals.push(...removed.map(path => ({ path, version })))
 
     draft.current.config = next
     draft.current.version += 1
@@ -423,7 +484,7 @@ function ConfigSettingsInner({
     setSaveVersion(draft.current.version)
   }
 
-  const updateConfig = (next: HermesConfigRecord) => {
+  const updateConfig = (next: HermesConfigRecord, removed?: readonly string[][]) => {
     // Guard the single most destructive config edit: clearing the entire
     // "Enabled Toolsets" list silently disables memory, terminal, web search,
     // delegation, and most tools, and a stray select-all + Backspace can do it.
@@ -439,7 +500,7 @@ function ConfigSettingsInner({
       return
     }
 
-    applyConfig(next)
+    applyConfig(next, removed)
   }
 
   const sectionFields = useMemo(() => {
@@ -459,53 +520,50 @@ function ConfigSettingsInner({
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
-  // Deep-link target from the command palette (?field=<key>): scroll the row
-  // into view and flash it, then drop the param so it doesn't re-fire.
+  // Deep-link target from the command palette (?field=<key>): the row can be
+  // inside a folded disclosure, on another sub-page the route is switching to,
+  // or not mounted until the config record lands. The shared highlight hook
+  // polls, opens every enclosing disclosure, scrolls, flashes, then drops the
+  // param — so it no longer depends on the row existing in the first render.
   const [searchParams, setSearchParams] = useSearchParams()
-  const targetField = searchParams.get('field')
 
   useSettingDeepLink(
     `config:${activeSectionId}`,
     page => (compactAgent && activeSectionId !== 'advanced') || subpage === undefined || page === subpage
   )
 
-  useEffect(() => {
-    if (!targetField || !config || !schema) {
-      return
-    }
+  const fieldElementId = useCallback(
+    (field: string) => `setting-field-${field === DELEGATION_ROUTE_COMPANION_KEY ? 'delegation.model' : field}`,
+    []
+  )
+  const fieldReady = useCallback(
+    (field: string) => {
+      if (!config || !schema) {
+        return false
+      }
 
-    const element = document.getElementById(
-      `setting-field-${targetField === DELEGATION_ROUTE_COMPANION_KEY ? 'delegation.model' : targetField}`
-    )
+      const targetSubpage = configSubpageForField(activeSectionId, field)
 
-    if (!element) {
-      return
-    }
+      return targetSubpage === undefined || subpage === undefined || targetSubpage === subpage
+    },
+    [activeSectionId, config, schema, subpage]
+  )
+  useDeepLinkHighlight({ elementId: fieldElementId, param: 'field', ready: fieldReady })
 
-    openEnclosingDisclosures(element)
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-
-    if (!element.hasAttribute('tabindex')) {
-      element.tabIndex = -1
-    }
-
-    element.focus({ preventScroll: true })
-    element.classList.add('setting-field-highlight')
-
-    const timeout = window.setTimeout(() => element.classList.remove('setting-field-highlight'), 1600)
-
-    setSearchParams(
-      previous => {
-        const next = new URLSearchParams(previous)
-        next.delete('field')
-
-        return next
-      },
-      { replace: true }
-    )
-
-    return () => window.clearTimeout(timeout)
-  }, [activeSectionId, config, schema, setSearchParams, subpage, targetField])
+  const advancedSearchEntries = useMemo(
+    () =>
+      advancedSearchEntriesForPage({
+        activeSectionId,
+        agentModel,
+        compactAgent,
+        config,
+        locale,
+        portal: redesign,
+        schema,
+        t
+      }),
+    [activeSectionId, agentModel, compactAgent, config, locale, redesign, schema, t]
+  )
 
   function handleImport(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -561,6 +619,15 @@ function ConfigSettingsInner({
           />
         </div>
       )}
+      <AdvancedSubpageTabs
+        enabled={!agentLayout && !owner && activeSectionId === 'advanced'}
+        onChange={page => {
+          const next = new URLSearchParams(searchParams)
+          next.set('page', page)
+          setSearchParams(next, { replace: true })
+        }}
+        subpage={subpage}
+      />
       {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
           agent page lays its blocks out itself (settings-editor.css). */}
       {!agentModel && (compactAgent ? children : <SettingsOverview>{children}</SettingsOverview>)}
@@ -613,14 +680,32 @@ function ConfigSettingsInner({
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
 
+  // The agent whose backend answers what a row can do (host probes, removals).
+  const hostScope = () => writeScope ?? requestScope
+
+  // An agent page names its primary rows the way its design draws them.
+  const agentRowCopy = (key: string) =>
+    compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
+
   const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
         </SubagentModelGate>
+      ) : key === 'display.personality' ? (
+        <PersonalityField
+          config={config}
+          {...agentRowCopy(key)}
+          enumOptions={enumOptionsFor(key, getNested(config, key), config)}
+          onConfigChange={updateConfig}
+          profile={hostScope()}
+          schema={field}
+          schemaKey={key}
+          value={configFieldValue(config, key)}
+        />
       ) : (
-        <ConfigField
+        <HostGatedConfigField
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
@@ -647,6 +732,7 @@ function ConfigSettingsInner({
                 ? VOICE_MODE_LABELS
                 : undefined
           }
+          profile={hostScope()}
           schema={field}
           schemaKey={key}
           segmented={compactAgent && key === 'voice.voice_chat_mode'}
@@ -697,7 +783,7 @@ function ConfigSettingsInner({
       <SettingsCard classicClassName="grid gap-1">{list.map(renderField)}</SettingsCard>
     )
 
-  return renderPage(
+  const pageContent = (
     <>
       {/* Device-local desktop prefs (not config.yaml) — they live here since
           keeping the machine awake and the global Quick Entry chord are both
@@ -744,6 +830,64 @@ function ConfigSettingsInner({
         </SettingsCard>
       ) : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+    </>
+  )
+
+  return renderPage(
+    <AdvancedPageSearch
+      enabled={isAdvancedSettingsPage(activeSectionId, compactAgent, agentModel)}
+      entries={advancedSearchEntries}
+      placeholder={t.settings.search.advancedPlaceholder}
+    >
+      {pageContent}
+    </AdvancedPageSearch>
+  )
+}
+
+function isAdvancedSettingsPage(
+  activeSectionId: string,
+  compactAgent: boolean | undefined,
+  agentModel: boolean | undefined
+): boolean {
+  return activeSectionId === 'advanced' && !compactAgent && !agentModel
+}
+
+/** The Advanced page's index: a top-of-page field that replaces the groups with
+ *  matching rows, grouped by the sub-page each one lives on. */
+function AdvancedPageSearch({
+  children,
+  enabled,
+  entries,
+  placeholder
+}: {
+  children: ReactNode
+  enabled: boolean
+  entries: SettingsSearchEntry[]
+  placeholder: string
+}) {
+  const search = useSettingsPageSearch(entries)
+  const { setQuery } = search
+
+  // Switching to another settings tab unmounts nothing (the panel is reused),
+  // so a stale query would filter the next advanced visit. Clear it on leave.
+  useEffect(() => {
+    if (!enabled) {
+      setQuery('')
+    }
+  }, [enabled, setQuery])
+
+  if (!enabled) {
+    return <>{children}</>
+  }
+
+  return (
+    <>
+      <SettingsPageSearchField onChange={setQuery} placeholder={placeholder} value={search.query} />
+      {search.isSearching ? (
+        <SettingsPageSearchResults entries={search.results} onSelect={() => setQuery('')} query={search.query} />
+      ) : (
+        children
+      )}
     </>
   )
 }

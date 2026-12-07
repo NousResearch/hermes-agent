@@ -29,6 +29,10 @@ export interface CatalogTranslations {
   install: string
   installed: string
   searchSkills: string
+  searchCategories: string
+  noCategoryMatches: (query: string) => string
+  clearSearch: string
+  showAllCategories: (count: number) => string
   searchPlugins: string
   allSources: string
   allCategories: string

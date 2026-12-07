@@ -3,6 +3,8 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { dismissNotification } from '@/store/notifications'
 import { $resumeReattachSessionId } from '@/store/session'
+import type { SessionProfileRoute } from '@/store/session-request-router'
+import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import {
   MAX_RESUME_RETRIES,
@@ -20,9 +22,10 @@ interface ResumeReattachOptions {
   resumeSession: (
     sessionId: string,
     focus: boolean,
-    ownerRoute?: undefined,
+    ownerRoute?: SessionProfileRoute,
     options?: ResumeAttemptOptions
   ) => Promise<unknown>
+  routeOwner?: SessionProfileRoute | null
   routedSessionId: string | null
   selectedStoredSessionIdRef: MutableRefObject<string | null>
 }
@@ -44,11 +47,14 @@ export function useResumeReattach({
   currentView,
   gatewayState,
   resumeSession,
+  routeOwner,
   routedSessionId,
   selectedStoredSessionIdRef
 }: ResumeReattachOptions): void {
   const reattachSessionId = useStore($resumeReattachSessionId)
   const attemptsRef = useRef<{ count: number; sessionId: null | string }>({ count: 0, sessionId: null })
+  const routeOwnerRef = useRef<SessionProfileRoute | null>(routeOwner ?? null)
+  routeOwnerRef.current = routeOwner ?? null
 
   useEffect(() => {
     const attempts = attemptsRef.current
@@ -88,7 +94,8 @@ export function useResumeReattach({
       }
 
       attempts.count += 1
-      void resumeSession(sessionId, true, undefined, { reattach: true })
+      const owner = secondaryWindowOwnerRoute() ?? routeOwnerRef.current ?? relayedWindowOwnerRoute() ?? undefined
+      void resumeSession(sessionId, true, owner, { reattach: true })
     }, resumeRetryDelayMs(attempts.count))
 
     return () => clearTimeout(timer)

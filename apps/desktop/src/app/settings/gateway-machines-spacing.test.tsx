@@ -56,20 +56,24 @@ afterEach(() => {
 
 describe('Machines page layout', () => {
   it('keeps Saved connections and the Advanced disclosure in the page overview rhythm', async () => {
-    render(<GatewaySettings />)
+    const { container } = render(<GatewaySettings />)
 
     const saved = await screen.findByRole('heading', { name: 'Saved connections' })
     const overview = saved.closest('.global-settings-overview')
 
     expect(overview, 'Saved connections must sit in the overview stack').not.toBeNull()
-    expect(overview!.className).toContain('mt-9')
+    // One page-level overview wraps the connection form, Saved connections and the tail — not a
+    // second tail-only stack pushed down by an mt-9.
+    expect(container.querySelectorAll('.global-settings-overview')).toHaveLength(1)
+    expect(overview!.className).not.toContain('mt-9')
     expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
   })
 
   it('gives the devices subpage the same overview rhythm', async () => {
-    render(<GatewaySettings subpage="devices" />)
+    const { container } = render(<GatewaySettings subpage="devices" />)
 
     const saved = await screen.findByRole('heading', { name: 'Saved connections' })
     expect(saved.closest('.global-settings-overview'), 'devices subpage must sit in the overview stack').not.toBeNull()
+    expect(container.querySelectorAll('.global-settings-overview')).toHaveLength(1)
   })
 })

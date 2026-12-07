@@ -3,10 +3,12 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任务完成后，结果会出现在这里。',
+    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的机器数量、它们的登录与启动方式以及连接是否成功',
     collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和例行任务的数量',
     collectedUsage: '智能体质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
     sending:
@@ -275,9 +277,6 @@ export const zhRedesign: RedesignOverlay = {
       sshDesc: '通过 SSH 连接到一台机器。',
       remoteTitle: '远程机器',
       remoteAuthHint: '托管机器使用 OAuth 或用户名密码；自托管机器也可能使用会话 token。',
-      cloudSavedTitle: '已保存的云机器',
-      cloudSavedDesc: '使用已保存的机器，不更改默认机器。在下方登录以添加实例。在已保存的连接列表中管理名称和登录。',
-      cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
       authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',

@@ -185,9 +185,11 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
 
 
 def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTarget:
+    # Check platform/binary support before _endpoint() computes a POSIX control dir (os.getuid()).
+    ssh_binary = resolve_ssh_binary()
     connection_id = str(connection["id"])
     oid = ownership_id(root, connection_id)
-    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=resolve_ssh_binary())
+    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
     ssh.open()
     reuse_token = previous.connected.token if previous else ""
     try:

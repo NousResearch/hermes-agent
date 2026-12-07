@@ -6,85 +6,94 @@ import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { PAGE_INSET_X } from '../layout-constants'
+import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 
 import type { OverlayNavGroup, OverlayNavLink } from './overlay-split-layout'
 
 interface OverlayBreadcrumbHeaderProps {
   child?: OverlayNavLink
+  /** The page's one-line description under its H1 (HADESK-387). */
+  description?: ReactNode
   /** A child's own sub-page (third nav level). */
   grandchild?: OverlayNavLink
   group: OverlayNavGroup
-  /** Optional click handler for the root breadcrumb (e.g. Settings opens the sidebar menu). */
+  /** Whether clicking the group crumb navigates away from the current page (HADESK-395). */
+  groupNavigable?: boolean
+  /** Optional click handler for the root breadcrumb (e.g. Settings returns to its home). */
   onRootClick?: () => void
   rootLabel: string
+  /** Draw `root › group` even when the page has no child step (a top-level Settings destination). */
+  showRootBreadcrumb?: boolean
   trailing?: ReactNode
 }
 
 export function OverlayBreadcrumbHeader({
   child,
+  description,
   grandchild,
   group,
+  groupNavigable = true,
   onRootClick,
   rootLabel,
+  showRootBreadcrumb = false,
   trailing
 }: OverlayBreadcrumbHeaderProps) {
-  // HADESK-265 §6 (Figma 2663:16689 & 2663:16908): Settings drops its 340px list panel and shows
-  // a clickable Settings / breadcrumb that opens the sidebar's Settings popover menu.
+  // HADESK-265 §6/HADESK-440: Settings drops its 340px list panel and shows a clickable Settings
+  // breadcrumb. It now runs back to the full-page Settings home instead of a popover menu.
   if (usePortalShell()) {
+    // HADESK-387: a trail only on a detail page reached from a list (Settings › Section › Page).
+    // A top-level destination opened from the menu is the page itself: no trail, and its H1 is the
+    // destination's own name.
+    const current = grandchild ?? child
+
     return (
-      <>
-        <nav aria-label={rootLabel} className="portal-page-breadcrumb">
-          {onRootClick ? (
-            <button className="portal-page-breadcrumb-link" onClick={onRootClick} type="button">
-              {rootLabel}
-            </button>
-          ) : (
-            <span>{rootLabel}</span>
-          )}
-          <span aria-hidden className="portal-page-breadcrumb-sep">
-            /
-          </span>
-          {child && (
-            <>
-              <button className="portal-page-breadcrumb-link" onClick={group.onSelect} type="button">
-                {group.label}
-              </button>
-              <span aria-hidden className="portal-page-breadcrumb-sep">
-                /
-              </span>
-              {grandchild && (
-                <>
-                  <button className="portal-page-breadcrumb-link" onClick={child.onSelect} type="button">
-                    {child.label}
-                  </button>
-                  <span aria-hidden className="portal-page-breadcrumb-sep">
-                    /
-                  </span>
-                </>
-              )}
-            </>
-          )}
-        </nav>
-        <PageHeader
-          actions={trailing}
-          data-slot="page-heading"
-          title={grandchild?.label ?? child?.label ?? group.label}
-        />
-      </>
+      <PageHeader
+        actions={trailing}
+        breadcrumb={
+          current || showRootBreadcrumb ? (
+            <PageBreadcrumb
+              items={
+                current
+                  ? [
+                      onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
+                      groupNavigable ? { label: group.label, onClick: group.onSelect } : { label: group.label },
+                      ...(grandchild && child ? [{ label: child.label, onClick: child.onSelect }] : []),
+                      { label: current.label }
+                    ]
+                  : [
+                      onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
+                      { label: group.label }
+                    ]
+              }
+              label={rootLabel}
+            />
+          ) : undefined
+        }
+        data-slot="page-heading"
+        description={description}
+        title={current?.label ?? group.label}
+      />
     )
   }
 
   return (
-    <div className={cn('mb-3 flex shrink-0 items-start justify-between gap-3', PAGE_INSET_X)}>
+    // Classic only: this row rides up under the overlay card's titlebar drag
+    // band and never scrolls, so its breadcrumb links and trailing controls
+    // carve the band out.
+    <div className={cn('mb-3 flex shrink-0 items-start justify-between gap-3 [-webkit-app-region:no-drag]', PAGE_INSET_X)}>
       <nav aria-label={group.label} className="flex min-w-0 items-center gap-1.5 text-xs text-(--ui-text-tertiary)">
         <span className="shrink-0">{rootLabel}</span>
         <ChevronRight aria-hidden className="size-3 shrink-0" />
         {child ? (
           <>
-            <Button onClick={group.onSelect} size="inline" variant="text">
-              {group.label}
-            </Button>
+            {groupNavigable ? (
+              <Button onClick={group.onSelect} size="inline" variant="text">
+                {group.label}
+              </Button>
+            ) : (
+              <span className="shrink-0">{group.label}</span>
+            )}
             <ChevronRight aria-hidden className="size-3 shrink-0" />
             {grandchild ? (
               <>

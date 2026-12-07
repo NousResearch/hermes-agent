@@ -20,11 +20,14 @@ import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
 
+import type { NewSessionSplitHandler } from '../new-session-drag'
+
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { useFleetRoster } from './use-fleet-roster'
 import { agentKey, type SimplifiedAgent, type useSimplifiedAgents } from './use-simplified-agents'
+import { RevealRowContext } from './windowed-rows'
 
 // Loaded when first opened: the dialog belongs to the Agents page's chunk.
 const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'))
@@ -43,7 +46,10 @@ interface SimplifiedAgentListProps {
   headerAction?: ReactNode
   onToggle: (id: string, open: boolean) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
+  /** Create a new chat as its own tab when main already holds one (HADESK-437). */
+  onNewSessionSplit?: NewSessionSplitHandler
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  hasMore?: (agent: SimplifiedAgent) => boolean
 }
 
 function useOpenAgent(owner: string | null) {
@@ -267,11 +273,21 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
 
   const offers = useNewAgentOffers(props.agents)
   const query = props.query.trim()
-  // Each machine's row offers New agent; the header stands in while no row is on screen.
-  const rowsShown = open && (!query || props.agents.agents.some(agent => agentMatches(props.agents, agent, query)))
-
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
+  // Each machine's row offers New agent; the header stands in while no machine row is on screen.
+  // An empty or fully hidden list still needs that entry, or hiding would strand the user.
+  const rowsShown =
+    open &&
+    (query
+      ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query))
+      : props.filtering
+        ? props.agents.agents.some(
+            agent =>
+              !hidden.includes(agentKey(agent)) &&
+              (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
+          )
+        : listed > 0)
 
   return (
     <section
@@ -298,14 +314,16 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
       />
       {/* Hidden, not unmounted: the scroller owns restored position and reveal listeners. */}
       <div className="portal-section-body" hidden={!open}>
-        <PortalAgentGroups
-          {...props}
-          newAgent={offers}
-          onNewAgent={setCreating}
-          onOpenAgent={agent => void openAgent(agent)}
-          pending={pending}
-          scrollRef={scroll}
-        />
+        <RevealRowContext.Provider value={props.revealSession ?? null}>
+          <PortalAgentGroups
+            {...props}
+            newAgent={offers}
+            onNewAgent={setCreating}
+            onOpenAgent={agent => void openAgent(agent)}
+            pending={pending}
+            scrollRef={scroll}
+          />
+        </RevealRowContext.Provider>
       </div>
       {creating && (
         <Suspense fallback={null}>

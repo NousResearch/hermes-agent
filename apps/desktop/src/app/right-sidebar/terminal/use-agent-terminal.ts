@@ -19,7 +19,7 @@ import { mirrorSelection, terminalClipboardIntent } from './clipboard'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { isMacPlatform, resolveSurfaceColor, terminalTheme } from './selection'
 import { registerTerminalContextMenu } from './terminal-context-menu'
-import { prepareTerminalFontFamily } from './terminal-font'
+import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
 import { redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
@@ -76,7 +76,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
       cursorBlink: false,
       disableStdin: true,
       fontFamily: latestFontFamilyRef.current,
-      fontSize: 11,
+      fontSize: scaledTerminalFontSize(),
       fontWeight: 'normal',
       fontWeightBold: 'bold',
       letterSpacing: 0,
@@ -147,6 +147,7 @@ export function useAgentTerminal({ active, id, procId }: { active: boolean; id: 
         return
       }
 
+      term.options.fontSize = scaledTerminalFontSize()
       term.open(host)
       termRef.current = term
       mountedRef.current = true

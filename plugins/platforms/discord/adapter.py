@@ -305,7 +305,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
     numbered_clarify_choices, tag_safe_display_name,
 )
-from gateway.platforms.helpers import cancel_task, inline_document_text
+from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
@@ -5804,12 +5804,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         "[Discord] Document too large (%s bytes > cap %s), skipping: %s",
                         att.size, max_doc_bytes, att.filename,
                     )
-                    # Say so, or the user's "see attached" reaches the agent with nothing attached
-                    # and nothing said.
-                    notices.append(
-                        f"Discord attachment {att.filename or 'this attachment'} was not downloaded: "
-                        f"{att.size / (1024 * 1024):.1f} MB is over the "
-                        f"{max_doc_bytes / (1024 * 1024):.0f} MB attachment limit.")
+                    notices.append(skipped_attachment_notice(
+                        "Discord", att.filename or "this attachment", att.size, max_doc_bytes, content_type))
                     continue
                 try:
                     raw_bytes = await self._cache_discord_document(att, ext)

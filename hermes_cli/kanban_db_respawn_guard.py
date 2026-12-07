@@ -85,7 +85,7 @@ def check_respawn_guard(
     #    forever, spaced, and reaches neither the breaker nor blocker_auth.
     rl_cooldown = _kb._resolve_rate_limit_cooldown_seconds()
     latest_run = conn.execute(
-        "SELECT outcome, ended_at, metadata, error FROM task_runs "
+        "SELECT id, outcome, ended_at, metadata, error FROM task_runs "
         "WHERE task_id = ? AND ended_at IS NOT NULL "
         "ORDER BY ended_at DESC, id DESC LIMIT 1",  # runs end on whole seconds: the later insert wins a tie
         (task_id,),
@@ -129,8 +129,11 @@ def check_respawn_guard(
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL
     # are the canonical *inputs* to a review handoff, not duplicate-work signals.
+    # But a review-lane RUN that already ended must not be re-dispatched on a
+    # bare tick: with no fresh board input the reviewer would see the identical
+    # card again (the no-input reclaim loop).
     if lane == "review":
-        return None
+        return _review_no_input_guard(conn, task_id, latest_run)
 
     # 3. Completed run within guard window. Exception: an explicit re-queue
     #    AFTER that success (done→ready drag, re-promotion, unblock, reclaim) is
@@ -160,6 +163,51 @@ def check_respawn_guard(
         return "active_pr"
 
     return None
+
+
+# Outcomes with which an already-ended review-lane run leaves the card sitting in review.
+# Re-dispatching such a card on a bare dispatcher tick hands the reviewer the identical
+# input again — the no-input reclaim loop (a 2026-11-15 production incident: one review
+# card was reclaimed twice in a row, with hundreds of zero-increment comments written
+# between the runs). Review re-spawns now require fresh board input after the run ended.
+_REVIEW_RECLAIM_LOOP_OUTCOMES = frozenset(
+    {"review_requested", "reclaimed", "timed_out", "crashed", "gave_up", "worker_lost"}
+)
+# Board input kinds that justify another reviewer run. Deliberately narrow: dispatcher-
+# mechanical kinds (respawn_guarded, heartbeat, claimed, ...) are absent so a guarded tick
+# cannot write itself the reason to spawn on the next tick.
+_REVIEW_INPUT_EVENT_KINDS = ("commented", "unblocked", "changes_requested", "review_reopened", "assigned")
+
+
+def _review_no_input_guard(
+    conn: sqlite3.Connection, task_id: str, latest_run: Optional[sqlite3.Row],
+) -> Optional[str]:
+    """``check_respawn_guard`` tail for the review lane.
+
+    Guard ("review_awaiting_input") when the latest ended run was itself a review-lane
+    run (its ``claimed`` event carries ``source_status=review``) and nothing new arrived
+    after it ended. Implementation-run review handoffs (source_status absent/ready) still
+    dispatch normally — that IS the reviewer dispatch. Any post-run comment or input event
+    (human reply, reassign, reopen, changes-request) lifts the guard.
+    """
+    if latest_run is None or latest_run["outcome"] not in _REVIEW_RECLAIM_LOOP_OUTCOMES:
+        return None
+    claimed = _kb._latest_event(conn, task_id, "claimed", latest_run["id"])
+    if _kb._json_dict(_kb._row_get(claimed, "payload") if claimed is not None else None).get(
+        "source_status"
+    ) != "review":
+        return None
+    ended = _kb._to_epoch(latest_run["ended_at"])
+    if ended is None:
+        return None
+    # Strictly after the run ended: the run's own handoff comment/events share its last
+    # second and must not lift the guard; anything after that is genuinely new input.
+    if any(_rows_since(conn, "task_comments", task_id, ended, strict=True)):
+        return None
+    kinds_sql = ", ".join(repr(kind) for kind in _REVIEW_INPUT_EVENT_KINDS)
+    if any(_rows_since(conn, "task_events", task_id, ended, f"AND kind IN ({kinds_sql})", strict=True)):
+        return None
+    return "review_awaiting_input"
 
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}

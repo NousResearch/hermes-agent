@@ -1762,7 +1762,8 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
     # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
-    # Same-provider re-select (credential refresh) may keep the URL.
+    # Same-provider re-select (credential refresh) may keep the URL. A moved route never keeps its old key.
+    agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm or (base_url or agent.base_url or "").rstrip("/") != (agent.base_url or "").rstrip("/") else agent.api_key)
     if base_url:
         agent.base_url = base_url
     elif old_norm != new_norm:
@@ -1776,7 +1777,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm else agent.api_key)  # never the old provider's key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
     # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
     if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:

@@ -47,16 +47,18 @@ def _switch(agent, provider, base_url, pool):
 @pytest.mark.parametrize("provider,base_url", [
     ("deepseek", "https://api.deepseek.com/v1"),
     ("custom", "http://127.0.0.1:8080/v1"),
+    ("openrouter", "https://other-gateway.example/v1"),  # same provider label, another endpoint
 ])
-def test_cross_provider_switch_without_a_key_never_sends_the_old_key(provider, base_url):
+def test_a_moved_route_without_a_key_never_sends_the_old_key(provider, base_url):
     agent = _make_agent()
     built = _switch(agent, provider, base_url, None)
     assert agent.api_key == "no-key-required"
     assert built == ["no-key-required"]
 
 
-def test_same_provider_reselect_without_a_key_keeps_its_own_key():
+@pytest.mark.parametrize("base_url", ["https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/"])
+def test_same_route_reselect_without_a_key_keeps_its_own_key(base_url):
     agent = _make_agent()
-    built = _switch(agent, "openrouter", "https://openrouter.ai/api/v1", None)
+    built = _switch(agent, "openrouter", base_url, None)
     assert agent.api_key == "or-key"
     assert built == ["or-key"]

@@ -277,14 +277,7 @@ describe('ProvidersSettings', () => {
 
     try {
       const { container } = await act(async () =>
-        render(
-          <ProvidersSettings
-            onClose={vi.fn()}
-            onViewChange={onViewChange}
-            showViewSwitcher
-            view="accounts"
-          />
-        )
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="accounts" />)
       )
 
       expect(await screen.findByText('Nous Portal')).toBeTruthy()

@@ -207,7 +207,8 @@ const community = (rows: [name: string, category: string][]) =>
     }))
   )
 
-const memoryShelf = () => community(Array.from({ length: 13 }, (_, index) => [`memory-${index}`, 'memory'] as [string, string]))
+const memoryShelf = () =>
+  community(Array.from({ length: 13 }, (_, index) => [`memory-${index}`, 'memory'] as [string, string]))
 const mixedShelves = () => [
   ...memoryShelf(),
   ...community(Array.from({ length: 3 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string])),
@@ -302,7 +303,8 @@ it('leaves the drill-down through a filter chip without a ghost trail', async ()
   const { container } = setup('skills', false, true, memoryShelf())
   await drillIntoMemory()
 
-  const chip = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
+  const chip = () =>
+    within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
 
   expect(chip().getAttribute('aria-pressed')).toBe('true')
   fireEvent.click(chip())

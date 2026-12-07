@@ -111,8 +111,7 @@ const en = {
   noMessages: 'No messages',
   newMessages: (n: number) => `${n} new messages`,
   dismiss: 'Dismiss',
-  deletedEmpty: (n: number) =>
-    n === 1 ? '1 empty chat was deleted.' : `${n} empty chats were deleted.`,
+  deletedEmpty: (n: number) => (n === 1 ? '1 empty chat was deleted.' : `${n} empty chats were deleted.`),
   searchChats: (n: number) => `Search ${n} chats`,
   showAll: 'Show: All',
   emptyLine: (n: number) => (n === 1 ? '1 chat has no messages.' : `${n} chats have no messages.`),
@@ -184,7 +183,8 @@ const copy = {
     noProject: 'Sans projet',
     other: 'Autre',
     actions: 'Actions de discussion',
-    upgrade: 'Les modifications sécurisées des discussions sont indisponibles. Mettez Hermes à jour, actualisez et réessayez.',
+    upgrade:
+      'Les modifications sécurisées des discussions sont indisponibles. Mettez Hermes à jour, actualisez et réessayez.',
     errorHint: 'Actualisez et réessayez. Une suppression échouée n’est jamais comptée comme réussie.',
     searching: 'Recherche dans le reste de l’historique…',
     unknown: 'Indisponible',
@@ -222,8 +222,7 @@ const copy = {
       n === 1 ? '1 discussion vide a été supprimée.' : `${n} discussions vides ont été supprimées.`,
     searchChats: (n: number) => `Rechercher ${n} discussions`,
     showAll: 'Afficher : Tout',
-    emptyLine: (n: number) =>
-      n === 1 ? '1 discussion n’a aucun message.' : `${n} discussions n’ont aucun message.`,
+    emptyLine: (n: number) => (n === 1 ? '1 discussion n’a aucun message.' : `${n} discussions n’ont aucun message.`),
     deleteThem: 'Les supprimer',
     selectAllChats: 'Tout sélectionner',
     latestMessages: 'Derniers messages',
@@ -319,12 +318,10 @@ const copy = {
     noMessages: 'Keine Nachrichten',
     newMessages: (n: number) => `${n} neue Nachrichten`,
     dismiss: 'Ausblenden',
-    deletedEmpty: (n: number) =>
-      n === 1 ? '1 leerer Chat wurde gelöscht.' : `${n} leere Chats wurden gelöscht.`,
+    deletedEmpty: (n: number) => (n === 1 ? '1 leerer Chat wurde gelöscht.' : `${n} leere Chats wurden gelöscht.`),
     searchChats: (n: number) => `${n} Chats durchsuchen`,
     showAll: 'Anzeigen: Alle',
-    emptyLine: (n: number) =>
-      n === 1 ? '1 Chat hat keine Nachrichten.' : `${n} Chats haben keine Nachrichten.`,
+    emptyLine: (n: number) => (n === 1 ? '1 Chat hat keine Nachrichten.' : `${n} Chats haben keine Nachrichten.`),
     deleteThem: 'Alle löschen',
     selectAllChats: 'Alle auswählen',
     latestMessages: 'Neueste Nachrichten',
@@ -420,12 +417,10 @@ const copy = {
     noMessages: 'Sin mensajes',
     newMessages: (n: number) => `${n} mensajes nuevos`,
     dismiss: 'Descartar',
-    deletedEmpty: (n: number) =>
-      n === 1 ? 'Se eliminó 1 chat vacío.' : `Se eliminaron ${n} chats vacíos.`,
+    deletedEmpty: (n: number) => (n === 1 ? 'Se eliminó 1 chat vacío.' : `Se eliminaron ${n} chats vacíos.`),
     searchChats: (n: number) => `Buscar ${n} chats`,
     showAll: 'Mostrar: Todo',
-    emptyLine: (n: number) =>
-      n === 1 ? '1 chat no tiene mensajes.' : `${n} chats no tienen mensajes.`,
+    emptyLine: (n: number) => (n === 1 ? '1 chat no tiene mensajes.' : `${n} chats no tienen mensajes.`),
     deleteThem: 'Eliminarlos',
     selectAllChats: 'Seleccionar todo',
     latestMessages: 'Últimos mensajes',

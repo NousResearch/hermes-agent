@@ -16,7 +16,14 @@ const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateS
 
 const ROWS = {
   connections: [
-    { cloudAccountId: 'a', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl', url: 'https://owl.test' },
+    {
+      cloudAccountId: 'a',
+      cloudMachineId: 'm1',
+      id: 'owl',
+      kind: 'cloud',
+      label: 'Night owl',
+      url: 'https://owl.test'
+    },
     { id: 'box', kind: 'remote', label: 'Box', url: 'https://box.test' }
   ],
   lastUsed: 'local',
@@ -45,7 +52,9 @@ const notices = (prefix: string) => $notifications.get().filter(n => n.id.starts
 
 function relaysAnswering(status: (path: string) => Promise<Response>) {
   const fetchMock = vi.fn((url: URL) =>
-    url.pathname === '/api/gateway-connections' ? Promise.resolve(new Response(JSON.stringify(ROWS))) : status(url.pathname)
+    url.pathname === '/api/gateway-connections'
+      ? Promise.resolve(new Response(JSON.stringify(ROWS)))
+      : status(url.pathname)
   )
 
   vi.stubGlobal('fetch', fetchMock)
@@ -141,9 +150,7 @@ it('shares one reach (and one waking notice) between overlapping opens, and a go
 
 it('stops the open on this page’s own expired sign-in instead of dialing on', async () => {
   const { relays } = relaysAnswering(() =>
-    Promise.resolve(
-      new Response(JSON.stringify({ error: 'session_expired', login_url: '/login' }), { status: 401 })
-    )
+    Promise.resolve(new Response(JSON.stringify({ error: 'session_expired', login_url: '/login' }), { status: 401 }))
   )
 
   window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
@@ -160,18 +167,26 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
     await relays.gateways()
     const webapp = await browserApi(relays.bootstrapFor('owl'), { path: '/api/status' }).catch((e: unknown) => e)
     notifyError(webapp, 'Chat unavailable')
-    const webappPrompt = $notifications.get().map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+    const webappPrompt = $notifications
+      .get()
+      .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
     clearNotifications()
 
     const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'refused', reason })
-    notifyError(new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`), 'Chat unavailable')
-    const desktopPrompt = $notifications.get().map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+    notifyError(
+      new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`),
+      'Chat unavailable'
+    )
+    const desktopPrompt = $notifications
+      .get()
+      .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
 
     expect(desktopPrompt).toEqual(webappPrompt)
-    expect(desktopPrompt).toEqual([expect.objectContaining({ id: 'cloud-signin:owl', label: 'Sign in to Nous', title: 'Sign in again' })])
+    expect(desktopPrompt).toEqual([
+      expect.objectContaining({ id: 'cloud-signin:owl', label: 'Sign in to Nous', title: 'Sign in again' })
+    ])
     $notifications.get()[0].action!.onClick()
     expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'default' })
     closeManualOnboarding()
   }
 )
-

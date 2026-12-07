@@ -20,9 +20,12 @@ const listed = (status: string, state = 'ready') => ({
   ]
 })
 
-function machinesWith(refresh: () => unknown) {
-  const call = async (path: string, _request: LocalGatewayRequest) =>
-    path === '/api/cloud/machines/refresh' ? refresh() : listed('STOPPED')
+function machinesWith(refresh: () => unknown, background = false, paths: string[] = []) {
+  const call = async (path: string, _request: LocalGatewayRequest) => {
+    paths.push(path)
+
+    return path === '/api/cloud/machines/refresh' ? refresh() : listed('STOPPED')
+  }
 
   return createGatewayCloudMachines({
     localGateway: () => call,
@@ -32,7 +35,7 @@ function machinesWith(refresh: () => unknown) {
         : null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
     nowMs: () => 1_000_000,
-    background: () => false
+    background: () => background
   })
 }
 
@@ -43,13 +46,25 @@ it('a failed or errored refresh is "could not confirm", never a stale stopped', 
     },
     () => listed('STOPPED', 'error')
   ]) {
-    const error = await machinesWith(refresh).confirmedMachineId(URL).catch(e => e)
+    const error = await machinesWith(refresh)
+      .confirmedMachineId(URL)
+      .catch(e => e)
 
     expect(isCloudDiscoveryUnavailable(error)).toBe(true)
     expect(isCloudMachineNotRunning(error)).toBe(false)
   }
 
   // A fresh, current listing that still says stopped is believed.
-  const stopped = await machinesWith(() => listed('STOPPED')).confirmedMachineId(URL).catch(e => e)
+  const stopped = await machinesWith(() => listed('STOPPED'))
+    .confirmedMachineId(URL)
+    .catch(e => e)
   expect(isCloudMachineNotRunning(stopped)).toBe(true)
+
+  // A background dial keeps the cached answer and never asks the Portal afresh.
+  const paths: string[] = []
+  const quiet = await machinesWith(() => listed('RUNNING'), true, paths)
+    .confirmedMachineId(URL)
+    .catch(e => e)
+  expect(isCloudMachineNotRunning(quiet)).toBe(true)
+  expect(paths).not.toContain('/api/cloud/machines/refresh')
 })

@@ -27,7 +27,7 @@ const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
  *  starts the sign-in and retires the prompt; the machine's next good answer retires it too. */
 export function offerNousSignIn(refusal: CloudSignInRequiredError) {
   const id = cloudSignInNoticeId(refusal.connectionId)
-  markCloudSignInRefused(refusal.connectionId)
+  markCloudSignInRefused(refusal.connectionId, refusal)
 
   notify({
     action: {

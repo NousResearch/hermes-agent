@@ -13,6 +13,8 @@ vi.mock(import('@/store/gateway-reconnect'), async importOriginal => ({
 }))
 
 const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+const { CloudSignInRequiredError } = await import('@/lib/browser-transport')
+const refusalOf = (connectionId: string) => new CloudSignInRequiredError(connectionId, 'cloud_scope_required')
 const { setGatewayState } = await import('@/store/session')
 const { redialAfterNousSignIn } = await import('@/store/window-machine-redial')
 
@@ -52,9 +54,33 @@ it('after a cancelled sign-in, the next click dials the machine again', async ()
     primary: 'night-owl'
   } as never)
   setGatewayState('closed')
-  markCloudSignInRefused('night-owl')
+  markCloudSignInRefused('night-owl', refusalOf('night-owl'))
   reconnectGateway.mockImplementation(async () => void setGatewayState('open'))
 
   await redialParkedCloudWindowMachine()
   expect(reconnectGateway).toHaveBeenCalledOnce()
+})
+
+// The agent open on a parked Cloud machine whose redial meets the refused login stops with that
+// refusal, so the opener (Bot Mode's row click) shows only the Sign in again prompt, never a second
+// "Could not open … gateway is not connected" toast beside it.
+it('an open whose redial meets the refusal rejects with that refusal', async () => {
+  const { markCloudSignInRefused } = await import('@/lib/cloud-signin-refusal')
+  const { redialWindowMachineForUserOpen } = await import('@/store/window-machine-redial')
+
+  $connectionsRegistry.set({
+    connections: [
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' }
+    ],
+    primary: 'night-owl'
+  } as never)
+  setGatewayState('closed')
+  const refusal = refusalOf('night-owl')
+  // The redial's dial meets the refused login: the host raises its prompt (and marks it).
+  reconnectGateway.mockImplementation(async () => {
+    markCloudSignInRefused('night-owl', refusal)
+    setGatewayState('closed')
+  })
+
+  await expect(redialWindowMachineForUserOpen('night-owl')).rejects.toBe(refusal)
 })

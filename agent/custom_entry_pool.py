@@ -201,6 +201,17 @@ def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) ->
         (m for m in same_url if not entry_declares_credential(m[1])), None)
 
 
+def bare_custom_key_owner(base_url: Optional[str], config: Optional[dict] = None
+                          ) -> tuple[bool, Optional[tuple[str, dict[str, Any]]]]:
+    """``(decided, owner)``: whether the ``provider: custom`` model block's own key picks the entry that
+    owns ``base_url`` (it declares one there), and :func:`bare_custom_owner`'s answer (None: withheld)."""
+    from agent import credential_pool as cp
+    if config is None:
+        config = cp._load_config_safe() or {}
+    url = cp._norm_url(base_url)
+    return _model_block_credential(config, url) is not None, bare_custom_owner(url, config)
+
+
 def bare_custom_withheld(base_url: Optional[str], config: Optional[dict] = None) -> bool:
     """Whether ``base_url`` has entries that :func:`bare_custom_owner` all ruled another account's:
     none lends the bare route its pool, so the model block must send its own key."""
@@ -370,6 +381,39 @@ def custom_runtime_name(provider: Optional[str], requested_provider: Optional[st
     """The configured entry identity a custom runtime is named for (see ``_custom_identity``); None for
     a built-in or a bare ``custom`` route, which only its URL identifies."""
     return _custom_identity(provider, requested_provider, base_url)[1]
+
+
+def custom_header_name(provider: Optional[str], requested_provider: Optional[str], base_url: Optional[str],
+                       api_key: Any = None) -> Optional[str]:
+    """The ``provider_name`` a runtime's ``extra_headers`` lookup takes: its entry's identity, ``custom``
+    for a bare ``custom`` route (its :func:`bare_custom_owner` picks them), None for a built-in. A bare
+    route carrying *api_key* that a same-URL sibling (not the owner) holds sends that sibling's headers."""
+    custom, name = _custom_identity(provider, requested_provider, base_url)
+    if name or not custom:
+        return name
+    key = api_key.strip() if isinstance(api_key, str) else ""
+    if not key:
+        return "custom"
+    from agent import credential_pool as cp
+    from hermes_cli.providers import custom_provider_slug
+    config, url = cp._load_config_safe() or {}, cp._norm_url(base_url)
+    owner = bare_custom_owner(url, config)
+    if owner is not None and _entry_holds_credential(owner[1], key, ""):
+        return "custom"
+    holder = next((e for _n, e in cp._iter_custom_providers(config)
+                   if url and cp._norm_url(e.get("base_url")) == url and _entry_holds_credential(e, key, "")), None)
+    return "custom" if holder is None else custom_provider_slug(
+        str(holder.get("name") or ""), str(holder.get("provider_key") or ""))
+
+
+def runtime_header_name(runtime: Optional[dict], base_url: Optional[str], api_key: Any) -> Optional[str]:
+    """:func:`custom_header_name` of *runtime* when a client forwards it (its own endpoint AND key),
+    else None: an explicit endpoint or key of another account stays unbound."""
+    from agent.credential_pool import _norm_url
+    runtime = runtime if isinstance(runtime, dict) else {}
+    if not base_url or _norm_url(runtime.get("base_url")) != _norm_url(base_url) or runtime.get("api_key") != api_key:
+        return None
+    return custom_header_name(runtime.get("provider"), runtime.get("requested_provider"), base_url, api_key)
 
 
 def runtime_entry_owner(provider: Optional[str], requested_provider: Optional[str], base_url: Optional[str]) -> Optional[dict[str, Any]]:

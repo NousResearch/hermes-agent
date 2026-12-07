@@ -12,7 +12,8 @@ import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
-from agent.custom_entry_pool import bare_custom_withheld, custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
+from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
+                                     entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
@@ -553,14 +554,18 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
     """The configured ``custom:<name>`` entry a bare ``custom`` pick (the billing class every named
     endpoint reports) names: on *base_url*, the entry also serving *model* beats the first one there;
     without a URL the model alone names it. Among entries serving *model*, the *held* one (the
-    profile's own) wins over config order."""
+    profile's own; by default the entry holding a bare ``custom`` block's own key) wins over config order."""
     url = _route_key(base_url)
     target = str(model or "").strip().lower()
+    if held is None and url:
+        decided, keyed = bare_custom_key_owner(base_url, config)
+        if decided and keyed:
+            held = custom_provider_slug(str(keyed[1].get("name") or ""), str(keyed[1].get("provider_key") or ""))
 
     def on_url(entry: dict[str, Any]) -> bool:
         return not url or _route_key(_entry_url(entry)) == url
     return ((target and _find_custom_identity(lambda e: on_url(e) and _entry_serves_model(e, target), config, held))
-            or (url and _find_custom_identity(on_url, config)) or None)
+            or (url and _find_custom_identity(on_url, config, held)) or None)
 
 
 def _endpoint_identity(base_url: str) -> Optional[str]:
@@ -601,7 +606,7 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     if identity != "custom":
         # Entries sharing one relay URL differ by key and model: healing onto the URL's first entry
         # bills its key for a model it never declared (#143568), so the one serving *model* wins.
-        if model and identity != _clean(requested):
+        if identity != _clean(requested):  # no model: the URL's owner (the bare key's entry, routed_custom_identity)
             identity = routed_custom_identity(base_url, model) or identity
         return identity
     identity = find_custom_provider_identity_by_model(model) if model else None

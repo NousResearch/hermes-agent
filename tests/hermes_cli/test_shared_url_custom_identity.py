@@ -52,3 +52,36 @@ def test_withheld_bare_custom_row_never_heals_onto_the_same_url_sibling(monkeypa
         assert canonical_custom_identity(base_url=RELAY, model=model) is None
         assert canonical_custom_identity(base_url=RELAY, model=model, requested="custom") is None
     assert canonical_custom_identity(base_url=RELAY, model="second-model", requested="custom:second") == "custom:second"
+
+
+def test_bare_row_both_entries_serve_resumes_on_the_bare_blocks_own_account():
+    """Both entries serve the row's model: the one holding the bare block's key is the account the
+    live bare route runs on, so the heal names it, not the first in config order."""
+    from hermes_constants import get_hermes_home
+
+    entries = {name: {"api": RELAY, "api_key": f"{name}-key", "discover_models": False, "models": {"m": {}}}
+               for name in ("first", "second")}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(
+        {"model": {"provider": "custom", "base_url": RELAY, "default": "m", "api_key": "second-key"},
+         "providers": entries}))
+
+    assert resolve_runtime_provider(requested="custom")["api_key"] == "second-key"
+    healed = canonical_custom_identity(base_url=RELAY, model="m")
+    assert healed == "custom:second"
+    assert resolve_runtime_provider(requested=healed, target_model="m")["api_key"] == "second-key"
+
+
+
+def test_bare_row_on_entries_listing_no_models_resumes_on_the_bare_blocks_own_account():
+    """Entries that list no models (the common config) or a model none lists: the URL fallback names
+    the entry holding the bare block's key, the account the live bare route runs on."""
+    from hermes_constants import get_hermes_home
+
+    entries = {name: {"api": RELAY, "api_key": f"{name}-key", "discover_models": False} for name in ("first", "second")}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(
+        {"model": {"provider": "custom", "base_url": RELAY, "default": "m", "api_key": "second-key"},
+         "providers": entries}))
+
+    assert resolve_runtime_provider(requested="custom")["api_key"] == "second-key"
+    for model in ("m", "unlisted", None):
+        assert canonical_custom_identity(base_url=RELAY, model=model) == "custom:second", model

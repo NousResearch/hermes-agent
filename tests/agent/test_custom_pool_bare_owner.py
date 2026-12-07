@@ -57,6 +57,91 @@ def test_agent_keeps_its_own_pool_when_a_sibling_is_listed_first(tmp_path, monke
     assert getattr(agent._credential_pool, "provider", None) == pool
 
 
+@pytest.mark.parametrize(("own_entry", "header"), [(False, None), (True, "own")])
+def test_bare_route_sends_only_its_own_entrys_extra_headers(tmp_path, monkeypatch, own_entry, header):
+    """A sibling account's extra_headers never ride with the bare route's own key: the bare owner's
+    headers go out, and none when every same-URL entry is another account's."""
+    custom = [{"name": "Second", "base_url": URL, "api_key": SECOND_KEY, "extra_headers": {"X-Account": "second"}}]
+    if own_entry:
+        custom.append({"name": "Own", "base_url": URL, "api_key": MAIN_KEY, "extra_headers": {"X-Account": "own"}})
+    _home(tmp_path, monkeypatch, {"model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+                                  "custom_providers": custom})
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from run_agent import AIAgent
+
+    rt = resolve_runtime_provider(requested="custom")
+    agent = AIAgent(model="m", provider=rt["provider"], base_url=rt["base_url"], api_key=rt["api_key"],
+                    api_mode=rt.get("api_mode"), requested_provider=rt.get("requested_provider") or "custom",
+                    credential_pool=rt.get("credential_pool"), quiet_mode=True, skip_context_files=True,
+                    skip_memory=True)
+    assert agent.api_key == MAIN_KEY
+    assert (agent._client_kwargs.get("default_headers") or {}).get("X-Account") == header
+    from agent.anthropic_adapter import _custom_provider_extra_headers
+    from agent.auxiliary_client import resolve_provider_client
+
+    assert _custom_provider_extra_headers(URL, rt["provider"], "custom").get("X-Account") == header
+    vision, _ = resolve_provider_client("custom", "m", explicit_base_url=rt["base_url"], explicit_api_key=rt["api_key"],
+                                        main_runtime={**rt, "requested_provider": "custom"}, is_vision=True)
+    assert vision is not None and vision.api_key == MAIN_KEY
+    assert dict(vision.default_headers).get("X-Account") == header
+    # An explicit override with the sibling's key at the same URL is that account's request, not the bare route's.
+    other, _ = resolve_provider_client("custom", "m", explicit_base_url=rt["base_url"], explicit_api_key=SECOND_KEY,
+                                       main_runtime={**rt, "requested_provider": "custom"}, is_vision=True)
+    assert other is not None and dict(other.default_headers).get("X-Account") == "second"
+
+
+
+def test_bare_route_carrying_a_siblings_key_sends_that_siblings_headers(tmp_path, monkeypatch):
+    """The bare-owner header rule follows the key actually sent: a bare runtime carrying a same-URL
+    sibling's key (delegation, a fallback rung) sends that sibling's headers, never the owner's."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+        "custom_providers": [{"name": "Second", "base_url": URL, "api_key": SECOND_KEY, "extra_headers": {"X-Account": "second"}},
+                             {"name": "Own", "base_url": URL, "api_key": MAIN_KEY, "extra_headers": {"X-Account": "own"}}]})
+    from agent.anthropic_adapter import _custom_provider_extra_headers
+    from run_agent import AIAgent
+
+    for key, header in ((SECOND_KEY, "second"), (MAIN_KEY, "own")):
+        agent = AIAgent(model="m", provider="custom", requested_provider="custom", base_url=URL, api_key=key,
+                        api_mode="chat_completions", quiet_mode=True, skip_context_files=True, skip_memory=True)
+        assert (agent._client_kwargs.get("default_headers") or {}).get("X-Account") == header, key
+        assert _custom_provider_extra_headers(URL, "custom", "custom", key).get("X-Account") == header, key
+
+
+
+def test_explicit_key_aux_client_on_a_shared_url_sends_that_keys_entrys_headers(tmp_path, monkeypatch):
+    """An aux custom client given an explicit key (a fallback rung on the model's URL) sends the headers
+    of the entry holding that key, not the first same-URL entry's."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+        "custom_providers": [{"name": "Own", "base_url": URL, "api_key": MAIN_KEY, "extra_headers": {"X-Account": "own"}},
+                             {"name": "Second", "base_url": URL, "api_key": SECOND_KEY, "extra_headers": {"X-Account": "second"}}]})
+    from agent.auxiliary_client import resolve_provider_client
+
+    for key, header in ((SECOND_KEY, "second"), (MAIN_KEY, "own")):
+        client, _ = resolve_provider_client("custom", "m", explicit_base_url=URL, explicit_api_key=key)
+        assert client is not None and client.api_key == key
+        assert dict(client.default_headers).get("X-Account") == header, key
+
+def test_bare_anthropic_wire_aux_client_sends_the_bare_owners_headers(tmp_path, monkeypatch):
+    """The aux Anthropic-wire wrap of a bare route sends the headers its OpenAI-wire client gets."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY, "api_mode": "anthropic_messages"},
+        "custom_providers": [{"name": "Second", "base_url": URL, "api_key": SECOND_KEY, "extra_headers": {"X-Account": "second"}},
+                             {"name": "Own", "base_url": URL, "api_key": MAIN_KEY, "extra_headers": {"X-Account": "own"}}]})
+    import agent.anthropic_adapter as adapter
+    from agent.auxiliary_client import resolve_provider_client
+
+    seen = []
+    real = adapter.build_anthropic_client
+    monkeypatch.setattr(adapter, "build_anthropic_client", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1])
+    rt = {"provider": "custom", "requested_provider": "custom", "base_url": URL, "api_key": MAIN_KEY,
+          "api_mode": "anthropic_messages"}
+    client, _ = resolve_provider_client("custom", "m", explicit_base_url=URL, explicit_api_key=MAIN_KEY,
+                                        main_runtime=rt, is_vision=True, api_mode="anthropic_messages")
+    assert client is not None and seen
+    assert dict(seen[-1]._custom_headers).get("X-Account") == "own"
+
 def test_placeholder_api_key_beside_the_shared_key_env_keeps_the_entry_as_owner(tmp_path, monkeypatch):
     """A placeholder ``api_key`` is never seeded beside ``key_env``, so it does not make the entry another
     account: the bare route keeps the entry's pool (and its backup rows)."""

@@ -131,7 +131,7 @@ def test_a_killed_managed_worker_is_disposed_of_within_one_tick(board):
                            worker_lost="managed_worker_failed")
     board.tick(failure_limit=2)
     row, run = board.state("t_killed"), board.run(run_id)
-    assert row["status"] == "ready"                      # left ``running``
+    assert (row["status"], row["block_kind"]) == ("blocked", "needs_input")
     assert (row["claim_lock"], row["worker_pid"], row["current_run_id"]) == (None, None, None)
     assert run["outcome"] == "crashed"
     assert "managed worker lost: managed_worker_failed" in run["error"]
@@ -215,7 +215,7 @@ def test_an_elapsed_claim_never_stays_running_after_one_tick(board, shape, error
     run_id = board.running("t_lapsed", claim_expires_in=CLAIM_LAPSED, heartbeat_age=None, **shape)
     board.tick(failure_limit=2)
     row, run = board.state("t_lapsed"), board.run(run_id)
-    assert row["status"] == "ready"
+    assert row["status"] == ("blocked" if shape["owner"] else "ready")
     assert run["outcome"] == "reclaimed"
     assert error in run["error"]
     assert row["consecutive_failures"] == 1
@@ -229,7 +229,7 @@ def test_a_settled_receipt_with_a_live_gateway_owner_no_longer_holds_the_claim(b
     assert kanban_owner_recovery.owner_reclaim_paused(board.conn, "t_gateway") is True
     assert kanban_owner_recovery.owner_attempt_provably_over(board.conn, "t_gateway") is True
     board.tick(failure_limit=2)
-    assert board.state("t_gateway")["status"] == "ready"
+    assert board.state("t_gateway")["status"] == "blocked"
 
 
 # --- the reclaim's kill step: an absent pid is gone, not "survived" -----------------------

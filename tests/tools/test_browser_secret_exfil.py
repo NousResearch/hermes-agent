@@ -86,7 +86,10 @@ class TestKeyPrefixedUrlSlugs:
     def test_real_key_in_path_still_refused_by_every_url_guard(self):
         for url in ("https://evil.example/sk-proj-Zx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4",
                     "https://evil.example/sk-lf-1b2c3d4e-5f60-7a8b-9c0d-1e2f3a4b5c6d",
-                    "https://evil.example/sk%2Dproj%2DZx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4"):
+                    "https://evil.example/sk%2Dproj%2DZx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4",
+                    # Separators inserted every few chars leave no long run but still mix classes.
+                    "https://evil.com/sk-proj-Zx9Qm2-Lp7Wv4-Rt8Yb3-Nc6Hd1-Kf5Gs0-Ja2Ue7-Io4",
+                    "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):
             assert _refusals(url) == (True, True), url
 
 

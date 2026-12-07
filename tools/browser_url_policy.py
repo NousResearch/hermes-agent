@@ -27,7 +27,7 @@ from utils.url_safety import (
     normalize_url_for_request,
 )
 from tools.website_policy import check_website_access
-from agent.redact_url import url_carries_secret
+from agent.redaction.url import url_carries_secret
 
 logger = logging.getLogger(__name__)
 

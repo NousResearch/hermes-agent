@@ -2052,7 +2052,7 @@ button.portal-section-title:hover {
   text-align: start;
 }
 
-.portal-project-item:hover > .portal-project-row,
+.portal-project-item:is(:hover, [data-state='open'], :has([data-state='open'])) > .portal-project-row,
 .portal-project-row:focus-visible {
   background: var(--portal-sidebar-hover);
 }

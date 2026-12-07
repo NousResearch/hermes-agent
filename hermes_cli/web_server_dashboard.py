@@ -1095,16 +1095,20 @@ async def _plugin_api_request_refused(name: str) -> bool:
 
 def _webapp_requires_plugin_ticket(ws: WebSocket) -> bool:
     """True when a non-native plugin WS upgrade on the Webapp surface must present a scoped
-    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, plus any dial carrying
-    a query or gateway ticket (which must never open a plugin socket). Non-browser ``?token=``
-    clients (such as Electron token-mode connections with ``file://`` or absent Origin) fall
-    through to ``_ws_auth_ok``, matching ``/api/ws``."""
+    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, any dial carrying a
+    gateway subprotocol ticket, and any query ``?ticket=`` dial unless ``Origin`` is absent in a
+    non-browser ``Sec-Fetch-Site`` shape (absent or ``["none"]``, matching
+    ``cookie_origin_is_allowed``). Non-browser ``?token=`` clients and absent-Origin native
+    clients dialing with unnamed ``/api/auth/ws-ticket`` query tickets fall through to
+    ``_ws_auth_ok``, matching ``/api/ws``."""
     from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
+    from hermes_cli.web_session_sockets import absent_origin_is_native
 
-    origin = (ws.headers.get("origin") or "").strip().lower()
-    if origin.startswith(("http://", "https://")):
+    if any(value.strip().lower().startswith(("http://", "https://")) for value in ws.headers.getlist("origin")):
         return True
-    return "ticket" in ws.query_params or _gateway_ws_ticket_from_subprotocol(ws)[1] != "none"
+    if _gateway_ws_ticket_from_subprotocol(ws)[1] != "none":
+        return True
+    return "ticket" in ws.query_params and not absent_origin_is_native(ws)
 
 
 class PluginApiWebSocketGate:

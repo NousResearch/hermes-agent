@@ -181,6 +181,33 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
     return lean
 
 
+def _largest_fitting_window(profile: ModelProfile, live: HardwareBudget, *, mtp_capable: bool,
+                            fixed_overhead: int, lo: int, hi: int) -> int | None:
+    """The largest multiple of 64 in (lo, hi] that ``plan_launch`` prices as zero-spill against
+    ``live``, or None if even ``lo`` fails a re-pricing.
+
+    ``lo`` must fit (the ladder's answer) and ``hi`` must not (the grant that failed); memory
+    grows monotonically with the window, so a binary search at the engine's 64-token n_ctx
+    granularity converges in ~log2(range/64) pure-arithmetic probes. Rung-quantized fallbacks
+    leave the space between rungs on the table: a pinned 660K window once fell to 497664 at a
+    cold boot where ~625K fit beside the desktop (2026-12-06).
+    """
+    def fits(window: int) -> bool:
+        decision = plan_launch(profile, live, mtp_capable=mtp_capable,
+                               fixed_overhead=fixed_overhead, requested_window=window).decision
+        return isinstance(decision, WindowDecision) and not decision.spilled
+
+    lo = (lo // 64) * 64
+    hi = (hi // 64) * 64
+    while hi - lo > 64:
+        mid = ((lo + hi) // 2 // 64) * 64
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo if fits(lo) else None
+
+
 def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBudget, *,
                        mtp_capable: bool = False,
                        fixed_overhead: int = RUNTIME_OVERHEAD_BYTES,
@@ -192,8 +219,8 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
     live reading is how a launch once pinned a fitting model to the CPU, because the reading still
     counted memory the outgoing server was about to free. A granted (override) window is re-tried
     against the live card as well: it survives while it fits zero-spill, and otherwise falls back
-    to the largest rung that does — a ladder-only re-plan once dropped a pinned window at every
-    boot because it never saw the grant.
+    to the largest window that does — continuous, not rung-quantized: a ladder-only re-plan once
+    dropped a pinned window at every boot because it never saw the grant.
     """
     decision = plan.decision
     if not isinstance(decision, WindowDecision) or decision.spilled:
@@ -203,8 +230,19 @@ def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBu
     if (isinstance(now.decision, WindowDecision) and now.decision.spilled
             and requested_window is not None):
         # The grant does not fit zero-spill on the busy card: re-plan on the ladder alone so a
-        # spilled "restored" window cannot drag the plan into the floor-hold branch.
+        # spilled "restored" window cannot drag the plan into the floor-hold branch, then climb
+        # continuously from that rung toward the grant — rung quantization alone once dropped a
+        # pinned 660K window to 497664 at a cold boot where ~625K fit beside the desktop.
         now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead)
+        if (isinstance(now.decision, WindowDecision) and not now.decision.spilled
+                and requested_window > now.decision.window):
+            climbed = _largest_fitting_window(
+                profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead,
+                lo=now.decision.window,
+                hi=min(requested_window, profile.n_ctx_train or requested_window))
+            if climbed is not None and climbed > now.decision.window:
+                now = plan_launch(profile, live, mtp_capable=mtp_capable,
+                                  fixed_overhead=fixed_overhead, requested_window=climbed)
     if isinstance(now.decision, WindowDecision) and not now.decision.spilled:
         if now.decision.window >= decision.window:
             return plan

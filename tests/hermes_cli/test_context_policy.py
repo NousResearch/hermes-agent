@@ -436,3 +436,80 @@ def test_kv_scale_prices_mtp_draft_context():
     # The safety direction: the estimate must never be BELOW measured.
     # (Calibration receipts: predicted-measured was +233..+1400 MiB.)
     assert scaled > base
+
+
+# ── fit_to_free_memory: pins, live narrowing, and the continuous climb ──
+
+
+def _fit_profile():
+    """Small dense profile at 4 KiB/token KV (q8 under FA) so hand-built budgets stay in
+    single-digit GiB and the ladder rungs are the real ones (native 1M)."""
+    return dense(layers=8, per_token_f16=1024, weights_gib=10, native=1024 * KIB)
+
+
+def _need(profile, window):
+    from hermes_cli.local_runtime.context_policy import RUNTIME_OVERHEAD_BYTES
+    from hermes_cli.local_runtime.estimator import footprint_bytes
+    return footprint_bytes(profile, window, overhead_bytes=RUNTIME_OVERHEAD_BYTES)
+
+
+def test_fit_to_free_memory_climbs_continuously_past_the_ladder():
+    """A pin the live card cannot hold falls back to the largest WINDOW that fits, not the
+    largest RUNG: the space between rungs belongs to the pin. A 660K pin on a card that
+    live-prices at ~560K must land within one 64-token step of the boundary, not at the
+    497664 rung a rung-quantized fallback stops at (the cold-boot clamp this guards)."""
+    from hermes_cli.local_runtime.context_policy import fit_to_free_memory, plan_launch
+
+    profile = _fit_profile()
+    pin = 660000
+    cap_usable = _need(profile, pin)
+    live_usable = _need(profile, 560000) - 1
+    cap = HardwareBudget(cap_usable, cap_usable, 64 * GIB)
+    live = HardwareBudget(live_usable, 32 * GIB, 64 * GIB)
+
+    plan = plan_launch(profile, cap, requested_window=pin)
+    assert isinstance(plan.decision, WindowDecision)
+    assert plan.decision.window == pin and not plan.decision.spilled
+
+    fitted = fit_to_free_memory(plan, profile, live, requested_window=pin)
+    assert isinstance(fitted.decision, WindowDecision)
+    w = fitted.decision.window
+    assert not fitted.decision.spilled
+    assert _need(profile, w) <= live_usable, "returned window is zero-spill on the live card"
+    assert w + 64 > pin or _need(profile, w + 64) > live_usable, "and the largest such window"
+    assert w > 550000, f"climbed past the ladder rung instead of stopping at it (got {w})"
+
+
+def test_fit_to_free_memory_keeps_a_pin_the_live_card_holds():
+    """The granted-window contract: a pin that fits the live card survives untouched."""
+    from hermes_cli.local_runtime.context_policy import fit_to_free_memory, plan_launch
+
+    profile = _fit_profile()
+    pin = 660000
+    cap_usable = _need(profile, pin)
+    cap = HardwareBudget(cap_usable, cap_usable, 64 * GIB)
+    live = HardwareBudget(cap_usable, 32 * GIB, 64 * GIB)
+
+    plan = plan_launch(profile, cap, requested_window=pin)
+    assert isinstance(plan.decision, WindowDecision)
+    fitted = fit_to_free_memory(plan, profile, live, requested_window=pin)
+    assert isinstance(fitted.decision, WindowDecision)
+    assert fitted.decision.window == pin and not fitted.decision.spilled
+
+
+def test_fit_to_free_memory_without_a_pin_still_narrows_to_the_rung():
+    """No grant, no climb: narrowing stays rung-quantized for un-pinned models (scope guard —
+    the continuous fallback exists for granted windows only)."""
+    from hermes_cli.local_runtime.context_policy import fit_to_free_memory, plan_launch
+
+    profile = _fit_profile()
+    cap_usable = _need(profile, 660000)
+    cap = HardwareBudget(cap_usable, cap_usable, 64 * GIB)
+    live = HardwareBudget(_need(profile, 560000) - 1, 32 * GIB, 64 * GIB)
+
+    plan = plan_launch(profile, cap)
+    assert isinstance(plan.decision, WindowDecision)
+    assert plan.decision.window == 497664  # largest zero-spill rung under the capacity card
+    fitted = fit_to_free_memory(plan, profile, live)
+    assert isinstance(fitted.decision, WindowDecision)
+    assert fitted.decision.window == 497664 and not fitted.decision.spilled

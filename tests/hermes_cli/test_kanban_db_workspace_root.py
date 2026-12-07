@@ -9,6 +9,8 @@ Any other home (a container's ``/opt/data``) keeps the legacy
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -19,15 +21,29 @@ from hermes_cli import kanban_db_workspace as kbw
 
 
 @pytest.fixture
-def kanban_home(tmp_path, monkeypatch):
-    home = tmp_path / ".hermes"
+def kanban_home(dot_free_tmp, monkeypatch):
+    """A fake ``~/.hermes`` under a root with no dot-directory ancestor.
+
+    ``dot_free_tmp`` (tests/hermes_cli/conftest.py): the beside-home branch only
+    applies when nothing above the home starts with a dot, so the home cannot
+    live under a ``tmp_path`` that sits in a dot-directory ``TMPDIR``.
+    """
+    home = dot_free_tmp / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: dot_free_tmp)
     monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_WORKSPACES_ROOT", raising=False)
     kb.init_db()
     return home
+
+
+@pytest.fixture
+def permissive_umask():
+    """Set a world-readable umask (022) for the test, restoring the old one after."""
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
 
 
 def _complete_scratch_task(conn, board=None) -> Path:
@@ -41,13 +57,13 @@ def _complete_scratch_task(conn, board=None) -> Path:
     return ws
 
 
-def test_default_scratch_root_has_no_dot_dir_ancestor(kanban_home, tmp_path):
+def test_default_scratch_root_has_no_dot_dir_ancestor(kanban_home, dot_free_tmp):
     kb.create_board("ops")
     for board in (kb.DEFAULT_BOARD, "ops"):
         root = kb.workspaces_root(board=board)
         assert root == kbw.default_workspaces_root(board)
-        assert root.is_relative_to(tmp_path)
-        assert not any(part.startswith(".") for part in root.relative_to(tmp_path).parts)
+        assert root.is_relative_to(dot_free_tmp)
+        assert not any(part.startswith(".") for part in root.relative_to(dot_free_tmp).parts)
 
 
 @pytest.mark.parametrize(
@@ -113,15 +129,15 @@ def test_deleting_a_board_removes_its_scratch_root(kanban_home):
     assert keep.is_dir()
 
 
-def test_hard_delete_leaves_a_sibling_installs_scratch_alone(tmp_path, monkeypatch):
+def test_hard_delete_leaves_a_sibling_installs_scratch_alone(dot_free_tmp, monkeypatch):
     """Two homes under one parent (``.hermes``, ``.hermes-work``) get separate
     scratch roots, so hard-deleting a board in one leaves the other's in-flight
     scratch of the same slug untouched."""
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: dot_free_tmp)
     monkeypatch.delenv("HERMES_KANBAN_WORKSPACES_ROOT", raising=False)
     roots = {}
     for name in (".hermes", ".hermes-work"):
-        home = tmp_path / name
+        home = dot_free_tmp / name
         home.mkdir()
         monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
         kb.init_db()
@@ -130,17 +146,17 @@ def test_hard_delete_leaves_a_sibling_installs_scratch_alone(tmp_path, monkeypat
         (roots[name] / "t_live").mkdir(parents=True)
     assert roots[".hermes"] != roots[".hermes-work"]
 
-    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(dot_free_tmp / ".hermes"))
     kb.remove_board("ops", archive=False)
 
     assert not roots[".hermes"].exists()
     assert (roots[".hermes-work"] / "t_live").is_dir()
 
 
-def test_hard_delete_leaves_a_pinned_scratch_root_alone(kanban_home, tmp_path, monkeypatch):
+def test_hard_delete_leaves_a_pinned_scratch_root_alone(kanban_home, dot_free_tmp, monkeypatch):
     """``HERMES_KANBAN_WORKSPACES_ROOT`` names a root the operator owns; a board
     delete must remove only the default root, never the pinned one."""
-    pinned = tmp_path / "pinned"
+    pinned = dot_free_tmp / "pinned"
     (pinned / "t_1").mkdir(parents=True)
     kb.create_board("gone")
     default_root = kbw.default_workspaces_root("gone")
@@ -153,10 +169,10 @@ def test_hard_delete_leaves_a_pinned_scratch_root_alone(kanban_home, tmp_path, m
     assert not default_root.exists()
 
 
-def test_non_dot_home_scratch_is_managed_and_cleaned_up(tmp_path, monkeypatch):
+def test_non_dot_home_scratch_is_managed_and_cleaned_up(dot_free_tmp, monkeypatch):
     """A Docker-style home (``/opt/data``) keeps the legacy roots, and those are
     recognised as managed scratch so completion cleans them up."""
-    home = tmp_path / "data"
+    home = dot_free_tmp / "data"
     home.mkdir()
     monkeypatch.setenv("HERMES_KANBAN_HOME", str(home))
     monkeypatch.delenv("HERMES_KANBAN_WORKSPACES_ROOT", raising=False)
@@ -165,3 +181,34 @@ def test_non_dot_home_scratch_is_managed_and_cleaned_up(tmp_path, monkeypatch):
         ws = _complete_scratch_task(conn)
     assert ws.is_relative_to(home / "kanban" / "workspaces")
     assert not ws.exists()
+
+
+def test_beside_home_scratch_root_is_private(kanban_home, permissive_umask):
+    """Hermes creates the beside-home root 0700, not with the process umask.
+
+    Scratch can hold tokens or copies of secrets, and this root sits outside the
+    (usually 0700) ``~/.hermes``. ``mkdir(parents=True)`` under a 022 umask would
+    leave it 0755, readable by every other local user on a shared host.
+    """
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="scratch")
+        ws = kbw.resolve_workspace(kb.get_task(conn, t))
+
+    root = kb.workspaces_root()
+    assert ws.is_relative_to(root) and root.parent.parent.name == "hermes-workspaces"
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700, oct(stat.S_IMODE(root.stat().st_mode))
+
+
+def test_pinned_scratch_root_keeps_its_mode(kanban_home, dot_free_tmp, monkeypatch, permissive_umask):
+    """A pinned ``HERMES_KANBAN_WORKSPACES_ROOT`` belongs to the operator: the
+    0700 rule covers only the beside-home root Hermes creates itself."""
+    pinned = dot_free_tmp / "pinned"
+    pinned.mkdir(mode=0o755)
+    monkeypatch.setenv("HERMES_KANBAN_WORKSPACES_ROOT", str(pinned))
+
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="scratch")
+        ws = kbw.resolve_workspace(kb.get_task(conn, t))
+
+    assert ws.is_relative_to(pinned)
+    assert stat.S_IMODE(pinned.stat().st_mode) == 0o755, oct(stat.S_IMODE(pinned.stat().st_mode))

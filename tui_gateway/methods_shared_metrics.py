@@ -220,7 +220,7 @@ def _(rid, params: dict) -> dict:
     recorded = record_desktop_connections(
         day=params.get("day"), inventory=params.get("inventory"), used_kinds=params.get("used_kinds"),
         used_count=params.get("used_count"), switches=params.get("switches"))
-    return _ok(rid, {"recorded": recorded})
+    return _ok(rid, {"recorded": recorded})  # ty: ignore[unresolved-reference]
 # ---- end v5 desktop ----
 
 

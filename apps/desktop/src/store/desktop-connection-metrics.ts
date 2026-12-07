@@ -17,12 +17,14 @@ import type { SharedMetricsDesktopConnectionInventory, SharedMetricsDesktopConne
 
 import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
 import { readJson, writeJson } from '@/lib/storage'
+import { isTimeoutError } from '@/lib/with-timeout'
 
 import { $connectionsRegistry } from './connection-registry-state'
 import type { SharedMetricsRequester } from './shared-metrics'
 
 export type ConnectionSwitchTrigger = 'launch' | 'switch'
-export type ConnectionSwitchOutcome = 'failed_activate' | 'failed_dial' | 'failed_sign_in' | 'ok' | 'timed_out'
+export type ConnectionSwitchStage = 'failed_activate' | 'failed_dial' | 'failed_sign_in'
+export type ConnectionSwitchOutcome = ConnectionSwitchStage | 'ok' | 'timed_out'
 
 interface ScopeDay {
   connections: string[]
@@ -174,14 +176,15 @@ export function releaseConnectionScope(): void {
   activeScope = null
 }
 
-/** One finished connect to a saved connection (a launch restore or a user switch). */
+/** One finished connect to a saved connection: the launch restore (`launch`) or a user switch. */
 export function noteConnectionSwitch(
   kind: DesktopConnectionKind,
-  trigger: ConnectionSwitchTrigger,
+  launch: boolean,
   outcome: ConnectionSwitchOutcome,
   now = Date.now()
 ): void {
   try {
+    const trigger: ConnectionSwitchTrigger = launch ? 'launch' : 'switch'
     const key = `${kind}|${trigger}|${outcome}`
 
     if (!isSwitchKey(key)) {
@@ -195,6 +198,22 @@ export function noteConnectionSwitch(
     }
   } catch {
     // Telemetry never surfaces.
+  }
+}
+
+/** A connect that failed in `stage` (a timeout at any stage reads `timed_out`). A pick the user
+ *  abandoned (aborted, not by a timeout) is not a failed connect and records nothing. */
+export function noteConnectionSwitchFailure(
+  kind: DesktopConnectionKind,
+  launch: boolean,
+  stage: ConnectionSwitchStage,
+  error: unknown,
+  aborted: boolean
+): void {
+  const timedOut = isTimeoutError(error)
+
+  if (timedOut || !aborted) {
+    noteConnectionSwitch(kind, launch, timedOut ? 'timed_out' : stage)
   }
 }
 

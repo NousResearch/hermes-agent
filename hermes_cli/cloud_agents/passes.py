@@ -132,7 +132,8 @@ def machine_pass(account: accounts.Account, session: portal.Session, machine_id:
             raise CloudAgentsError(failed.error, 502, failed.error_code or "portal_error")
         raise CloudAgentsError(f"{machine_id} is not in {account.label or account.id}'s machines any more.",
                                404, "invalid_target")
-    held = _cached(session, account.id, machine_id, rejected)
+    # Keyed by the id the listing just settled (an org-less login's team), as the snapshot reads it.
+    held = _cached(session, accounts.listed_id(account), machine_id, rejected)
     return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
             "scope": held.scope, "token_type": "Bearer"}
 
@@ -161,7 +162,7 @@ def target(entry: dict, rejected_token: str = "", background: bool = False) -> O
         snap = store.dial_snapshot(entry["id"])
         if snap["url"] != url or sync.machine_link(snap["entry"]) != sync.machine_link(entry):
             raise store.ConnectionStoreError(f'"{entry.get("label")}" changed while connecting; try again.')
-        token = _mint(session, account.id, machine_id, rejected_token)
+        token = _mint(session, accounts.listed_id(account), machine_id, rejected_token)
         return url, {**snap["headers"], "Authorization": f"Bearer {token}"}
 
 

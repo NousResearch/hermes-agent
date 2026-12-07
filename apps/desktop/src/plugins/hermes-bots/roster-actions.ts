@@ -122,8 +122,9 @@ function activitySessionId(activity: ReturnType<typeof botActivitySession>): nul
 
 /** Whether the advancing activity belongs to the conversation already focused
  *  on screen. Modern hosts require an owner-qualified session match so a side
- *  chat never suppresses Bot Chat unread (or vice versa); legacy hosts without
- *  `focusedStoredSessionId` fall back to `$selectedBot`. */
+ *  chat or another profile's colliding id never suppresses unread or triggers
+ *  a background refresh; legacy hosts without `focusedStoredSessionId` fall
+ *  back to `$selectedBot`. */
 function isActivityOnScreen(
   bot: RosterRow,
   key: string,
@@ -169,16 +170,17 @@ export function trackInboundActivity(roster: RosterRow[]) {
     }
 
     const isCanonicalActivity = Boolean(bot.canonical_session) && activity === bot.canonical_session
-    const activityOnScreen = isActivityOnScreen(bot, key, activity, isCanonicalActivity)
 
-    // Keep canonical transcript refresh independent of unread suppression:
-    // refreshOpenBotChat checks that a canonical id is focused and idle, so
-    // open Bot Chats stay synced even when focusedSessionOwner is absent.
-    if (isCanonicalActivity && (activityOnScreen || $selectedBot.get() === key)) {
-      refreshOpenBotChat(bot)
-    }
+    // Activity in the exact conversation on screen is already visible —
+    // refresh the focused canonical Bot Chat in place and skip unread marking.
+    // On modern hosts this requires an owner-qualified match so a colliding id
+    // with a conflicting or ambiguous (null) focusedSessionOwner neither
+    // suppresses unread nor refreshes the wrong profile into main.
+    if (isActivityOnScreen(bot, key, activity, isCanonicalActivity)) {
+      if (isCanonicalActivity) {
+        refreshOpenBotChat(bot)
+      }
 
-    if (activityOnScreen) {
       continue
     }
 

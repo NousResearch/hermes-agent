@@ -64,7 +64,7 @@ def _carrier(role, row=None, force_user_leading=False):
         row["tool_calls"] = [{"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]
     compressor = ContextCompressor.__new__(ContextCompressor)
     compressor._summary_has_user_turn, compressor.quiet_mode = True, True
-    compressor._merge_summary_into_tail_row(row, f"{SUMMARY_PREFIX}\nold work", role, force_user_leading)
+    compressor._merge_summary_into_boundary_row(row, f"{SUMMARY_PREFIX}\nold work", role, force_user_leading)
     return compressor, row
 
 

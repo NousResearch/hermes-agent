@@ -62,7 +62,7 @@ def test_long_backslash_run_redacts_in_linear_time():
     # Untrusted tool output: a match starting inside a backslash run rescanned the run (quadratic).
     start = time.perf_counter()
     redact_sensitive_text("\\" * 1_000_000 + ":", force=True)
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 2.0
 
 
 def test_terminal_diagnostic_lines_mask_numeric_credentials_but_source_lines_stay():

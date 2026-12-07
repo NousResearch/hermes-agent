@@ -7,12 +7,23 @@ import path from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 
 import {
+  fileDiffVsHead,
   gitFor,
   repoStatus,
   resolveRenamePath,
   REVIEW_FILE_CAP,
+  reviewCommit,
+  reviewCommitContext,
   reviewCreatePr,
+  reviewDiff,
   reviewList,
+  reviewPrList,
+  reviewPush,
+  reviewRevert,
+  reviewRevParse,
+  reviewShipInfo,
+  reviewStage,
+  reviewUnstage,
   simpleGitHostEnv
 } from './git-review-ops'
 import type * as NoConsoleGit from './no-console-git'
@@ -50,6 +61,38 @@ function makeRepo() {
 
 test('resolveRenamePath: plain path is unchanged', () => {
   assert.equal(resolveRenamePath('src/a.ts'), 'src/a.ts')
+})
+
+test('review diffs stay plain unified text whatever the repo sets for color and blank lines', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'a\n\nb\n')
+  execFileSync('git', ['commit', '-qam', 'three lines'], { cwd: dir })
+
+  for (const [key, value] of [
+    ['color.ui', 'always'],
+    ['color.diff', 'always'],
+    ['diff.suppressBlankEmpty', 'true']
+  ]) {
+    execFileSync('git', ['config', key, value], { cwd: dir })
+  }
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'A\n\nB\n')
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+
+  const diffs = [
+    await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git'),
+    await fileDiffVsHead(dir, 'tracked.txt', 'git'),
+    await reviewDiff(dir, 'new.txt', 'uncommitted', null, false, 'git')
+  ]
+
+  for (const diff of diffs) {
+    assert.ok(diff.includes('\n@@ -'), diff)
+    assert.ok(!diff.includes('\u001b['), JSON.stringify(diff))
+  }
+
+  // The blank context line keeps its ' ' marker, so it stays one line of the hunk.
+  assert.ok(diffs[0].includes('-a\n+A\n \n-b\n+B\n'), JSON.stringify(diffs[0]))
 })
 
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
@@ -329,4 +372,29 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   failGh('')
 
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
+})
+
+test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'modified\n')
+  mockExecFile.mockClear()
+
+  assert.equal(await repoStatus(dir, null), null)
+  assert.deepEqual(await reviewList(dir, 'uncommitted', null, null), { files: [], base: null })
+  assert.equal(await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, null), '')
+  assert.equal(await fileDiffVsHead(dir, 'tracked.txt', null), '')
+  assert.equal(await reviewRevParse(dir, 'HEAD', null), null)
+  assert.deepEqual(await reviewCommitContext(dir, null), { diff: '', recent: '' })
+  assert.deepEqual(await reviewShipInfo(dir, 'gh', null), { ghReady: false, pr: null })
+  assert.deepEqual(await reviewPrList(dir, 'gh', ['main'], [], null), { ghReady: false, prs: [] })
+
+  await assert.rejects(reviewStage(dir, 'tracked.txt', null), /git is not available/)
+  await assert.rejects(reviewUnstage(dir, 'tracked.txt', null), /git is not available/)
+  await assert.rejects(reviewRevert(dir, 'tracked.txt', null), /git is not available/)
+  await assert.rejects(reviewCommit(dir, 'msg', false, null), /git is not available/)
+  await assert.rejects(reviewPush(dir, null), /git is not available/)
+  await assert.rejects(reviewCreatePr(dir, null, 'gh'), /git is not available/)
+  assert.equal(mockExecFile.mock.calls.length, 0)
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })

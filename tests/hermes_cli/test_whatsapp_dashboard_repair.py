@@ -159,6 +159,7 @@ class _Bridge:
     def __init__(self, lines=()):
         self.stdout = lines
         self.returncode: int | None = None
+        self.pid = 4242  # a stopped bridge's group is released (unregister only; never signalled)
 
     def poll(self):
         return self.returncode
@@ -373,7 +374,7 @@ def test_cancel_during_process_start_cannot_race_session_backup(pairing, monkeyp
     result = pairing.start(reset_session=True)
     record = messaging._whatsapp_onboarding_sessions[result["pairing_id"]]
 
-    def spawn(session_path, mode):
+    def spawn(session_path, mode, web_version=""):
         asyncio.run(messaging.cancel_whatsapp_onboarding(result["pairing_id"]))
         with pytest.raises(HTTPException) as refused:
             pairing.start(reset_session=True)

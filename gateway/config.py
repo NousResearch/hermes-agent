@@ -3,6 +3,7 @@ policies and delivery preferences, loaded from config.yaml / gateway.json / env.
 """
 
 import contextlib
+import copy
 import logging
 import math
 import os
@@ -171,7 +172,25 @@ DEFAULT_UNAUTHORIZED_DM_DECLINE_MESSAGE = (
 def _normalize_choice(value: Any, choices: set, default: str) -> str:
     """Lower-cased *value* when it is one of *choices*, else *default*."""
     normalized = value.strip().lower() if isinstance(value, str) else None
-    return normalized if normalized in choices else default
+    return normalized if normalized is not None and normalized in choices else default
+
+
+_REPLY_TO_MODES = frozenset({"off", "first", "all"})
+
+
+def _reply_to_mode_choice(value: Any) -> str:
+    """``reply_to_mode`` as one of off/first/all. YAML 1.1 reads a bare ``off`` as ``False`` (and
+    ``hermes config set ... off`` writes it that way), so ``False`` means ``off``; an unknown value
+    warns and keeps the ``first`` default rather than passing a non-mode to the adapters."""
+    if value is None:
+        return "first"
+    if value is False:
+        return "off"
+    mode = value.strip().lower() if isinstance(value, str) else None
+    if mode in _REPLY_TO_MODES:
+        return mode
+    logger.warning("Ignoring invalid reply_to_mode %r (expected one of: off, first, all); using 'first'", value)
+    return "first"
 
 
 def _dict_slot(container: dict, key: str) -> dict:
@@ -198,6 +217,17 @@ def _getenv_str(name: str, default: str = "") -> str:
 
 _Platform__bundled_plugin_names: Optional[set] = None  # cached outside the enum: never a member
 _Platform__bundled_plugin_aliases: Optional[dict] = None  # manifest ``name:`` (lower) -> directory name
+_retired_platform_keys_cache: Optional[dict] = None
+
+
+def _retired_platform_keys() -> dict:
+    """Old bundled manifest names of platforms that left core -> their platform
+    (``hermes_cli.left_core_migration.retired_platform_keys``), read once per process."""
+    global _retired_platform_keys_cache
+    if _retired_platform_keys_cache is None:
+        from hermes_cli.left_core_migration import retired_platform_keys
+        _retired_platform_keys_cache = retired_platform_keys()
+    return _retired_platform_keys_cache
 
 
 def _bundled_platform_manifest_name(plugin_dir: Path) -> Optional[str]:
@@ -228,17 +258,10 @@ class Platform(Enum):
     MATRIX = "matrix"
     EMAIL = "email"
     SMS = "sms"
-    DINGTALK = "dingtalk"
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
-    FEISHU = "feishu"
-    WECOM = "wecom"
-    WECOM_CALLBACK = "wecom_callback"
-    WEIXIN = "weixin"
     BLUEBUBBLES = "bluebubbles"
-    QQBOT = "qqbot"
-    YUANBAO = "yuanbao"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod
@@ -249,22 +272,33 @@ class Platform(Enum):
         value = value.strip().lower()
         if value in cls._value2member_map_:
             return cls._value2member_map_[value]
-        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
-        if _Platform__bundled_plugin_names is None:
-            _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
-        registered = value in _Platform__bundled_plugin_names
+        bundled_names, bundled_aliases = cls._bundled_plugin_platforms()
+        registered = value in bundled_names
         if not registered:
-            alias = _Platform__bundled_plugin_aliases.get(value)
+            alias = bundled_aliases.get(value)
             if alias is not None:
                 # A bundled platform whose plugin.yaml ``name:`` differs from its directory (e.g. dir
                 # "a2a", name "a2a-platform") is configured under the manifest name — ``plugins
                 # enable`` writes that key — so resolve it to the directory-name member that the
                 # registry and every value-based consumer key on.
                 return cls._value2member_map_.get(alias) or cls._add_pseudo_member(alias)
+            # The same key for a platform that has since left core: it names the catalog plugin's platform,
+            # which exists only once that plugin registers it.
+            value = _retired_platform_keys().get(value, value)
+            if value in cls._value2member_map_:
+                return cls._value2member_map_[value]
             with contextlib.suppress(Exception):
                 from gateway.platform_registry import platform_registry
                 registered = platform_registry.is_registered(value)
         return cls._add_pseudo_member(value) if registered else None
+
+    @classmethod
+    def _bundled_plugin_platforms(cls) -> tuple[set, dict]:
+        """:meth:`_scan_bundled_plugin_platforms`, scanned once per process."""
+        global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
+        if _Platform__bundled_plugin_names is None or _Platform__bundled_plugin_aliases is None:
+            _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
+        return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
 
     @classmethod
     def _add_pseudo_member(cls, value: str) -> "Platform":
@@ -281,7 +315,8 @@ class Platform(Enum):
         manifest ``name:`` keys that differ from their directory (alias -> directory name). Aliases
         never shadow a directory name, so the directory stays the canonical platform value."""
         try:
-            platforms_dir = Path(__file__).parent.parent / "plugins" / "platforms"
+            from hermes_cli.plugins import get_bundled_plugins_dir
+            platforms_dir = get_bundled_plugins_dir() / "platforms"
             dirs = [
                 child for child in (platforms_dir.iterdir() if platforms_dir.is_dir() else ())
                 if child.is_dir() and (child / "__init__.py").exists()
@@ -298,6 +333,19 @@ class Platform(Enum):
             return set(), {}
 
 
+def platform_value(key: Any) -> str:
+    """The platform a ``platforms`` map key names, by name alone (no plugin needs to be registered): what
+    ``Platform(key)`` resolves it to in ``GatewayConfig.from_dict`` (:meth:`Platform._missing_`): stripped and
+    lower-cased, a bundled plugin's manifest name mapped to its platform. ``""`` for a key that names nothing."""
+    if not isinstance(key, str) or not key.strip():
+        return ""
+    value = key.strip().lower()
+    if value in Platform._value2member_map_:
+        return Platform._value2member_map_[value].value
+    names, aliases = Platform._bundled_plugin_platforms()
+    return value if value in names else aliases.get(value) or _retired_platform_keys().get(value, value)
+
+
 # Built-in values snapshotted before any dynamic _missing_ lookup.
 _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.values())
 
@@ -305,24 +353,70 @@ _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.value
 # profile's port-binder is built in shared-listener mode and served at /p/<profile>/<path> on the
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
-    "webhook", "api_server", "msgraph_webhook", "feishu", "wecom_callback",
+    "webhook", "api_server", "msgraph_webhook",
     "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
 })
-# Platforms that only bind in one connection mode (Feishu's default websocket mode is outbound).
-PORT_BINDING_CONDITIONAL_MODES: dict[str, str] = {"feishu": "webhook"}
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).
 SHARED_LISTENER_MIRROR_PLATFORMS = frozenset({"api_server", "webhook"})
+# Everything a served profile reads from the default's own entry: the listener mirrors plus Relay,
+# process-level shared ingress whose one adapter serves every profile (no per-profile URL).
+SERVED_PROFILE_MIRROR_PLATFORMS = SHARED_LISTENER_MIRROR_PLATFORMS | frozenset({"relay"})
 # Path a client appends to ``<default listener>/p/<profile>`` to reach each mirror.
 SHARED_LISTENER_MIRROR_PATHS: dict[str, str] = {"api_server": "/v1", "webhook": "/webhooks/<route>"}
 
 
-def platform_binds_port(platform_value: str, extra: Optional[dict] = None) -> bool:
-    """True when *platform_value* actually binds a port for *extra* config."""
-    if platform_value not in PORT_BINDING_PLATFORM_VALUES:
-        return False
-    expected_mode = PORT_BINDING_CONDITIONAL_MODES.get(platform_value)
-    return expected_mode is None or str((extra or {}).get("connection_mode", "websocket")).strip().lower() == expected_mode
+def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: bool, read: Callable) -> Any:
+    """*read(entry)* of the registered plugin ``PlatformEntry`` for *platform_value*, else ``read(None)``.
+    Plugins register per profile home, so a caller outside the owning profile's scope (a multiplexed
+    secondary, another profile's dashboard row) passes *home*: the lookup then runs in that home's registry
+    scope, and only there. *discover* also runs that home's plugin discovery first (a migration preflight that may never
+    have loaded it); never for a parked profile, whose plugins must not run in this process. A lookup by
+    name imports a deferred adapter, as every registry read does."""
+    from agent.runtime_scope import bind_profile_scope
+
+    def lookup() -> Any:
+        from hermes_cli.plugins import discover_plugins
+        from gateway.platform_registry import platform_registry
+        if discover:
+            discover_plugins()  # idempotent per profile scope
+        entry = platform_registry.get(platform_value)
+        if entry is None and home is None:
+            # No owner named: the trait describes the adapter, so an entry another profile loaded answers
+            # (a plugin only a secondary installed, read while wiring that secondary from the launch scope).
+            entry = platform_registry.loaded_entry_any_scope(platform_value)
+        return read(entry)
+    try:
+        if home is None:
+            return lookup()
+        with bind_profile_scope(home, hydrate_secrets=False):
+            return lookup()
+    except Exception:
+        logger.debug("platform entry lookup failed for %s", platform_value, exc_info=True)
+        return read(None)
+
+
+def platform_binds_port(platform_value: str, extra: Optional[dict] = None, *, home: Optional[Path] = None,
+                        discover: bool = False) -> bool:
+    """True when *platform_value* actually binds a port for *extra* config: a core port-binder above, or a
+    plugin platform in *home*'s plugin scope (the ambient one when None; *discover* as for
+    :func:`_plugin_platform_trait`) whose ``PlatformEntry.binds_port_fn`` says so for *extra* (e.g. only in its
+    webhook connection mode), else that declares a ``listen_port``."""
+    if platform_value in PORT_BINDING_PLATFORM_VALUES:
+        return True
+
+    def read(entry) -> bool:
+        binds = getattr(entry, "binds_port_fn", None)
+        if binds is None:
+            port = tuple(getattr(entry, "listen_port", ()) or ())
+            return len(port) == 2
+        try:
+            return bool(binds(extra or {}))
+        except Exception:  # plugin code: a broken check must not stop the other adapters' startup
+            logger.warning("binds_port_fn for %s raised; treating it as not binding a port", platform_value,
+                           exc_info=True)
+            return False
+    return bool(_plugin_platform_trait(platform_value, home, discover, read))
 
 _DISCORD_CHANNEL_LINK_RE = re.compile(
     r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:[0-9]+|@me)/([0-9]+)/?")
@@ -377,17 +471,27 @@ def persist_home_channel(home: HomeChannel, *, enabled_if_new: bool = False) -> 
 
 @dataclass
 class ChannelOverride:
-    """Per-channel model/provider/system_prompt override (``platforms.<name>.channel_overrides[channel_id]``)."""
+    """Per-channel reply policy/model/provider/system_prompt override (``platforms.<name>.channel_overrides[channel_id]``)."""
     model: Optional[str] = None
     provider: Optional[str] = None
     system_prompt: Optional[str] = None
+    allow_silence: Optional[bool] = None
+    # This channel's ``compression.idle_compact_after_seconds`` (0 turns it off here); None = the global value.
+    idle_compact_after_seconds: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items() if v is not None}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChannelOverride":
-        return cls(**{f.name: data.get(f.name) for f in fields(cls)}) if data else cls()
+        if not data:
+            return cls()
+        values = {f.name: data.get(f.name) for f in fields(cls)}
+        idle = values["idle_compact_after_seconds"]
+        # A malformed value is ignored (the global one applies); a negative one is 0 (off), as globally.
+        idle = None if isinstance(idle, bool) else _coerce_num(int, idle, None)
+        values["idle_compact_after_seconds"] = None if idle is None else max(0, idle)
+        return cls(**values)
 
 
 # Platforms whose primary credential is ``PlatformConfig.token`` → its env var (empty-token
@@ -401,7 +505,6 @@ PLATFORM_TOKEN_ENV_NAMES: dict[Platform, str] = {
     Platform.SLACK: "SLACK_BOT_TOKEN",
     Platform.MATTERMOST: "MATTERMOST_TOKEN",
     Platform.MATRIX: "MATRIX_ACCESS_TOKEN",
-    Platform.WEIXIN: "WEIXIN_TOKEN",
 }
 
 
@@ -419,6 +522,12 @@ class PlatformConfig:
     typing_status_text: Optional[str] = None
     channel_overrides: dict[str, ChannelOverride] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)  # Platform-specific settings
+    # Runtime-only, never serialized: set when the GATEWAY_RELAY_URL relay-exclusive rule
+    # (config_env._relay) switched an enabled platform off, so surfaces can say why (#141175).
+    disabled_by_relay: bool = False
+    # Runtime-only: the config.yaml version this copy was loaded from (taken before the read), so the
+    # live-allowlist baseline names the file that produced the adapter's gates, not a later edit.
+    loaded_version: Optional[tuple] = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         result = {
@@ -467,7 +576,7 @@ class PlatformConfig:
             token=data.get("token"),
             api_key=data.get("api_key"),
             home_channel=HomeChannel.from_dict(home) if isinstance(home, dict) else None,
-            reply_to_mode=data.get("reply_to_mode", "first"),
+            reply_to_mode=_reply_to_mode_choice(data.get("reply_to_mode")),
             gateway_restart_notification=_coerce_bool(toplevel_or_extra("gateway_restart_notification"), True),
             typing_indicator=_coerce_bool(toplevel_or_extra("typing_indicator"), True),
             typing_status_text=toplevel_or_extra("typing_status_text"),  # string passthrough, no coercion
@@ -648,6 +757,10 @@ class GatewayConfig:
     # Prune SessionEntry records older than this (a resumed chat gets a fresh session). 0 = off.
     session_store_max_age_days: int = 90
     profile_routes: list = field(default_factory=list)  # gateway/profile_routing.py
+    # Runtime-only, never serialized: True only when ``load_gateway_config()`` built this config from
+    # the profile home's config.yaml/.env. Explicit ``gateway --config <file>`` and programmatic configs
+    # leave it False so the home-file reconcile watcher never replaces their platforms.
+    loaded_from_home: bool = field(default=False, compare=False, repr=False)
 
     # Scalar fields serialized verbatim by ``to_dict`` (in output order).
     _SCALAR_DICT_FIELDS = (
@@ -674,7 +787,7 @@ class GatewayConfig:
         if checker is not None:
             return bool(config.token or config.api_key) or checker(config)
         entry = _discovered_registry_entry(platform)
-        # ``config_connected_fn`` owns the token shortcut (Weixin needs token AND account_id).
+        # ``config_connected_fn`` owns the token shortcut (a plugin may need more than a token).
         if entry is not None and entry.config_connected_fn is not None:
             return entry.config_connected_fn(config)
         if config.token or config.api_key:
@@ -822,30 +935,44 @@ class GatewayConfig:
         return "public" if choice is None else choice
 
 
-def load_gateway_config() -> GatewayConfig:
-    """Load gateway configuration. Priority: env > ~/.hermes/config.yaml > legacy gateway.json > defaults."""
+def load_gateway_config(*, strict: bool = False) -> GatewayConfig:
+    """Load gateway configuration. Priority: env > ~/.hermes/config.yaml > legacy gateway.json > defaults.
+
+    ``strict=True`` raises a config.yaml failure instead of falling back to env + gateway.json: a live
+    allowlist refresh keeps its last good lists rather than apply an env-only config."""
     from gateway import config_loader
+    from gateway.platforms._shared import gate_config_version, yaml_env_transaction
 
     _home = get_hermes_home()
+    version = gate_config_version()
     gw_data = config_loader.load_legacy_gateway_json(_home)
-    try:
-        config_loader.load_yaml_layer(_home, gw_data)
-    except Exception as e:
-        logger.warning(
-            # DingTalk settings → env vars: migrated to the dingtalk plugin's apply_yaml_config_fn hook
-            # (plugins/platforms/dingtalk/adapter.py). #41112 / #3823.
-            # Mattermost config bridge moved into plugins/platforms/mattermost/
-            # adapter.py::_apply_yaml_config — see #25443 (apply_yaml_config_fn).
-            # Matrix settings → env vars: migrated to the matrix plugin's apply_yaml_config_fn hook
-            # (plugins/platforms/matrix/adapter.py). #41112 / #3823.
-            # Feishu settings → env vars: migrated to the feishu plugin's apply_yaml_config_fn hook
-            # (plugins/platforms/feishu/adapter.py). #41112 / #3823.
-            "Failed to process config.yaml — falling back to .env / gateway.json values. "
-            "Check %s for syntax errors. Error: %s",
-            _home / "config.yaml", e,
-        )
+    # One transaction through typed construction, overrides and validation: the runner's authorization
+    # reads the bridged env, so a load that fails after the YAML overlay must not leave its writes.
+    with yaml_env_transaction():
+        config = _load_gateway_config_layers(_home, gw_data, strict)
+    for platform_config in config.platforms.values():
+        platform_config.loaded_version = version
+    config.loaded_from_home = True
+    return config
 
-    config = GatewayConfig.from_dict(gw_data)
+
+def _load_gateway_config_layers(_home: Path, gw_data: dict, strict: bool) -> GatewayConfig:
+    from gateway import config_loader
+    from gateway.platforms._shared import abort_yaml_env_refresh
+    # Platform settings → env vars live in each plugin's apply_yaml_config_fn hook (#41112 / #3823 / #25443).
+    # The overlay fills a copy: a merge that raises partway (one malformed block after a good one) must not
+    # leave the blocks it already merged in the gateway.json-only fallback the other readers agree with.
+    layered = copy.deepcopy(gw_data)
+
+    def overlay() -> dict:
+        config_loader.load_yaml_layer(_home, layered)
+        return layered
+
+    def legacy_only() -> dict:
+        abort_yaml_env_refresh()
+        return gw_data
+
+    config = GatewayConfig.from_dict(config_loader.with_yaml_fallback(_home, overlay, legacy_only, strict=strict))
     _apply_env_overrides(config)
     _validate_gateway_config(config)
     return config

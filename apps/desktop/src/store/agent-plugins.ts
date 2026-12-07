@@ -1,6 +1,12 @@
-import type { PluginsManageParams } from '@hermes/shared'
+import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import {
+  agentPluginToggleDispatch,
+  clearAgentPluginPendingRestart,
+  prunePendingRestartForList,
+  settleAgentPluginToggleRestart
+} from '@/store/agent-plugin-restart'
 import { notifyError } from '@/store/notifications'
 
 /**
@@ -97,7 +103,11 @@ export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
 export type AgentPluginsStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 /** The recovering `requestGateway` from `useGatewayRequest`. */
-export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+export type GatewayRequest = {
+  <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>
+  /** Explicit embedded owner; unpinned classic callers retain the ambient cache. */
+  ownerKey?: string
+}
 
 export const $agentPlugins = atom<AgentPluginRow[]>([])
 export const $agentPluginsStatus = atom<AgentPluginsStatus>('idle')
@@ -107,8 +117,20 @@ export const $agentPluginsError = atom<string | null>(null)
  *  settings must check it: the list is shared, and a scope switch keeps the
  *  previous profile's rows on screen until the new list lands. */
 export const $agentPluginsProfile = atom<null | string | undefined>(undefined)
+export const $agentPluginsOwnerKey = atom<string | undefined>(undefined)
 /** Best available address of the row whose toggle RPC is in flight. */
 export const $agentPluginBusy = atom<string | null>(null)
+
+export interface AgentPluginToggleResult {
+  ok: boolean
+  restartRequired: boolean
+  /** This reply marked the plugin pending restart (a stale reply that predates a teardown does not). */
+  restartPending: boolean
+  unchanged?: boolean
+  gatewayReloaded?: boolean
+  missingDependencies?: string[]
+  missingIn?: ('gateway' | 'backend')[]
+}
 
 // Rows the Plugins page actually lists (and search should surface): plugins
 // the USER installed, plus the few repo-bundled lifecycle plugins that use the
@@ -131,8 +153,11 @@ export const isDesktopRelevantPlugin = (row: AgentPluginRow): boolean => {
   return !key || !HIDDEN_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
 }
 
-let inflight: Promise<void> | null = null
+let inflight: Promise<boolean | undefined> | null = null
 let inflightProfile: string | null = null
+let inflightOwnerKey: string | undefined
+/** A completed background action must not replace a newer owner's inventory. */
+export const isCurrentAgentPluginRequest = (request: GatewayRequest) => request.ownerKey === inflightOwnerKey
 // Bumped per load so a slow response from a previous profile scope can't
 // overwrite the newer scope's list (async results can land out of order).
 let loadGeneration = 0
@@ -146,17 +171,23 @@ const withProfile = (params: Record<string, unknown>, profile?: string | null) =
  *  HERMES_HOME. Always refetches (it's a cheap local disk scan on the
  *  backend); concurrent callers for the SAME profile share one in-flight
  *  request — a different profile starts fresh so a scope switch can't get a
- *  stale list. */
-export function loadAgentPlugins(request: GatewayRequest, profile?: string | null): Promise<void> {
+ *  stale list. Resolves `true` once this load's list is published, `false`
+ *  when this load failed, and `undefined` when a newer load superseded it. */
+export function loadAgentPlugins(request: GatewayRequest, profile?: string | null): Promise<boolean | undefined> {
   const scope = profile ?? null
 
-  if (inflight && inflightProfile === scope) {
+  if (inflight && inflightProfile === scope && inflightOwnerKey === request.ownerKey) {
     return inflight
   }
 
   const generation = ++loadGeneration
 
+  if ($agentPluginsOwnerKey.get() !== request.ownerKey || $agentPluginsProfile.get() !== scope) {
+    $agentPluginBusy.set(null)
+  }
+
   inflightProfile = scope
+  inflightOwnerKey = request.ownerKey
   inflight = (async () => {
     if ($agentPluginsStatus.get() !== 'ready') {
       $agentPluginsStatus.set('loading')
@@ -169,20 +200,28 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       )
 
       if (generation !== loadGeneration) {
-        return
+        return undefined
       }
 
-      $agentPlugins.set((result?.plugins ?? []).map(normalizeAgentPluginRow))
+      const normalizedRows = (result?.plugins ?? []).map(normalizeAgentPluginRow)
+
+      $agentPlugins.set(normalizedRows)
       $agentPluginsProfile.set(scope)
+      $agentPluginsOwnerKey.set(request.ownerKey)
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
+      prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
+
+      return true
     } catch (e) {
       if (generation !== loadGeneration) {
-        return
+        return undefined
       }
 
       $agentPluginsError.set(e instanceof Error ? e.message : String(e))
       $agentPluginsStatus.set('error')
+
+      return false
     } finally {
       if (generation === loadGeneration) {
         inflight = null
@@ -194,24 +233,39 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
   return inflight
 }
 
+interface ToggleReply {
+  ok?: boolean
+  unchanged?: boolean
+  restart_required?: boolean | null
+  gateway_reloaded?: boolean | null
+  activation?: {
+    missing_dependencies?: string[] | null
+    missing_in?: ('gateway' | 'backend')[] | null
+  } | null
+  plugin?: AgentPluginRow | null
+}
+
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed
  *  copy. Addressed by canonical key ONLY — bare names collide across category
  *  dirs (image_gen/fal vs video_gen/fal), which is exactly why the backend
  *  moved to key-addressed toggles. Rows without a key (pre-contract-v6
  *  backends) render read-only instead of falling back to the collision-prone
  *  name protocol; the backend-contract skew toast points the user at the
- *  update. Returns whether the toggle stuck. */
+ *  update. */
 export async function toggleAgentPlugin(
   request: GatewayRequest,
   key: string,
   enable: boolean,
   failMessage: string,
   profile?: string | null
-): Promise<boolean> {
+): Promise<AgentPluginToggleResult> {
   $agentPluginBusy.set(key)
+  const generation = loadGeneration
+  const scope = profile ?? null
+  const sent = agentPluginToggleDispatch(request.ownerKey, scope)
 
   try {
-    const result = await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
+    const result = await request<ToggleReply>(
       'plugins.manage',
       withProfile(
         {
@@ -227,10 +281,42 @@ export async function toggleAgentPlugin(
       throw new Error(failMessage)
     }
 
+    const restartRequired = Boolean(result.restart_required)
+    const missingDependencies = result.activation?.missing_dependencies?.filter(Boolean) ?? []
+    const missingIn = result.activation?.missing_in?.filter(Boolean) ?? []
+
+    // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
+    // off or hot-reloading without restart clears it.
+    const restartPending = settleAgentPluginToggleRestart(
+      {
+        key,
+        profile: scope,
+        ownerKey: request.ownerKey,
+        ...(missingDependencies.length ? { missingDependencies } : {}),
+        ...(missingIn.length ? { missingIn } : {})
+      },
+      enable && restartRequired,
+      sent
+    )
+
+    const outcome: AgentPluginToggleResult = {
+      ok: true,
+      restartRequired,
+      restartPending,
+      ...(result.unchanged !== undefined ? { unchanged: Boolean(result.unchanged) } : {}),
+      ...(result.gateway_reloaded !== undefined ? { gatewayReloaded: Boolean(result.gateway_reloaded) } : {}),
+      ...(missingDependencies.length ? { missingDependencies } : {}),
+      ...(missingIn.length ? { missingIn } : {})
+    }
+
+    if (generation !== loadGeneration || $agentPluginsOwnerKey.get() !== request.ownerKey) {
+      return outcome
+    }
+
     const refreshed = result.plugin
 
     // Patch only a list loaded for the profile this toggle targeted.
-    if (refreshed && $agentPluginsProfile.get() === (profile ?? null)) {
+    if (refreshed && $agentPluginsProfile.get() === scope) {
       const snapshot = normalizeAgentPluginRow(refreshed)
 
       $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
@@ -238,13 +324,15 @@ export async function toggleAgentPlugin(
       await loadAgentPlugins(request, profile)
     }
 
-    return true
+    return outcome
   } catch (e) {
     notifyError(e, failMessage)
 
-    return false
+    return { ok: false, restartRequired: false, restartPending: false }
   } finally {
-    $agentPluginBusy.set(null)
+    if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
+      $agentPluginBusy.set(null)
+    }
   }
 }
 
@@ -252,6 +340,11 @@ export interface AgentPluginInstallResult {
   ok: boolean
   /** The client stopped waiting; the backend may still finish the install. */
   timedOut?: boolean
+  /** Refused: the source moved off the reviewed commit (`isSourceMovedRefusal`). */
+  sourceMoved?: boolean
+  /** Refused at admission by a backend that predates `inspected_sha`: nothing was installed, and an install
+   *  there cannot be held to the reviewed commit. Only the user may choose to install without it. */
+  inspectedShaUnsupported?: boolean
   pluginName?: string
   warnings?: string[]
   missingEnv?: string[]
@@ -286,6 +379,55 @@ const NO_LIVE: AgentPluginLiveNow = { mcpServers: [], skills: [] }
 // giving normal installs time to return their authoritative result.
 const PLUGIN_INSTALL_REQUEST_TIMEOUT_MS = 120_000
 
+interface InstallReply {
+  ok?: boolean
+  plugin_name?: string
+  warnings?: string[]
+  missing_env?: string[]
+  enabled?: boolean
+  activation?: {
+    live_now?: {
+      mcp_servers?: AgentPluginLiveServer[]
+      skills?: { name: string }[]
+    } | null
+    deferred?: Record<string, string[]>
+  } | null
+  error?: string
+}
+
+/** The message `tui_gateway/contracts/registry.py::validate_params` opens its admission refusal with. */
+const INSPECTED_SHA_ADMISSION_REFUSAL = 'invalid params for plugins.manage: inspected_sha: '
+
+/** A backend predating `inspected_sha` (native Desktop on an older SSH/URL/Cloud runtime) refuses the
+ *  whole install at admission (code 4000, handler never ran). Installing there without the field takes
+ *  whatever the source holds at that moment, so the dialog asks the user first; nothing resends on its
+ *  own. Only that refusal qualifies: the code AND a message that OPENS with the admission prefix. Any
+ *  other error (a 5026 install failure echoing a git server's text included) is an ordinary failure.
+ *  Delete once no supported backend predates the field. */
+function backendPredatesInspectedSha(params: Record<string, unknown>, error: unknown): boolean {
+  return (
+    'inspected_sha' in params &&
+    error instanceof JsonRpcGatewayError &&
+    error.code === 4000 &&
+    error.message.startsWith(INSPECTED_SHA_ADMISSION_REFUSAL)
+  )
+}
+
+/** Why the backend refused an install (`tui_gateway/methods_tools.py::_refusal_data`): the source is no
+ *  longer at the commit the dialog reviewed (read it again, never resend that commit), or a plugin of that
+ *  name is installed (Force replaces it). */
+type RefusalReason = 'exists' | 'source_moved'
+
+function refusalReason(error: unknown): RefusalReason | undefined {
+  const reason = jsonRpcErrorReason(error)
+
+  return reason === 'exists' || reason === 'source_moved' ? reason : undefined
+}
+
+export function isSourceMovedRefusal(error: unknown): boolean {
+  return refusalReason(error) === 'source_moved'
+}
+
 export async function installAgentPlugin(
   request: GatewayRequest,
   opts: {
@@ -297,40 +439,28 @@ export async function installAgentPlugin(
     catalogName?: string
     /** Pin a custom source to one full commit SHA (team-wide reproducible install). */
     ref?: string
+    /** The commit the install dialog inspected: a custom source with no `ref` whose branch moved since is
+     *  refused by the backend, never installed at the new tip. */
+    inspectedSha?: string
     /** Target profile's HERMES_HOME (null/undefined = backend launch profile). */
     profile?: string | null
   }
 ): Promise<AgentPluginInstallResult> {
+  const params = withProfile(
+    {
+      action: 'install',
+      identifier: opts.identifier,
+      force: Boolean(opts.force),
+      enable: opts.enable ?? true,
+      ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
+      ...(opts.ref ? { ref: opts.ref } : {}),
+      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {})
+    },
+    opts.profile
+  )
+
   try {
-    const result = await request<{
-      ok?: boolean
-      plugin_name?: string
-      warnings?: string[]
-      missing_env?: string[]
-      enabled?: boolean
-      activation?: {
-        live_now?: {
-          mcp_servers?: AgentPluginLiveServer[]
-          skills?: { name: string }[]
-        } | null
-        deferred?: Record<string, string[]>
-      } | null
-      error?: string
-    }>(
-      'plugins.manage',
-      withProfile(
-        {
-          action: 'install',
-          identifier: opts.identifier,
-          force: Boolean(opts.force),
-          enable: opts.enable ?? true,
-          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
-          ...(opts.ref ? { ref: opts.ref } : {})
-        },
-        opts.profile
-      ),
-      PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
-    )
+    const result = await request<InstallReply>('plugins.manage', params, PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
 
     if (!result?.ok) {
       return { ok: false, error: result?.error || 'Install failed', live: NO_LIVE, nextChat: false }
@@ -358,10 +488,180 @@ export async function installAgentPlugin(
     return {
       ok: false,
       timedOut: /^request timed out after \d+s: plugins\.manage$/.test(message),
+      sourceMoved: isSourceMovedRefusal(e),
+      inspectedShaUnsupported: backendPredatesInspectedSha(params, e),
       error: message,
       live: NO_LIVE,
       nextChat: false
     }
+  }
+}
+
+/** What a repository holds, the shape native Desktop's `probePluginRepo` answers. `unavailable`: the
+ *  backend cannot inspect at all (it predates `plugins.manage inspect`), which no retry changes. */
+export interface AgentPluginInspection {
+  ok: boolean
+  agent: boolean
+  desktop: boolean
+  agentName?: string | null
+  desktopName?: string | null
+  warnings: string[]
+  insecure?: boolean
+  /** The commit the backend read; absent when it reported none or not a full SHA. */
+  sha?: string
+  /** Read at the catalog entry's pin, as a catalog install checks it out: `sha` is what that install must be. */
+  catalogPin?: boolean
+  unavailable?: boolean
+  error?: string
+}
+
+// `_run_action`'s unknown action, and JSON-RPC's unknown method.
+const INSPECT_UNSUPPORTED_CODES = new Set([4017, -32601])
+/** A backend that predates `install_desktop`: it answers the action as unknown (4017). */
+const INSTALL_DESKTOP_UNSUPPORTED_CODES = new Set([4017, -32601])
+
+/** Inspect a source through the backend (`plugins.manage inspect`): it clones into a temp folder and
+ *  reports which halves ship, installing and running nothing. For a renderer with no Git of its own
+ *  (the browser-hosted app); native Desktop inspects in Electron. Never rejects. */
+export async function inspectAgentPlugin(
+  request: GatewayRequest,
+  opts: { identifier: string; catalogName?: string; profile?: string | null }
+): Promise<AgentPluginInspection> {
+  try {
+    const result = await request<{
+      ok?: boolean
+      agent?: boolean
+      desktop?: boolean
+      agent_name?: string | null
+      desktop_name?: string | null
+      sha?: string | null
+      warnings?: string[]
+      insecure?: boolean
+      error?: string
+    }>(
+      'plugins.manage',
+      withProfile(
+        {
+          action: 'inspect',
+          identifier: opts.identifier,
+          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {})
+        },
+        opts.profile
+      ),
+      // A clone runs on the backend, as an install's does. One that outlasts this wait keeps running
+      // there, and Retry collects its answer instead of starting another clone.
+      PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
+    )
+
+    const ok = Boolean(result?.ok)
+
+    return {
+      ok,
+      agent: ok && Boolean(result.agent),
+      desktop: ok && Boolean(result.desktop),
+      agentName: result?.agent_name ?? null,
+      desktopName: result?.desktop_name ?? null,
+      warnings: result?.warnings ?? [],
+      insecure: Boolean(result?.insecure),
+      ...(ok && typeof result.sha === 'string' && COMMIT_SHA_RE.test(result.sha)
+        ? { sha: result.sha.toLowerCase() }
+        : {}),
+      ...(ok && opts.catalogName ? { catalogPin: true } : {}),
+      ...(ok ? {} : { error: result?.error || 'Inspection failed' })
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      unavailable: e instanceof JsonRpcGatewayError && INSPECT_UNSUPPORTED_CODES.has(e.code ?? 0),
+      error: e instanceof Error ? e.message : String(e)
+    }
+  }
+}
+
+/** Install a repository's desktop half onto the host that serves this client (`plugins.manage
+ *  install_desktop`). Native Desktop clones one itself; a browser-hosted renderer has no disk of its
+ *  own, so it asks the backend that serves the tab and the plugin appears in the folder the Webapp
+ *  already loads. Never rejects. */
+/** A desktop half's install answer, from Electron's installer or the backend's (`installDesktopPluginHalf`). */
+export interface DesktopHalfInstallResult {
+  ok: boolean
+  pluginName?: string
+  /** The backend predates the action: no retry changes that (a build older than this one). */
+  unsupported?: boolean
+  /** Refused: the source moved off the reviewed commit (`isSourceMovedRefusal`). */
+  sourceMoved?: boolean
+  /** Refused: a plugin of that name is installed there. Force replaces it. */
+  exists?: boolean
+  error?: string
+}
+
+export async function installDesktopPluginHalf(
+  request: GatewayRequest,
+  opts: { identifier: string; catalogName?: string; force?: boolean; profile?: string | null; ref?: string }
+): Promise<DesktopHalfInstallResult & { pairedWithAgent?: boolean; warnings: string[] }> {
+  try {
+    const result = await request<{
+      ok?: boolean
+      plugin_name?: string
+      paired_with_agent?: boolean
+      warnings?: string[]
+      error?: string
+    }>(
+      'plugins.manage',
+      withProfile(
+        {
+          action: 'install_desktop',
+          identifier: opts.identifier,
+          force: Boolean(opts.force),
+          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
+          ...(opts.ref ? { ref: opts.ref } : {})
+        },
+        opts.profile
+      ),
+      PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
+    )
+
+    if (!result?.ok) {
+      return { ok: false, warnings: [], error: result?.error || 'Desktop plugin install failed' }
+    }
+
+    return {
+      ok: true,
+      pluginName: result.plugin_name,
+      pairedWithAgent: Boolean(result.paired_with_agent),
+      warnings: result.warnings ?? []
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      unsupported: e instanceof JsonRpcGatewayError && INSTALL_DESKTOP_UNSUPPORTED_CODES.has(e.code ?? 0),
+      sourceMoved: isSourceMovedRefusal(e),
+      exists: refusalReason(e) === 'exists',
+      warnings: [],
+      error: e instanceof Error ? e.message : String(e)
+    }
+  }
+}
+
+/** Remove one installed desktop plugin folder from the host that serves this client
+ *  (`plugins.manage remove_desktop`); a package's own half is refused by the backend unless forced.
+ *  Never rejects. */
+export async function removeDesktopPluginHalf(
+  request: GatewayRequest,
+  opts: { force?: boolean; name: string; profile?: string | null }
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const result = await request<{ ok?: boolean; error?: string }>(
+      'plugins.manage',
+      withProfile({ action: 'remove_desktop', name: opts.name, force: Boolean(opts.force) }, opts.profile)
+    )
+
+    return result?.ok ? { ok: true } : { ok: false, error: result?.error || 'Desktop plugin removal failed' }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
 }
 
@@ -402,6 +702,7 @@ export async function updateAgentPlugin(
   options: AgentPluginUpdateOptions = {}
 ): Promise<AgentPluginUpdateOutcome> {
   $agentPluginBusy.set(name)
+  const generation = loadGeneration
 
   const params: PluginsManageParams = { action: 'update', name }
 
@@ -437,7 +738,9 @@ export async function updateAgentPlugin(
       throw new Error(failMessage)
     }
 
-    await loadAgentPlugins(request, profile)
+    if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
+      await loadAgentPlugins(request, profile)
+    }
 
     return { kind: result.unchanged ? 'unchanged' : 'applied' }
   } catch (e) {
@@ -445,7 +748,72 @@ export async function updateAgentPlugin(
 
     return { kind: 'failed' }
   } finally {
-    $agentPluginBusy.set(null)
+    if ($agentPluginBusy.get() === name) {
+      $agentPluginBusy.set(null)
+    }
+  }
+}
+
+/** Outcome of `checkAgentPlugins`: `supported: false` when the backend predates the action. */
+export interface AgentPluginCheckResult {
+  supported: boolean
+  checked: number
+  updatesAvailable: number
+  results: PluginCheckRow[]
+}
+
+// `_run_action`'s unknown action, and JSON-RPC's unknown method.
+const CHECK_UNSUPPORTED_CODES = new Set([4017, -32601])
+
+/** Ask the backend to check every installed plugin for updates (`plugins.manage
+ *  check`, the read-only `hermes plugins check-updates`) and refresh the shared
+ *  list from the answer. Nothing is installed or applied. A backend that predates
+ *  the action (4017 / unknown method) answers `supported: false` instead of
+ *  throwing; any other failure rejects so the caller can report it. */
+export async function checkAgentPlugins(
+  request: GatewayRequest,
+  profile?: string | null
+): Promise<AgentPluginCheckResult> {
+  const generation = loadGeneration
+
+  try {
+    const result = await request<{ check_results?: PluginCheckRow[]; plugins?: AgentPluginRow[] }>(
+      'plugins.manage',
+      withProfile({ action: 'check' }, profile),
+      // A check hits the network per plugin (git ls-remote / a feed fetch), like an install's clone.
+      PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
+    )
+
+    const rows = result?.check_results ?? []
+
+    // Same scoping as a load: a check for another profile must not replace this one's list.
+    if (
+      result?.plugins &&
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === (profile ?? null)
+    ) {
+      $agentPlugins.set(result.plugins.map(normalizeAgentPluginRow))
+      $agentPluginsStatus.set('ready')
+      $agentPluginsError.set(null)
+    }
+
+    const updatesAvailable = result?.plugins
+      ? result.plugins.filter(plugin => plugin.update_available === true).length
+      : rows.filter(row => row.update_available === true).length
+
+    return {
+      supported: true,
+      checked: rows.length,
+      updatesAvailable,
+      results: rows
+    }
+  } catch (e) {
+    if (e instanceof JsonRpcGatewayError && CHECK_UNSUPPORTED_CODES.has(e.code ?? 0)) {
+      return { supported: false, checked: 0, updatesAvailable: 0, results: [] }
+    }
+
+    throw e
   }
 }
 
@@ -460,6 +828,14 @@ export async function removeAgentPlugin(
   profile?: string | null
 ): Promise<boolean> {
   $agentPluginBusy.set(name)
+  const generation = loadGeneration
+  const scope = profile ?? null
+  // `name` is the row's canonical key when the caller has it (two installs can share a manifest name),
+  // else a name. The key is read from the list the user removed it from: by the reply another owner's
+  // list may be loaded, and the pending restart is keyed by the canonical key, not the name.
+  const removed =
+    $agentPlugins.get().find(row => row.key === name) ?? $agentPlugins.get().find(row => row.name === name)
+  const removedKey = removed?.key ?? name
 
   try {
     const result = await request<{ ok?: boolean }>('plugins.manage', withProfile({ action: 'remove', name }, profile))
@@ -468,7 +844,19 @@ export async function removeAgentPlugin(
       throw new Error(failMessage)
     }
 
-    $agentPlugins.set($agentPlugins.get().filter(row => row.name !== name))
+    clearAgentPluginPendingRestart(removedKey, scope, request.ownerKey)
+
+    if (removedKey !== name) {
+      clearAgentPluginPendingRestart(name, scope, request.ownerKey)
+    }
+
+    if (
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === scope
+    ) {
+      $agentPlugins.set($agentPlugins.get().filter(row => (row.key ?? row.name) !== removedKey))
+    }
 
     return true
   } catch (e) {
@@ -476,7 +864,9 @@ export async function removeAgentPlugin(
 
     return false
   } finally {
-    $agentPluginBusy.set(null)
+    if ($agentPluginBusy.get() === name) {
+      $agentPluginBusy.set(null)
+    }
   }
 }
 
@@ -504,6 +894,7 @@ export async function saveAgentPluginSettings(
   opts: SaveAgentPluginSettingsOptions
 ): Promise<boolean> {
   $agentPluginBusy.set(opts.key)
+  const generation = loadGeneration
 
   try {
     for (const [env, value] of Object.entries(opts.secrets)) {
@@ -531,7 +922,10 @@ export async function saveAgentPluginSettings(
     // The shared list may belong to another profile by now (a scope switch
     // mid-save): only a list loaded for the profile this save targeted takes
     // its refreshed row, and a refetch would hijack the other profile's view.
-    const ownsList = $agentPluginsProfile.get() === (opts.profile ?? null)
+    const ownsList =
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === (opts.profile ?? null)
 
     if (ownsList && result?.plugin) {
       const refreshed = result.plugin
@@ -547,6 +941,8 @@ export async function saveAgentPluginSettings(
 
     return false
   } finally {
-    $agentPluginBusy.set(null)
+    if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === opts.key) {
+      $agentPluginBusy.set(null)
+    }
   }
 }

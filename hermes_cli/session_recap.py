@@ -7,7 +7,7 @@ import os
 from collections import Counter
 from typing import Any, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from tools.ansi_strip import sanitize_display_text
+from utils.text import sanitize_display_text
 
 _RECENT_TURN_WINDOW = 20  # user/assistant turns considered "recent activity"
 _PROMPT_PREVIEW_CHARS = 140
@@ -146,7 +146,7 @@ def build_recap(
     ``platform`` is accepted for forward compat and does not change behavior."""
     lines: list[str] = ["Session recap"]
     if session_title or session_id:
-        lines[0] += f" — {session_title or session_id[:8]}"
+        lines[0] += f" — {session_title or (session_id[:8] if session_id else '')}"
     if not messages:
         lines.append("  (nothing to recap — no messages yet)")
         return "\n".join(lines)

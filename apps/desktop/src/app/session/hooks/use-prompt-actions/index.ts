@@ -10,12 +10,11 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
-import { clearClarifyRequest } from '@/store/clarify'
-import { setSessionCompacting } from '@/store/compaction'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -26,9 +25,9 @@ import {
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
+import { holdPrompt } from '@/store/held-prompt'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
-import { clearAllPrompts } from '@/store/prompts'
 import {
   $busy,
   $currentCwd,
@@ -42,10 +41,9 @@ import {
 } from '@/store/session'
 import { $sessionStates, isLiveTurnAwaitingEvents, isSessionRemote } from '@/store/session-states'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
-import { clearSessionSubagents } from '@/store/subagents'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
+import { $signUpRequired } from '@/store/visitor-access'
 
 import type {
   ClientSessionState,
@@ -79,6 +77,15 @@ import {
 } from './rewind'
 import { useSlashCommand } from './slash'
 import { captureSteeringSession } from './steering-session'
+import {
+  beginStop,
+  claimStopRetry,
+  clearStoppedTurnPanels,
+  finishStop,
+  offerStopRetry,
+  revertStoppedTurn,
+  stopInterruptParams
+} from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
 import { uploadServerOwnedImage } from './upload-server-image'
@@ -133,7 +140,19 @@ export async function uploadComposerAttachment(
 
   const path = attachment.path ?? ''
   const label = attachment.label || pathLabel(path)
-  const uploadBytes = remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend)
+
+  // Edit-message drops bypass the main composer store, so also resolve their
+  // source descriptor here. Absence means an older browser backend/native file
+  // and retains the existing byte-upload rules.
+  const stagedUpload = attachment.kind === 'file'
+    ? attachment.stagedUpload ?? window.hermesDesktop?.getStagedFileForAttach?.(path)
+    : undefined
+
+  if (stagedUpload && stagedUpload.path !== path) {
+    throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
+  }
+
+  const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
 
   if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
     // Pin HTTP to the same owner before the native byte read yields. Images
@@ -196,9 +215,12 @@ export async function uploadComposerAttachment(
 
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
-      path,
       session_id: liveSessionId,
-      ...(fileDataUrl ? { data_url: fileDataUrl } : {})
+      // Omit path as well as bytes for the provenance-aware branch: an older
+      // RPC implementation must reject it rather than ignore source ownership.
+      ...(stagedUpload
+        ? { staged_upload: stagedUpload }
+        : { path, ...(fileDataUrl ? { data_url: fileDataUrl } : {}) })
     })
 
     if (!result.attached || !result.ref_text) {
@@ -209,6 +231,7 @@ export async function uploadComposerAttachment(
       ...attachment,
       attachedSessionId: liveSessionId,
       refText: result.ref_text,
+      ...(stagedUpload ? { stagedUpload } : {}),
       uploadState: undefined
     }
   }
@@ -250,7 +273,7 @@ interface PromptActionsOptions {
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: () => void
+  startFreshSessionDraft: (options?: { title?: string }) => void
   sttEnabled: boolean
   updateSessionState: (
     sessionId: string,
@@ -462,6 +485,7 @@ export function usePromptActions({
                 path: nextAttachment.path,
                 mime: nextAttachment.mime,
                 refText: nextAttachment.refText,
+                stagedUpload: nextAttachment.stagedUpload,
                 uploadState: nextAttachment.uploadState
               })
             } else {
@@ -680,14 +704,30 @@ export function usePromptActions({
   const submitText = useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
       const visibleText = sanitizeComposerInput(rawText).trim()
+
       const attachments = options?.attachments ?? $composerAttachments.get()
+
+      // Nothing runs for a visitor who must sign up: the composer, a starter idea and a queue drain all
+      // send through here, so the message is held for after sign up and never reaches the gateway.
+      // Attachments are memory-only and cannot survive that navigation (or a checkout), so an
+      // attachment send is refused instead: the draft stays intact rather than losing its files
+      // behind a "sent" that never happened.
+      if ($signUpRequired.get()) {
+        if (attachments.length) {
+          return false
+        }
+
+        holdPrompt(visibleText)
+
+        return true
+      }
 
       if (isSlashCommandText(visibleText)) {
         if (attachments.length) {
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: copy.slashCommandIgnoredBody
+            message: slashWithAttachmentsRefusal(visibleText, copy)
           })
 
           return false
@@ -702,7 +742,7 @@ export function usePromptActions({
 
       return await submitPromptText(rawText, options)
     },
-    [executeSlashCommand, submitPromptText]
+    [copy, executeSlashCommand, submitPromptText]
   )
 
   const transcribeVoiceAudio = useCallback(
@@ -733,6 +773,80 @@ export function usePromptActions({
     [copy.sttDisabled, sttEnabled]
   )
 
+  // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
+  // stop the chat now in front. Only the foreground chat's busy flag is written into the view.
+  const stopSession = useCallback(
+    async (sessionId: string, storedSessionId: null | string) => {
+      const inFront = () => activeSessionIdRef.current === sessionId
+      const currentState = () => updateSessionState(sessionId, state => state)
+
+      // Frontend busy clears immediately; gateway wind-down can lag. Mark so a
+      // fast edit/resend still interrupt-first instead of racing 4009 (#83855).
+      markSessionRecentlyInterrupted(sessionId)
+
+      // Preserve delivered bytes before the interrupted gate rejects later deltas.
+      flushStreamDeltas(sessionId)
+
+      // Shared with the tiles (stop-turn.ts): Stop ends the turn, never its background processes or
+      // subagents (no resetSessionBackground() here; only the rewinds reap them).
+      const attempt = beginStop(sessionId, updater => updateSessionState(sessionId, updater))
+
+      try {
+        await withSessionNotFoundResume(
+          sessionId,
+          storedSessionId,
+          liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+          {
+            requestGateway,
+            onRecovered: recoveredId => {
+              if (inFront()) {
+                activeSessionIdRef.current = recoveredId
+                setActiveSessionId(recoveredId)
+              }
+            }
+          }
+        )
+        // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
+        if (finishStop(attempt, currentState())) {
+          clearStoppedTurnPanels(sessionId)
+
+          if (inFront()) {
+            setMutableRef(busyRef, false)
+            setBusy(false)
+          }
+        }
+      } catch (err) {
+        // The agent is still working: the turn reads running again, with a Retry for that same turn
+        // only (never the chat's next one). Not when the turn settled (or another Stop began)
+        // meanwhile: that state is newer than this Stop's.
+        const { before, stopped } = attempt
+        let retry = false
+
+        if (finishStop(attempt, currentState()) && before && stopped) {
+          const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
+          retry = offerStopRetry(attempt, reverted)
+
+          if (inFront()) {
+            setMutableRef(busyRef, reverted.busy)
+            setBusy(reverted.busy)
+          }
+        }
+
+        const onRetry = () => {
+          if (claimStopRetry(attempt, currentState())) {
+            void stopSessionRef.current(sessionId, storedSessionId)
+          }
+        }
+
+        notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
+      }
+    },
+    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, updateSessionState]
+  )
+
+  const stopSessionRef = useRef(stopSession)
+  stopSessionRef.current = stopSession
+
   const cancelRun = useCallback(async () => {
     // Read from the ref, not the closure-captured `activeSessionId`. The
     // actions bag is a stable ref mutated in place (Object.assign on each
@@ -745,78 +859,19 @@ export function usePromptActions({
     // always reflects the current session — same pattern submitText uses.
     const sessionId = activeSessionIdRef.current
 
-    const releaseBusy = () => {
-      setMutableRef(busyRef, false)
-      setBusy(false)
-    }
-
     setAwaitingResponse(false)
     setTurnStartedAt(null)
 
     if (!sessionId) {
-      releaseBusy()
+      setMutableRef(busyRef, false)
+      setBusy(false)
       setMessages(finalizeStoppedMessages($messages.get()))
 
       return
     }
 
-    // Frontend busy clears immediately; gateway wind-down can lag. Mark so a
-    // fast edit/resend still interrupt-first instead of racing 4009 (#83855).
-    markSessionRecentlyInterrupted(sessionId)
-
-    updateSessionState(sessionId, state => {
-      const streamId = state.streamId
-      const messages = finalizeStoppedMessages(state.messages, streamId)
-
-      return {
-        ...state,
-        messages,
-        busy: false,
-        awaitingResponse: false,
-        streamId: null,
-        pendingBranchGroup: null,
-        needsInput: false,
-        interrupted: true,
-        turnStartedAt: null,
-        turnLive: false
-      }
-    })
-
-    clearSessionTodos(sessionId)
-    clearSessionSubagents(sessionId)
-    resetSessionBackground(sessionId)
-    setSessionDraftingTool(sessionId, '')
-    // Auto-compaction sets a per-session flag that only clears on message.start
-    // / message.complete / error. A hung compaction emits none of those, so the
-    // "Summarizing thread" overlay sticks and Stop is the user's only recourse —
-    // clear it here too so cancelling actually dismisses the panel.
-    setSessionCompacting(sessionId, false)
-    // Stop ends the turn, so the gateway is no longer blocked on any prompt it
-    // raised. Drop this session's pending clarify / approval / sudo / secret so
-    // a dead panel (and the sidebar "needs input" dot) can't linger and accept
-    // an answer the backend will reject.
-    clearAllPrompts(sessionId)
-    clearClarifyRequest(undefined, sessionId)
-
-    try {
-      await withSessionNotFoundResume(
-        sessionId,
-        selectedStoredSessionIdRef.current,
-        liveId => requestGateway('session.interrupt', { session_id: liveId }),
-        {
-          requestGateway,
-          onRecovered: recoveredId => {
-            activeSessionIdRef.current = recoveredId
-            setActiveSessionId(recoveredId)
-          }
-        }
-      )
-      releaseBusy()
-    } catch (err) {
-      releaseBusy()
-      notifyError(err, copy.stopFailed)
-    }
-  }, [activeSessionIdRef, busyRef, copy.stopFailed, requestGateway, selectedStoredSessionIdRef, updateSessionState])
+    await stopSession(sessionId, selectedStoredSessionIdRef.current)
+  }, [activeSessionIdRef, busyRef, selectedStoredSessionIdRef, stopSession])
 
   // The desktop steering action is an immediate correction: the core cancels
   // model generation and rebuilds the live turn with displayed reasoning and
@@ -1039,7 +1094,8 @@ export function usePromptActions({
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
-      confirmDeepTruncate?: boolean
+      confirmDeepTruncate?: boolean,
+      submissionId?: string
     ) =>
       runRewindSubmit(
         requestGateway,
@@ -1058,7 +1114,8 @@ export function usePromptActions({
         truncateRowId,
         sourceText,
         rebindRowIds,
-        confirmDeepTruncate
+        confirmDeepTruncate,
+        submissionId
       ),
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
   )
@@ -1085,9 +1142,16 @@ export function usePromptActions({
 
       // The confirm is a wait of user length: a turn that started or output that landed meanwhile
       // makes the plan (and the rollback snapshot) stale, so drop it rather than cut a live turn.
-      if (!plan || isStaleAfterConfirm(sessionId, messages)) {
+      if (!plan || activeSessionIdRef.current !== sessionId || isStaleAfterConfirm(sessionId, messages)) {
         return
       }
+
+      // Regenerate truncates history (prompt.submit truncate_before_*) just like
+      // restore/edit, so the discarded turns' todos and background processes
+      // belong to an abandoned timeline — drop them before the re-run.
+      clearSessionTodos(sessionId)
+      resetSessionBackground(sessionId)
+      clearPreviewArtifacts(sessionId)
 
       clearNotifications()
       updateSessionState(sessionId, state => applyReloadOptimistic(state, plan))
@@ -1102,7 +1166,8 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          plan.confirmDeepTruncate
+          plan.confirmDeepTruncate,
+          plan.submissionId
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1267,18 +1332,43 @@ export function usePromptActions({
     ]
   )
 
+  // Roll an optimistic edit/truncation back to *messages* (the original history) so the UI stays in
+  // sync with what's persisted instead of stranding a partial timeline; without *messages* only the
+  // busy state is cleared. *ownsForeground* is false when the foreground flags now belong to another
+  // session (the user switched away during a confirm).
+  const rollBackEdit = useCallback(
+    (sessionId: string, messages?: ChatMessage[], ownsForeground = true) => {
+      if (ownsForeground) {
+        setMutableRef(busyRef, false)
+        setBusy(false)
+        setAwaitingResponse(false)
+      }
+
+      updateSessionState(sessionId, state => ({
+        ...state,
+        busy: false,
+        awaitingResponse: false,
+        turnLive: false,
+        turnStartedAt: null,
+        ...(messages ? { messages } : {})
+      }))
+    },
+    [busyRef, updateSessionState]
+  )
+
   // Stale target after compression/resume drift (the cached rowId and ordinal address the
   // pre-compression segment): reload server history, recompute the full edit plan against the
   // refreshed transcript, and retry the real edit once. Do NOT plain-resubmit without a truncation
   // address — that drops rewind semantics and silently appends the edit as a new turn (#82462).
-  // Returns 'sent', or the error to surface and whether that submit carried the deep confirm.
+  // Returns 'done' once the retry was sent, or declined and rolled back; otherwise the error to
+  // surface and whether that submit carried the deep confirm.
   const retryStaleEdit = useCallback(
     async (
       sessionId: string,
       edited: AppendMessage,
       plan: EditPlan & { confirmDeepTruncate: boolean },
       messages: ChatMessage[]
-    ): Promise<'sent' | { surfaced?: unknown; surfacedConfirmed?: boolean; unavailable: boolean }> => {
+    ): Promise<'done' | { surfaced?: unknown; surfacedConfirmed?: boolean; unavailable: boolean }> => {
       let surfacedConfirmed: boolean | undefined
 
       try {
@@ -1288,14 +1378,51 @@ export function usePromptActions({
           await resumeStoredSession(storedId)
         }
 
-        const refreshed = $messages.get()
-        const retryPlan = planEdit(refreshed, edited)
-
-        if (!retryPlan || retryPlan.isFailedTurn) {
+        // The resume can rebind the runtime (or the user switched away meanwhile): surface that as
+        // unavailable rather than drop the edit.
+        if (activeSessionIdRef.current !== sessionId) {
           return { unavailable: true }
         }
 
-        surfacedConfirmed = retryKeepsDeepConfirm(plan, messages, retryPlan, refreshed)
+        // A refresh that keeps the same later turns keeps the user's answer; one that reveals more
+        // asks again. After the dialog the plan is re-aimed by content (revalidateEditPlan), since the
+        // session slice and the $messages mirror are distinct arrays.
+        const refreshed = $messages.get()
+        const first = planEdit(refreshed, edited)
+
+        if (!first || first.isFailedTurn) {
+          return { unavailable: true }
+        }
+
+        const planned = await planEditAfterConfirm({
+          answeredFor: retryKeepsDeepConfirm(plan, messages, first, refreshed) ? refreshed : undefined,
+          confirmDeep: () => confirm(deepCutConfirmRequest(t.assistant.thread)),
+          current: () => currentMessages(sessionId),
+          edited,
+          planning: refreshed,
+          stillOwned: () => activeSessionIdRef.current === sessionId
+        })
+
+        if (planned === null || planned === 'moved') {
+          if (planned === 'moved') {
+            // The edited turn moved while the confirm was open: nothing was sent.
+            notify({ kind: 'warning', message: copy.editFailed })
+          }
+
+          // Nothing was cut. A turn the backend accepted meanwhile (another window, a queued
+          // follow-up) owns the busy flags and the transcript now, so leave both to it. Otherwise,
+          // after a refresh the optimistic edit is already gone: keep whatever history the session
+          // holds now; with no stored session to refresh from, restore the original history. A
+          // switch during the confirm leaves the foreground flags to the session now on screen.
+          if (!$sessionStates.get()[sessionId]?.turnLive) {
+            rollBackEdit(sessionId, storedId ? undefined : messages, activeSessionIdRef.current === sessionId)
+          }
+
+          return 'done'
+        }
+
+        const { messages: target, plan: retryPlan } = planned
+        surfacedConfirmed = retryPlan.confirmDeepTruncate
 
         const survivorRowIds = await submitRewindPrompt(
           sessionId,
@@ -1305,13 +1432,13 @@ export function usePromptActions({
           false,
           retryPlan.truncateRowId,
           retryPlan.sourceText,
-          durableRowIdsForRebind(refreshed),
+          durableRowIdsForRebind(target),
           surfacedConfirmed
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
 
-        return 'sent'
+        return 'done'
       } catch (retryErr) {
         return {
           surfaced: retryErr,
@@ -1320,26 +1447,16 @@ export function usePromptActions({
         }
       }
     },
-    [applySurvivorRowIds, resumeStoredSession, selectedStoredSessionIdRef, submitRewindPrompt]
-  )
-
-  // Roll an optimistic edit/truncation back to the original history so the UI stays in sync with
-  // what's persisted instead of stranding a partial timeline.
-  const rollBackEdit = useCallback(
-    (sessionId: string, messages: ChatMessage[]) => {
-      setMutableRef(busyRef, false)
-      setBusy(false)
-      setAwaitingResponse(false)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        busy: false,
-        awaitingResponse: false,
-        turnLive: false,
-        turnStartedAt: null,
-        messages
-      }))
-    },
-    [busyRef, updateSessionState]
+    [
+      activeSessionIdRef,
+      applySurvivorRowIds,
+      copy.editFailed,
+      resumeStoredSession,
+      rollBackEdit,
+      selectedStoredSessionIdRef,
+      submitRewindPrompt,
+      t
+    ]
   )
 
   const runEdit = useCallback(
@@ -1421,7 +1538,7 @@ export function usePromptActions({
         if (!plan.isFailedTurn && !unavailable && isStaleTargetError(err)) {
           const retried = await retryStaleEdit(sessionId, edited, plan, messages)
 
-          if (retried === 'sent') {
+          if (retried === 'done') {
             return
           }
 

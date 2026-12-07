@@ -22,6 +22,7 @@ import { _electron, type ElectronApplication, expect, type Page } from '@playwri
 import { type CoreSandbox, type ProcInfo, providerConfigYaml, sandboxProcesses } from '../core/harness'
 import { processesRunningFrom } from '../core/process-census'
 import { type ScriptedProvider, startScriptedProvider } from '../core/provider'
+import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
 import { gatedOn, KNOWN } from './gates'
 import { type GithubEdge, startGithubEdge } from './github-edge'
@@ -118,10 +119,15 @@ export interface InstallSession {
  * The pristine install, the scripted provider configured as the user's
  * endpoint, and the GitHub edge the install's update check goes through.
  */
-export async function startInstallSession(): Promise<InstallSession> {
+export async function startInstallSession(options?: { seedDiscoverySplashes?: boolean }): Promise<InstallSession> {
   const facts = restoreInstall()
   const provider = await startScriptedProvider()
   configureProvider(facts, provider.url)
+
+  if (options?.seedDiscoverySplashes !== false) {
+    seedUiPreferences(facts.hermesHome, DISCOVERY_SPLASHES_SEEN, { overwrite: false })
+  }
+
   const edge = await startGithubEdge(facts.sandboxRoot, facts.origin, facts.env.SSL_CERT_FILE)
   // The install's own shell env (a user who works behind the proxy) sees the same edge.
   const env = appEnv(facts, edge.env)
@@ -278,10 +284,17 @@ function exeOf(pid: number): string {
 /**
  * Live Desktop main processes of this install (the packaged exe, not its zygote/renderer/gpu
  * children). A child between fork and exec still shows the main's exe and argv, so a candidate
- * whose parent is itself a candidate is that child, not a second app.
+ * whose parent is itself a candidate is that child, not a second app. Only the packaged exe
+ * counts: Crashpad's handler runs from the same dir with no `--type=`, is reparented to init, and
+ * can outlive the app it served, so the release dir alone would take it for a relaunched app.
  */
 export function desktopMainProcesses(facts: InstallFacts): ProcInfo[] {
-  const candidates = processesRunningFrom(releaseDir(facts)).filter(proc => !/--type=/.test(proc.cmdline))
+  const app = fs.realpathSync(packagedExe(facts))
+
+  const candidates = processesRunningFrom(releaseDir(facts)).filter(
+    proc => exeOf(proc.pid) === app && !/--type=/.test(proc.cmdline)
+  )
+
   const pids = new Set(candidates.map(proc => proc.pid))
 
   return candidates.filter(proc => !pids.has(proc.ppid))
@@ -456,7 +469,9 @@ export async function openAbout(page: Page): Promise<void> {
   await page.evaluate(() => {
     location.hash = '#/settings?tab=about'
   })
-  await expect(page.getByRole('button', { name: /check now|update now/i }).first()).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('button', { name: /check now|check for updates|update now/i }).first()).toBeVisible({
+    timeout: 60_000
+  })
 }
 
 /** Force a check against the (local) origin and wait until the About panel offers "Update now". */

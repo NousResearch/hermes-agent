@@ -11,9 +11,10 @@ import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from time import monotonic_ns
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from agent import relay_runtime
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from agent.portal_tags import get_conversation_context
 from hermes_cli.version_info import get_version_info
 
@@ -36,6 +37,10 @@ _RUNTIME_LOCK = threading.RLock()
 _ABORTED = {"failed": True, "turn_exit_reason": "system_aborted"}
 # The store latch allows one snapshot per 24h; re-reading it hourly keeps task starts cheap.
 _SNAPSHOT_RECHECK_NS = 3_600 * 1_000_000_000
+
+# How long a caller waits for its own marks to reach the store: past a cold store's 5s schema busy
+# timeout, well inside the Desktop backend's 30s request timeout.
+_SAVED_WAIT_TIMEOUT = 10.0
 
 
 def _text(event: dict[str, Any], key: str) -> str:
@@ -629,6 +634,16 @@ class _Runtime:
             _forget(self._sessions, session.session_id, session)
 
     def shutdown(self) -> None:
+        # Callers (the atexit hook, an os._exit flush, a multiplex host's teardown) hold the launch
+        # profile's scope: this profile's own collection gate and send consent decide its exit.
+        with self._owner_scope():
+            if not enabled():  # revoked since its last turn: drop the data, never export it
+                if self._registered:
+                    self.deactivate()
+                return
+            self._close_and_export()
+
+    def _close_and_export(self) -> None:
         with self._sessions_lock:
             self._active = False
             session_ids = list(self._sessions)
@@ -644,10 +659,21 @@ class _Runtime:
         self._deregister()
         self._release()
 
+    @contextlib.contextmanager
+    def _owner_scope(self) -> Iterator[None]:
+        """Bind this runtime's profile home for work that can run outside its own turns."""
+        token = set_hermes_home_override(self.host.profile_key)
+        try:
+            yield
+        finally:
+            reset_hermes_home_override(token)
+
     def _deregister(self) -> None:
         self._safe(self.relay.subscribers.deregister, self._subscriber_name)
         self.host.release_managed_execution(self._subscriber_name)
         self._registered = False
+        # Shutdown deregisters without going through deactivate(); wake waiters and stop late waits.
+        self.subscriber.deactivate()
 
     def deactivate(self) -> None:
         """Stop collection without exporting locally aggregated metrics."""
@@ -752,13 +778,15 @@ class _Runtime:
             self._flush_and_export(failure_message)
 
     def _flush_and_export(self, failure_message: str) -> None:
-        """Flush the Relay subscriber, then export; a failed flush skips the export."""
+        """Flush the Relay subscriber, then export under this profile's scope (its send consent,
+        whoever triggered the flush); a failed flush skips the export."""
         try:
             self.relay.subscribers.flush()
         except Exception:
             logger.warning(failure_message, exc_info=True)
         else:
-            self._export()
+            with self._owner_scope():
+                self._export()
 
     def _abort_session(self, session: _MetricsSession, base_event: dict[str, Any]) -> bool:
         """Mark the session closing and system-abort its open tasks; False if already closing."""
@@ -1024,9 +1052,10 @@ class _Runtime:
         route, usage = model_call.fields, event.get("usage")
         task.cost.add_call(route, usage)
         expected = self._consume_cold(self._cold_key(session.session_id))
+        diverged_at = session.efficiency.answer_prefix()
         cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(), expected=expected)
         if cause is not None:
-            self._emit_rows(session, [eff.cache_break_row(cause, route)])
+            self._emit_rows(session, [eff.cache_break_row(cause, route, diverged_at)])
 
     @staticmethod
     def _cold_key(session_id: str) -> str:
@@ -1052,6 +1081,14 @@ class _Runtime:
         Several causes before one cold read are one break (the first cause names it)."""
         if self._announce_cold(self._cold_key(session_id)):
             self._emit_rows(None, [eff.cache_break_row(cause, route)])
+
+    def record_request_prefix(self, session_id: str, pieces: tuple) -> None:
+        session = self._session({"session_id": session_id}) if session_id else None
+        if session is None:
+            return
+        with session.lock:
+            if not session.closing:
+                session.efficiency.prefix_in_flight = pieces
 
     def record_session_tools(self, session_id: str, agent: Any, tools_for_api: list) -> None:
         session = self._session({"session_id": session_id}) if session_id else None
@@ -1227,13 +1264,19 @@ class _Runtime:
         self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=self._event_metadata())
 
     def record_process_marks_saved(self, marks: list[tuple[str, dict[str, Any]]]) -> int:
-        """Emit ``marks`` and wait for the store; how many settled without a store error."""
+        """Emit ``marks`` and wait for the store; how many settled without a store error.
+
+        Waits for these marks only: ``subscribers.flush()`` would also wait for every managed
+        tool/LLM call in flight in ANY session, stalling an OAuth start behind someone's long tool."""
+        if not marks:
+            return 0
         ticket = uuid.uuid4().hex
         metadata = {**self._event_metadata(), contract.COMMIT_TICKET_KEY: ticket}
-        for mark, data in marks:
-            self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
-        self.relay.subscribers.flush()
-        return self.subscriber.take_saved(ticket)
+        # Tracked before the first emit: delivery may land on Relay's thread before emit returns.
+        with self.subscriber.awaiting(ticket, len(marks)) as wait:
+            for mark, data in marks:
+                self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
+            return wait(_SAVED_WAIT_TIMEOUT)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
         tokens = fields_.model_token_fields(
@@ -1273,9 +1316,11 @@ class _Runtime:
         with self._send_lock:
             # One in-flight pass per process; the next hook fire picks up what is pending.
             if self._send_thread is None or not self._send_thread.is_alive():
-                self._send_thread = threading.Thread(
-                    target=self._run_send_pass, args=(resolved.endpoint,),
-                    name="hermes-shared-metrics-send", daemon=True,
+                from agent.memory_provider import spawn_context_thread
+
+                # Context copy: the pass re-checks consent (still_consented) in THIS profile's scope.
+                self._send_thread = spawn_context_thread(
+                    self._run_send_pass, name="hermes-shared-metrics-send", args=(resolved.endpoint,)
                 )
                 self._send_thread.start()
 
@@ -1394,10 +1439,30 @@ def _reconcile_send_consent_once() -> None:
         logger.warning("Unable to reconcile shared-metrics send consent", exc_info=True)
 
 
+# Hooks whose only effect is a process mark (no task, no scope): gated like record_process_mark.
+_PROCESS_MARK_HOOKS = frozenset({"post_auxiliary_call"})
+
+
+def _process_marks_admitted() -> bool:
+    """Whether the inherited turn lets a process-level mark through.
+
+    A process mark has no owning task and opens no scope, so a turn that has CLOSED does not gate
+    it: background work spawned under the turn (a turn-end compaction pass, title generation)
+    inherits that turn through its copied context and still reports after it ends. A turn Relay
+    skipped (a concurrent turn on the session) keeps gating, open or closed."""
+    turn = relay_runtime.current_turn()
+    return turn is None or turn.relay_enabled
+
+
 def observe_lifecycle(hook_name: str, **kwargs: Any) -> None:
     """Project one Hermes lifecycle event into the core Relay integration."""
     _reconcile_send_consent_once()
-    if not handles_hook(hook_name) or not relay_runtime.relay_instrumentation_enabled():
+    if not handles_hook(hook_name):
+        return
+    if not (
+        _process_marks_admitted() if hook_name in _PROCESS_MARK_HOOKS
+        else relay_runtime.relay_instrumentation_enabled()
+    ):
         return
     runtime = _get_runtime()
     if runtime is None:
@@ -1414,7 +1479,7 @@ def _with_runtime_toolset(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("toolset") or not tool_name:
         return event
     try:
-        from model_tools import get_toolset_for_tool
+        from tools.schemas import get_toolset_for_tool
 
         toolset = get_toolset_for_tool(tool_name)
     except Exception:
@@ -1467,7 +1532,7 @@ def start_task_run(
 def shutdown_runtimes() -> None:
     """Run each live runtime's exit flush now, for a process that leaves through ``os._exit`` (the
     ``hermes -z`` exit) and so never reaches the atexit hook that closes sessions and writes
-    ``task_run.finished`` / ``session.count``."""
+    ``task_run.finished`` / ``session.count``. Each runtime binds its own profile while it does."""
     with _RUNTIME_LOCK:
         runtimes = [runtime for runtime in _RUNTIMES.values() if isinstance(runtime, _Runtime)]
     for runtime in runtimes:
@@ -1507,7 +1572,7 @@ def finish_task_run(
 
 def record_process_mark(mark: str, data: dict[str, Any]) -> None:
     """Emit one process-level decision mark when shared metrics are on (never raises)."""
-    if not enabled() or not relay_runtime.relay_instrumentation_enabled():
+    if not enabled() or not _process_marks_admitted():
         return
     runtime = _get_runtime(retry_failed=True)
     if runtime is not None:
@@ -1518,7 +1583,7 @@ def record_process_marks_saved(marks: list[tuple[str, dict[str, Any]]]) -> int:
     """``record_process_mark`` for facts recovered from a file the caller deletes only once they are
     saved (a busy store would otherwise lose them for good). How many rows are settled: saved, rejected
     by the contract, or nothing to record because collection is off."""
-    if not enabled() or not relay_runtime.relay_instrumentation_enabled():
+    if not enabled() or not _process_marks_admitted():
         return len(marks)
     runtime = _get_runtime(retry_failed=True)
     return (runtime._safe(runtime.record_process_marks_saved, marks) or 0) if runtime is not None else 0
@@ -1538,6 +1603,13 @@ def record_session_tools(session_id: str, agent: Any, tools_for_api: list) -> No
     runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
     if isinstance(runtime, _Runtime):
         runtime._safe(runtime.record_session_tools, session_id, agent, tools_for_api)
+
+
+def record_request_prefix(session_id: str, pieces: tuple) -> None:
+    """Piece digests of the primary request about to go out (caller checked enabled()); never creates a runtime."""
+    runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+    if isinstance(runtime, _Runtime):
+        runtime._safe(runtime.record_request_prefix, session_id, pieces)
 
 
 def record_known_cache_break(cause: str, route: dict[str, str], session_id: str) -> None:

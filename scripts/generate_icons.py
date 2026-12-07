@@ -43,7 +43,7 @@ fitted face and hair stay fixed. Standalone wordmarks remain centered.
 
 GENERATED OUTPUTS ARE COMMITTED. Regular builds and installs consume them and
 never render; flavored release bundles (canary/commit) render to a product dir.
-icons-freshness-check.yml regenerates, runs --check, and fails on any diff.
+The icon step of repo-guards.yml regenerates, runs --check, and fails on any diff.
 
 Rendering: resvg (resvg-py) for SVG -> PNG fidelity at every size.
 Containers: Pillow for multi-size .ico and .icns.
@@ -102,6 +102,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from defusedxml import ElementTree as SafeET
 from PIL import Image
 
 try:
@@ -116,9 +117,10 @@ except ImportError:
 # on the runtime dependencies without the application package installed
 # (Docker, bundles). tests/scripts/test_icon_flavors.py pins it to the canonical one.
 _CANARY_TAG_RE = re.compile(
-    r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-    r"\+canary\.20\d{6}T\d{6}Z$"
+    r"^canary\.(?P<stamp>20\d{6}T\d{6}Z)-v(?P<core>(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$"
 )
+# Commit claims use the same stamped grammar, but retain the SHA badge identity.
+_COMMIT_TAG_RE = re.compile(_CANARY_TAG_RE.pattern.replace("canary", "commit"))
 
 # The nous dark background (#0d1117) — fixed dark tile/background everywhere.
 DARK_HEX = "#0d1117"
@@ -362,7 +364,7 @@ def background_inner(art: IconArt, name: str) -> tuple[str, int, int]:
     if art.colors:
         text = text.replace('fill="#ffffff"', f'fill="{art.colors[0]}"')
         text = text.replace(f'fill="{DARK_HEX}"', f'fill="{art.colors[1]}"')
-    root = ET.fromstring(text)
+    root = SafeET.fromstring(text)
     m = re.fullmatch(r"0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)", root.get("viewBox", ""))
     assert m, f"cannot parse viewBox of {name}"
     w, h = float(m.group(1)), float(m.group(2))
@@ -461,7 +463,7 @@ def portrait_layer(art: IconArt, girl: str, bg: str, join_bottom: float) -> ET.E
     """The registered girl with her lowest nodes dragged down to `join_bottom`
     (the border's inner edge) so hair meets the ring instead of floating."""
     box = GIRL_BOXES[bg]
-    portrait = ET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
+    portrait = SafeET.fromstring(girl_layer(art, girl, box, align="xMidYMax"))
     _, y, portrait_width, portrait_height = box
     _, by, bw, bh = girl_bbox(art, girl)
     scale = min(portrait_width / bw, portrait_height / bh)
@@ -479,7 +481,7 @@ def compose_svg(art: IconArt, girl: str, bg: str, *, badge: bool = True) -> str:
     coordinate space (resvg scales to whatever output size is requested, so
     the composition is size-agnostic — no manual box scaling)."""
     inner, w, h = background_inner(art, bg)
-    background = ET.fromstring(f"<g>{inner}</g>")
+    background = SafeET.fromstring(f"<g>{inner}</g>")
     tile = background.find("{http://www.w3.org/2000/svg}rect")
     assert tile is not None, f"no background rectangle in {bg}"
     geometry = {key: float(tile.attrib[key]) for key in ("x", "y", "width", "height", "rx")}
@@ -859,7 +861,7 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     tag = os.environ.get("HERMES_PAYLOAD_TAG", "")
     commit = os.environ.get("HERMES_BUILD_COMMIT", "")
     if commit:
-        if tag:
+        if tag and not _COMMIT_TAG_RE.fullmatch(tag):
             raise ValueError("Commit builds cannot also select HERMES_PAYLOAD_TAG")
         if not re.fullmatch(r"[a-f0-9]{40}", commit):
             raise ValueError("HERMES_BUILD_COMMIT requires an exact full 40-character SHA")

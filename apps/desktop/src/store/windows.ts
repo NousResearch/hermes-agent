@@ -1,4 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
+import { isBrowserHostedDesktop } from '@/lib/platform'
+
 import { notifyError } from './notifications'
+import type { SessionProfileRoute } from './session-request-router'
 
 // Window flag set by the Electron main process when it opens a standalone
 // session window (see electron/main.ts buildSessionWindowUrl). It rides in the
@@ -162,7 +167,32 @@ export function windowProfileOverride(): null | string {
 // registry-local route, which reads back as null here.
 export function windowConnectionOverride(): null | string {
   try {
-    return new URLSearchParams(window.location.search).get('connectionId') || null
+    return new URLSearchParams(window.location.search).get('connectionId')?.trim() || null
+  } catch {
+    return null
+  }
+}
+
+// Explicit (connectionId, profile) owner route carried by a secondary session
+// pop-out URL (`?win=secondary&connectionId=<id>&profile=<profile>`). Cache-free
+// like windowProfileOverride() so tests and location changes stay honest.
+export function secondaryWindowOwnerRoute(
+  search = typeof window === 'undefined' ? '' : window.location.search
+): { connectionId: string; profile: string } | null {
+  try {
+    const params = new URLSearchParams(search)
+
+    if (params.get('win') !== SECONDARY_WINDOW_FLAG) {
+      return null
+    }
+
+    const connectionId = params.get('connectionId')?.trim() || ''
+
+    if (!connectionId) {
+      return null
+    }
+
+    return { connectionId, profile: params.get('profile')?.trim() || 'default' }
   } catch {
     return null
   }
@@ -179,16 +209,34 @@ export function canOpenNewWindow(): boolean {
   return typeof window !== 'undefined' && typeof window.hermesDesktop?.openWindow === 'function'
 }
 
+type DesktopBridge = Window['hermesDesktop']
+
+// The shell's call that pops the in-app Browser into its own OS window, or
+// undefined where there is none (outside Electron, the Webapp's bridge).
+function browserWindowOpener(): DesktopBridge['openBrowserWindow'] {
+  const open = typeof window === 'undefined' ? undefined : window.hermesDesktop?.openBrowserWindow
+
+  return typeof open === 'function' ? open : undefined
+}
+
+// The shell's call that hands a session to the user's own terminal emulator,
+// or undefined where there is none (outside Electron, the Webapp's bridge).
+function sessionTerminalOpener(): DesktopBridge['openSessionInTerminal'] {
+  const open = typeof window === 'undefined' ? undefined : window.hermesDesktop?.openSessionInTerminal
+
+  return typeof open === 'function' ? open : undefined
+}
+
 // True when the shell can pop the in-app Browser into its own OS window.
 export function canOpenBrowserWindow(): boolean {
-  return typeof window !== 'undefined' && typeof window.hermesDesktop?.openBrowserWindow === 'function'
+  return browserWindowOpener() !== undefined
 }
 
 // True when the shell can hand a session to the user's own terminal emulator.
 // Desktop-only, and a REMOTE connection is excluded by the caller: the terminal
 // we'd open is on this machine, but the session lives on the remote host.
 export function canOpenSessionInTerminal(): boolean {
-  return typeof window !== 'undefined' && typeof window.hermesDesktop?.openSessionInTerminal === 'function'
+  return sessionTerminalOpener() !== undefined
 }
 
 type WindowOpenResult = { ok: boolean; error?: string } | undefined
@@ -207,7 +255,10 @@ async function runWindowOpen(call: () => Promise<WindowOpenResult>, failMessage:
 
     return true
   } catch (err) {
-    notifyError(err, failMessage)
+    // A failure that may yet be undone names its toast so it can take it down (the Webapp's
+    // blocked pop-out, whose window can still open late).
+    const id = (err as { notificationId?: unknown } | null)?.notificationId
+    notifyError(err, failMessage, typeof id === 'string' ? { id } : {})
 
     return false
   }
@@ -226,7 +277,7 @@ async function runWindowOpen(call: () => Promise<WindowOpenResult>, failMessage:
 // (#82768, #61286).
 export async function openSessionInNewWindow(
   sessionId: string,
-  opts?: { watch?: boolean; parentSessionId?: null | string }
+  opts?: { watch?: boolean; parentSessionId?: null | string; ownerRoute?: SessionProfileRoute }
 ): Promise<void> {
   if (!sessionId || !canOpenSessionWindow()) {
     return
@@ -234,21 +285,25 @@ export async function openSessionInNewWindow(
 
   // Lazy imports: `./profile` subscribes to the API client on load, so a
   // static import here would drag it into every page that opens windows.
-  const [{ $activeGatewayProfile, normalizeProfileKey }, { resolveSessionOwner }, { isSessionOwnerRoute }] =
-    await Promise.all([
-      import('./profile'),
-      import('@/app/session/hooks/use-session-actions/utils'),
-      import('./session-request-router')
-    ])
+  const [{ $activeGatewayProfile, normalizeProfileKey }, { $connection }, { isSessionOwnerRoute }] =
+    await Promise.all([import('./profile'), import('./session'), import('./session-request-router')])
 
   await runWindowOpen(async () => {
-    const owner = await resolveSessionOwner(opts?.parentSessionId || sessionId)
+    // The resolver imports session-states, whose initialization reads this
+    // window store. Keep that cycle lazy; an explicit owner needs no resolver.
+    const owner = opts?.ownerRoute ??
+      await (await import('@/app/session/hooks/use-session-actions/utils')).resolveSessionOwner(opts?.parentSessionId || sessionId)
 
     const profile = normalizeProfileKey(
       isSessionOwnerRoute(owner) ? owner.profile : (owner ?? $activeGatewayProfile.get())
     )
 
-    const connectionId = isSessionOwnerRoute(owner) ? owner.connectionId : null
+    const ambientConnectionId = isBrowserHostedDesktop()
+      ? $connection.get()?.connectionId?.trim() || windowConnectionOverride()
+      : null
+    const fallbackConnectionId =
+      ambientConnectionId && ambientConnectionId !== LOCAL_CONNECTION_ID ? ambientConnectionId : null
+    const connectionId = isSessionOwnerRoute(owner) ? owner.connectionId : fallbackConnectionId
 
     return window.hermesDesktop.openSessionWindow(sessionId, { watch: opts?.watch, profile, connectionId })
   }, 'Could not open chat in a new window')
@@ -267,11 +322,13 @@ export async function openNewWindow(route?: { connectionId: null | string; profi
 /** Pop the in-app Browser into its own OS window. Returns whether the
  *  window opened so the caller can dock the tab again on failure. */
 export async function openBrowserInNewWindow(tabId: string): Promise<boolean> {
-  if (!tabId || !canOpenBrowserWindow()) {
+  const openBrowserWindow = browserWindowOpener()
+
+  if (!tabId || !openBrowserWindow) {
     return false
   }
 
-  return runWindowOpen(() => window.hermesDesktop.openBrowserWindow(tabId), 'Could not pop out browser')
+  return runWindowOpen(() => openBrowserWindow(tabId), 'Could not pop out browser')
 }
 
 // Resume a session in the user's own terminal emulator, running the TUI there.
@@ -281,12 +338,11 @@ export async function openSessionInTerminal(
   sessionId: string,
   opts?: { cwd?: string; profile?: string }
 ): Promise<void> {
-  if (!sessionId || !canOpenSessionInTerminal()) {
+  const openInTerminal = sessionTerminalOpener()
+
+  if (!sessionId || !openInTerminal) {
     return
   }
 
-  await runWindowOpen(
-    () => window.hermesDesktop.openSessionInTerminal(sessionId, opts),
-    'Could not open chat in a terminal'
-  )
+  await runWindowOpen(() => openInTerminal(sessionId, opts), 'Could not open chat in a terminal')
 }

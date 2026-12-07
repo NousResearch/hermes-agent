@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from persistence.conversation.sessions import NewSession
 from tui_gateway import server
 
 
@@ -185,7 +187,7 @@ def test_scan_time_is_not_treated_as_session_activity(tmp_path):
     worked_in = tmp_path / "worked-in"
     worked_in.mkdir()
     subprocess.run(["git", "init"], cwd=worked_in, check=True, capture_output=True)
-    server._get_db().create_session("worked-in-session", "cli", cwd=str(worked_in))
+    server._get_db().sessions.create(NewSession(session_id="worked-in-session", source="cli", cwd=str(worked_in)))
 
     never_opened = tmp_path / "never-opened"
     never_opened.mkdir()
@@ -305,6 +307,89 @@ def test_remote_scan_missing_root_does_not_wipe_cache(tmp_path):
     assert seed in joined
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory mode bits")
+def test_remote_scan_unreadable_root_does_not_wipe_cache(tmp_path):
+    """A configured root that exists but can't be listed must merge, never wipe.
+
+    ``os.walk`` swallows the listing error and yields nothing, so without an error hook
+    the scan looks like an authoritative empty result and DELETE-replaces the cache. An
+    unreadable directory the policy excludes stays out of the verdict.
+    """
+    from hermes_cli import projects_db as pdb
+
+    seed = tmp_path / "elsewhere" / "seed-repo"
+    seed.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=seed, check=True)
+    locked = tmp_path / "locked-root"
+    scanned = tmp_path / "scanned"
+    excluded = scanned / "excluded"
+    for path in (locked, excluded):
+        path.mkdir(parents=True)
+    with pdb.connect_closing() as conn:
+        pdb.record_discovered_repos(conn, [(str(seed), "seed-repo")])
+
+    locked.chmod(0)
+    excluded.chmod(0)
+    try:
+        with pdb.connect_closing() as conn:
+            unreadable = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(locked)], "exclude_paths": []})
+            kept = [r["root"] for r in pdb.list_discovered_repos(conn)]
+            excluded_only = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(scanned)], "exclude_paths": [str(excluded)]})
+    finally:
+        locked.chmod(0o755)
+        excluded.chmod(0o755)
+
+    assert not unreadable
+    assert str(seed) in kept
+    assert excluded_only
+
+
+@pytest.mark.parametrize("lands", ["before_walk", "mid_walk"])
+def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch, lands):
+    """A scan whose policy was replaced after its request reconciled must leave the newer rows.
+
+    Settings saves new roots while a warm-up scan of the old roots is in flight; the new policy's
+    request reconciles and records first. The old scan's late write would replace those rows and
+    stamp the old policy key, so the next tree read reconciles them away.
+    """
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import methods_projects
+
+    old_repo, new_repo = tmp_path / "old" / "old-repo", tmp_path / "new" / "new-repo"
+    for repo in (old_repo, new_repo):
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    old_policy = {"enabled": True, "roots": [str(tmp_path / "old")], "exclude_paths": []}
+    new_policy = {"enabled": True, "roots": [str(tmp_path / "new")], "exclude_paths": []}
+    real_walk = os.walk
+
+    def settings_change():
+        monkeypatch.setattr(server.os, "walk", real_walk)
+        with pdb.connect_closing() as other:
+            methods_projects.reconcile_repo_discovery_policy(other, new_policy)
+            server._scan_discovered_repos_remote(other, new_policy)
+
+    def walk_while_settings_change(top, *a, **k):
+        settings_change()
+        yield from real_walk(top, *a, **k)
+
+    with pdb.connect_closing() as conn:
+        methods_projects.reconcile_repo_discovery_policy(conn, old_policy)
+        if lands == "before_walk":
+            settings_change()
+        else:
+            monkeypatch.setattr(server.os, "walk", walk_while_settings_change)
+        stale = server._scan_discovered_repos_remote(conn, old_policy)
+        methods_projects.reconcile_repo_discovery_policy(conn, new_policy)
+        roots = [r["root"] for r in pdb.list_discovered_repos(conn)]
+
+    assert not stale
+    assert roots == [str(new_repo)]
+
+
 def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     """Only a fully-walked scan may replace the stale cache."""
     from hermes_cli import projects_db as pdb
@@ -337,6 +422,41 @@ def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     # A full, authoritative scan replaced the stale cache: the old repo the
     # scan no longer saw is gone from the authoritative set.
     assert stale not in joined
+
+
+def test_remote_scan_expands_tilde_and_clears_when_authoritative_scan_empty(tmp_path, monkeypatch):
+    """Remote scan expands ``~`` in roots/exclusions and clears stale cache when an
+    authoritative scan of configured roots finds zero repositories."""
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import server
+
+    fake_home = tmp_path / "home"
+    scan_root = fake_home / "repos"
+    kept = scan_root / "kept-repo"
+    excluded = scan_root / "skip" / "ignored-repo"
+    for path in (kept, excluded):
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))  # what expanduser reads on Windows
+    policy = {"enabled": True, "roots": ["~/repos/"], "exclude_paths": ["~/repos/skip"]}
+
+    with pdb.connect_closing() as conn:
+        authoritative = server._scan_discovered_repos_remote(conn, policy)
+        rows = pdb.list_discovered_repos(conn)
+
+    assert authoritative
+    assert [(r["root"], r["label"]) for r in rows] == [(str(kept), "kept-repo")]
+
+    # The repo is deleted from disk; the next scan of the same roots finds nothing.
+    shutil.rmtree(kept)
+    with pdb.connect_closing() as conn:
+        authoritative_empty = server._scan_discovered_repos_remote(conn, policy)
+        remaining = pdb.list_discovered_repos(conn)
+
+    assert authoritative_empty
+    assert remaining == []
 
 
 def test_terminal_session_persists_its_launch_cwd():
@@ -453,7 +573,7 @@ def test_disabled_discovery_clears_cache_and_rejects_new_scan(monkeypatch, tmp_p
     subprocess.run(
         ["git", "init"], cwd=session_repo, check=True, capture_output=True
     )
-    server._get_db().create_session("session-repo", "cli", cwd=str(session_repo))
+    server._get_db().sessions.create(NewSession(session_id="session-repo", source="cli", cwd=str(session_repo)))
     _call("projects.record_repos", {"repos": [{"root": str(repo)}]})
 
     monkeypatch.setattr(
@@ -554,14 +674,12 @@ def _create_project(home: Path, name: str, folder: Path, *, use: bool = False) -
 
 def _create_session(home: Path, session_id: str, cwd: Path) -> None:
     """Seed one message-bearing session in ``home``'s state.db."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    db = SessionDB(db_path=home / "state.db")
-    try:
-        db.create_session(session_id, "cli", cwd=str(cwd))
-        db.append_message(session_id, "user", f"hello from {session_id}")
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, session_id, "cli", cwd=str(cwd))
+        seed_messages(db, session_id, {"role": "user", "content": f"hello from {session_id}"})
 
 
 @contextlib.contextmanager
@@ -571,12 +689,12 @@ def _serving_launch_profile(launch_home: Path):
     Both the ambient override AND ``server._hermes_home`` point at it: once the process
     multiplexes, a launch-profile RPC binds the server's own launch home (#118538), so an
     override alone no longer stands in for "this backend was launched here"."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
     token = set_hermes_home_override(launch_home)
     prev_db, prev_error, prev_home = server._db, server._db_error, server._hermes_home
     server._hermes_home = launch_home
-    server._db = SessionDB(db_path=launch_home / "state.db")
+    server._db = open_persistence(profile_scope(home=launch_home), eager=True)
     server._db_error = None
     try:
         yield
@@ -759,3 +877,59 @@ def test_projects_without_a_profile_stay_on_the_launch_home(monkeypatch, tmp_pat
     assert not (Path(os.environ["HERMES_HOME"]) / "projects.db").exists()
 
 
+def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatch, tmp_path):
+    """Telegram/Slack rows have their own Messaging section; with no workspace cwd they
+    used to land in Home as well, listing the same conversation twice."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        for session_id, source in (("local-chat", "desktop"), ("tg-chat", "telegram"), ("slack-chat", "slack")):
+            seed_session(db, session_id, source)
+            seed_messages(db, session_id, {"role": "user", "content": f"hello from {session_id}"})
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+
+    assert tree["scoped_session_ids"] == ["local-chat"]
+    home = next(p for p in tree["projects"] if p.get("isNoProject"))
+    assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
+
+
+def test_project_tree_rows_name_every_lineage_segment():
+    """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
+    carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""
+    import json
+
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db = open_persistence(profile_scope())
+    try:
+        for offset, (sid, source, parent, end) in enumerate((
+                ("plain", "cli", None, None), ("comp-root", "cli", None, "compression"),
+                ("comp-tip", "cli", "comp-root", None), ("loc-a", "local", None, "session_reset"),
+                ("loc-b", "local", "loc-a", None))):
+            seed_session(db, sid, source, parent_session_id=parent)
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET started_at=? WHERE id=?", (1_700_000_000.0 + offset, sid)))
+            seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
+            if end:
+                db.sessions.end(sid, end)
+        db.sessions.patch_model_config("loc-b", {"_reset_from": "loc-a"})
+        db.state_meta.set(
+            "gateway.local_policy.v1:loc-a", json.dumps({"session_id": "loc-a", "lineage": ["loc-a", "loc-b"]}))
+        with server._persistence_for(db) as persistence:
+            sessions = server._project_tree_inputs(persistence, 2000, include_discovered=False)[0]
+    finally:
+        db.close()
+
+    rows = {row["id"]: (row["_lineage_root_id"], row["_lineage_ids"]) for row in sessions}
+    assert rows == {
+        "plain": (None, None),
+        "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
+        "loc-b": (None, ["loc-a", "loc-b"]),
+    }

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
@@ -27,6 +27,7 @@ import {
   SAFE_STORAGE_ENCODING,
   SECRET_FILE_MODE,
   sensitiveFileBlockReason,
+  setSensitiveHermesHome,
   tightenSecretFileMode,
   writeSecretFileAtomic
 } from './hardening'
@@ -530,7 +531,8 @@ test('writeSecretFileAtomic cannot be redirected through a symlink planted at th
     try {
       fs.symlinkSync(victim, `${target}.tmp`, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -636,7 +638,8 @@ test('tightenSecretFileMode never changes a symlink target', context => {
     try {
       fs.symlinkSync(victim, target, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -701,7 +704,7 @@ test('tightenSecretFileMode leaves Windows alone rather than flipping the read-o
   } as any
 
   assert.equal(tightenSecretFileMode('C:\\Users\\me\\connection.json', { fs: fakeFs, platform: 'win32' }), true)
-  assert.deepEqual(chmods, [], 'no chmod on win32')
+  assert.equal(chmods.length, 0, 'no chmod on win32')
 
   // Same fs, POSIX: the chmod does happen, proving the platform gate is what
   // suppressed it above.
@@ -922,6 +925,179 @@ test('resolveReadableFileForIpc blocks common sensitive files', async () => {
   }
 })
 
+test('resolveReadableFileForIpc blocks Hermes credential stores in the home and every profile', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-'))
+  const hermesHome = path.join(tempDir, 'hermes-home')
+
+  try {
+    setSensitiveHermesHome(hermesHome)
+
+    const stores = [
+      'auth.json',
+      'auth.lock',
+      '.anthropic_oauth.json',
+      'webhook_subscriptions.json',
+      'auth/google_oauth.json',
+      'mcp-tokens/github.json',
+      'browser-profile/Default/Cookies',
+      'vault/vault.key',
+      'webapp/session-token',
+      'bws_cache.json',
+      'cache/op_cache.json',
+      'runtime/photon-sidecar.json'
+    ]
+
+    for (const base of [hermesHome, path.join(hermesHome, 'profiles', 'work')]) {
+      for (const rel of stores) {
+        const filePath = path.join(base, rel)
+        fs.mkdirSync(path.dirname(filePath), { recursive: true })
+        fs.writeFileSync(filePath, 'TOKEN_MARKER', 'utf8')
+        await rejectsWithCode(resolveReadableFileForIpc(filePath, { purpose: 'File preview' }), 'sensitive-file')
+      }
+    }
+
+    // Ordinary Hermes files and same-named project files stay previewable.
+    const allowed = [path.join(hermesHome, 'config.yaml'), path.join(tempDir, 'project', 'auth.json')]
+
+    for (const filePath of allowed) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true })
+      fs.writeFileSync(filePath, '{}', 'utf8')
+      assert.equal((await resolveReadableFileForIpc(filePath, { purpose: 'File preview' })).resolvedPath, filePath)
+    }
+  } finally {
+    setSensitiveHermesHome(null)
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+// Symlink creation needs Developer Mode on Windows; false means skip.
+function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junction'): boolean {
+  try {
+    fs.symlinkSync(target, link, type)
+
+    return true
+  } catch (error) {
+    const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
+      return false
+    }
+
+    throw error
+  }
+}
+
+test('resolveReadableFileForIpc blocks a link outside the home that resolves to a Hermes store', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-link-'))
+  const hermesHome = path.join(tempDir, 'hermes-home')
+
+  try {
+    fs.mkdirSync(hermesHome)
+    fs.writeFileSync(path.join(hermesHome, 'auth.json'), 'TOKEN_MARKER', 'utf8')
+    setSensitiveHermesHome(hermesHome)
+
+    const link = path.join(tempDir, 'innocent.json')
+
+    if (!trySymlink(path.join(hermesHome, 'auth.json'), link, 'file')) {
+      return
+    }
+
+    await rejectsWithCode(resolveReadableFileForIpc(link, { purpose: 'File preview' }), 'sensitive-file')
+  } finally {
+    setSensitiveHermesHome(null)
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('resolveReadableFileForIpc blocks relocated Hermes stores read through their real path', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-moved-'))
+  const hermesHome = path.join(tempDir, 'hermes-home')
+  const workHome = path.join(tempDir, 'data', 'work-home')
+  const vaultDir = path.join(tempDir, 'data', 'vault')
+  const authFile = path.join(tempDir, 'data', 'auth-store.json')
+  const envFile = path.join(tempDir, 'data', 'hermes-secrets')
+  const workEnvFile = path.join(tempDir, 'data', 'work-secrets')
+
+  try {
+    fs.mkdirSync(path.join(hermesHome, 'profiles'), { recursive: true })
+    fs.mkdirSync(workHome, { recursive: true })
+    fs.mkdirSync(vaultDir, { recursive: true })
+    fs.writeFileSync(path.join(workHome, 'auth.json'), 'TOKEN_MARKER', 'utf8')
+    fs.writeFileSync(path.join(workHome, 'notes.md'), 'ok', 'utf8')
+    fs.writeFileSync(path.join(vaultDir, 'vault.key'), 'TOKEN_MARKER', 'utf8')
+    fs.writeFileSync(authFile, 'TOKEN_MARKER', 'utf8')
+    fs.writeFileSync(envFile, 'TOKEN_MARKER', 'utf8')
+    fs.writeFileSync(workEnvFile, 'TOKEN_MARKER', 'utf8')
+
+    const linked =
+      trySymlink(workHome, path.join(hermesHome, 'profiles', 'work'), 'junction') &&
+      trySymlink(vaultDir, path.join(hermesHome, 'vault'), 'junction') &&
+      trySymlink(authFile, path.join(hermesHome, 'auth.json'), 'file') &&
+      trySymlink(envFile, path.join(hermesHome, '.env'), 'file') &&
+      trySymlink(workEnvFile, path.join(workHome, '.env'), 'file')
+
+    if (!linked) {
+      return
+    }
+
+    setSensitiveHermesHome(hermesHome)
+
+    for (const filePath of [
+      path.join(workHome, 'auth.json'),
+      path.join(vaultDir, 'vault.key'),
+      authFile,
+      envFile,
+      workEnvFile
+    ]) {
+      await rejectsWithCode(resolveReadableFileForIpc(filePath, { purpose: 'File preview' }), 'sensitive-file')
+    }
+
+    const notes = path.join(workHome, 'notes.md')
+    assert.equal((await resolveReadableFileForIpc(notes, { purpose: 'File preview' })).resolvedPath, notes)
+  } finally {
+    setSensitiveHermesHome(null)
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('sensitiveFileBlockReason re-resolves relocated Hermes stores at most once per window', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-ttl-'))
+  const hermesHome = path.join(tempDir, 'hermes-home')
+  const vaultDir = path.join(tempDir, 'data', 'vault')
+  const notes = path.join(tempDir, 'project', 'notes.md')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const realpath = vi.spyOn(fs.realpathSync, 'native')
+
+  try {
+    fs.mkdirSync(path.join(hermesHome, 'profiles', 'work'), { recursive: true })
+    fs.mkdirSync(vaultDir, { recursive: true })
+    fs.mkdirSync(path.dirname(notes), { recursive: true })
+    fs.writeFileSync(path.join(vaultDir, 'vault.key'), 'TOKEN_MARKER', 'utf8')
+    fs.writeFileSync(notes, 'ok', 'utf8')
+    setSensitiveHermesHome(hermesHome)
+    assert.equal(sensitiveFileBlockReason(notes), null)
+
+    const sweep = realpath.mock.calls.length
+
+    for (let i = 0; i < 20; i++) {
+      assert.equal(sensitiveFileBlockReason(notes), null)
+    }
+
+    assert.equal(realpath.mock.calls.length, sweep)
+
+    if (!trySymlink(vaultDir, path.join(hermesHome, 'vault'), 'junction')) {
+      return
+    }
+
+    vi.setSystemTime(Date.now() + 1_001)
+    assert.ok(sensitiveFileBlockReason(path.join(vaultDir, 'vault.key')))
+  } finally {
+    realpath.mockRestore()
+    vi.useRealTimers()
+    setSensitiveHermesHome(null)
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
 test('resolveReadableFileForIpc blocks symlinks whose realpath is sensitive', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-realpath-'))
 
@@ -933,7 +1109,8 @@ test('resolveReadableFileForIpc blocks symlinks whose realpath is sensitive', as
     try {
       fs.symlinkSync(envPath, linkPath, 'file')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // symlink creation is not permitted on this platform — skip
         return
       }
@@ -979,7 +1156,8 @@ test('resolveDirectoryForIpc accepts directory symlinks or junctions', async () 
     try {
       fs.symlinkSync(directory, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // directory symlink creation is not permitted on this platform — skip
         return
       }
@@ -1106,4 +1284,192 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   // match it back to the tab that probed it.
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
+})
+
+test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-decode-'))
+
+  try {
+    const spaced = path.join(tempDir, 'Screenshot 2026-12-07.png')
+    const pngBytes = Buffer.from('fake-png-bytes')
+    fs.writeFileSync(spaced, pngBytes)
+
+    const encodedPath = path.join(tempDir, 'Screenshot%202026-12-07.png')
+    const dataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+
+    assert.equal(dataUrl, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // An exact literal filename with %20 on disk still wins over the decoded form.
+    const literalBytes = Buffer.from('literal-percent-bytes')
+    fs.writeFileSync(encodedPath, literalBytes)
+    const literalDataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(literalDataUrl, `data:image/png;base64,${literalBytes.toString('base64')}`)
+
+    // Encoded path separators or traversal segments must never be decoded.
+    const nested = path.join(tempDir, 'sub')
+    fs.mkdirSync(nested)
+    await rejectsWithCode(
+      readFileDataUrlForIpc(`${nested}${path.sep}%2e%2e%2fScreenshot%202026-12-07.png`, {
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A1: a path whose percent-decoding introduces a scheme (`file://`) without
+    // changing separator count must never be re-resolved as fresh IPC input.
+    const schemePrefixed = `file%3A//${spaced}`
+    await rejectsWithCode(
+      readFileDataUrlForIpc(schemePrefixed, {
+        baseDir: tempDir,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A2: ENOTDIR (encoded parent is a regular file while decoded parent is a
+    // directory) must preserve ENOTDIR instead of retrying the decoded sibling.
+    const encodedParentFile = path.join(tempDir, 'dir%20one')
+    const decodedParentDir = path.join(tempDir, 'dir one')
+    fs.writeFileSync(encodedParentFile, 'not a dir')
+    fs.mkdirSync(decodedParentDir)
+    fs.writeFileSync(path.join(decodedParentDir, 'shot.png'), pngBytes)
+    await rejectsWithCode(
+      readFileDataUrlForIpc(path.join(encodedParentFile, 'shot.png'), {
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOTDIR'
+    )
+
+    // A8: decoded candidates must still pass rejectUnsafePathSyntax before any stat.
+    const statCalls: string[] = []
+    const spyFs = {
+      promises: {
+        ...fs.promises,
+        stat: (async (target: fs.PathLike) => {
+          statCalls.push(String(target))
+
+          return fs.promises.stat(target)
+        }) as typeof fs.promises.stat
+      }
+    } as typeof fs
+    await rejectsWithCode(
+      readFileDataUrlForIpc(path.join(tempDir, 'globalroot', 'dev%69ce', 'shot.png'), {
+        fs: spyFs,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'device-path'
+    )
+    assert.equal(
+      statCalls.some(entry => entry.toLowerCase().includes('/globalroot/device/')),
+      false,
+      'decoded device path must be blocked before stat'
+    )
+
+    // A9: resolver-supplied baseDir prefixes stay literal; only caller-supplied
+    // path segments are percent-decoded.
+    const encodedBase = path.join(tempDir, 'run%201')
+    const decodedBase = path.join(tempDir, 'run 1')
+    fs.mkdirSync(encodedBase)
+    fs.mkdirSync(decodedBase)
+    fs.writeFileSync(path.join(decodedBase, 'shot.png'), pngBytes)
+    fs.writeFileSync(path.join(decodedBase, 'shot 2.png'), pngBytes)
+    fs.writeFileSync(path.join(encodedBase, 'local shot.png'), pngBytes)
+
+    await rejectsWithCode(
+      readFileDataUrlForIpc('shot.png', {
+        baseDir: encodedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+    await rejectsWithCode(
+      readFileDataUrlForIpc('shot%202.png', {
+        baseDir: encodedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+    const relativeDecoded = await readFileDataUrlForIpc('local%20shot.png', {
+      baseDir: encodedBase,
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(relativeDecoded, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // A10: a relative path with literal `..` escaping baseDir still decodes the
+    // caller-supplied tail while keeping any shared resolver prefix literal.
+    const siblingShared = path.join(tempDir, 'shared')
+    fs.mkdirSync(siblingShared)
+    fs.writeFileSync(path.join(siblingShared, 'shot 1.png'), pngBytes)
+    const escapedRelative = await readFileDataUrlForIpc('../shared/shot%201.png', {
+      baseDir: encodedBase,
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(escapedRelative, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // Walking up into an ancestor of baseDir (all segments came from baseDir)
+    // must never decode baseDir's own segments.
+    const nestedBase = path.join(encodedBase, 'nested')
+    fs.mkdirSync(nestedBase)
+    await rejectsWithCode(
+      readFileDataUrlForIpc('sub%201/../..', {
+        baseDir: nestedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'EISDIR'
+    )
+    const missingEncodedParent = path.join(tempDir, 'ghost%20dir')
+    fs.writeFileSync(path.join(tempDir, 'ghost dir'), pngBytes)
+    await rejectsWithCode(
+      readFileDataUrlForIpc('sub%201/../..', {
+        baseDir: path.join(missingEncodedParent, 'nested'),
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A11: on POSIX, a backslash inside baseDir is a literal filename character,
+    // not a separator, so commonDirectoryPrefix splits on path.sep.
+    if (process.platform !== 'win32') {
+      const backslashBase = path.join(tempDir, 'team\\captures')
+      fs.mkdirSync(backslashBase)
+      fs.writeFileSync(path.join(backslashBase, 'shot 1.png'), pngBytes)
+      const fromBackslashBase = await readFileDataUrlForIpc('shot%201.png', {
+        baseDir: backslashBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      })
+      assert.equal(fromBackslashBase, `data:image/png;base64,${pngBytes.toString('base64')}`)
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 })

@@ -19,16 +19,11 @@ def isolated_home(tmp_path, monkeypatch):
     (home / "skills").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    import hermes_constants
-    monkeypatch.setattr(hermes_constants, "_hermes_home_cache", None, raising=False)
-
     from agent import skill_utils as su
     su._external_dirs_cache_clear()
 
     from tools import skills_tool
-    import tools.skill_manager_tool as smt
     monkeypatch.setattr(skills_tool, "SKILLS_DIR", home / "skills")
-    monkeypatch.setattr(smt, "SKILLS_DIR", home / "skills")
     yield home
     su._external_dirs_cache_clear()
 

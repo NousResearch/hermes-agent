@@ -9,17 +9,27 @@ import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
-import { $dismissedWorktreeIds, $removedWorktreeIds, dismissWorktree, setWorkspaceNodeOpen } from '@/store/layout'
+import {
+  $dismissedWorktreeIds,
+  $removedWorktreeIds,
+  dismissWorktree,
+  setWorkspaceNodeOpen,
+  worktreeDismissalId
+} from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import type { AgentProfileRoute } from '@/store/profile'
 import { removeWorktreePath } from '@/store/projects'
 
 import { SidebarRowStack } from '../chrome'
 
+import { ownedNewSessionHandlers, projectOwnerRoute } from './gateway-project-rows'
 import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
+  computeProjectPageTail,
   mergeRepoWorktreeGroups,
   overlayRepoLanes,
+  type ProjectPageTail,
   type SidebarProjectTree,
   type SidebarSessionGroup,
   type SidebarWorkspaceTree
@@ -37,16 +47,35 @@ export function EnteredProjectContent({
   onNewSessionSplit,
   repoWorktrees,
   liveSessions,
-  removedSessionIds
+  removedSessionIds,
+  paging
 }: {
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
-  onNewSession?: (path: null | string) => void
+  /** `owner` is set for a project another gateway owns: the session starts there. */
+  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void
   onNewSessionSplit?: NewSessionSplitHandler
   repoWorktrees?: Record<string, HermesGitWorktree[]>
   liveSessions?: SessionInfo[]
   removedSessionIds?: ReadonlySet<string>
+  paging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
 }) {
+  const { t } = useI18n()
+  const knownSnapshotIds = useMemo(() => new Set(project.sessionIds ?? []), [project.sessionIds])
+  const hasMore = Boolean(paging?.hasMore)
+  const effectiveHasMore = hasMore || Boolean(project.hasMore)
+  const pageTail = useMemo(
+    () =>
+      project.pageTail !== undefined
+        ? project.pageTail
+        : effectiveHasMore
+          ? computeProjectPageTail(project)
+          : null,
+    [effectiveHasMore, project]
+  )
+  const loadingMore = Boolean(paging?.loadingMore)
+  const onLoadOlder = paging?.loadOlder
+
   if (!project.repos.length) {
     return null
   }
@@ -54,34 +83,60 @@ export function EnteredProjectContent({
   // Home's rows aren't anchored to a folder, so there's no repo or worktree
   // structure to show — just the chats, paged so a huge Home stays cheap.
   if (project.isNoProject) {
-    return <HomeSessions project={project} renderRows={renderRows} />
+    return (
+      <HomeSessions
+        hasMore={hasMore}
+        loadingMore={loadingMore}
+        onLoadOlder={onLoadOlder}
+        project={project}
+        renderRows={renderRows}
+      />
+    )
   }
 
   const single = project.repos.length === 1
+  const owned = ownedNewSessionHandlers(project, onNewSession, onNewSessionSplit)
 
   return (
     <>
       {project.repos.map(repo => (
         <RepoFlatSection
           discoveredWorktrees={repo.path ? repoWorktrees?.[repo.path] : undefined}
+          hasMore={effectiveHasMore}
           key={repo.id}
+          knownSnapshotIds={knownSnapshotIds}
           liveSessions={liveSessions}
-          onNewSession={onNewSession}
-          onNewSessionSplit={onNewSessionSplit}
+          onNewSession={owned.onNewSession}
+          onNewSessionSplit={owned.onNewSessionSplit}
+          owner={projectOwnerRoute(project)}
+          pageTail={pageTail}
           removedSessionIds={removedSessionIds}
           renderRows={renderRows}
           repo={repo}
           showHeader={!single}
         />
       ))}
+      {hasMore && onLoadOlder && (
+        <WorkspaceShowMoreRow
+          disabled={loadingMore}
+          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
+          onClick={onLoadOlder}
+        />
+      )}
     </>
   )
 }
 
 function HomeSessions({
+  hasMore = false,
+  loadingMore = false,
+  onLoadOlder,
   project,
   renderRows
 }: {
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadOlder?: () => void
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
 }) {
@@ -92,9 +147,15 @@ function HomeSessions({
   return (
     <>
       {renderRows(home.shown)}
-      {home.more > 0 && (
+      {home.more > 0 ? (
         <WorkspaceShowMoreRow label={t.sidebar.showMoreIn(home.more, project.label)} onClick={home.showMore} />
-      )}
+      ) : hasMore && onLoadOlder ? (
+        <WorkspaceShowMoreRow
+          disabled={loadingMore}
+          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
+          onClick={onLoadOlder}
+        />
+      ) : null}
     </>
   )
 }
@@ -106,7 +167,11 @@ function RepoFlatSection({
   onNewSession,
   onNewSessionSplit,
   discoveredWorktrees,
+  hasMore,
+  knownSnapshotIds,
   liveSessions,
+  owner,
+  pageTail,
   removedSessionIds
 }: {
   repo: SidebarWorkspaceTree
@@ -115,7 +180,12 @@ function RepoFlatSection({
   onNewSession?: (path: null | string) => void
   onNewSessionSplit?: NewSessionSplitHandler
   discoveredWorktrees?: HermesGitWorktree[]
+  hasMore?: boolean
+  knownSnapshotIds?: ReadonlySet<string>
   liveSessions?: SessionInfo[]
+  /** Another gateway's project: its worktrees are removed and switched on that gateway. */
+  owner?: AgentProfileRoute
+  pageTail?: ProjectPageTail | null
   removedSessionIds?: ReadonlySet<string>
 }) {
   const { t } = useI18n()
@@ -137,10 +207,14 @@ function RepoFlatSection({
       return mergedGroups
     }
 
-    const { groups } = overlayRepoLanes({ ...repo, groups: mergedGroups }, liveSessions ?? [], removedSessionIds)
+    const { groups } = overlayRepoLanes({ ...repo, groups: mergedGroups }, liveSessions ?? [], removedSessionIds, {
+      hasMore,
+      knownSnapshotIds,
+      pageTail
+    })
 
     return mergeRepoWorktreeGroups({ id: repo.id, path: repo.path, groups }, discoveredWorktrees)
-  }, [repo, mergedGroups, discoveredWorktrees, liveSessions, removedSessionIds])
+  }, [repo, mergedGroups, discoveredWorktrees, hasMore, knownSnapshotIds, liveSessions, pageTail, removedSessionIds])
 
   const discoveredWorktreePaths = useMemo(
     () =>
@@ -154,11 +228,13 @@ function RepoFlatSection({
 
   // Main lanes are always visible; linked worktrees can be user-dismissed.
   // Discovery may resurrect a removed worktree, never an explicit sidebar hide.
+  const laneKey = (group: SidebarSessionGroup) => worktreeDismissalId(group.id, owner)
+
   const ordered = overlaidGroups.filter(
     group =>
       group.isMain ||
-      !dismissedWorktrees.includes(group.id) ||
-      (removedWorktrees.includes(group.id) && group.path && discoveredWorktreePaths.has(group.path))
+      !dismissedWorktrees.includes(laneKey(group)) ||
+      (removedWorktrees.includes(laneKey(group)) && group.path && discoveredWorktreePaths.has(group.path))
   )
 
   // Removal asks how: actually `git worktree remove` it, or just hide the lane
@@ -173,8 +249,8 @@ function RepoFlatSection({
     }
 
     try {
-      await removeWorktreePath(repo.path, group.path, { force })
-      dismissWorktree(group.id, { removed: true })
+      await removeWorktreePath(repo.path, group.path, { force }, owner)
+      dismissWorktree(laneKey(group), { removed: true })
     } catch (err) {
       // git refuses a non-force remove on a dirty/locked worktree — offer force
       // rather than dead-ending on an error toast.
@@ -197,6 +273,7 @@ function RepoFlatSection({
           onNewSession={group.isKanban ? undefined : onNewSession}
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
           onRemove={group.isMain || group.isKanban ? undefined : () => setRemoveTarget(group)}
+          owner={owner}
           renderRows={renderRows}
         />
       ))}
@@ -228,7 +305,7 @@ function RepoFlatSection({
       open={Boolean(target)}
       secondaryAction={{
         label: s.projects.removeFromSidebar,
-        onClick: () => target && dismissWorktree(target.id)
+        onClick: () => target && dismissWorktree(laneKey(target))
       }}
       title={`${s.projects.removeWorktree} "${target?.label ?? ''}"?`}
     />

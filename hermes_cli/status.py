@@ -8,7 +8,9 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
-PROJECT_ROOT = Path(__file__).parent.parent.resolve()
+from hermes_cli._startup_fast import project_root_str
+
+PROJECT_ROOT = Path(project_root_str())
 
 from hermes_cli.auth import AuthError, resolve_provider
 from hermes_cli.colors import Colors, color
@@ -131,6 +133,9 @@ def _render_header(ctx):
     paused = _estop_status_line()
     if paused:
         _banner((paused,), Colors.YELLOW, Colors.BOLD)
+    from hermes_cli.profiles_run_elsewhere import keys_note_for_this_home
+    if note := keys_note_for_this_home():  # a profile a plugin runs elsewhere: why its keys show as not set
+        _banner((f"  {note}",), Colors.YELLOW)
 
 
 def _load_ctx_config(ctx) -> None:
@@ -221,6 +226,7 @@ def _render_gateway(ctx):
         if not snapshot.running and named_profile_served_by_running_multiplexer():
             _kv_flag("Status:", True, "running (via the default-profile multiplexer)", "stopped")
             _kv("Manage with:", "hermes gateway status   # from the default profile")
+            _render_web_row(ctx)
             return
         _kv_flag("Status:", snapshot.running, "running", "stopped")
         _kv("Manager:", snapshot.manager)
@@ -236,11 +242,20 @@ def _render_gateway(ctx):
             _kv("Service:", "installed but not managing the current running gateway")
         elif snapshot.service_installed and not snapshot.service_running:
             _kv("Service:", "installed but stopped")
+        _render_web_row(ctx)
     except Exception:
         platform = "linux" if sys.platform.startswith("linux") else sys.platform
         status_text, manager = _GATEWAY_FALLBACK.get(platform, ("N/A", "(not supported on this platform)"))
         _kv("Status:", color(status_text, Colors.DIM))
         _kv("Manager:", manager)
+
+
+def _render_web_row(ctx) -> None:
+    """``Web:`` row on who owns this home's sessions, only where there is something to say (a Webapp, a
+    standalone serve/dashboard, ``dashboard.sessions: legacy``); never on Hermes Cloud. Read-only."""
+    from hermes_cli import serve_cutover
+    if line := serve_cutover.status_line(serve_cutover.collect(thorough=False)):
+        _kv("Web:", line)
 
 
 def _load_json(path: Path, encoding: str = "utf-8"):
@@ -272,18 +287,15 @@ def _render_sessions(ctx):
     # Gateway session count: state.db is the source of truth; fall back to sessions.json for
     # pre-migration installs.
     try:
-        from hermes_state import SessionDB
-        db = SessionDB(db_path=get_hermes_home() / "state.db", read_only=True)
-        try:
-            gateway_rows = db.list_gateway_sessions(active_only=True) or []
-        finally:
-            db.close()
+        from persistence_assembly import open_persistence_reader
+        with open_persistence_reader(get_hermes_home()) as store:
+            gateway_rows = store.sessions.list_gateway_sessions(active_only=True)
     except Exception:
         gateway_rows = []
 
     if gateway_rows:
         _kv("Active:", f"{len(gateway_rows)} session(s)")
-        freshest = max((float(r.get("last_active") or 0) for r in gateway_rows), default=0.0)
+        freshest = max((float(r.last_active or 0) for r in gateway_rows), default=0.0)
         if freshest > 0:
             from hermes_cli.timefmt import relative_time
             print(f"  Last activity:{relative_time(freshest):>13}")
@@ -401,6 +413,7 @@ def _render_summary(ctx):
         _kv_flag("Gateway:", running, text, text)
     except Exception:
         _kv("Gateway:", "unknown")
+    _render_web_row(ctx)
     _summary_row("Platforms:", _connected_platform_labels, "none configured")
     _kv("Jobs:", _cron_summary())
     _banner(("  Run 'hermes status --full' for every section",), Colors.DIM)

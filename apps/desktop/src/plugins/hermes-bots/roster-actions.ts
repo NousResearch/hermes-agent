@@ -120,6 +120,21 @@ function activitySessionId(activity: ReturnType<typeof botActivitySession>): nul
   return ('resolved_id' in activity && activity.resolved_id) || activity.id || null
 }
 
+/** Whether the advancing activity belongs to the conversation already focused
+ *  on screen. Modern hosts require an owner-qualified session match so a side
+ *  chat never suppresses Bot Chat unread (or vice versa); legacy hosts without
+ *  `focusedStoredSessionId` fall back to `$selectedBot`. */
+function isActivityOnScreen(
+  bot: RosterRow,
+  key: string,
+  activity: ReturnType<typeof botActivitySession>,
+  isCanonicalActivity: boolean
+): boolean {
+  return host.state.focusedStoredSessionId
+    ? isActivitySessionFocused(bot, activity)
+    : isCanonicalActivity && $selectedBot.get() === key
+}
+
 /** Detect new inbound activity from a fresh roster: last_active moved past
  *  the watermark for a bot whose chat isn't on screen -> unread + toast.
  *  Watermarks follow botActivitySession (canonical Bot Chat included) —
@@ -153,21 +168,17 @@ export function trackInboundActivity(roster: RosterRow[]) {
       continue
     }
 
-    // Activity in the exact conversation on screen is already visible — never
-    // badge the focused chat. On modern hosts we check the owner-qualified
-    // focused session id directly so selecting a bot via a visible side chat
-    // never suppresses canonical Bot Chat activity (or vice versa).
     const isCanonicalActivity = Boolean(bot.canonical_session) && activity === bot.canonical_session
+    const activityOnScreen = isActivityOnScreen(bot, key, activity, isCanonicalActivity)
 
-    const activityOnScreen = host.state.focusedStoredSessionId
-      ? isActivitySessionFocused(bot, activity)
-      : isCanonicalActivity && $selectedBot.get() === key
+    // Keep canonical transcript refresh independent of unread suppression:
+    // refreshOpenBotChat checks that a canonical id is focused and idle, so
+    // open Bot Chats stay synced even when focusedSessionOwner is absent.
+    if (isCanonicalActivity && (activityOnScreen || $selectedBot.get() === key)) {
+      refreshOpenBotChat(bot)
+    }
 
     if (activityOnScreen) {
-      if (isCanonicalActivity) {
-        refreshOpenBotChat(bot)
-      }
-
       continue
     }
 

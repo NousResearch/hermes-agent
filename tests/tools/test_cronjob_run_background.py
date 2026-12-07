@@ -40,6 +40,27 @@ def _job(job_id):
     return {"id": job_id, "name": f"bg run {job_id}", "prompt": "hi",
             "schedule": {"kind": "cron", "expr": "0 9 * * *"}}
 
+def _take_completion(delegation_id):
+    """Wait for, and consume, *delegation_id*'s completion event.
+
+    The queue is process-wide: an event a test leaves behind is read by the next
+    file's ``completion_queue.empty()`` checks in a pooled worker. Other tests'
+    events are put back.
+    """
+    from terminal_backends.process_registry import process_registry
+
+    def _ours():
+        try:
+            evt = process_registry.completion_queue.get_nowait()
+        except Exception:
+            return None
+        if evt.get("delegation_id") == delegation_id:
+            return evt
+        process_registry.completion_queue.put(evt)
+        return None
+
+    return wait_until(_ours, timeout=10, what=f"completion event for {delegation_id}")
+
 def _bound_session_key(key="agent:main:telegram:dm:123"):
     """Context manager binding the approval session key contextvar."""
     import contextlib
@@ -84,6 +105,7 @@ class TestBackgroundDispatch:
             assert run_started.wait(timeout=5.0), "job never started in background"
         finally:
             run_release.set()
+        _take_completion(res["delegation_id"])
 
     def test_completion_event_reaches_shared_queue(self):
         """The finished run pushes a type='async_delegation' event carrying
@@ -350,6 +372,8 @@ class TestCronjobRunToolIntegration:
                        return_value={"id": "job-bg-12", "name": "bg run",
                                      "last_status": "ok", "last_error": None}):
                 out = json.loads(cronjob(action="run", job_id="job-bg-12"))
+                # The background run must finish under these patches, not the real scheduler's.
+                _take_completion(out["job"]["delegation_id"])
 
         assert out["success"] is True
         assert out["job"]["executed"] is True

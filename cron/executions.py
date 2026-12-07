@@ -199,11 +199,11 @@ def _live_owner_stale_after_seconds() -> Optional[float]:
     live owners — today's behaviour) when the inactivity timeout is 0/unlimited or not a finite
     positive number: with no bound to derive from, fail closed.
     """
-    from cron.scheduler import _cron_inactivity_seconds
+    from cron.jobs import resolve_cron_inactivity_timeout
     from cron.scheduler_script import _get_script_timeout
 
-    inactivity = float(_cron_inactivity_seconds())
-    if not math.isfinite(inactivity) or inactivity <= 0:
+    inactivity = resolve_cron_inactivity_timeout(fail_closed=True)
+    if inactivity is None or not math.isfinite(inactivity) or inactivity <= 0:
         return None
     return max(
         inactivity * CLAIM_TTL_INACTIVITY_HEADROOM,

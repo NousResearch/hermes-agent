@@ -134,7 +134,9 @@ describe('ComposerWorkspaceControls', () => {
     $currentCwd.set('')
     const onChangeCwd = vi.fn(async () => {})
 
-    render(<ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />)
+    render(
+      <ComposerWorkspaceControls busy={false} cwd="" disabled={false} onChangeCwd={onChangeCwd} sessionId="s-home" />
+    )
 
     const trigger = screen.getByTestId('composer-project-pill')
     expect(trigger.textContent).toContain('Home')

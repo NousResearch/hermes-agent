@@ -14,7 +14,7 @@ from typing import Any, Mapping, Optional
 
 from awareness.consent import WatchAccount
 from awareness.filters import FILTERS, TickContext
-from awareness.queue import Change, commit_tick, prune, read_cursor, record_event
+from awareness.queue import Change, commit_tick, known_item_ids, prune, read_cursor, record_event
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from hermes_time import now as _hermes_now
 from tools.connectors.reads import ConnectorReadError, Failure, ReadRequest, connector_read
@@ -99,20 +99,53 @@ def _mcp_definition(server: str) -> WatcherDefinition:
                                          f"Hermes watches ({feeds}).")
 
 
+@dataclass(frozen=True)
+class _Listing:
+    items: list[Mapping[str, Any]]  # feed order; each carries ``_stamp`` when the definition has stamps
+    response: Any                   # the last page read
+    complete: bool                  # False: the page budget ran out with pages left
+
+
+def _page_items(definition: WatcherDefinition, response: Any, items_path: tuple, scoped: bool) -> list[Mapping[str, Any]]:
+    if scoped and definition.items_scope:
+        return [{**item, "_stamp": path_get(entry, definition.item_stamp)}
+                for entry in path_values(response, definition.items_scope)
+                for item in path_values(entry, items_path) if isinstance(item, Mapping)]
+    return [{**item, "_stamp": path_get(item, definition.item_stamp)} if definition.item_stamp else item
+            for item in path_values(response, items_path) if isinstance(item, Mapping)]
+
+
+def _next_page(definition: WatcherDefinition, response: Any) -> Optional[str]:
+    if definition.page_counter:
+        paging = path_get(response, definition.page_counter)
+        page, pages = (paging.get("page"), paging.get("pages")) if isinstance(paging, Mapping) else (None, None)
+        return str(int(page) + 1) if isinstance(page, int) and isinstance(pages, int) and page < pages else None
+    found = path_get(response, definition.next_page) if definition.next_page else None
+    return str(found) if found else None
+
+
+def _reached_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]], cursor: Optional[str]) -> bool:
+    """A newest-first feed needs no older page once a page reaches back to the cursor."""
+    return (definition.newest_first and cursor is not None
+            and any(_as_number(str(item.get("_stamp") or "")) <= _as_number(cursor) for item in items))
+
+
 def _fetch(reader: _Reader, call: Call, items_path: tuple, definition: WatcherDefinition,
-           values: Mapping[str, Optional[str]]) -> tuple[list[Mapping[str, Any]], Any]:
-    """All pages of one listing call: (items, last response)."""
+           values: Mapping[str, Optional[str]], *, scoped: bool) -> _Listing:
+    """Pages of one listing call, up to ``_MAX_PAGES``."""
     items: list[Mapping[str, Any]] = []
     page: Optional[str] = None
     response: Any = None
     for _ in range(_MAX_PAGES):
-        extra = {definition.page_arg: page} if page and definition.page_arg else None
+        extra = ({definition.page_arg: int(page) if definition.page_counter else page}
+                 if page and definition.page_arg else None)
         response = reader.read(call, values, extra)
-        items.extend(item for item in path_values(response, items_path) if isinstance(item, Mapping))
-        page = path_get(response, definition.next_page) if definition.next_page else None
-        if not page:
-            break
-    return items, response
+        page_items = _page_items(definition, response, items_path, scoped)
+        items.extend(page_items)
+        page = _next_page(definition, response)
+        if not page or _reached_cursor(definition, page_items, values.get("cursor")):
+            return _Listing(items, response, complete=True)
+    return _Listing(items, response, complete=False)
 
 
 def _item_id(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional[str]:
@@ -135,20 +168,43 @@ def _summary(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str
     return summary
 
 
-def _with_details(reader: _Reader, definition: WatcherDefinition, items: list[Mapping[str, Any]],
-                  values: Mapping[str, Optional[str]]) -> list[Mapping[str, Any]]:
+def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, items: list[Mapping[str, Any]],
+                  values: Mapping[str, Optional[str]]) -> tuple[list[Mapping[str, Any]], int]:
+    """Items with their detail read, and how many leading items were handled: an item already queued
+    needs no detail call (a re-read backlog costs nothing), at most ``_MAX_DETAILS`` new ones are read,
+    and the items after that cut are left for the next tick."""
     if definition.detail is None:
-        return items
+        return items, len(items)
+    known = known_item_ids(account, [i for i in (_item_id(definition, item) for item in items) if i])
     detailed: list[Mapping[str, Any]] = []
-    for item in items[:_MAX_DETAILS]:
+    reads = 0
+    for index, item in enumerate(items):
         item_id = _item_id(definition, item)
-        if definition.detail_unless in item or item_id is None:
+        if definition.detail_unless in item or item_id is None or item_id in known:
             detailed.append(item)
             continue
+        if reads == _MAX_DETAILS:
+            return detailed, index
+        reads += 1
         response = reader.read(definition.detail, {**values, "id": item_id})
         body = path_get(response, ())
         detailed.append({**item, **body} if isinstance(body, Mapping) else item)
-    return detailed
+    return detailed, len(items)
+
+
+def _partial_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]], handled: int,
+                    cursor: Optional[str]) -> Optional[str]:
+    """The cursor after a tick that could not handle everything it should have: an ascending feed
+    moves to the last stamp whose items were all committed; anything else keeps its cursor, so the
+    next tick reads the rest again (already-queued items are skipped for free)."""
+    if definition.newest_first or not definition.item_stamp:
+        return cursor
+    stamps = [str(item.get("_stamp") or "") for item in items[:handled]]
+    if handled < len(items):
+        cut = str(items[handled].get("_stamp") or "")
+        stamps = [stamp for stamp in stamps if _as_number(stamp) < _as_number(cut)]
+    stamps = [stamp for stamp in stamps if stamp] + ([cursor] if cursor else [])
+    return max(stamps, key=_as_number) if stamps else cursor
 
 
 def _next_cursor(definition: WatcherDefinition, response: Any, items: list[Mapping[str, Any]],
@@ -185,10 +241,11 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if cursor is None and definition.start_cursor is not None:
         start_response = reader.read(definition.start_cursor, values)
     if cursor is None and definition.bootstrap is not None:
-        items, response = _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values)
+        listing = _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values, scoped=False)
     else:
-        items, response = _fetch(reader, definition.feed, definition.items, definition, values)
-    items = _with_details(reader, definition, items, values)
+        listing = _fetch(reader, definition.feed, definition.items, definition, values, scoped=True)
+    items, handled = _with_details(reader, definition, account.key, listing.items, values)
+    complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
     changes: dict[str, Change] = {}
@@ -201,8 +258,10 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if start_response is not None:
         found = path_get(start_response, definition.start_cursor_path)
         new_cursor = str(found) if found not in (None, "") else None
+    elif complete:
+        new_cursor = _next_cursor(definition, listing.response, items, cursor, tick_start)
     else:
-        new_cursor = _next_cursor(definition, response, items, cursor, tick_start)
+        new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     queued = commit_tick(account.key, list(changes.values()), new_cursor)
     record_event("tick", account=account.key, items=len(items), filtered=len(items) - len(changes))
     prune(tick_start)

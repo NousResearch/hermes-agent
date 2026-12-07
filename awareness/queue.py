@@ -23,8 +23,8 @@ from hermes_time import now as _hermes_now
 
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "list_changes",
-    "list_in_states", "prune", "read_cursor", "record_event", "set_states", "take_for_triage",
+    "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "known_item_ids",
+    "list_changes", "list_in_states", "prune", "read_cursor", "record_event", "set_states", "take_for_triage",
 ]
 
 _lock = threading.RLock()
@@ -324,3 +324,17 @@ def prune(now_iso: str) -> int:
                AND julianday(COALESCE(handled_at, received_at)) < julianday(?) - ?""", (now_iso, DONE_ROWS_KEEP_DAYS))
         conn.execute("DELETE FROM awareness_events WHERE julianday(at) < julianday(?) - ?", (now_iso, EVENTS_KEEP_DAYS))
     return int(cur.rowcount or 0)
+
+
+def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:
+    """Which of ``item_ids`` this account already has a row for (in any state)."""
+    if not item_ids:
+        return set()
+    with _transaction() as conn:
+        found: set[str] = set()
+        for start in range(0, len(item_ids), 500):
+            chunk = list(item_ids[start:start + 500])
+            marks = ",".join("?" for _ in chunk)
+            found.update(row["item_id"] for row in conn.execute(
+                f"SELECT item_id FROM awareness_changes WHERE account=? AND item_id IN ({marks})", (account, *chunk)))
+    return found

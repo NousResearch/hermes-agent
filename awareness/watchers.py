@@ -54,7 +54,15 @@ class WatcherDefinition:
     detail_unless: str = ""             # skip the detail call for an item that already has this key
     next_page: Path = ()                # response path of the next page token
     page_arg: str = ""
+    page_counter: Path = ()             # instead of a token: where {"page": n, "pages": m} sits
     window_days: int = 0                # {horizon} = now + window_days
+    # Cursor safety when a tick cannot read everything (page or detail budget): each item's stamp in
+    # feed order, read at ``item_stamp`` on the item or, with ``items_scope``, on the scope entry the
+    # item sits in (``items`` is then relative to it). Ascending feeds move the cursor only to the last
+    # stamp that was fully committed; ``newest_first`` feeds and feeds without stamps keep the cursor.
+    items_scope: Path = ()
+    item_stamp: Path = ()
+    newest_first: bool = False
 
 
 _GMAIL_ID = (("id",), ("messageId",))
@@ -76,7 +84,8 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         bootstrap_items=("messages", "*"),
         feed=Call("GMAIL_LIST_HISTORY", {"user_id": "me", "start_history_id": "{cursor}",
                                          "history_types": ["messageAdded"], "max_results": 100}),
-        items=("history", "*", "messagesAdded", "*", "message"),
+        items_scope=("history", "*"), item_stamp=("id",),
+        items=("messagesAdded", "*", "message"),
         next_page=("nextPageToken",), page_arg="page_token",
         cursor_from=CursorFrom.response, cursor_path=("historyId",),
         detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
@@ -109,6 +118,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         feed=Call("SLACK_SEARCH_MESSAGES", {"query": "to:me", "sort": "timestamp", "sort_dir": "desc",
                                             "count": 50}),
         items=("messages", "matches", "*"),
+        page_arg="page", page_counter=("messages", "paging"), item_stamp=("ts",), newest_first=True,
         cursor_from=CursorFrom.max_item, cursor_path=("ts",),
         item_id=((("channel", "id"),), (("ts",),)),
         summary={

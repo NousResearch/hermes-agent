@@ -141,6 +141,7 @@ export type ConnectionCategoryCounts = Record<ConnectionCategoryKey, number>
 
 function zeroCategoryCounts(): ConnectionCategoryCounts {
   return {
+    business: 0,
     'customers-growth': 0,
     'data-analytics': 0,
     'design-content': 0,
@@ -148,6 +149,7 @@ function zeroCategoryCounts(): ConnectionCategoryCounts {
     money: 0,
     other: 0,
     reference: 0,
+    social: 0,
     'travel-fitness': 0,
     'work-productivity': 0
   }

@@ -89,12 +89,14 @@ function allCards(connectedSlugs: readonly string[] = []): ConnectorCardModel[] 
 }
 
 const CATEGORY_COUNTS = {
+  business: 14,
   'customers-growth': 16,
   'data-analytics': 8,
   'design-content': 10,
   engineering: 24,
   money: 11,
   reference: 6,
+  social: 9,
   'travel-fitness': 4,
   'work-productivity': 20
 } as const
@@ -103,9 +105,9 @@ const section = (sections: readonly ConnectionCardSection[], id: string) =>
   sections.find(candidate => candidate.id === id)
 
 describe('connection taxonomy', () => {
-  it('covers all eight categories with the Figma app counts', () => {
+  it('covers every category with its app counts', () => {
     expect(CONNECTION_TAXONOMY.map(category => category.id)).toEqual([...SIMPLE_CATEGORY_ORDER])
-    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(99)
+    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(122)
 
     for (const category of CONNECTION_TAXONOMY) {
       expect(category.subgroups.flatMap(subgroup => subgroup.apps)).toHaveLength(CATEGORY_COUNTS[category.id])
@@ -305,7 +307,9 @@ describe('main page grouping', () => {
       'connected',
       'suggested',
       'work-productivity',
+      'business',
       'design-content',
+      'social',
       'money',
       'customers-growth',
       'data-analytics',

@@ -9,6 +9,7 @@ import {
   fetchStoredTranscriptAcrossBackends,
   getLatestSessionMessages,
   getSession,
+  type ProfileScope,
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
 } from '@/hermes'
 import { translateNow } from '@/i18n/runtime'
@@ -42,7 +43,7 @@ import {
   sessionTileOwnerRoute,
   setSessionTileDelegate
 } from '@/store/session-states'
-import type { SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
+import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
 import { modelPickKey } from '../../session/hooks/model-pick-ledger'
@@ -56,6 +57,10 @@ import type { usePromptActions } from '../../session/hooks/use-prompt-actions'
 import { singleFlightSessionResume } from '../../session/hooks/use-prompt-actions/single-flight-resume'
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
+import {
+  graftTranscriptPage,
+  rereadPageAfterResumeBarrier
+} from '../../session/hooks/use-session-actions/resume-barrier-reread'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -258,6 +263,33 @@ function resolveResumedTileMessages(params: {
     baselineMessages,
     previousMessages
   )
+}
+
+/**
+ * The REST transcript a cold tile resume merges. A long disconnected turn can
+ * push every loaded row off the newest page, so graftTranscriptPage reads older
+ * pages until one overlaps and the merge keeps earlier history. A turn that
+ * committed between that read and an idle `session.resume` (omitted messages)
+ * is missing from the early page, so a merged tail that is still local is read
+ * once more after that barrier, as the main view does.
+ */
+async function refreshedTileTranscript(
+  resumed: SessionResumeResult,
+  prefetch: null | SessionMessagesResponse,
+  baselineState: ClientSessionState | undefined,
+  fallbackBaselineMessages: ChatMessage[],
+  storedSessionId: string,
+  scope: ProfileScope
+): Promise<ChatMessage[] | null> {
+  if (!prefetch) {
+    return null
+  }
+
+  const baselineMessages = baselineState?.messages ?? fallbackBaselineMessages
+  const early = await graftTranscriptPage(prefetch, baselineMessages, storedSessionId, scope)
+  const reread = await rereadPageAfterResumeBarrier(resumed, early, storedSessionId, scope)
+
+  return (reread.page ?? early).transcript
 }
 
 /**
@@ -621,6 +653,15 @@ export function useSessionTileDelegate({
           throw new Error('resume returned no session id')
         }
 
+        const refreshedTranscript = await refreshedTileTranscript(
+          resumed,
+          prefetch,
+          cached ?? statesAtResumeStart.get(runtimeId),
+          resumeRequestBaselineMessages,
+          storedSessionId,
+          restScope
+        )
+
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, storedSessionId)
 
         // Another resume/rebind won while this request was in flight. Do not
@@ -643,7 +684,7 @@ export function useSessionTileDelegate({
               authoritativeSnapshot,
               baselineMessages,
               cachedStreamId: baselineState?.streamId,
-              prefetchedMessages: toChatMessages(prefetch?.messages ?? resumed.messages ?? []),
+              prefetchedMessages: refreshedTranscript ?? toChatMessages(resumed.messages ?? []),
               previousMessages,
               resumedMessages: toChatMessages(resumed.messages ?? []),
               resumeRequestBaselineMessages,

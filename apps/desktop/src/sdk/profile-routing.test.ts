@@ -44,6 +44,7 @@ vi.mock('@/store/session', async () => {
     $sessions: atom([]),
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
+    getSessionOwnerHints: () => [],
     lineageAliases: (storedId: string) => [storedId],
     rememberedSessionProfile: (_sessions: unknown, _sessionId: null | string, activeProfile: null | string) =>
       (activeProfile ?? '').trim() || 'default',

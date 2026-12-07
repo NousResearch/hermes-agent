@@ -100,6 +100,30 @@ DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
 MAX_SYSTEM_PROMPT_SECTIONS = 32
 MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+
+
+def _resolve_system_prompt_total_chars() -> int:
+    """The aggregate system-prompt budget, overridable from config.
+
+    ``plugins.system_prompt_total_chars`` in ``config.yaml`` overrides the hardcoded 8_000
+    aggregate budget for plugin system-prompt sections. This follows the same pattern as
+    ``plugins.hook_callback_timeout``: an invalid or non-positive value falls back to the
+    default rather than raising, so a typo in a config file can never break the prompt.
+    """
+    default = MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS
+    try:
+        from hermes_cli.config import load_config
+
+        raw = (load_config() or {}).get("plugins", {}).get("system_prompt_total_chars")
+    except Exception:  # a config problem must never break prompt rendering
+        return default
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
 PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
@@ -679,11 +703,12 @@ class PluginDispatchMixin:
             rendered_chars = len(format_system_prompt_section(section.id, text))
             if rendered:
                 rendered_chars += 2  # canonical ``\n\n`` separator
-            if total_chars + rendered_chars > MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS:
+            total_budget = _resolve_system_prompt_total_chars()
+            if total_chars + rendered_chars > total_budget:
                 logger.warning(
                     "Plugin system prompt section %s (%s) exceeded the aggregate "
                     "session budget (%d chars) and was skipped", section.id, section.plugin,
-                    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
+                    total_budget)
                 continue
             rendered.append(
                 RenderedPluginSystemPromptSection(

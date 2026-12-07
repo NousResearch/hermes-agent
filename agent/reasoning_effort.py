@@ -244,6 +244,29 @@ def route_effort(
                         route_effort_overrides(provider, model, base_url))
 
 
+# The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is
+# not supported by the chat template, supported levels: low, high, xhigh', #164122): the levels the
+# template renders distinctly. Closed-set enum wordings ("must be one of") keep the route default.
+_REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,]+)")  # never "unsupported levels:"
+
+
+def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
+    """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
+    match = _REJECTION_LEVEL_LIST_RE.search((error_msg or "").lower())
+    words = re.findall(r"[a-z]+", match.group(1)) if match else ()
+    return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
+
+
+def clamp_config_to_levels(cfg: Optional[dict], levels: Optional[Sequence[str]]) -> Optional[dict]:
+    """``cfg`` with an enabled effort clamped onto the levels a route said it accepts (unchanged when
+    no levels are known, the config is a disable, or the effort is already accepted)."""
+    effort = requested_effort(cfg)
+    if cfg is None or not effort or effort == "none":
+        return cfg
+    clamped = clamp_effort(effort, levels)
+    return cfg if clamped == effort else {**cfg, "effort": clamped}
+
+
 def effort_display_label(
     effort: Optional[str], provider: Optional[str] = None, model: Optional[str] = None,
     api_mode: Optional[str] = None, base_url: Optional[str] = None,

@@ -16,6 +16,7 @@ import {
   type AudioSocketPath,
   type BrowserBootstrap,
   BrowserReauthRequiredError,
+  CloudSignInRequiredError,
   endpointUrl,
   GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
@@ -251,6 +252,12 @@ export function createBrowserConnectionBridge({
             return { agents, error: 'connect-on-demand', reachable: true, row }
           }
 
+          if (error instanceof CloudSignInRequiredError) {
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: error.message, needsSignIn: true, reachable: true, row }
+          }
+
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }
         }
       })
@@ -263,7 +270,8 @@ export function createBrowserConnectionBridge({
         kind: entry.row.kind,
         label: entry.row.label,
         reachable: !('error' in entry) || entry.reachable === true,
-        ...('error' in entry ? { error: entry.error } : {})
+        ...('error' in entry ? { error: entry.error } : {}),
+        ...('needsSignIn' in entry && entry.needsSignIn ? { needsSignIn: true } : {})
       }))
     }
   }

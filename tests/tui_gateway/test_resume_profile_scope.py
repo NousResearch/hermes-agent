@@ -2,9 +2,9 @@
 
 Under a multiplexed gateway launched as profile A, resuming profile B's stored session used to
 evaluate B's persisted ``custom:<name>`` provider against A's config: the deferred (Desktop
-``defer_history``) and cold paths called ``_stored_session_runtime_overrides`` outside
-``_profile_build_scope(ctx.profile_home)``, so a provider defined only in B was "unroutable",
-got healed to A's entry for the same endpoint, and the build in B died with
+``defer_history``), cold and lazy (watch) paths called ``_stored_session_runtime_overrides``
+outside ``_profile_build_scope(ctx.profile_home)``, so a provider defined only in B was
+"unroutable", got healed to A's entry for the same endpoint, and the build in B died with
 ``Unknown provider 'custom:local-code'`` (#115607). Two real homes, A→B: B's ``providers.*``
 entry must survive resume; a launch-profile row keeps resolving against the launch config.
 """
@@ -73,7 +73,8 @@ def _resume(**params):
     return server._sessions[resp["result"]["session_id"]]["resume_runtime_overrides"]
 
 
-@pytest.mark.parametrize("path", [{"defer_history": True, "omit_messages": True}, {}], ids=["deferred", "cold"])
+@pytest.mark.parametrize("path", [{"defer_history": True, "omit_messages": True}, {"lazy": True, "omit_messages": True}, {}],
+                         ids=["deferred", "lazy", "cold"])
 def test_secondary_profile_overrides_resolve_against_its_own_config(homes, path):
     _store(homes["b"], "custom:local-vllm")
 

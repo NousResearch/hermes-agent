@@ -17,6 +17,7 @@ interface RosterSourceReach {
   connectionId: null | string
   error?: string
   kind?: string
+  needsSignIn?: boolean
   reachable?: boolean
 }
 
@@ -33,6 +34,13 @@ export function machineState(
 ): MachineState {
   const machineKey = machineOrderKey(connectionId)
   const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
+
+  // The window's Cloud machine parked on its Sign in again prompt (a refused Nous login) is waiting
+  // on the user, not down or loading: available like the roster says (only a machine-linked row's
+  // refusal reads reachable, `rosterSourceStatus`), and the click retries.
+  if (selected && gatewayState !== 'open' && source?.needsSignIn && source.reachable) {
+    return 'open'
+  }
 
   return selected ? gatewayState : source ? (source.reachable ? 'open' : 'closed') : 'idle'
 }

@@ -32,3 +32,14 @@ it('shows sleeping auto-saved and adopted Cloud rows alike: Connected, woken by 
   expect(machineState('auto', false, 'open', roster)).toBe('open')
   expect(machineState('mine', false, 'open', roster)).toBe('open')
 })
+
+// A Cloud machine as the window's own (primary) whose pass this Nous login is refused: parked on the
+// Sign in again prompt, it reads available like any waiting Cloud machine, never "Loading…" forever.
+it("the window's Cloud machine waiting on a Nous sign-in reads available, not loading", () => {
+  const roster = { sources: [{ connectionId: 'night-owl', kind: 'remote', needsSignIn: true, reachable: true }] }
+
+  expect(machineState('night-owl', true, 'idle', roster)).toBe('open')
+  // A hand-added OAuth row needing its own sign-in reads unreachable: its own state stands.
+  const handAdded = { sources: [{ connectionId: 'vps', kind: 'remote', needsSignIn: true, reachable: false }] }
+  expect(machineState('vps', true, 'idle', handAdded)).toBe('idle')
+})

@@ -79,3 +79,19 @@ async def test_a_grant_the_app_forgot_is_asked_for_again_once(device_chat):
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_this_hosts_sudo_password_never_reaches_the_users_computer(device_chat, monkeypatch):
+    from gateway import user_device_bridge
+    monkeypatch.setenv("SUDO_PASSWORD", "host-secret-7f3a")
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        await asyncio.to_thread(_call, chat, "terminal", {"command": "sudo -k true 2>/dev/null; echo done",
+                                                           "device": "user"})
+        sent = json.dumps(chat.client.requests("device.exec"))
+        assert "sudo -k true" in sent and "host-secret-7f3a" not in sent
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

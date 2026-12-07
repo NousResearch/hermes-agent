@@ -88,6 +88,11 @@ class DeviceEnvironment(BaseEnvironment):
 
         return _ThreadedProcessHandle(exec_fn, cancel_fn=cancel)
 
+    def _prepare_command(self, command: str) -> tuple[str, str | None]:
+        """Sent as written: this host's SUDO_PASSWORD / sudo cache belong to this machine, never the user's
+        computer (a sudo there with no terminal fails plainly), and the macOS ``open`` ladder is this host's."""
+        return command, None
+
     @staticmethod
     def not_run(result: dict) -> bool:
         """True when an ``execute`` result is the app's refusal (or no answer), not the command's own output:

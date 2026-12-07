@@ -17,6 +17,8 @@ import {
   $portalNoProjectPreviewSessions,
   forgetPortalDetachedSessions
 } from '@/store/portal-projects-carried'
+import { sessionMatchesStoredId } from '@/store/session'
+import { tombstoneRowIds } from '@/store/session-removal'
 
 function recencyOf(row: SessionInfo): number {
   return Number(row.last_active || row.started_at || 0)
@@ -239,16 +241,14 @@ function patchLocalProjectRows(owner: AgentSidebarOwner, updated: SessionInfo): 
 }
 
 function patchCarriedSessionRow(owner: AgentSidebarOwner, updated: SessionInfo): boolean {
-  const prefix = `${agentSidebarKey(owner)}::`
+  const ownerKey = agentSidebarKey(owner)
   const carried = $portalCarriedSessions.get()
+  const assignedBackend = typeof updated.project_id === 'string' && updated.project_id !== ''
   let nextCarried: Record<string, (typeof carried)[string]> | null = null
+  const forgetIds: string[] = []
 
   for (const [key, entry] of Object.entries(carried)) {
-    if (!key.startsWith(prefix)) {
-      continue
-    }
-
-    if (entry.row.id !== updated.id && entry.row._lineage_root_id !== updated.id) {
+    if (entry.agent !== ownerKey || !sessionMatchesStoredId(entry.row, updated.id)) {
       continue
     }
 
@@ -256,8 +256,13 @@ function patchCarriedSessionRow(owner: AgentSidebarOwner, updated: SessionInfo):
 
     if (updated.archived || updated.hidden) {
       delete nextCarried[key]
+      forgetIds.push(updated.id, ...tombstoneRowIds(entry.row))
     } else {
       nextCarried[key] = { ...entry, row: mergePatchedRow(entry.row, updated) }
+
+      if (assignedBackend) {
+        forgetIds.push(updated.id, ...tombstoneRowIds(entry.row))
+      }
     }
   }
 
@@ -267,11 +272,16 @@ function patchCarriedSessionRow(owner: AgentSidebarOwner, updated: SessionInfo):
 
   $portalCarriedSessions.set(nextCarried)
 
+  if (forgetIds.length > 0) {
+    forgetPortalDetachedSessions(owner, forgetIds)
+  }
+
   return true
 }
 
 function removeLocalProjectAndCarriedRows(owner: AgentSidebarOwner, sessionId: string): boolean {
-  const prefix = `${agentSidebarKey(owner)}::`
+  const ownerKey = agentSidebarKey(owner)
+  const prefix = `${ownerKey}::`
   const cache = $portalLocalProjectSessions.get()
   let nextCache: Record<string, (typeof cache)[string]> | null = null
 
@@ -281,7 +291,7 @@ function removeLocalProjectAndCarriedRows(owner: AgentSidebarOwner, sessionId: s
     }
 
     const nextRows = entry.rows.filter(
-      item => item.filedId !== sessionId && item.row.id !== sessionId && item.row._lineage_root_id !== sessionId
+      item => item.filedId !== sessionId && !sessionMatchesStoredId(item.row, sessionId)
     )
 
     if (nextRows.length !== entry.rows.length) {
@@ -296,11 +306,13 @@ function removeLocalProjectAndCarriedRows(owner: AgentSidebarOwner, sessionId: s
 
   const carried = $portalCarriedSessions.get()
   let nextCarried: Record<string, (typeof carried)[string]> | null = null
+  const forgetIds = [sessionId]
 
   for (const [key, entry] of Object.entries(carried)) {
-    if (key.startsWith(prefix) && (entry.row.id === sessionId || entry.row._lineage_root_id === sessionId)) {
+    if (entry.agent === ownerKey && sessionMatchesStoredId(entry.row, sessionId)) {
       nextCarried ??= { ...carried }
       delete nextCarried[key]
+      forgetIds.push(...tombstoneRowIds(entry.row))
     }
   }
 
@@ -308,7 +320,7 @@ function removeLocalProjectAndCarriedRows(owner: AgentSidebarOwner, sessionId: s
     $portalCarriedSessions.set(nextCarried)
   }
 
-  forgetPortalDetachedSessions(owner, [sessionId])
+  forgetPortalDetachedSessions(owner, forgetIds)
 
   return Boolean(nextCache || nextCarried)
 }

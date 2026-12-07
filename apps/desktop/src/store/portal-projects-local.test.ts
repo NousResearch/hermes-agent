@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as SessionsApi from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
+import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
@@ -25,6 +26,7 @@ import {
   $portalCarriedSessions,
   $portalDetachedSessionIds,
   $portalNoProjectPreviewSessions,
+  carryPortalSession,
   persistedPortalDetachedIdsFor,
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
@@ -459,5 +461,46 @@ describe('a local-only project after a reload', () => {
     expect(carried).toHaveLength(1)
     expect(carried[0].id).toBe('legacy-det')
     expect(Object.hasOwn(carried[0], 'project_id')).toBe(false)
+  })
+
+  it('patches and removes carried sessions created via carryPortalSession on live deltas', () => {
+    const carriedRow = { ...row('old-carried', 10), project_id: '', title: 'Original title' } as SessionInfo
+    const otherOwner = { connectionId: null, profile: 'other' }
+    const otherRow = {
+      ...row('old-carried', 10),
+      profile: 'other',
+      project_id: '',
+      title: 'Other profile copy'
+    } as SessionInfo
+
+    carryPortalSession(owner, 'old-carried', '', { hydrated: carriedRow, loaded: false })
+    carryPortalSession(otherOwner, 'old-carried', '', { hydrated: otherRow, loaded: false })
+
+    // Live rename delta updates only the matching owner's carried row.
+    const renamed = patchPortalProjectSessionRow(owner, { ...carriedRow, title: 'Renamed title' })
+    expect(renamed.matched).toBe(true)
+    expect(
+      visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'default')?.title
+    ).toBe('Renamed title')
+    expect(
+      visiblePortalCarriedRows($portalCarriedSessions.get()).find(item => item.profile === 'other')?.title
+    ).toBe('Other profile copy')
+
+    // Live archive delta removes the carried row and forgets its persisted detached ID.
+    const archived = patchPortalProjectSessionRow(owner, { ...carriedRow, archived: true })
+    expect(archived.matched).toBe(true)
+    expect(
+      visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')
+    ).toEqual([])
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
+
+    // Live deletion delta removes a carried row created via carryPortalSession (and forgets detached ID).
+    const deleteTarget = { ...row('old-deleted', 8), project_id: '', title: 'Soon deleted' } as SessionInfo
+    carryPortalSession(owner, 'old-deleted', '', { hydrated: deleteTarget, loaded: false })
+    expect(removePortalProjectSessionRow(owner, 'old-deleted')).toBe(true)
+    expect(
+      visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')
+    ).toEqual([])
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
   })
 })

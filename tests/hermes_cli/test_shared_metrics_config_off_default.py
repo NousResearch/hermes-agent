@@ -95,6 +95,14 @@ def test_each_setting_counts_once_a_day_and_packages_against_the_v4_schema(tmp_p
             per_day[counter["period_start"]] = per_day.get(counter["period_start"], 0) + counter["value"]
     assert set(per_day.values()) == {1} and len(per_day) == len(set(days))
     monkeypatch.setattr(shared_metrics, "_utc_now", real_now)
+    # A day an older build already latched (one overwritten row per dimension set) is not counted again.
+    legacy = {"origin": "custom", "setting": "agent.max_turns"}
+    with store._write() as connection:
+        connection.execute("UPDATE telemetry_state SET value = ? WHERE key LIKE ?", (
+            real_now().date().isoformat(), "%agent.max_turns%"))
+        connection.execute("UPDATE telemetry_state SET key = substr(key, 1, instr(key, '@') - 1)"
+                           " WHERE key LIKE ?", ("%agent.max_turns%",))
+    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, legacy, RESOURCE) is False
     [package_path] = [p for p in store.create_and_export_package()
                       if json.loads(p.read_text(encoding="utf-8-sig"))["period_start"].startswith(
                           real_now().date().isoformat())]

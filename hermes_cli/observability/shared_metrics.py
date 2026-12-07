@@ -365,7 +365,13 @@ class SharedMetricsStore:
         def write(connection: sqlite3.Connection) -> None:
             day = today.isoformat()
             cutoff = (today - timedelta(days=_LOCAL_HISTORY_RETENTION_DAYS)).isoformat()
-            connection.execute(  # the single overwritten latch older clients kept, and expired days
+            # Older builds kept one overwritten latch per dimension set: carry its day over, then drop
+            # it with the days past the local history.
+            connection.execute(
+                "INSERT OR IGNORE INTO telemetry_state(key, value)"
+                " SELECT ? || '@' || value, value FROM telemetry_state WHERE key = ?", (base, base),
+            )
+            connection.execute(
                 "DELETE FROM telemetry_state WHERE key = ? OR (key > ? AND key < ? AND value < ?)",
                 (base, f"{base}@", f"{base}@\uffff", cutoff),
             )

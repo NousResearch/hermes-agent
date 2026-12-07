@@ -407,14 +407,14 @@ describe('downloadGatewayMediaFile', () => {
   describe('a chat file card (session id, no pinned profile)', () => {
     afterEach(() => setSessionOwnerResolver(null))
 
-    it("sends the session id with the profile that owns the chat, not the window's", async () => {
-      // The gateway looks session_id up in the profile the request names, so a session id travels with its owning profile.
-      setSessionOwnerResolver(id => (id === 'sess-other' ? 'research' : null))
+    it("sends the session id to the profile and connection that own the chat, not the window's", async () => {
+      // The gateway looks session_id up in the profile the request names, so a session id travels with its owner.
+      setSessionOwnerResolver(id => (id === 'sess-other' ? { connectionId: 'home-ssh', profile: 'research' } : null))
 
       await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-other' })
 
       expect(saveGatewayFile).toHaveBeenCalledWith({
-        connectionId: 'work-ssh',
+        connectionId: 'home-ssh',
         path: '/srv/out/report.zip',
         profile: 'research',
         sessionId: 'sess-other',

@@ -1264,6 +1264,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # true = foreground writes prompt inline; background writes are staged (/memory
         # pending|approve <id>|reject <id>). To disable memory: memory_enabled.
         "write_approval": False,
+        # Optional list of note targets allowed in local /memory approve.
+        "local_review_targets": None,  # null inherits the built-in memory flags
         "memory_char_limit": 2200,   # ~800 tokens at 2.75 chars/token
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
         # Periodic built-in memory review; 0 when an external provider auto-extracts.

@@ -338,7 +338,9 @@ first, set `memory.write_approval: true`. It's a simple on/off gate applied to
 | `false` (default) | Write freely — the gate is off (the pre-gate behaviour). |
 | `true` | Require approval before anything is saved. In the interactive CLI, foreground writes prompt you inline (entries are small enough to read in full). Everywhere else — messaging platforms, scripts, and the background self-improvement review — writes are **staged** for review with `/memory pending`. |
 
-> To turn memory off entirely (not just gate it), set both `memory_enabled: false` and `user_profile_enabled: false`. When both built-in stores are disabled, the built-in `memory` tool is automatically hidden.
+> Set both `memory_enabled: false` and `user_profile_enabled: false` to disable the built-in memory tool and automatic built-in note injection.
+
+Set `memory.local_review_targets` to keep explicit local `/memory approve` available for approved targets without enabling built-in tools or prompt injection. For example, `local_review_targets: [user]` permits an authenticated local owner to apply a pending write to `USER.md` in the active profile. An empty list disables local approval targets. The default, `null`, follows the built-in store flags. This setting applies to local CLI, Desktop, TUI, and local gateway session commands.
 
 Review staged writes from the CLI or any messaging platform:
 

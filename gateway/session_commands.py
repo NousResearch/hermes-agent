@@ -558,6 +558,11 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                 await commit_reasoning_command(authority, actor, ref,
                                                *GatewayConfigLoadersMixin._parse_reasoning_command_args(arg))
             handler = runner._command_handler_table((canonical,))[canonical]
+            if canonical == 'memory' and _first_word(arg) in {'approve', 'apply'}:
+                from gateway.owner_identity import host_owner_subject
+
+                if actor.subject == host_owner_subject():
+                    handler = runner._handle_local_memory_approval
             output = await handler(event)
     if canonical in _APPROVAL_COMMANDS:
         # Settle the answered prompt for every viewer now (`approval.settled`), as approval.respond does.

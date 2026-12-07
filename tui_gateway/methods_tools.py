@@ -921,17 +921,10 @@ _SKILLS_USAGE = ("Unknown /skills subcommand here. "
 
 
 def _pending_subcommand_store(session):
-    """Memory store for the session's own profile: the live agent's store when there is one, else a
-    freshly loaded on-disk store — mirroring cli.py's /memory handler and the gateway's (Desktop/TUI
-    sessions have no long-lived agent store). ``None`` when even that fails, which the shared handler
-    reports as "memory store unavailable" instead of claiming the write was applied."""
-    if session:
-        with contextlib.suppress(Exception):
-            store = getattr(session.get("agent"), "_memory_store", None)
-            if store is not None:
-                return store
+    """Resolve local approval targets under the session's bound profile."""
+    agent = session.get("agent") if session else None
     with contextlib.suppress(Exception):
-        return _tools_mod("tools.memory_tool").load_on_disk_store()
+        return _tools_mod("tools.memory_tool").load_local_review_store(getattr(agent, "_memory_store", None))
     return None
 
 

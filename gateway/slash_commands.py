@@ -1004,6 +1004,16 @@ class GatewaySlashCommandsMixin(
             set_mode_fn=self._write_approval_setter("memory", event))
         return out if out is not None else t("gateway.memory.unknown_subcommand")
 
+    async def _handle_local_memory_approval(self, event: MessageEvent) -> str:
+        """Apply the local review policy after session.commands authenticates the owner."""
+        from approval import write_approval as wa
+        from hermes_cli.write_approval_commands import handle_pending_subcommand
+        from tools.memory_tool import load_local_review_store
+
+        return handle_pending_subcommand(
+            wa.MEMORY, event.get_command_args().split(), memory_store=load_local_review_store()
+        )
+
     async def _handle_skills_command(self, event: MessageEvent) -> str:
         """Handle /skills on the gateway — pending skill-write review only (hub stays CLI-only). Gated
         by ``skills.write_approval`` but still answers when staged writes exist after the gate is off

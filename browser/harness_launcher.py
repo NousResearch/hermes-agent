@@ -54,7 +54,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     as_approved = _approval_check(pins)
     _helpers_from_source(as_approved)
     if pins is not None:
-        _pin_env(as_approved)
+        _pin_env(as_approved, harness_only=True)
         _pin_daemon(pins)
     spec = importlib.util.spec_from_file_location("hermes_browser_use_shot", shot_path)
     shot = importlib.util.module_from_spec(spec)
@@ -68,7 +68,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
 def daemon(pins: dict[str, Optional[str]]) -> None:
     """The harness daemon :func:`run` spawned: it reads the workspace ``.env`` at import, as the approved bytes or
     not at all. Everything else about it is the harness's own ``python -m browser_harness.daemon``."""
-    _pin_env(_approval_check(pins))
+    _pin_env(_approval_check(pins), harness_only=False)
     runpy.run_module("browser_harness.daemon", run_name="__main__", alter_sys=True)
 
 
@@ -98,11 +98,20 @@ def _decode(data: bytes, encoding=None, errors=None, newline=None) -> str:
     return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors=errors, newline=newline).read()
 
 
-def _pin_env(as_approved: Callable[[str, bytes], bytes]) -> None:
+def _harness_caller(frame_globals: dict) -> bool:
+    name = frame_globals.get("__name__", "")
+    return name == "browser_harness" or name.startswith("browser_harness.")
+
+
+def _pin_env(as_approved: Callable[[str, bytes], bytes], harness_only: bool) -> None:
     """Each harness module that loads the workspace .env reads it (``Path.read_text``, then one line at a time) when
     it is first imported, and some are imported lazily mid-run (admin's ``from .daemon import``). So for the whole
     process the workspace .env reads as the bytes checked on its first read, never the disk again; any other file
-    reads as is. The arguments pass on untouched: ``read_text`` takes ``newline`` only from Python 3.13."""
+    reads as is. The arguments pass on untouched: ``read_text`` takes ``newline`` only from Python 3.13.
+
+    ``harness_only``: only reads made from a ``browser_harness`` module are held; the approved code (which runs as
+    ``__main__``, in browser_harness.run's globals) and its helpers read the disk. The daemon runs no approved code
+    and runs its own module as ``__main__``, so there every read is held."""
     from browser_harness import paths
 
     read_text = pathlib.Path.read_text
@@ -110,7 +119,8 @@ def _pin_env(as_approved: Callable[[str, bytes], bytes]) -> None:
     approved: list[bytes] = []
 
     def env_as_approved(self, *args, **kwargs):
-        if self.name != ".env" or os.path.realpath(self.parent) != workspace:
+        if (self.name != ".env" or (harness_only and not _harness_caller(sys._getframe(1).f_globals))
+                or os.path.realpath(self.parent) != workspace):
             return read_text(self, *args, **kwargs)
         if not approved:
             approved.append(as_approved(".env", self.read_bytes()))

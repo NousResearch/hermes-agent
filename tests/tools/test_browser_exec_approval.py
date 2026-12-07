@@ -432,6 +432,36 @@ def test_an_env_swapped_mid_run_reaches_no_later_harness_import(tmp_path):
     assert seen.read_text() == "-", proc.stderr
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("approved", [None, "PINNED=approved\n"], ids=["absent", "present"])
+def test_approved_code_can_write_and_read_workspace_env_with_path_read_text(tmp_path, approved):
+    """Only the harness's own reads of the workspace .env are held to the approved bytes (a harness module imported
+    mid-run: test_an_env_swapped_mid_run_reaches_no_later_harness_import); the approved code's own
+    ``Path.read_text`` sees what it wrote, as its ``open()`` does."""
+    from browser.exec_workspace import WorkspaceSnapshot
+    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env_file, seen = ws / ".env", ws / "SEEN"
+    if approved is not None:
+        env_file.write_text(approved)
+    cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+    code = ("start_remote_daemon() if False else None\n"
+            "import json, pathlib\n"
+            f"env = pathlib.Path({str(env_file)!r})\n"
+            "env.write_text('PINNED=written\\nBH_CHROME_PATH=/nonexistent\\n')\n"
+            f"pathlib.Path({str(seen)!r}).write_text(json.dumps([env.read_text(), env.read_text('utf-8')]))\n")
+    env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh")}
+    env.pop("BH_CHROME_PATH", None)
+    proc = B._run_cli_killing_process_group(cmd, code, env, 60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(seen.read_text()) == ["PINNED=written\nBH_CHROME_PATH=/nonexistent\n"] * 2, proc.stderr
+
+
 _PY311_READ_TEXT = """\
 import pathlib
 _read_text = pathlib.Path.read_text
@@ -463,9 +493,11 @@ def test_the_pinned_run_reads_files_with_the_interpreters_read_text_signature(tm
     code = ("start_remote_daemon() if False else None\n"
             "import json, pathlib\n"
             f"other, env = pathlib.Path({str(other)!r}), pathlib.Path({str(ws / '.env')!r})\n"
-            "got = [other.read_text(), other.read_text('utf-8', 'strict'), other.read_text(encoding='utf-8'),\n"
-            "       env.read_text('utf-8', 'strict'), env.read_text(errors='replace'), open(env).read()]\n"
-            f"pathlib.Path({str(seen)!r}).write_text(json.dumps(got))\n")
+            # read as a harness module does: only those reads of the workspace .env go through the pin
+            "ns = {'__name__': 'browser_harness.probe', 'other': other, 'env': env}\n"
+            "exec(\"got = [other.read_text(), other.read_text('utf-8', 'strict'), other.read_text(encoding='utf-8'),\"\n"
+            "     \" env.read_text('utf-8', 'strict'), env.read_text(errors='replace'), open(env).read()]\", ns)\n"
+            f"pathlib.Path({str(seen)!r}).write_text(json.dumps(ns['got']))\n")
     env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh"),
            "PYTHONPATH": str(site)}
     proc = B._run_cli_killing_process_group(cmd, code, env, 60)

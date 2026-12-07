@@ -12,6 +12,7 @@ import {
 import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
+import { setConnectionAnswering } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -444,10 +445,8 @@ export function liveSecondaryConnectionIds(): Set<string> {
   return live
 }
 
-// Mirror a backend's connection state into the global composer state, but only
-// when that backend is the one the user is currently looking at. Lets the
-// composer reflect the active profile's socket without a background reconnect
-// flipping the foreground enabled/disabled state.
+// Mirror a backend's connection state into the composer state only for the backend the user is
+// looking at, so a background reconnect never flips the foreground enabled/disabled state.
 function reportGatewayState(profile: string, state: ConnectionState): void {
   // Any socket opening replays parked prompts; hold OS notifications so a
   // launch/reconnect doesn't alert about state that already existed.
@@ -882,6 +881,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId)) ?? (() => {})
   entry.offState = gateway.onState(state => {
     reportGatewayState(scope, state)
+    setConnectionAnswering(connectionId, state === 'open')
 
     if (state === 'open') {
       entry.stalledDials = 0

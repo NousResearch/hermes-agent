@@ -385,8 +385,8 @@ model:
         assert host == "opencode.ai", f"expected the provider default host, got {host!r}"
 
     @pytest.mark.parametrize("rt_base,expected_url", [
-        ("https://api.z.ai/api/anthropic", "https://api.z.ai/api/paas/v4"),
-        ("https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/paas/v4"),
+        ("https://api.z.ai/api/anthropic", "https://api.z.ai/api/coding/paas/v4"),
+        ("https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/coding/paas/v4"),
         ("https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/coding/paas/v4"),
     ])
     @pytest.mark.parametrize("main_model", ["glm-5", "glm-5.3-flash"])

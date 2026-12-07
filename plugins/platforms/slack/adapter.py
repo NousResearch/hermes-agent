@@ -49,7 +49,8 @@ from gateway.platforms._shared import (
     platform_gate_env as _scoped_gate_env, request_never_left, send_error
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
-from gateway.platforms.helpers import MessageDeduplicator, clarify_text_with_choices, inline_document_text
+from gateway.platforms.helpers import (
+    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -4975,14 +4976,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:
-                    # The document size gate skipped it. Say so, or the user's "see attached"
-                    # reaches the agent with nothing attached and nothing said.
-                    size = f.get("size") or 0
-                    sized = f" ({size / (1024 * 1024):.1f} MB, {mimetype})" if size else f" ({mimetype}, size unknown)"
-                    notices.append(
-                        f"Slack attachment {_attachment_label(f)}{sized} was not downloaded: documents over "
-                        f"{_SLACK_MAX_DOCUMENT_BYTES // (1024 * 1024)} MB, or with no size reported, are skipped.")
+                if cached is None:  # skipped by the document size gate
+                    notices.append(skipped_attachment_notice(
+                        "Slack", _attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
                     continue
                 cached_path, media_type, injection = cached
                 media_urls.append(cached_path)

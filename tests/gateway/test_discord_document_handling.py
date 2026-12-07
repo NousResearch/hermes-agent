@@ -327,6 +327,7 @@ class TestAllowAnyAttachment:
         event = adapter.handle_message.call_args[0][0]
         assert event.media_urls == []
         assert "q3-report.pdf" in event.text
+        assert "(2.0 KB, application/pdf)" in event.text and "the 1.0 KB attachment limit" in event.text
         assert "summarize the attached report" in event.text
 
     @pytest.mark.asyncio

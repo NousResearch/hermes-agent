@@ -540,8 +540,8 @@ def setup_telemetry(config: dict):
           "startup and reply speed, messaging-platform health, Desktop machine",
           "connections by type, how they sign in and start up, and whether",
           "connecting works, how Hermes gets used",
-          "(agent accuracy and efficiency, active time per surface, which features and",
-          "settings are used or switched off, provider setup outcomes), and coarse",
+          "(agent accuracy and efficiency, active time per surface, which features are",
+          "used, which settings are changed or switched off, provider setup outcomes), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
           "local model server yes/no). Never prompts, files, paths, setting values or",
           "error text.")

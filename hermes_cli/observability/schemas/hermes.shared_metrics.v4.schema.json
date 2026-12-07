@@ -286,6 +286,9 @@
             "$ref": "#/$defs/feature_disabled_counter"
           },
           {
+            "$ref": "#/$defs/config_off_default_counter"
+          },
+          {
             "$ref": "#/$defs/install_run_counter"
           },
           {
@@ -5860,6 +5863,43 @@
             }
           },
           "description": "A user turned off something Hermes ships on (or removed a shipped skill), or turned it back on. name is a shipped toolset / bundled or catalog skill or plugin / DEFAULT_CONFIG key path (never a value), else custom. At most once per (kind, name, event) per day."
+        },
+        "value": {
+          "const": 1
+        }
+      }
+    },
+    "config_off_default_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.config.off_default"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "setting"
+          ],
+          "properties": {
+            "setting": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
+            }
+          },
+          "description": "A shipped DEFAULT_CONFIG key path the profile's config.yaml sets to a non-default value (never the value), from the daily install snapshot. At most once per setting per day."
         },
         "value": {
           "const": 1

@@ -34,7 +34,7 @@ DOCS_URL = "https://hermes-agent.nousresearch.com/docs/developer-guide/relay-sha
 _OFFER_DESCRIPTION = "\n".join((
     "Shared metrics are bounded counters: activity, outcomes, error classes (with a",
     "fixed-list reason when a memory write, compression, update or install fails),",
-    "model routes, token totals, feature use and coarse machine facts. Never prompts,",
+    "model routes, token totals, feature use, changed settings and coarse machine facts. Never prompts,",
     "files, paths, setting values or error text. Sharing sends them to Nous once a",
     "day. Apart from a one-time install note, data from before you opt in is never",
     "sent.",

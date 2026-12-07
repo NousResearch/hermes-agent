@@ -39,8 +39,8 @@ from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
-    record_exec_group, resolve_passthrough_env, run_capture)
+    COMMAND_ENV_VAR, bash_argv, bash_env_argv, client_env_with, exec_group_kill_script, launch_remote_kill,
+    load_hermes_env_vars, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture)
 
 logger = logging.getLogger(__name__)
 
@@ -1190,11 +1190,11 @@ class DockerEnvironment(BaseEnvironment):
             runtime_args, unset_names, env_values = self._build_runtime_env_args_with_unsets()
             cmd.extend(runtime_args)
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
-        cmd += [self._container_id,
-                *bash_argv(record_exec_group(prepend_unset(cmd_string, unset_names), pidfile), login)]
-
-        client_env = self._docker_client_env(env_values)
-        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        # The command rides a name-only -e too, so neither the in-container shell nor the host
+        # docker client carries its text on argv (a `pkill -f` in it would kill its own shell).
+        env_values = {**env_values, COMMAND_ENV_VAR: record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)}
+        cmd += ["-e", COMMAND_ENV_VAR, self._container_id, *bash_env_argv(login)]
+        proc = _popen_bash(cmd, stdin_data, env=self._docker_client_env(env_values))
         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
         return proc
 

@@ -2,6 +2,7 @@ import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from 
 
 import type { HermesApiRequest } from '@/global'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { cloudSignInRefusal } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -426,7 +427,10 @@ export async function browserApi<T>(
   })
 
   if (!response.ok) {
-    throw new BrowserApiError(response.status, text, response.statusText)
+    throw (
+      cloudSignInRefusal(response.status, text, !request.passive) ??
+      new BrowserApiError(response.status, text, response.statusText)
+    )
   }
 
   if (!text) {

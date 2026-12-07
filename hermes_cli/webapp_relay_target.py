@@ -43,7 +43,12 @@ class Asleep(Unreachable):
 
 class SignInRequired(Unreachable):
     """The portal refused this install's Nous login a machine pass: only a new Nous sign-in helps
-    (a login made before the Cloud consent lacks the scope; an expired or team-less one)."""
+    (a login made before the Cloud consent lacks the scope; an expired or team-less one). *reason*
+    is the portal's code, so the browser words the prompt for the cause."""
+
+    def __init__(self, message: str, reason: str = ""):
+        super().__init__(message)
+        self.reason = reason
 
 
 #: Portal refusal codes a new Nous sign-in answers (Desktop's ``MINT_REFUSALS`` sign-in set).
@@ -85,7 +90,7 @@ def _resolve(connection_id: str, rejected_token: str, background: bool) -> Optio
         raise Asleep(str(exc)) from exc
     except PassRefused as exc:
         if exc.code in _SIGN_IN_CODES:
-            raise SignInRequired(str(exc)) from exc
+            raise SignInRequired(str(exc), exc.code) from exc
         raise Unreachable(str(exc)) from exc
     except _REACH_ERRORS as exc:
         raise Unreachable(str(exc)) from exc

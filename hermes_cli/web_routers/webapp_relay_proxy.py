@@ -194,8 +194,9 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     return rotated, await once(rotated)
 
 
-def _refusal(error: str, connection_id: str, detail: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail}, status_code=status)
+def _refusal(error: str, connection_id: str, detail: str, status: int, **extra: str) -> JSONResponse:
+    return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail, **extra},
+                        status_code=status)
 
 
 @router.api_route(_PREFIX + "{connection_id}/{path:path}", methods=_METHODS)
@@ -209,7 +210,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
     except reach.Asleep as exc:
         return _refusal("machine_asleep", connection_id, str(exc), 409)
     except reach.SignInRequired as exc:
-        return _refusal("cloud_signin_required", connection_id, str(exc), 409)
+        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:
         return _refusal("relay_reconnect", connection_id, str(exc), 409)
     if row is None:
@@ -224,7 +225,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
     try:
         sent = await _send(request, row, method, target, headers, has_body)
     except reach.SignInRequired as exc:
-        return _refusal("cloud_signin_required", connection_id, str(exc), 409)
+        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
     except reach.Unreachable as exc:
         return _refusal("relay_reconnect", connection_id, str(exc), 409)
     except httpx.HTTPError as exc:  # transport failure: the gateway is unreachable from here

@@ -15,7 +15,6 @@ export type AgentCollection = 'skills' | 'actions' | 'plugins' | 'memory' | 'bro
 
 export type AgentPageRoute =
   | { kind: 'overview'; choice: null | AgentChoiceSheet }
-  | { kind: 'chats' }
   /** The agent's routines live on the Routines page; an old section link redirects there. */
   | { kind: 'routines' }
   | { kind: 'instructions' }
@@ -51,8 +50,9 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
   const panel = params.get('panel')
   const tab = params.get('tab') ?? ''
 
+  // The per-agent chats page is gone (the sidebar lists an agent's chats): an old link opens the Overview.
   if (panel === 'history') {
-    return { kind: 'chats' }
+    return { kind: 'overview', choice: null }
   }
 
   // A plugin entry's own settings page, reached from the Plugins page or a catalog card: it names
@@ -132,9 +132,6 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
       break
     case 'routines':
       return CRON_ROUTE
-    case 'chats':
-      set('panel', 'history')
-      break
     case 'instructions':
       set('panel', 'settings')
       set('tab', 'agent:instructions')

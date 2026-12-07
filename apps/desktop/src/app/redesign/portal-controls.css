@@ -138,7 +138,7 @@
    footer's action height so the row reads as one line. */
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  :is([data-slot='dialog-footer'], .agent-history-preview-actions)
+  [data-slot='dialog-footer']
   :is(button, a)[data-size][data-variant]:is([data-size='default'], [data-size='lg']):not(
     [data-variant='link'],
     [data-variant='text'],

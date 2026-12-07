@@ -258,20 +258,6 @@ it('shows another agent on this machine without opening it, and opens the Routin
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)
 })
 
-it('reads and edits the viewed agent history while another agent is active', async () => {
-  mount('&panel=history')
-  fireEvent.click(await screen.findByRole('button', { name: 'Select' }))
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'Selected: Research notes' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-  const pin = await write('PATCH', `/api/sessions/${session.id}`)
-
-  expect(pin.body).toMatchObject({ archived: true, profile: 'research' })
-  expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'session.active_list', {
-    profile: 'research'
-  })
-  expectOwnerOnly()
-})
-
 it('saves instructions to the viewed agent', async () => {
   mount('&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

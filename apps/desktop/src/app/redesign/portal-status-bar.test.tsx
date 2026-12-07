@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -586,6 +589,82 @@ describe('reordering the redesign’s status bar', () => {
 
     expect(chipOrder()).toEqual(['workspace-cwd', 'approval-mode', 'version-client'])
     expect($statusbarOrder.get()).toEqual([])
+  })
+
+  it('keeps the browser from claiming a touch press on a chip, so a finger can drag it', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-status-bar.css'), 'utf8')
+    const chipRule = css.match(/\[data-slot='portal-status-bar-chip'\]\s*\{([^}]*)\}/)?.[1] ?? ''
+
+    expect(chipRule).toMatch(/touch-action:\s*none;/)
+
+    layOutChipsInARow()
+    renderBar(MENU_CHIPS)
+
+    const trigger = menuTrigger('workspace-cwd')
+
+    const touch = (target: Element | Document, type: 'pointerDown' | 'pointerMove' | 'pointerUp', clientX: number) =>
+      fireEvent[type](target, { button: 0, clientX, clientY: 10, isPrimary: true, pointerId: 7, pointerType: 'touch' })
+
+    touch(trigger, 'pointerDown', 25)
+    touch(root.ownerDocument, 'pointerMove', 40)
+    await settleMove()
+    touch(root.ownerDocument, 'pointerMove', 95)
+    await settleMove()
+
+    expect(chip('workspace-cwd').hasAttribute('data-dragging')).toBe(true)
+
+    touch(root.ownerDocument, 'pointerUp', 95)
+    await settleMove()
+
+    expect(chipOrder()).toEqual(['approval-mode', 'workspace-cwd', 'version-client'])
+    expect(trigger.getAttribute('data-state')).toBe('closed')
+  })
+
+  it('lets only the pressing finger open or cancel a menu chip’s press', async () => {
+    renderBar(MENU_CHIPS)
+
+    const trigger = menuTrigger('workspace-cwd')
+    const finger = (target: Element | Document, type: 'pointerDown' | 'pointerUp' | 'pointerCancel', pointerId: number) =>
+      fireEvent[type](target, { button: 0, isPrimary: pointerId === 1, pointerId, pointerType: 'touch' })
+
+    // A second finger lifting does not count as the first one's release.
+    finger(trigger, 'pointerDown', 1)
+    finger(root.ownerDocument, 'pointerUp', 2)
+    expect(trigger.getAttribute('data-state')).toBe('closed')
+
+    // Nor does a second finger's cancel drop the first one's press.
+    finger(root.ownerDocument, 'pointerCancel', 2)
+    finger(root.ownerDocument, 'pointerUp', 1)
+
+    expect(await screen.findByRole('menuitem', { name: 'Home' })).toBeTruthy()
+    expect(trigger.getAttribute('data-state')).toBe('open')
+  })
+
+  it('ignores a press from a pointer that is not the primary one', async () => {
+    renderBar(MENU_CHIPS)
+
+    const trigger = menuTrigger('workspace-cwd')
+
+    fireEvent.pointerDown(trigger, { button: 0, isPrimary: false, pointerId: 2, pointerType: 'touch' })
+    fireEvent.pointerUp(root.ownerDocument, { button: 0, isPrimary: false, pointerId: 2, pointerType: 'touch' })
+    await settleMove()
+
+    expect(trigger.getAttribute('data-state')).toBe('closed')
+    expect(screen.queryByRole('menuitem', { name: 'Home' })).toBeNull()
+  })
+
+  it('drops a pending press when the chip goes away mid-press', () => {
+    const onMenuOpenChange = vi.fn()
+
+    renderBar([{ ...MENU_CHIPS[0], onMenuOpenChange }, ...MENU_CHIPS.slice(1)])
+
+    const doc = root.ownerDocument
+
+    press(menuTrigger('workspace-cwd'), 'pointerDown', 25)
+    cleanup()
+    press(doc, 'pointerUp', 25)
+
+    expect(onMenuOpenChange).not.toHaveBeenCalled()
   })
 
   it('cancels a pointer drag on Escape without also closing the layer under it', async () => {

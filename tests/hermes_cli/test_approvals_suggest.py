@@ -61,7 +61,7 @@ def _add_terminal_call(store, command, result=APPROVED, ts=None, call_id=None):
     )
     seed_messages(store, "s1",
                   {"role": "assistant", "content": "", "tool_calls": tool_calls, "timestamp": ts},
-                  {"role": "tool", "content": result, "tool_call_id": call_id, "timestamp": ts + 1})
+                  {"role": "tool", "content": result, "tool_call_id": call_id, "tool_name": "terminal", "timestamp": ts + 1})
 
 
 @pytest.fixture
@@ -155,9 +155,9 @@ class TestScan:
         assert len(scan_approval_history(path, days=0)) == 1
 
     def test_a_call_id_used_by_two_commands_never_counts(self, db_path):
-        """Ids repeat across sessions (derived from the call, or numbered from call_0), and a result is not
-        tied to its session here, so one session's approval could be credited to another's command. An id
-        repeated with the same command (a derived id) is one approved command, counted once."""
+        """Ids repeat (derived from the call, or numbered from call_0), even within one session, where a
+        result could then answer either call. An id repeated with the same command (a derived id) is one
+        approved command, counted once."""
         path, con = db_path
         _add_terminal_call(con, "/opt/x/docker kill web", call_id="call_0",
                            result=json.dumps({"output": "done", "exit_code": 0}))
@@ -191,7 +191,8 @@ class TestScan:
                 "function": {"name": "terminal", "arguments": json.dumps({"command": "docker kill web"})}}
         seed_messages(con, "s2", {"role": "assistant", "content": "", "tool_calls": json.dumps([call]),
                                   "timestamp": cutoff - 60},
-                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_7", "timestamp": cutoff + 60})
+                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_7", "tool_name": "terminal",
+                       "timestamp": cutoff + 60})
         _add_terminal_call(con, "docker stop web", call_id="call_7", result=json.dumps({"output": "done", "exit_code": 0}))
         assert scan_approval_history(path, days=90) == []
 
@@ -202,14 +203,15 @@ class TestScan:
         call = {"id": "call_X|fc_Y", "type": "function",
                 "function": {"name": "terminal", "arguments": json.dumps({"command": "docker restart web"})}}
         seed_messages(con, "s1", {"role": "assistant", "content": "", "tool_calls": json.dumps([call])},
-                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X"})
+                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X", "tool_name": "terminal"})
         assert [c for c, _ in scan_approval_history(path, days=0)] == ["docker restart web"]
 
         seed_session(con, "s2", "cli")
         bare = {**call, "id": "call_X", "function": {**call["function"],
                                                      "arguments": json.dumps({"command": "docker stop web"})}}
         seed_messages(con, "s2", {"role": "assistant", "content": "", "tool_calls": json.dumps([bare])},
-                      {"role": "tool", "content": json.dumps({"output": "done", "exit_code": 0}), "tool_call_id": "call_X"})
+                      {"role": "tool", "content": json.dumps({"output": "done", "exit_code": 0}), "tool_call_id": "call_X",
+                       "tool_name": "terminal"})
         assert scan_approval_history(path, days=0) == []
 
     def test_a_composite_id_stored_on_both_rows_still_counts(self, db_path):
@@ -219,8 +221,25 @@ class TestScan:
         call = {"id": "call_X|fc_Y", "type": "function",
                 "function": {"name": "terminal", "arguments": json.dumps({"command": "docker restart web"})}}
         seed_messages(con, "s1", {"role": "assistant", "content": "", "tool_calls": json.dumps([call])},
-                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X|fc_Y"})
+                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X|fc_Y",
+                                  "tool_name": "terminal"})
         assert [c for c, _ in scan_approval_history(path, days=0)] == ["docker restart web"]
+
+    def test_an_approval_note_on_another_tools_result_never_counts(self, db_path):
+        """Only the terminal tool writes the note: another tool's result that carries it (a plugin echoing
+        file text) must not lend a person's approval to a terminal call sharing its id."""
+        path, con = db_path
+        _add_terminal_call(con, "docker restart web", call_id="call_F", result="BLOCKED: User denied this command.")
+        seed_messages(con, "s1", {"role": "tool", "content": APPROVED, "tool_call_id": "call_F", "tool_name": "read_file"})
+        assert scan_approval_history(path, days=0) == []
+
+    def test_an_approval_from_another_session_never_counts(self, db_path):
+        """A terminal result is paired with the call of its own session only."""
+        path, con = db_path
+        _add_terminal_call(con, "docker restart web", call_id="call_G", result="BLOCKED: User denied this command.")
+        seed_session(con, "s2", "cli")
+        seed_messages(con, "s2", {"role": "tool", "content": APPROVED, "tool_call_id": "call_G", "tool_name": "terminal"})
+        assert scan_approval_history(path, days=0) == []
 
     def test_a_malformed_call_older_than_the_window_does_not_stop_the_scan(self, db_path):
         """Ids are counted over all history, so a rejected call with `[]` arguments from long ago is read too."""

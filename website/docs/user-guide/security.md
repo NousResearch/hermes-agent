@@ -468,9 +468,11 @@ Safety rules:
   output. Masked text is never used as an allowlist pattern: a command whose
   glob would embed a credential (`TOKEN=… docker …`) is not proposed. The
   session database itself still holds the command as it was executed.
-- A tool-call id that two different commands share anywhere in the stored
-  history, inside the `--days` window or not (some providers reuse ids across
-  sessions), is not counted, and an id repeated with the same command counts
+- An approval counts only from the terminal tool's own result, in the same
+  session as the command's call; a note on any other tool's result is
+  ignored. A tool-call id that two different commands share anywhere in the
+  stored history, inside the `--days` window or not (some providers reuse
+  ids), is not counted, and an id repeated with the same command counts
   once, so those providers may see fewer proposals.
 
 Useful flags: `--days N` (history window, default 90), `--min-count N`

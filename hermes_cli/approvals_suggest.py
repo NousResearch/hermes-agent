@@ -142,9 +142,9 @@ def _bare_call_id(tool_call_id) -> str:
     return tool_call_id.split("|", 1)[0].strip() if isinstance(tool_call_id, str) else ""
 
 
-def _iter_terminal_calls(messages, since_ts: float) -> Iterator[tuple[str, str]]:
-    """Yield ``(bare tool_call_id, command)`` for every terminal tool call."""
-    for raw in messages.terminal_tool_call_payloads(since_ts=since_ts):
+def _iter_terminal_calls(messages, since_ts: float) -> Iterator[tuple[str, str, str]]:
+    """Yield ``(session_id, bare tool_call_id, command)`` for every terminal tool call."""
+    for session_id, raw in messages.terminal_tool_call_payloads(since_ts=since_ts):
         calls = _json_or_none(raw)
         for call in calls if isinstance(calls, list) else ():
             fn = call.get("function") or {} if isinstance(call, dict) else {}
@@ -155,21 +155,24 @@ def _iter_terminal_calls(messages, since_ts: float) -> Iterator[tuple[str, str]]
                 continue
             command = args.get("command")
             if isinstance(command, str) and command.strip():
-                yield (_bare_call_id(call.get("id")), command)
+                yield (session_id, _bare_call_id(call.get("id")), command)
 
 
 def _user_approved_tool_call_ids(messages, since_ts: float) -> set:
-    """tool_call_ids whose result says a person approved the command at the prompt. Only the result's own
-    ``approval`` note counts: the command's output, which the agent controls, may print the same words."""
+    """``(session_id, bare tool_call_id)`` of the terminal results that say a person approved the command at
+    the prompt. Only the terminal tool writes that note, and only the result's own ``approval`` field counts:
+    the command's output, or another tool's result (a plugin echoing file text), may carry the same words."""
     approved = set()
-    for tool_call_id, content in messages.blocked_tool_result_payloads(since_ts=since_ts):
+    for session_id, tool_call_id, tool_name, content in messages.blocked_tool_result_payloads(since_ts=since_ts):
+        if tool_name != "terminal":
+            continue
         try:  # the tool's own JSON: subdirectory hints, LSP verdicts and plugin notices are appended after it
             payload = json.JSONDecoder().raw_decode(content)[0]
         except (TypeError, ValueError):
             continue
         note = payload.get("approval") if isinstance(payload, dict) else None
         if isinstance(note, str) and _USER_APPROVED_NOTE.fullmatch(note):
-            approved.add(_bare_call_id(tool_call_id))
+            approved.add((session_id, _bare_call_id(tool_call_id)))
     return approved
 
 
@@ -188,16 +191,21 @@ def scan_approval_history(db_path: Optional[Path] = None, days: int = 90) -> lis
     records: list[tuple[str, str]] = []
     with open_persistence_reader(path) as store:
         approved = _user_approved_tool_call_ids(store.messages, since_ts)
-        # A compaction keeps the archived row next to its carried copy: the same call, stored twice.
-        calls = list(dict.fromkeys(_iter_terminal_calls(store.messages, since_ts)))
-        # Call ids are unique within a session only (a provider that sends none gets ids derived from the
-        # call, others number them from call_0), and nothing here ties a result to its session, so an id
-        # two different commands share could credit one session's approval to another's command. Ids are
-        # counted over all history: an approval wait can carry a result past the cutoff, not its call.
-        history = calls if since_ts <= 0 else dict.fromkeys(_iter_terminal_calls(store.messages, 0.0))
+        # A result counts only for a call of its own session. A compaction keeps the archived row next to
+        # its carried copy, so one call can be stored twice: approved pairs are folded to one per
+        # (id, command), in any session, so a copy is never counted as a second approval.
+        calls = list(dict.fromkeys(
+            (tool_call_id, command) for session_id, tool_call_id, command in _iter_terminal_calls(store.messages, since_ts)
+            if (session_id, tool_call_id) in approved))
+        # Call ids repeat (a provider that sends none gets ids derived from the call, others number them
+        # from call_0), so an id two different commands share anywhere is skipped: within a session it
+        # leaves no way to tell which call the result answered. Ids are counted over all history: an
+        # approval wait can carry a result past the cutoff, not its call.
+        history = dict.fromkeys((tool_call_id, command)
+                                for _session_id, tool_call_id, command in _iter_terminal_calls(store.messages, 0.0))
         id_uses = Counter(tool_call_id for tool_call_id, _command in history)
         for tool_call_id, command in calls:
-            if tool_call_id not in approved or id_uses[tool_call_id] > 1:
+            if id_uses[tool_call_id] > 1:
                 continue
             # Hardline commands are unconditionally blocked at runtime; never mine them (defense in
             # depth against stale DB rows). Nor commands the hardline scan could not read to the end:

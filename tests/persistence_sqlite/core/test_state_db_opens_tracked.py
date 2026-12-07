@@ -25,8 +25,8 @@ def state_db(tmp_path):
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
-        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, api_content TEXT, role TEXT, "
-                     "tool_calls TEXT, tool_call_id TEXT, timestamp REAL)")
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, content TEXT, api_content TEXT, "
+                     "role TEXT, tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, timestamp REAL)")
         conn.execute("INSERT INTO sessions VALUES ('s1')")
         conn.execute("INSERT INTO messages (content, api_content) VALUES ('hello', NULL)")
     conn.close()

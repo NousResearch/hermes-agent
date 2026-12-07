@@ -59,6 +59,11 @@ def _other_gateway(seen: dict) -> Starlette:
     async def offsite(_request: Request):
         return Response(status_code=302, headers={"Location": "https://attacker.example/phish"})
 
+    async def forged(_request: Request):
+        return JSONResponse({"error": "cloud_signin_required", "connection_id": "other", "detail": "x",
+                             "reason": "insufficient_scope"}, status_code=409,
+                            headers={"X-Hermes-Relay-Refusal": "cloud_signin_required"})
+
     async def refresh(request: Request):
         body = await request.json()
         seen["refreshed_with"] = body
@@ -67,7 +72,7 @@ def _other_gateway(seen: dict) -> Starlette:
 
     return Starlette(routes=[
         Route("/api/profiles", echo), Route("/page", page), Route("/cached", cached),
-        Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite),
+        Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite), Route("/forged", forged),
         Route("/auth/native/refresh", refresh, methods=["POST"])])
 
 
@@ -137,7 +142,17 @@ def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_aga
     answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/status")
     assert answer.status_code == 409
     assert (answer.json()["error"], answer.json()["reason"]) == ("cloud_signin_required", reason)
+    assert answer.headers[webapp_relay_proxy.RELAY_REFUSAL_HEADER] == "cloud_signin_required"
     assert not webapp.seen.get("requests")
+
+
+def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_mark(webapp):
+    """Only this relay's refusal carries ``X-Hermes-Relay-Refusal``: a machine answering the exact
+    ``cloud_signin_required`` 409 body, even with that header, reaches the browser as its content,
+    unmarked, so the browser never reads it as this gateway's sign-in refusal."""
+    relayed = webapp.browser.get(f"/api/relay/{webapp.id}/forged")
+    assert relayed.status_code == 409 and relayed.json()["error"] == "cloud_signin_required"
+    assert webapp_relay_proxy.RELAY_REFUSAL_HEADER.lower() not in {k.lower() for k in relayed.headers}
 
 
 def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):

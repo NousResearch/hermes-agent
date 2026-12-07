@@ -8,7 +8,6 @@ import {
   probeGatewayLiveness,
   reconnectBackoffDelayMs,
   registryBackendScopeKey,
-  resolveGatewayWsUrl,
   type ServerRequest
 } from '@hermes/shared'
 import { batch } from 'nanostores'
@@ -34,7 +33,7 @@ import {
   recordDialFailure,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
-import { isKeptRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
+import { isKeptRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -51,10 +50,16 @@ import {
   ACTIVE_GATEWAY_OPEN_WAIT_MS,
   clearSecondaryLivenessReprobe,
   clearTimer,
+  dialRoute,
   isLegacySecondary,
+  isOpen,
   joinedDialOpened,
+  mintSecondaryWsUrl,
+  normKey,
   parksUntilSignIn,
-  type Secondary
+  routeOpened,
+  type Secondary,
+  wakingDial
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
@@ -73,18 +78,12 @@ export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 // handleGatewayEvent, so background sessions keep painting. Single-profile users
 // only ever have the primary, so their path is byte-for-byte unchanged.
 
-const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
-
 // Dial intent callers attach to a user-initiated open. The canonical
 // `hermes gateway ensure` path has no local slot pool, so the hint changes
 // nothing about the dial itself; it survives as the option shape the SDK,
 // Settings scopes and session creation pass so an explicit user gesture stays
 // distinguishable from ambient hydration at the call site.
 export type SpawnPriority = 'foreground' | 'background'
-
-// Read connection state through a call so TS control-flow analysis doesn't
-// narrow the getter to a constant across guards (it genuinely changes).
-const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
 // ── Secondary (pool) backends ──────────────────────────────────────────────
 // All mutable singletons live in one HMR-stable container (gateway-registry-state.ts).
@@ -548,7 +547,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     return openSecondary(entry, wake)
   }
 
-  const pending = (async () => {
+  const dial = (async () => {
     // A secondary can be reopened directly by the next routed user action,
     // without passing through reconnectSecondary(). Its previous backend may
     // have been respawned, so every stored→runtime binding for this exact scope
@@ -601,7 +600,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const conn =
       entry.connectionId && desktop.getConnectionFor
         ? await withTimeout(
-            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) }),
+            dialRoute(desktop.getConnectionFor, entry, wake),
             SOURCE_SWITCH_DIAL_TIMEOUT_MS,
             `Timed out connecting to profile "${entry.profile}"`
           )
@@ -617,17 +616,13 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       entry.connectionId && desktop.getGatewayWsUrlFor
         ? {
             getGatewayWsUrl: () =>
-              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile })
+              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
           }
         : entry.connectionId
           ? {}
           : desktop
 
-    const wsUrl = await withTimeout(
-      resolveGatewayWsUrl(wsDeps, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
-      `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
-    )
+    const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
 
     try {
       await entry.gateway.connect(wsUrl)
@@ -645,7 +640,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     entry.livenessProbeFailures = 0
     clearSecondaryLivenessReprobe(entry)
     openedScopes.add(entry.scope)
-    keptRouteOpened(entry.connectionId, entry.profile)
+    routeOpened(entry)
 
     try {
       reconcileBusyAfterOpen?.()
@@ -664,6 +659,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       publishActiveConnection(conn)
     }
   })()
+  const pending = wakingDial(entry, wake, dial)
 
   entry.connectPromise = pending
   entry.connectWakes = wake

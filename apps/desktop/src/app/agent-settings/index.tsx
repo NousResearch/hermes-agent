@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
@@ -107,7 +108,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
       return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.errors.genericFailure)
+      // A refused Nous login reads as the sign-in prompt's own words, and offers that prompt.
+      setError(offerCloudSignInRefusal(err)?.message ?? (err instanceof Error ? err.message : t.errors.genericFailure))
 
       return false
     } finally {
@@ -121,10 +123,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
         <PageBreadcrumb
-          items={[
-            { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
-            { label }
-          ]}
+          items={[{ label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) }, { label }]}
           label={t.simplifiedAgents.agents}
         />
         <EmptyState
@@ -319,7 +318,12 @@ function AgentSettingsContent({
   const subpage = subpageLabel(route, copy, sectionLabels, editorCopy)
   const breadcrumbItems = [
     { label: t.simplifiedAgents.agents, onClick: () => go(PROFILES_ROUTE) },
-    { label: agentName, onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false })) : undefined },
+    {
+      label: agentName,
+      onClick: subpage
+        ? () => go(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+        : undefined
+    },
     ...(subpage ? [{ label: subpage.label }] : [])
   ]
 
@@ -335,12 +339,7 @@ function AgentSettingsContent({
       <div className="agent-page-scroll" data-slot="page-scroll" ref={pageScroll}>
         {route.kind === 'overview' ? (
           <>
-            <AgentOverview
-              onClose={props.onClose}
-              onOpenChat={openChat}
-              owner={owner}
-              profile={profile}
-            />
+            <AgentOverview onClose={props.onClose} onOpenChat={openChat} owner={owner} profile={profile} />
             {route.choice === 'name' && (
               <NameColorSheet onClose={closeSheet} onRenamed={props.onProfileRenamed} owner={owner} profile={profile} />
             )}
@@ -360,15 +359,15 @@ function AgentSettingsContent({
               description={subpage?.description}
               title={subpage?.label ?? agentName}
             />
-            {route.kind === 'chats' && <AgentHistory key={JSON.stringify(owner)} onClose={props.onClose} owner={owner} />}
+            {route.kind === 'chats' && (
+              <AgentHistory key={JSON.stringify(owner)} onClose={props.onClose} owner={owner} />
+            )}
             {route.kind === 'instructions' && (
               <section className="agent-instructions-page">
                 <AgentInstructionsSettings owner={owner} />
               </section>
             )}
-            {route.kind === 'collection' && (
-              <AgentCollectionPage collection={route.collection} owner={owner} />
-            )}
+            {route.kind === 'collection' && <AgentCollectionPage collection={route.collection} owner={owner} />}
             {route.kind === 'legacy' && (
               <div className="agent-management-editor">
                 <AgentSettingsEditor {...props} chrome={false} owner={owner} />
@@ -471,4 +470,3 @@ function useAgentMachine(owner: AgentRouteOwner) {
     machine: agent?.gateway ?? gateway
   }
 }
-

@@ -363,8 +363,8 @@ export function isStripTabHidden(paneId: string): boolean {
 
 /** Would hiding `paneId` leave its zone with no visible tab? Hiding the last
  *  one strands an empty zone (or collapses the whole sidebar with no strip
- *  left to right-click), so the setter refuses and says why. */
-function isLastShownInGroup(paneId: string): boolean {
+ *  left to right-click): the setter refuses, the zone menu has no such row. */
+export function isLastShownInGroup(paneId: string): boolean {
   const tree = $layoutTree.get()
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
@@ -686,11 +686,11 @@ export function closeFocusedToolTab(): boolean {
   return true
 }
 
-/** Closeable siblings of `paneId` within its group, split by position — powers
- *  the tab menu's Close-others / Close-to-the-right verbs (and their enablement). */
+/** Closeable siblings of `paneId` among the tabs its strip PAINTS (a toggled-off tool tab stays in
+ *  `group.panes`), split by position — the tab menu's Close-others / to-the-right verbs. */
 function closeableTreeSiblings(paneId: string): { others: string[]; right: string[] } {
   const tree = $layoutTree.get()
-  const panes = (tree ? findGroupOfPane(tree, paneId) : null)?.panes ?? []
+  const panes = shownPanesInGroup((tree ? findGroupOfPane(tree, paneId) : null) ?? { panes: [] })
   const idx = panes.indexOf(paneId)
 
   return {
@@ -744,10 +744,10 @@ export function closeTreeTabsToRight(paneId: string): void {
   closeableTreeSiblings(paneId).right.forEach(closeTabPane)
 }
 
-/** Close every closeable tab in `paneId`'s group (the uncloseable workspace stays). */
+/** Close every closeable tab in `paneId`'s strip (the uncloseable workspace stays). */
 export function closeAllTreeTabs(paneId: string): void {
   const tree = $layoutTree.get()
-  const panes = (tree ? findGroupOfPane(tree, paneId) : null)?.panes ?? []
+  const panes = shownPanesInGroup((tree ? findGroupOfPane(tree, paneId) : null) ?? { panes: [] })
 
   panes.filter(id => !isUncloseablePane(id) && !isHideOnlyPane(id)).forEach(closeTabPane)
 }

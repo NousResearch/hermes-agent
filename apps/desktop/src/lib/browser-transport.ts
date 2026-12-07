@@ -1,4 +1,4 @@
-import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from '@hermes/shared'
+import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, normalizeBasePath } from '@hermes/shared'
 
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
@@ -58,12 +58,13 @@ export class CloudSignInRequiredError extends BrowserApiError {
   }
 }
 
-/** The typed refusal *text* is, or null; a user's request (*announce*) offers the sign-in prompt. */
-function cloudSignInRefusal(status: number, text: string, announce: boolean): CloudSignInRequiredError | null {
-  if (status !== 409) {
-    return null
-  }
+const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+/** Set by the serving gateway's relay on ITS OWN refusals only, never on a machine's forwarded
+ *  answer (the relay keeps a fixed allow-list of upstream headers; webapp_relay_proxy.RELAY_REFUSAL_HEADER). */
+const RELAY_REFUSAL_HEADER = 'x-hermes-relay-refusal'
 
+/** The refusal a `cloud_signin_required` body names, or null for any other body. */
+function refusalFromBody(text: string): CloudSignInRequiredError | null {
   let parsed: { connection_id?: unknown; error?: unknown; reason?: unknown } | null
 
   try {
@@ -72,13 +73,63 @@ function cloudSignInRefusal(status: number, text: string, announce: boolean): Cl
     return null
   }
 
-  if (parsed?.error !== 'cloud_signin_required' || typeof parsed.connection_id !== 'string') {
+  if (parsed?.error !== CLOUD_SIGNIN_REQUIRED || typeof parsed.connection_id !== 'string') {
     return null
   }
 
-  const refusal = new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+  return new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+}
 
-  if (announce) {
+/** The typed refusal of a relay answer, or null; a user's request (*announce*) offers the prompt.
+ *  Only the relay's own 409 counts: a machine's 409 with the same body is its content. */
+function cloudSignInRefusal(response: Response, text: string, announce: boolean): CloudSignInRequiredError | null {
+  const own = response.status === 409 && response.headers.get(RELAY_REFUSAL_HEADER) === CLOUD_SIGNIN_REQUIRED
+  const refusal = own ? refusalFromBody(text) : null
+
+  if (refusal && announce) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
+}
+
+/** Desktop main's structured refusal, typed once per rejection (its `announced` state sticks). */
+const typedIpcRefusals = new WeakMap<object, CloudSignInRequiredError>()
+
+/**
+ * The one reader of a refused Nous login, for both shells: the typed error itself (the Webapp's
+ * relay refusal), or Desktop main's structured IPC rejection (`@hermes/shared` cloud-signin-ipc).
+ * Never text: a remote's error message or body that mentions the marker stays an ordinary error.
+ */
+export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError | null {
+  if (error instanceof CloudSignInRequiredError) {
+    return error
+  }
+
+  const facts = error instanceof Error ? null : cloudSignInIpcFacts(error)
+
+  if (!facts) {
+    return null
+  }
+
+  const known = typedIpcRefusals.get(error as object)
+
+  if (known) {
+    return known
+  }
+
+  const refusal = new CloudSignInRequiredError(facts.connectionId, facts.reason, facts.detail)
+  typedIpcRefusals.set(error as object, refusal)
+
+  return refusal
+}
+
+/** The refusal *error* carries (`cloudSignInRefusalOf`), offered as the one sign-in prompt: for a
+ *  request the user made, on either shell. Null for anything else. */
+export function offerCloudSignInRefusal(error: unknown): CloudSignInRequiredError | null {
+  const refusal = cloudSignInRefusalOf(error)
+
+  if (refusal && !refusal.announced) {
     announceCloudSignIn(refusal)
   }
 
@@ -480,7 +531,7 @@ export async function browserApi<T>(
 
   if (!response.ok) {
     throw (
-      cloudSignInRefusal(response.status, text, !request.passive) ??
+      cloudSignInRefusal(response, text, !request.passive) ??
       new BrowserApiError(response.status, text, response.statusText)
     )
   }

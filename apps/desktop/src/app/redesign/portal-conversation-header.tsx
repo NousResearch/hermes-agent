@@ -42,6 +42,7 @@ import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
   PortalPanelMoreMenu,
+  PortalPanelNewTabButton,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
 import { classifyPortalZone, isConversationPane } from './portal-zone-stripless'
@@ -128,24 +129,34 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (zoneKind === 'side-panel') {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)
+    const stripVisible = advanced || !onlyOverview
+
     return {
       conversationBar: false,
-      conversationHeader: null,
+      // Simple hides the strip while Overview is alone, and the strip carries
+      // the "+": float it over the pane instead, or the first page is unreachable.
+      conversationHeader: stripVisible ? null : (
+        <div className="portal-panel-floating-tools" data-slot="portal-panel-floating-tools">
+          <PortalPanelNewTabButton floating />
+        </div>
+      ),
       hideNewTab: true,
       pinFirstPaneId: OVERVIEW_PANE_ID,
       stripless: true,
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
-          {advanced && (
+          {advanced ? (
             <>
-              <PortalPanelAddToolMenu groupId={node.id} />
+              <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
               <PortalPanelMoreMenu shownPanes={options.shown} />
             </>
+          ) : (
+            <PortalPanelNewTabButton />
           )}
         </>
       ),
-      stripVisible: advanced ? true : !onlyOverview
+      stripVisible
     }
   }
 

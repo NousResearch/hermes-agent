@@ -4432,6 +4432,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openImage: string
     downloadImage: string
     savingImage: string
+    previousImage: string
+    nextImage: string
     zoomIn: string
     zoomOut: string
     resetZoom: string

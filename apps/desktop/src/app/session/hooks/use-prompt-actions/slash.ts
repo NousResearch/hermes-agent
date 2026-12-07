@@ -3,7 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from 
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
-import { prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -30,6 +30,7 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { beginProfilePick } from '@/store/default-profile'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
@@ -56,6 +57,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -668,7 +670,20 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
-          prepareDefaultNewSession()
+          // `/new` typed in a chat starts the next chat with that chat's agent,
+          // like the sidebar's New chat on a viewed chat; only an ownerless
+          // composer (a blank draft) falls back to the generic default.
+          const owner = destination.owner
+
+          if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
+            prepareNewSessionFor(
+              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner },
+              beginProfilePick()
+            )
+          } else {
+            prepareDefaultNewSession()
+          }
+
           startFreshSessionDraft({ title: arg })
         },
         branch: async () => {
@@ -1213,6 +1228,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
+            const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
             await ensureGatewayProfile(key)
@@ -1220,6 +1236,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             if (intent !== currentNewChatIntent()) {
               return
             }
+
+            commitPick()
 
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.

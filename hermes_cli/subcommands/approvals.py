@@ -56,7 +56,7 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
     test_parser.add_argument(
         "--env-type", dest="env_type", default="local",
         help="Terminal backend type to evaluate against (default: local; "
-        "isolated container backends like docker skip the guards)")
+        "isolated sandboxes skip the guards; docker does only without host bind mounts)")
     add_json_flag(test_parser, "Emit machine-readable JSON instead of human-readable text")
     test_parser.add_argument(
         "command_words",

@@ -21,6 +21,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from hermes_cli import webapp_relay_target
 from hermes_cli.web_routers import webapp_relay_proxy
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
@@ -134,6 +135,19 @@ def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_aga
     answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/status")
     assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
     assert not webapp.seen.get("requests")
+
+
+def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
+    """When the remote rejects a cached pass with 401 and the forced re-mint is refused for scope,
+    the relay answers ``409 cloud_signin_required`` instead of generic ``relay_reconnect``."""
+    async def resolve(_state, connection_id, *, rejected=None, background=False):
+        if rejected is not None:
+            raise webapp_relay_target.SignInRequired("Insufficient scope")
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale-pass"})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
 
 
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):

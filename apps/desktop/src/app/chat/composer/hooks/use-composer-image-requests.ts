@@ -10,13 +10,21 @@ import type { ChatBarProps } from '../types'
  * handle on this composer's attachment scope). Same ingestion as a focused paste's image branch,
  * for the composer at `target` only.
  */
-export function useComposerImageRequests(target: ComposerTarget, onAttachImageBlob: ChatBarProps['onAttachImageBlob']) {
+export function useComposerImageRequests(
+  target: ComposerTarget,
+  onAttachImageBlob: ChatBarProps['onAttachImageBlob'],
+  sessionKey: null | string | undefined
+) {
   useEffect(() => {
     if (!onAttachImageBlob) {
       return undefined
     }
 
-    return onComposerAttachImagesRequest(({ blobs, target: requested }) => {
+    // Scoped to this effect run: a session switch (sessionKey dep) or unmount
+    // tears the old subscription down, and an in-flight paste must stop before
+    // its remaining blobs land in the new session's composer.
+    let active = true
+    const off = onComposerAttachImagesRequest(({ blobs, target: requested }) => {
       if (requested !== target) {
         return
       }
@@ -28,13 +36,22 @@ export function useComposerImageRequests(target: ComposerTarget, onAttachImageBl
       // not stop the remaining ones.
       void (async () => {
         for (const blob of blobs) {
+          if (!active) {
+            return
+          }
+
           try {
-            await onAttachImageBlob(blob)
+            await onAttachImageBlob(blob, () => active)
           } catch {
             // The attach path surfaces its own failure.
           }
         }
       })()
     })
-  }, [onAttachImageBlob, target])
+
+    return () => {
+      active = false
+      off()
+    }
+  }, [onAttachImageBlob, sessionKey, target])
 }

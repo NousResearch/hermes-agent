@@ -25,7 +25,13 @@ const state: ChatBarState = {
 
 const image = (name: string, bytes: string) => new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
 
-function Harness({ onAttachImageBlob }: { onAttachImageBlob: (blob: Blob) => Promise<boolean> | boolean }) {
+function Harness({
+  onAttachImageBlob,
+  sessionId
+}: {
+  onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean> | boolean
+  sessionId?: string
+}) {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -44,6 +50,7 @@ function Harness({ onAttachImageBlob }: { onAttachImageBlob: (blob: Blob) => Pro
             onAttachImageBlob={onAttachImageBlob}
             onCancel={vi.fn()}
             onSubmit={vi.fn(async () => true)}
+            sessionId={sessionId}
             state={state}
           />
         </I18nProvider>
@@ -147,6 +154,91 @@ describe('multi-image clipboard paste (HADESK-593)', () => {
     })
 
     expect(calls).toEqual([first, second, third])
+  })
+
+  it('stops the remaining paste when the composer switches sessions mid-attach', async () => {
+    const first = image('first.png', 'first')
+    const second = image('second.png', 'second')
+    const calls: Blob[] = []
+    let releaseFirst!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+
+    const onAttachImageBlob = vi.fn((blob: Blob, isCurrent?: () => boolean) => {
+      calls.push(blob)
+      capturedIsCurrent = isCurrent
+
+      return blob === first
+        ? new Promise<boolean>(resolve => {
+            releaseFirst = resolve
+          })
+        : Promise.resolve(true)
+    })
+
+    const view = render(<Harness onAttachImageBlob={onAttachImageBlob} sessionId="session-a" />)
+    const editor = view.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+    pasteImages(editor, [first, second])
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(onAttachImageBlob).toHaveBeenCalledTimes(1)
+    expect(capturedIsCurrent?.()).toBe(true)
+
+    view.rerender(<Harness onAttachImageBlob={onAttachImageBlob} sessionId="session-b" />)
+
+    await act(async () => {
+      releaseFirst(true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onAttachImageBlob).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([first])
+    expect(capturedIsCurrent?.()).toBe(false)
+  })
+
+  it('stops the remaining paste when the composer unmounts mid-attach', async () => {
+    const first = image('first.png', 'first')
+    const second = image('second.png', 'second')
+    const calls: Blob[] = []
+    let releaseFirst!: (value: boolean) => void
+    let capturedIsCurrent: (() => boolean) | undefined
+
+    const onAttachImageBlob = vi.fn((blob: Blob, isCurrent?: () => boolean) => {
+      calls.push(blob)
+      capturedIsCurrent = isCurrent
+
+      return blob === first
+        ? new Promise<boolean>(resolve => {
+            releaseFirst = resolve
+          })
+        : Promise.resolve(true)
+    })
+
+    const view = render(<Harness onAttachImageBlob={onAttachImageBlob} sessionId="session-a" />)
+    const editor = view.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+    pasteImages(editor, [first, second])
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(onAttachImageBlob).toHaveBeenCalledTimes(1)
+
+    view.unmount()
+    expect(capturedIsCurrent?.()).toBe(false)
+
+    await act(async () => {
+      releaseFirst(true)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onAttachImageBlob).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([first])
   })
 })
 

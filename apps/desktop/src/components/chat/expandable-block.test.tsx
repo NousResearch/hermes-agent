@@ -113,5 +113,16 @@ describe('ExpandableBlock', () => {
     expect(container.querySelector('[data-slot="expandable-bottom-fade"]')).toBeNull()
     expect(container.querySelector('[data-slot="expandable-expanded-toggle"]')).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Collapse' }).getAttribute('aria-expanded')).toBe('true')
+
+    // The expanded toggle lives below the relative wrapper (the scroller and its
+    // sideways fade), so the fade's `inset-y-0` can never stretch over it, and
+    // the chevron centers in its 1.75rem row.
+    const relative = scroller.parentElement!
+    const toggleRow = container.querySelector('[data-slot="expandable-expanded-toggle"]')!
+    expect(toggleRow.previousElementSibling).toBe(relative)
+    expect(relative.querySelector('[data-slot="expandable-expanded-toggle"]')).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Collapse' })
+    expect(toggle.className).toContain('items-center')
+    expect(toggle.className).not.toContain('items-end')
   })
 })

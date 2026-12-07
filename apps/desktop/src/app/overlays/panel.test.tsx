@@ -134,10 +134,42 @@ describe('PanelBlock (HADESK-575)', () => {
     const collapse = screen.getByRole('button', { name: en.common.collapse })
     expect(collapse.getAttribute('aria-expanded')).toBe('true')
     expect(block.className).toContain('max-h-none')
+    expect(block.className).toContain('overflow-x-auto')
+    expect(block.className).not.toContain('overflow-visible')
     expect(block.className).not.toContain('max-h-48')
 
     fireEvent.click(collapse)
     expect(screen.getByRole('button', { name: en.common.expand }).getAttribute('aria-expanded')).toBe('false')
     expect(block.className).toContain('max-h-48')
+  })
+
+  it('reopens collapsed when the selected prompt changes', () => {
+    blockScrollHeight = 480
+    vi.stubGlobal('ResizeObserver', PanelBlockResizeObserver)
+
+    const { container, rerender } = render(<PanelBlock>{'long step\n'.repeat(40)}</PanelBlock>)
+    fireEvent.click(screen.getByRole('button', { name: en.common.expand }))
+    expect(screen.getByRole('button', { name: en.common.collapse }).getAttribute('aria-expanded')).toBe('true')
+    const block = container.querySelector('.panel-block')!
+
+    Object.defineProperty(block, 'scrollHeight', { configurable: true, value: 80 })
+    rerender(<PanelBlock>Short job prompt</PanelBlock>)
+
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(block.className).toContain('max-h-48')
+  })
+
+  it('re-measures when a prompt at the collapse boundary grows', () => {
+    blockScrollHeight = 192
+    vi.stubGlobal('ResizeObserver', PanelBlockResizeObserver)
+
+    const { container, rerender } = render(<PanelBlock>{'fits\n'.repeat(12)}</PanelBlock>)
+    expect(screen.queryByRole('button', { name: en.common.expand })).toBeNull()
+    const block = container.querySelector('.panel-block')!
+
+    Object.defineProperty(block, 'scrollHeight', { configurable: true, value: 480 })
+    rerender(<PanelBlock>{'new step\n'.repeat(40)}</PanelBlock>)
+
+    expect(screen.getByRole('button', { name: en.common.expand })).toBeTruthy()
   })
 })

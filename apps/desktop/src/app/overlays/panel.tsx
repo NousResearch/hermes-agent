@@ -1,6 +1,6 @@
 import './panel.css'
 
-import { type ReactNode, useCallback, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
@@ -421,19 +421,35 @@ export function PanelBlock({ children, className }: { children: ReactNode; class
   const blockRef = useRef<HTMLPreElement>(null)
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
+  const renderedChildren = useRef(children)
 
-  // Layout is clean inside ResizeObserver delivery, so this read never forces a
-  // reflow of the panel. While open the block is at natural height, which would
-  // measure as "fits"; keep the control until it is collapsed again.
+  // Only the collapsed frame exposes real overflow: expanded is at natural
+  // height, where scrollHeight === clientHeight and would read as "fits". A
+  // re-measure therefore waits for the next collapsed layout, and the layout
+  // effect below runs it whenever the prompt or expanded state changes.
   const measure = useCallback(() => {
     const element = blockRef.current
 
-    if (element) {
-      setOverflowing(expandedRef.current || element.scrollHeight > element.clientHeight + 1)
+    if (!element || expandedRef.current) {
+      return
     }
+
+    setOverflowing(element.scrollHeight > element.clientHeight + 1)
   }, [])
 
   useResizeObserver(measure, blockRef)
+
+  // Both callers keep one block mounted while the selected job changes, so a
+  // new prompt must reopen collapsed and re-measure. Layout effects run before
+  // paint, so the previous job's expanded frame never flashes.
+  useLayoutEffect(() => {
+    if (renderedChildren.current !== children) {
+      renderedChildren.current = children
+      setExpanded(false)
+    }
+
+    measure()
+  }, [children, expanded, measure])
 
   const showToggle = overflowing || expanded
 
@@ -442,7 +458,10 @@ export function PanelBlock({ children, className }: { children: ReactNode; class
       <pre
         className={cn(
           'panel-block whitespace-pre-wrap break-words rounded bg-foreground/5 p-2.5 text-[0.68rem] leading-relaxed text-foreground/80',
-          expanded ? 'max-h-none overflow-visible' : 'max-h-48 overflow-auto',
+          // `overflow-x-auto` stays on when expanded so a caller that does not
+          // wrap cannot bleed past the panel's inline edge; with no height cap
+          // there is nothing to scroll vertically.
+          expanded ? 'max-h-none overflow-x-auto' : 'max-h-48 overflow-auto',
           className
         )}
         ref={blockRef}

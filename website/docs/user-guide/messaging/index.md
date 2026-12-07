@@ -581,12 +581,29 @@ display:
   #   accumulate (default) — edit one bubble in place as tools run
   #   separate             — send one message per tool (pre-v0.9 style; noisier)
   # Only applies where tool_progress is already enabled.
-  tool_progress_grouping: accumulate   # accumulate | separate
+  #   compact              — one live message and an expandable summary (Telegram private chats)
+  tool_progress_grouping: accumulate   # accumulate | separate | compact
 ```
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram
 chat whose tier is `off` stays quiet.
+
+### Compact progress in Telegram private chats
+
+To use a single progress message, enable tool progress and set the grouping under Telegram:
+
+```yaml
+display:
+  platforms:
+    telegram:
+      tool_progress: all
+      tool_progress_grouping: compact
+```
+
+The message shows the current activity and elapsed time. At the end of the turn, it becomes a summary
+with an expandable list of recent tool steps. The summary stays in the chat alongside the final
+reply. This mode also handles the usual long-running notice when those notices are enabled.
 
 ### `log` mode — audit file instead of chat messages
 

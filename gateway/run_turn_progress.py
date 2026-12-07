@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
+from gateway.compact_tool_progress import send_compact_progress
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -223,6 +224,14 @@ class GatewayTurnProgressMixin:
             return
         if event_type == "tool.completed" and not ctx.long_tool_hint_fired[0]:
             self._progress_onboarding_hint(kwargs)
+        if ctx.progress_grouping == "compact" and ctx.tool_progress_enabled:
+            if (
+                event_type in {"tool.started", "tool.completed"}
+                and tool_name and tool_name not in {"_thinking", "clarify"}
+                and not self._agent_interrupted()
+            ):
+                ctx.progress_queue.put((event_type, tool_name, preview or ""))
+            return
             return
         # "_thinking" is assistant scratch text between tool calls, never ordinary tool progress:
         # only relayed when the platform explicitly opted into thinking_progress.
@@ -938,10 +947,19 @@ class GatewayTurnProgressMixin:
             await self._progress_send_or_edit(st, st.progress_lines[-1])
         return True
 
-    async def send_progress_messages(self):
+    async def send_progress_messages(self, *, compact_show_waiting: bool = True):
         ctx = self._ctx
         adapter = self._runner._delivery_adapter_for(ctx.source) if ctx.progress_queue else None
         if not adapter:
+            return
+        if ctx.progress_grouping == "compact" and ctx.tool_progress_enabled:
+            if ctx.mute_notification_reply:
+                self._drain_progress_queue()
+                return
+            await send_compact_progress(
+                ctx, adapter, self._agent_interrupted, show_waiting=compact_show_waiting,
+                retain_task=self._runner._retain_background_task,
+            )
             return
         if ctx._native_slack_task_cards and hasattr(adapter, "send_native_task_card_progress"):
             await self._send_native_task_card_progress(adapter)

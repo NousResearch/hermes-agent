@@ -324,6 +324,15 @@ def _escape_mdv2(text: str) -> str:
     return _MDV2_ESCAPE_RE.sub(r'\\\1', text)
 
 
+def format_compact_progress_summary(title: str, steps: list[str]) -> str:
+    """Keep recent tool steps in a native expandable quote."""
+    if not steps:
+        return title
+    # Keep user/tool previews from closing the expandable quote or opening code spans.
+    escaped_steps = [step.replace("|", "｜").replace("`", "｀") for step in steps]
+    return title + "\n\n**> " + "\n> ".join(escaped_steps) + "||"
+
+
 def to_markdown_v2(content: str) -> str:
     """Convert standard markdown to Telegram MarkdownV2: code is stashed behind placeholders first (never
     modified), markdown constructs become MarkdownV2 syntax, everything else is escaped."""

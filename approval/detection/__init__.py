@@ -4,6 +4,11 @@
 - ``wrappers``: command-position normalization for the hardline floor.
 - ``parser_budget``: work bounds for the shell scanners and the budgeted lexer.
 - ``shell_tokens``: the span-keeping shell word lexer.
+- ``lex``: the lexer helpers (word reading, shell-syntax stripping, substitution bodies, redirection blanking) that ``patterns`` re-exports for its siblings.
+- ``assignments``: shell variable assignment tracking and the executable variants it implies (``$X`` indirection, opaque leaders).
+- ``clobbers``: whether an assignment is overwritten before use, so a stale value cannot mask the command.
+- ``shell_scope``: loop/conditional scope for assignment resolution.
+- ``awk``: awk programs whose program text spawns a shell.
 - ``shell_heredoc``: heredoc masking for shell-command scanners.
 - ``quoted_newlines``: quote-aware newline masking.
 - ``ansi_c``: rewrites bash/zsh ANSI-C quoting into plain single quotes.

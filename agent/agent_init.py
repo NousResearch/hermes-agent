@@ -538,6 +538,7 @@ _STREAM_STATE: dict[str, Any] = {
     "_stream_think_scrubber": StreamingThinkScrubber,
     "_current_streamed_assistant_text": "",  # so a later completed interim isn't re-sent
     "_delivered_interim_texts": set,  # interims this user turn (spans Codex continuations)
+    "_streamed_commentary_parts": list,  # ordered visible commentary in the current attempt
     # Single-writer guard for the delta sink: each attempt claims a monotonic writer token and
     # the sink drops chunks from threads holding a stale one, so a superseded stream can't
     # interleave with the retry's. Threads that never claimed are never fenced.

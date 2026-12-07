@@ -203,6 +203,7 @@ class StreamDeliveryMixin:
         if (hold := _handoff_hold(self)) is not None:
             hold.reset()
         self._current_streamed_assistant_text = ""
+        self._streamed_commentary_parts = []
 
     @property
     def _current_streamed_assistant_text(self) -> str:
@@ -283,33 +284,43 @@ class StreamDeliveryMixin:
             self._delivered_interim_texts.add(normalized)
 
     def _deliver_interim(self, visible: str, *, already_streamed: bool, record: list[str],
-                         asks_clarify: bool = False) -> None:
+                         asks_clarify: bool = False) -> bool:
         """Hand ``visible`` to ``interim_assistant_callback`` and mark ``record`` delivered; swallows callback errors.
         Commentary is model text ``transform_llm_output`` never sees, so a held turn drops it. With interim
         messages off, prose in the same message as a ``clarify`` call still goes to
-        ``clarify_context_callback``: it is what the user is asked to decide on."""
+        ``clarify_context_callback``: it is what the user is asked to decide on.
+        Returns True only when the callback accepted the visible text."""
         if getattr(self, "_hold_stream", False):
-            return
+            return False
         cb = getattr(self, "interim_assistant_callback", None)
         if cb is None and asks_clarify:
             cb = getattr(self, "clarify_context_callback", None)
         if cb is None:
-            return
+            return False
         try:
             cb(visible, already_streamed=already_streamed)
             for part in record:
                 self._record_delivered_interim_text(part)
+            return True
         except Exception:
             logger.debug("interim_assistant_callback error", exc_info=True)
+            return False
 
     def _fire_streamed_codex_commentary(self, text: str) -> None:
         """Deliver a completed live Codex commentary message immediately."""
+        if self._stream_writer_superseded():
+            return
         if getattr(self, "interim_assistant_callback", None) is None or not isinstance(text, str):
             return
         visible = self._visible_commentary(text)
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
-        self._deliver_interim(visible, already_streamed=False, record=[visible])
+        if self._deliver_interim(visible, already_streamed=False, record=[visible]) and not self._stream_writer_superseded():
+            # Unlike the normalized turn-wide dedup set, preserve displayed formatting
+            # and order until this attempt is checkpointed or replaced.
+            if getattr(self, "_streamed_commentary_parts", None) is None:
+                self._streamed_commentary_parts = []
+            self._streamed_commentary_parts.append(visible)
 
     def _emit_interim_assistant_message(self, assistant_msg: dict[str, Any]) -> None:
         """Surface a real mid-turn assistant commentary message to the UI layer. Does NOT set
@@ -376,6 +387,7 @@ class StreamDeliveryMixin:
             hold.reset()
         with self._stream_writer_lock:
             self._stream_writer_token = token = self._stream_writer_token + 1
+            self._streamed_commentary_parts = []
         self._stream_writer_tls.token = token
         return token
 

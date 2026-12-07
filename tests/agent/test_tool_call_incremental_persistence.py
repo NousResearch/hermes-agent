@@ -24,6 +24,7 @@ makes the corresponding assertion fail.
 
 import copy
 import sqlite3
+import threading
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
@@ -656,6 +657,77 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     # production flush call breaks one of these assertions.
     assert flushed_tool_ids == ["c1", "c2"]
     assert flush_lengths == [1, 2]
+
+
+@pytest.mark.parametrize("partial", ["", "I will start with the second approach."])
+def test_live_commentary_survives_redirect_and_database_reload(tmp_path, partial):
+    from agent.conversation_loop import _apply_active_turn_redirect
+
+    agent = _make_agent()
+    db_path = tmp_path / "state.db"
+    db = _attach_real_session_db(agent, db_path, "commentary-redirect")
+    shown = []
+    agent.interim_assistant_callback = lambda text, **kwargs: shown.append(text)
+    agent._claim_stream_writer()
+    options = "1. Keep the existing implementation.\n2. Replace it with the safer implementation."
+    followup = "The second approach preserves the displayed choices."
+    agent._fire_streamed_codex_commentary("<think>PRIVATE reasoning</think>" + options)
+    agent._fire_streamed_codex_commentary(followup)
+    agent._fire_streamed_codex_commentary(options)  # UI dedup must remain intact
+    agent._current_streamed_assistant_text = partial
+    messages = [{"role": "user", "content": "Show me the options."}]
+    agent._flush_messages_to_session_db(messages)
+    try:
+        agent._model_request_active.set()
+        assert agent.redirect("2번으로") is True
+        _apply_active_turn_redirect(agent, messages, agent._drain_pending_redirect())
+        agent._flush_messages_to_session_db(messages)
+        reloaded = _durable_messages(db_path, "commentary-redirect")
+        visible = "\n\n".join(part for part in (options, followup, partial) if part)
+        assert reloaded[-2]["content"] == visible
+        assert not reloaded[-2].get("display_kind")
+        assert visible in reloaded[-1]["api_content"]
+        assert reloaded[-1]["content"] == "2번으로"
+        assert "PRIVATE reasoning" not in str(reloaded)
+        assert shown == [options, followup]  # checkpointing never redelivers
+        assert [m["role"] for m in reloaded] == ["user", "assistant", "user"]
+        _apply_active_turn_redirect(agent, messages, "One more correction.")
+        assert options not in messages[-1]["api_content"]  # checkpoint consumed
+    finally:
+        db.close()
+
+
+def test_commentary_checkpoint_is_attempt_scoped_and_fences_stale_delivery():
+    from agent.conversation_loop import _apply_active_turn_redirect
+
+    agent = _make_agent()
+    shown = []
+    agent.interim_assistant_callback = lambda text, **kwargs: shown.append(text)
+    agent._claim_stream_writer()
+    agent._fire_streamed_codex_commentary("Old attempt")
+    agent._reset_stream_delivery_tracking()
+    assert agent._streamed_commentary_parts == []
+    agent._fire_streamed_codex_commentary("Reset attempt")
+    worker = threading.Thread(target=agent._claim_stream_writer)
+    worker.start()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    agent._fire_streamed_codex_commentary("Stale writer")
+    agent._claim_stream_writer()
+    agent._fire_streamed_codex_commentary("Current attempt")
+    agent._hold_stream = True
+    agent._fire_streamed_codex_commentary("Held text")
+    agent._hold_stream = False
+
+    def fail_delivery(*args, **kwargs):
+        raise RuntimeError("delivery failed")
+
+    agent.interim_assistant_callback = fail_delivery
+    agent._fire_streamed_codex_commentary("Failed delivery")
+    messages = [{"role": "user", "content": "start"}]
+    _apply_active_turn_redirect(agent, messages, "change course")
+    assert messages[-2]["content"] == "Current attempt"
+    assert shown == ["Old attempt", "Reset attempt", "Current attempt"]
 
 
 def test_empty_final_response_updates_already_flushed_blank_assistant_row(tmp_path):

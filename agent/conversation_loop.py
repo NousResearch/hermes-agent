@@ -339,7 +339,11 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     replayable content (inlined CoT reads as a prefill jailbreak and bricks the session with
     empty-response storms); the interruption scaffold is replay text carried only in the user
     correction's ``api_content``; an on-screen-empty placeholder is ``display_kind=hidden``."""
-    visible = agent._strip_think_blocks(getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
+    partial = agent._strip_think_blocks(getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
+    visible_parts = list(getattr(agent, "_streamed_commentary_parts", None) or [])
+    if partial:
+        visible_parts.append(partial)
+    visible = "\n\n".join(visible_parts)
 
     checkpoint_parts = [_INTERRUPT_SCAFFOLD_MARKER]
     if is_runaway_repetition(visible):
@@ -372,6 +376,7 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
     # delta1 and 'Let me check' as delta2 — the regex erased delta1, so downstream state machines never
     # learned a block was open and leaked delta2 as content).
     agent._current_streamed_assistant_text = ""
+    agent._streamed_commentary_parts = []
     agent._stream_needs_break = True
 
 
@@ -1744,6 +1749,7 @@ def _run_conversation_turn(
     # pool refresh tallies cap same-entry refreshes on a persistent 401 (#26080); usage
     # for on_turn_complete() stays None on turns that never reach a response.
     agent._delivered_interim_texts = set()
+    agent._streamed_commentary_parts = []
     agent._incremental_persistence_failed = False
     agent._last_persistence_error_cause = None
     agent._compression_adoption_failed = False

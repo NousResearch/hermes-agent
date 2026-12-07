@@ -70,3 +70,24 @@ def test_continuity_adds_no_caveat_after_a_delivered_run(tmp_path, monkeypatch):
 
     assert "Dashboard items" in prompt
     assert "not delivered" not in prompt.lower() and "never confirmed" not in prompt
+
+
+def test_continuity_caveat_survives_a_long_quiet_stretch(tmp_path, monkeypatch):
+    """Silent ticks write no archive, so the injected report is still the refused one after any
+    number of them; its caveat must not age out of a fixed ledger window."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from cron.scheduler import _build_job_prompt
+
+    job = jobs.create_job(prompt="Daily dashboard", schedule="every 1h", context_from="self")
+    out_dir = jobs.get_cron_output_dir() / job["id"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "2026-12-07_08-00-00.md").write_text("Dashboard <<< items", encoding="utf-8")
+    refused = executions.create_execution(job["id"], source="builtin")
+    executions.finish_execution(refused["id"], success=True, delivery_outcome="failed")
+    for _ in range(60):
+        quiet = executions.create_execution(job["id"], source="builtin")
+        executions.finish_execution(quiet["id"], success=True, delivery_outcome="suppressed")
+
+    prompt = _build_job_prompt(jobs.get_job(job["id"]))
+    assert prompt is not None
+    assert "Dashboard <<< items" in prompt and "NOT delivered" in prompt

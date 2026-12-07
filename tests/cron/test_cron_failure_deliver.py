@@ -658,3 +658,33 @@ def test_refusal_seen_before_any_lane_notifies_once_a_lane_exists(run_env, monke
 
     sends = [call["chat_id"] for call in run_env["send"]]
     assert sends.count("report") == 3 and sends.count("alerts") == 1
+
+
+def test_external_worker_script_job_leaves_its_notice_to_the_gateway(run_env, monkeypatch):
+    """A managed external worker has no adapters either, but its notice must wait for the
+    gateway drain (the only lane to relay-fronted platforms), not go out standalone."""
+    from cron import delivery_queue
+
+    monkeypatch.setenv("_HERMES_CRON_EXTERNAL_WORKER", "outer-exec")
+    monkeypatch.setattr(delivery_queue, "_ACTIVE_DELIVERIES", set())
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+    s.run_one_job({"id": "worker-script", "name": "report", "deliver": "slack:report",
+                   "failure_deliver": "slack:alerts", "no_agent": True})
+
+    assert [call["chat_id"] for call in run_env["send"]] == ["report"]
+    assert delivery_queue.get_status("exec-t:delivery-failure")["status"] == "pending"
+
+
+@pytest.mark.parametrize("failure_deliver", ["slack:report", "slack:report,slack:alerts"])
+def test_failure_lane_naming_the_refused_target_never_resends_to_it(
+        run_env, monkeypatch, failure_deliver):
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+
+    s.run_one_job({"id": "same-lane", "name": "report", "deliver": "slack:report",
+                   "failure_deliver": failure_deliver, "no_agent": True})
+
+    sends = [call["chat_id"] for call in run_env["send"]]
+    assert sends.count("report") == 1
+    assert sends.count("alerts") == ("alerts" in failure_deliver)

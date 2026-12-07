@@ -5515,15 +5515,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 session_key=session_key, metadata=metadata)
 
         def _build() -> tuple[str, list]:
-            # Escape mrkdwn control chars so the question renders literally;
-            # budget against the 3000-char section cap.
+            # The question goes through the same markdown -> mrkdwn pass as normal replies, so
+            # <@U...> mentions and <url|text> links stay live and **bold** becomes *bold*;
+            # format_message still escapes stray <, >, & and neutralises @channel/@here.
+            # Choice text is escaped literally. Budget against the 3000-char section cap.
             def _esc(text: str) -> str:
                 return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             # Slack clips button labels well under its 75-char API cap (narrower still on
             # mobile) with no tooltip, so a long option is unreadable as a label (#78115):
             # render the full numbered list in the body and label the buttons positionally.
             body, numbered = clarify_text_with_choices(
-                f"❓ {_esc(question or '')}", choices, limit=3000, max_label_cols=48, escape=_esc)
+                f"❓ {self.format_message(question or '')}", choices, limit=3000, max_label_cols=48, escape=_esc)
             # Slack caps an actions block at 5 elements; clarify caps choices at 4 (+ Other) but
             # chunk anyway so larger lists degrade gracefully instead of 400ing.
             elements = []

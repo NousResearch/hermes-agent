@@ -5,10 +5,11 @@ import os
 import signal
 import subprocess
 import time
-from contextlib import suppress
-from typing import TYPE_CHECKING, List, Optional
+from contextlib import contextmanager, suppress
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from terminal_backends.hosted_scope import sandbox_visible
 
 if TYPE_CHECKING:
     from terminal_backends.process_registry import ProcessSession
@@ -17,8 +18,71 @@ logger = logging.getLogger("terminal_backends.process_registry")
 
 
 class ProcessTerminationMixin:
-    """The subclass supplies ``_host_pid_is_ours``, ``_is_host_pid_alive``,
-    ``_detached_host_fate`` and ``_daemon_term_grace_seconds``. See ProcessRegistry."""
+    """Termination helpers for ProcessRegistry and its live/finished sessions."""
+
+    @contextmanager
+    def chat_stop_snapshot(self: Any, session_id: str, *, session: Optional["ProcessSession"] = None):
+        """Order a synchronous start stamp against stop registration. No I/O or awaits inside."""
+        if session is None:
+            with self._lock:
+                session = self._running.get(session_id) or self._finished.get(session_id)
+        if session is None or not sandbox_visible(session.sandbox_key):
+            yield None
+            return
+        with session._lock:
+            pending = session._kill_pending
+            yield pending[0] if pending and pending[1] else session.termination_source == "gateway.stop"
+
+    def chat_stop_status(self, session_id: str, *, session: Optional["ProcessSession"] = None):
+        with self.chat_stop_snapshot(session_id, session=session) as status:
+            return status
+
+    def _signal_kill(self: Any, session: "ProcessSession", consume_output: bool, completion_output,
+                     chat_stop: bool) -> Optional[dict]:
+        """Deliver the kill via PTY, Popen tree, sandbox exec or recovered host PID.
+
+        Return a final result when the kill cannot proceed, else None.
+        """
+        if session._pty:
+            try:
+                session._pty.terminate(force=True)
+            except Exception:
+                logger.debug("PTY termination failed; trying the process PID", exc_info=True)
+                if session.pid:
+                    os.kill(session.pid, signal.SIGTERM)
+        elif session.process:
+            # On Windows Popen.terminate only kills the shell wrapper, not Git Bash descendants.
+            self._terminate_host_pid(session.process.pid, session.host_start_time)
+        elif session.env_ref and session.pid:
+            result = session.env_ref.execute(
+                f"kill -- -{session.pid} 2>/dev/null || kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
+            # Remote processes have no host-side survivor probe. A refused signal must not
+            # turn an independent loss of contact into a successful messaging stop.
+            if chat_stop and result.get("returncode") != 0:
+                return {"status": "error", "session_id": session.id, "error": "Remote stop not confirmed"}
+        elif session.detached and session.pid_scope == "host" and session.pid:
+            # Never signal a stranger's recycled PID. The owned scope may still have
+            # daemonized descendants even after the wrapper exited (#70716).
+            if self._detached_host_fate(session.pid, session.host_start_time) != "running":
+                scope_stopped = self._stop_scope(session)
+                with session._lock:
+                    output = completion_output(session)
+                if consume_output:
+                    self._completion_consumed.add(session.id)
+                self._close_reused_detached(session)  # no waitable handle or completion to queue
+                result = {"status": "already_exited", "exit_code": session.exit_code, **output}
+                if not scope_stopped:
+                    result["scope_stop_failed"] = session.systemd_unit
+                return result
+            # Identity was already checked; an unreadable start time must not strand the child.
+            self._terminate_host_pid(session.pid)
+        else:
+            return {
+                "status": "error",
+                "error": "Recovered process cannot be killed after restart because "
+                         "its original runtime handle is no longer available",
+            }
+        return None
 
     @staticmethod
     def _proc_alive(proc) -> bool:

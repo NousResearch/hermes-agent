@@ -11,6 +11,7 @@ from tests.gateway.test_child_notice_profile_admission import (
     _for_each_leg,
     _transfer_to_parent,
 )
+from tests.waiting import async_wait_until
 
 
 @pytest.mark.asyncio
@@ -45,9 +46,21 @@ async def test_batched_completions_follow_the_owning_profile(
 
     rig = _build_rig(monkeypatch, tmp_path, request, surface_a, "all")
     runner = rig.runner
+    flush = runner._flush_process_completion_batch
+    paired = False
+
+    async def flush_after_enqueues(key):
+        # Profile policy reads run off-loop before enqueue. Compare routing and
+        # coalescing for the same batch, not how long that setup happens to take.
+        if paired:
+            await async_wait_until(lambda: len(runner._completion_notification_batches[key]) == 2,
+                                   timeout=10, what="both eligible notices queued in one batch")
+        await flush(key)
+
+    monkeypatch.setattr(runner, "_flush_process_completion_batch", flush_after_enqueues)
 
     async def consume(leg):
-        runner._completion_notification_batch_window = 0.01
+        nonlocal paired
         if owner == "live_handoff":
             _transfer_to_parent(rig, leg)
         leg.proc.output_buffer = "PROCESS_RESULT"
@@ -55,6 +68,7 @@ async def test_batched_completions_follow_the_owning_profile(
         companion = {**evt, "session_id": f"companion-{leg.name}-{leg.index}",
                      "owner_task_id": "parent-owner", "output": "COMPANION_RESULT"}
         boundary = path in {"batch_boundary_first", "batch_boundary_last"}
+        paired = leg.surfaced and not boundary
         if boundary:
             async with _async_profile_runtime_scope(rig.homes[leg.name]):
                 stale = f"stale-{leg.name}-{leg.index}"

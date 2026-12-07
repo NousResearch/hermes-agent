@@ -311,6 +311,21 @@ def _identities(raws):
     return parsed
 
 
+def process_tick_id(row):
+    """Only a trusted process watch/tick, not human input or a session heartbeat."""
+    if not row.get('principal_id', '').startswith('automation:'):
+        return None
+    for identity in _identities([row.get('request_id')]):
+        if len(identity) == 3 and identity[0] in ('heartbeat', 'watch_match', 'watch_disabled'):
+            return identity[1] if isinstance(identity[1], str) else None
+    return None
+
+
+async def stopped_process_tick(row, *, authority, session_id):
+    from gateway.stop_processes import process_notice_stopped
+    return await process_notice_stopped(process_tick_id(row), authority=authority, owner=session_id)
+
+
 def _queued_tick(row, process, route):
     """Whether *row* is the gateway's own queued liveness tick of *process* on *route*: the route's
     producer admitted ``["heartbeat", process, event_id]``. A client input whose id merely looks like

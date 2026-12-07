@@ -24,22 +24,6 @@ from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 # Helpers
 # ---------------------------------------------------------------------------
 
-class _FakeRegistry:
-    """Return pre-canned sessions, then None once exhausted."""
-
-    def __init__(self, sessions):
-        self._sessions = list(sessions)
-        self._completion_consumed: set = set()
-
-    def get(self, session_id):
-        if self._sessions:
-            return self._sessions.pop(0)
-        return None
-
-    def is_completion_consumed(self, session_id):
-        return session_id in self._completion_consumed
-
-
 def _build_runner(monkeypatch, tmp_path) -> GatewayRunner:
     """Create a GatewayRunner with notifications set to 'all'."""
     (tmp_path / "config.yaml").write_text(
@@ -128,19 +112,21 @@ async def test_notify_on_complete_uses_session_store_origin_for_group_topic(monk
     import terminal_backends.process_registry as pr_module
     from gateway.session import SessionSource
 
-    sessions = [
-        SimpleNamespace(
-            output_buffer="done\n", exited=True, exit_code=0, command="echo test"
-        ),
-    ]
-    monkeypatch.setattr(pr_module, "process_registry", _FakeRegistry(sessions))
+    registry = ProcessRegistry()
+    session = ProcessSession(id="proc_test_internal", command="echo test", output_buffer="done\n",
+                             exited=True, exit_code=0, notify_on_complete=True)
+    registry._finished[session.id] = session
+    monkeypatch.setattr(pr_module, "process_registry", registry)
 
     async def _instant_sleep(*_a, **_kw):
         pass
     monkeypatch.setattr(asyncio, "sleep", _instant_sleep)
 
+    async def accept(event):
+        event._gateway_accepted = True  # A missing receipt would exercise the watcher's retry path.
+
     runner = GatewayRunner(GatewayConfig())
-    adapter = SimpleNamespace(send=AsyncMock(), handle_message=AsyncMock())
+    adapter = SimpleNamespace(send=AsyncMock(), handle_message=AsyncMock(side_effect=accept))
     runner.adapters[Platform.TELEGRAM] = adapter
     runner.session_store._entries["agent:main:telegram:group:-100:42"] = SimpleNamespace(
         origin=SessionSource(
@@ -154,7 +140,7 @@ async def test_notify_on_complete_uses_session_store_origin_for_group_topic(monk
     )
 
     watcher = {
-        "session_id": "proc_test_internal",
+        "session_id": session.id,
         "check_interval": 0,
         "session_key": "agent:main:telegram:group:-100:42",
         "platform": "telegram",

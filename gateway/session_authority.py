@@ -1478,6 +1478,10 @@ class SessionAuthority:
             from gateway.session_queue_hold import holds_head
             if holds_head(live, pending, first):
                 return 'held', first
+            from gateway.session_automation import stopped_process_tick
+            if first is not None and await stopped_process_tick(first, authority=self, session_id=ref.session_id):
+                # Refuse before reopen/refreeze and settle via the existing cancel/retry path.
+                return 'process_stopped', first
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
@@ -1562,18 +1566,28 @@ class SessionAuthority:
             async def stamp(claimed):
                 # A claim that commits after a drain or retirement began, or whose row a person's Stop
                 # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
-                if claimed:
+                if not claimed:
+                    return claimed
+                row = admission_row(claimed)
+                while True:
                     try:
+                        self._require_admission_open()
+                        stopped = await stopped_process_tick(row, authority=self, session_id=ref.session_id)
                         self._require_admission_open()
                     except AuthorityRefusal:
                         await self._return_claim(store, claimed)
                         raise
+                    if stopped:
+                        await self._return_claim(store, claimed)
+                        return 'process_stopped'
                     if claimed.request_id in live.held_requests:
                         await self._return_claim(store, claimed)
                         # The Stop's hold may have published this row as started: show it queued (held).
                         self._publish_pending(ref)
                         return 'held'
-                return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
+                    stamped = self._stamp_claim(ref, live, row)
+                    if stamped != 'process_stop_pending':
+                        return stamped
             row = await tracked_write(self, lambda: store.admissions.claim(
                 epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head),
                 then=stamp, runner=store.aio.call)
@@ -1597,19 +1611,25 @@ class SessionAuthority:
         """The claim's execution stamp, in the same tracked task as its commit: no observer (or
         retirement's join) ever sees a committed claim that no execution stamp names."""
         if row:  # None or False (the head changed under the write) claimed nothing
+            from gateway.session_automation import admission_display, process_tick_id
+            from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
+            from terminal_backends.process_registry import process_registry
+            segments = TurnSegments()
+            start_payload = stamp_reply_frame(
+                segments, 'message.start', admission_display(row.get('payload') or {}))
+            process_id = process_tick_id(row)
             with live.event_stream.lock:
-                live.event_stream.execution = {
-                    'authority_epoch': self.epoch, 'execution_generation': row['generation'],
-                    'admission_id': row['admission_id']}
-                self.executing[ref.session_id] = row['generation']
-                from gateway.session_automation import admission_display
-                from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
-                segments = TurnSegments()
-                live.event_stream.turn_segments = (row['generation'], segments)
-                start_payload = stamp_reply_frame(
-                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                decision = process_registry.chat_stop_snapshot(process_id) if process_id else contextlib.nullcontext()
+                with decision as stopped:
+                    if stopped:  # the claimant settles the stop outside both locks
+                        return 'process_stop_pending'
+                    live.event_stream.execution = {
+                        'authority_epoch': self.epoch, 'execution_generation': row['generation'],
+                        'admission_id': row['admission_id']}
+                    self.executing[ref.session_id] = row['generation']
+                    live.event_stream.turn_segments = (row['generation'], segments)
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
-            self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
+            self._publish_pending(ref)  # reads storage: after both locks
         return row
 
     def _drain_stopping(self, ref, live):
@@ -1704,6 +1724,9 @@ class SessionAuthority:
                 await asyncio.sleep(backoff)
                 continue
             backoff = 0.0
+            if row == 'process_stopped':
+                refusing = first['admission_id'], 'cancelled'
+                continue
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).

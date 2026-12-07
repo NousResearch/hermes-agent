@@ -335,7 +335,7 @@ export function createBrowserConnectionBridge({
       connectionId: LOCAL_CONNECTION_ID
     }),
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
-    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
+    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
         // A tab restored before this page read its saved connections; surface
         // sign-in/launch gates directly, while an unreadable list otherwise
@@ -353,10 +353,14 @@ export function createBrowserConnectionBridge({
           }
         }
 
-        // Bring-up (the store gives it the source-switch budget): a Cloud machine is reached first by
-        // a request the user made, which wakes a sleeping one within its cold start, and a refused
-        // Nous login comes back as itself instead of a socket closed before its handshake.
-        await reachCloudMachine(relays!, payload.connectionId!)
+        // The user's own open (`wake`, the store's foreground dial; the store gives bring-up the
+        // source-switch budget): a Cloud machine is reached first by that request, which wakes a
+        // sleeping one within its cold start, and a refused Nous login comes back as itself instead
+        // of a socket closed before its handshake. No other caller sends anything here, so a
+        // reconnect, probe or boot read never wakes a machine (INTENT rule 3).
+        if (payload.wake === true) {
+          await reachCloudMachine(relays!, payload.connectionId!)
+        }
 
         return relays!.connection(payload.connectionId!, payload.profile)
       }

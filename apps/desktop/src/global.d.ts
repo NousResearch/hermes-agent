@@ -45,6 +45,10 @@ declare global {
       getConnectionFor?: (payload: {
         connectionId?: null | string
         profile?: null | string
+        /** True only for the user's own open (the store's foreground dial): the one dial that may
+         *  wake a sleeping Hermes Cloud machine. Every other caller (reconnects, probes, boot,
+         *  plugins, voice) leaves it unset and never wakes one. */
+        wake?: boolean
       }) => Promise<HermesConnection>
       // Registry-scoped fresh WS URL (same result contract as getGatewayWsUrl).
       getGatewayWsUrlFor?: (

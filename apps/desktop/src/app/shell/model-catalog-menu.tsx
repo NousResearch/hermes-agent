@@ -88,6 +88,7 @@ import {
 } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 import { ModelPickerHeaderControls } from './model-picker/filter-controls'
+import { providerDisplayName } from './model-picker/filter-state'
 import { ModelCatalogFooter } from './model-picker/model-catalog-footer'
 import {
   LOCAL_PROVIDER_SLUG,
@@ -771,7 +772,9 @@ export function ModelCatalogMenu({
               {favoriteRows.map(({ family, provider }, index) => (
                 <Fragment key={`${provider.slug}:${family.id}`}>
                   {favoritesSpanProviders && favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
-                    <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">{provider.name}</DropdownMenuLabel>
+                    <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">
+                      {providerDisplayName(provider.name)}
+                    </DropdownMenuLabel>
                   ) : null}
                   <ModelFamilyRow
                     controller={controller}
@@ -812,7 +815,7 @@ export function ModelCatalogMenu({
                   textValue=""
                 >
                   <span className="truncate">
-                    <HighlightMatches foldSeparators query={search} text={group.provider.name} />
+                    <HighlightMatches foldSeparators query={search} text={providerDisplayName(group.provider.name)} />
                   </span>
                   <DisclosureCaret
                     className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
@@ -909,7 +912,7 @@ export function ModelCatalogMenu({
             >
               <span className="min-w-0 flex-1 truncate">
                 {customSlug}
-                <span className="text-(--ui-text-tertiary)"> {provider.name}</span>
+                <span className="text-(--ui-text-tertiary)"> {providerDisplayName(provider.name)}</span>
               </span>
             </DropdownMenuItem>
           ))}

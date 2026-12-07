@@ -25,7 +25,8 @@ import {
   describeTaskFilter,
   isProviderFilterApplied,
   isTaskFilterApplied,
-  type ModelPickerFilterState
+  type ModelPickerFilterState,
+  providerDisplayName
 } from './filter-state'
 import { ModelPickerPortal } from './portal-layer'
 import { type PickerInputMethod, trackModelPickerControlActivated } from './telemetry'
@@ -420,7 +421,7 @@ export function ModelPickerFilterBar({
             aria-describedby={providerDescriptionId}
             aria-expanded={providerOpen}
             aria-haspopup="menu"
-            aria-label={selectedProvider ? selectedProvider.name : copy.allProviders}
+            aria-label={selectedProvider ? providerDisplayName(selectedProvider.name) : copy.allProviders}
             className="mp-control mp-provider-trigger"
             data-applied={isProviderFilterApplied(state)}
             data-state={providerOpen ? 'open' : 'closed'}
@@ -444,7 +445,11 @@ export function ModelPickerFilterBar({
             type="button"
           >
             <span className="mp-provider-label">
-              {selectedProvider?.name ?? (compact ? copy.compactProviders : copy.allProviders)}
+              {selectedProvider
+                ? providerDisplayName(selectedProvider.name)
+                : compact
+                  ? copy.compactProviders
+                  : copy.allProviders}
             </span>
             <ChevronDown aria-hidden="true" className="mp-provider-caret" size={12} />
           </button>
@@ -499,7 +504,7 @@ export function ModelPickerFilterBar({
                     role="menuitemradio"
                     type="button"
                   >
-                    <span className="mp-option-label">{provider.name}</span>
+                    <span className="mp-option-label">{providerDisplayName(provider.name)}</span>
                     {checked ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
                   </button>
                 )

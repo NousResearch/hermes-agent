@@ -738,6 +738,13 @@ TELEGRAM_RICH_MESSAGES_HINT = (
     "constructs like math and collapsible details may render as plain source text in that case. "
 )
 
+SLACK_RICH_TABLES_HINT = (
+    "Block Kit rendering is on for this Slack chat, so the no-tables advice above does not apply: a Markdown pipe "
+    "table (`| col | col |` with a `|---|---|` separator row) is sent as a native Slack table. Use one when the "
+    "answer compares several items across the same fields. Keep each table within 100 rows, 20 columns and 10,000 "
+    "characters of cell text (larger tables fall back to monospace text); do not wrap tables in code fences."
+)
+
 # Environment hints — the machine/OS the agent's tools actually run on
 # (PLATFORM_HINTS describe the messaging channel instead).
 WSL_ENVIRONMENT_HINT = (

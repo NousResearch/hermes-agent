@@ -4198,6 +4198,12 @@ html[data-hermes-desktop-host='browser'] [data-xterm-host] {
   zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 
+/* Counter-zoom noVNC's screen host and touch fallback cursor back to 1× under Webapp CSS zoom. */
+html[data-hermes-desktop-host='browser'] [data-remote-screen],
+html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
+}
+
 /* Keep-alive hidden panes (see pane-visibility.ts) hide with `visibility:
    hidden` so the layout box — and with it scroll positions — survives a tab
    round-trip. But `visibility` is inherited-and-overridable: third-party

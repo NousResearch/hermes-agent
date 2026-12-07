@@ -771,6 +771,16 @@ export class JsonRpcGatewayClient {
   }
 
   /**
+   * Optional profile routing hook for subclasses that multiplex sibling profiles onto one socket.
+   * Return `undefined` for the launch profile, a non-empty profile name to route this watermark
+   * to that sibling, or `null` when the cursor's owner cannot be resolved (omit it from the fold
+   * rather than sending it to the launch profile).
+   */
+  protected resolveHelloReplayProfile(_sessionId: string, _epoch: string | undefined): string | null | undefined {
+    return undefined
+  }
+
+  /**
    * The folded handshake's params: this client's capabilities and, when this generation's replay
    * waits for the fold, the held sessions' watermarks and the per-session epochs it holds — the
    * qualifier the per-session `session.events.since` sends as `replay_epoch`. A generation whose
@@ -780,13 +790,24 @@ export class JsonRpcGatewayClient {
     const held = this.deferredReplay !== null && this.deferredReplay === this.replayGeneration ? this.replayHold : null
     const watermarks: Record<string, number> = {}
     const epochs: Record<string, string> = {}
+    const sessionProfiles: Record<string, string> = {}
 
     for (const sid of held?.keys() ?? []) {
-      watermarks[sid] = this.lastSeenSeq.get(sid) ?? 0
       const epoch = this.replayEpochBySession.get(sid)
+      const profile = this.resolveHelloReplayProfile(sid, epoch)
+
+      if (profile === null) {
+        continue
+      }
+
+      watermarks[sid] = this.lastSeenSeq.get(sid) ?? 0
 
       if (epoch) {
         epochs[sid] = epoch
+      }
+
+      if (typeof profile === 'string' && profile.length > 0) {
+        sessionProfiles[sid] = profile
       }
     }
 
@@ -794,7 +815,8 @@ export class JsonRpcGatewayClient {
       capabilities: { server_requests: true },
       watermarks,
       ...(this.replayEpoch ? { replay_epoch: this.replayEpoch } : {}),
-      ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {})
+      ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {}),
+      ...(Object.keys(sessionProfiles).length > 0 ? { session_profiles: sessionProfiles } : {})
     }
   }
 

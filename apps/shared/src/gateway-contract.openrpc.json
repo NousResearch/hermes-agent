@@ -12961,6 +12961,14 @@
             "maxProperties": 256,
             "title": "Session Epochs",
             "type": "object"
+          },
+          "session_profiles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 256,
+            "title": "Session Profiles",
+            "type": "object"
           }
         },
         "title": "ClientHelloParams",

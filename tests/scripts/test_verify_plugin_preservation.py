@@ -229,11 +229,12 @@ def _write_catalog_sidecar(plugin_dir, *, catalog_name="hermes-mobile-app-connec
 
 def test_staging_dirs_and_transient_root_files_ignored_while_user_paths_protected(home, tmp_path):
     e2e_plugins = home / "profiles" / "e2e-second" / "plugins"
+    prev_uuid = ".previous-" + ("deadbeef" * 4)
     staging_paths = [
         e2e_plugins / ".install-tl0g1tpi" / "plugin" / ".git",
         e2e_plugins / ".update-abcd1234" / "plugin",
-        e2e_plugins / ".repin-preview-9999" / "plugin",
-        e2e_plugins / ".previous-deadbeef",
+        e2e_plugins / ".repin-preview-9999abcd" / "plugin",
+        e2e_plugins / prev_uuid,
         home / "plugins" / ".install-root1234" / "plugin",
     ]
     for path in staging_paths:
@@ -242,12 +243,18 @@ def test_staging_dirs_and_transient_root_files_ignored_while_user_paths_protecte
 
     transient_files = [
         e2e_plugins / ".install-metadata.json.lock",
-        e2e_plugins / ".install-metadata.json.tmp-abc",
-        e2e_plugins / ".publish-xyz123",
+        e2e_plugins / ".install-metadata.json.tmp-abcd1234.tmp",
+        e2e_plugins / ".publish-xyz12345",
         home / "plugins" / ".install-metadata.json.lock",
     ]
     for path in transient_files:
         path.write_text("transient", encoding="utf-8")
+
+    user_similar_dir = home / "plugins" / ".previous-notes"
+    user_similar_dir.mkdir()
+    (user_similar_dir / "keep.txt").write_text("user-owned-root-dir\n", encoding="utf-8")
+    user_similar_file = home / "plugins" / ".publish-user-notes"
+    user_similar_file.write_text("user-owned-root-file\n", encoding="utf-8")
 
     nested_user = home / "plugins" / "mnemosyne-wrapper" / ".install-notes"
     nested_user.mkdir()
@@ -258,28 +265,30 @@ def test_staging_dirs_and_transient_root_files_ignored_while_user_paths_protecte
     ext_link_target = tmp_path / "ext-staging-named"
     ext_link_target.mkdir()
     (ext_link_target / "witness.txt").write_text("linked\n", encoding="utf-8")
-    _make_link(ext_link_target, home / "plugins" / ".install-user-link")
+    _make_link(ext_link_target, home / "plugins" / ".install-userlink")
 
     snap = vpp.snapshot_home(str(home))
     entries = snap["entries"]
     assert not any(".install-tl0g1tpi" in k or ".update-abcd1234" in k
-                   or ".repin-preview-9999" in k or ".previous-deadbeef" in k
+                   or ".repin-preview-9999abcd" in k or prev_uuid in k
                    or ".install-root1234" in k for k in entries)
     assert "profiles/e2e-second/plugins/.install-metadata.json.lock" not in entries
-    assert "profiles/e2e-second/plugins/.install-metadata.json.tmp-abc" not in entries
-    assert "profiles/e2e-second/plugins/.publish-xyz123" not in entries
+    assert "profiles/e2e-second/plugins/.install-metadata.json.tmp-abcd1234.tmp" not in entries
+    assert "profiles/e2e-second/plugins/.publish-xyz12345" not in entries
     assert "plugins/.install-metadata.json.lock" not in entries
     assert "profiles/e2e-second/plugins" in entries
+    assert "plugins/.previous-notes/keep.txt" in entries
+    assert "plugins/.publish-user-notes" in entries
     assert "plugins/mnemosyne-wrapper/.install-notes/keep.txt" in entries
     assert "plugins/mnemosyne-wrapper/.publish-config" in entries
     assert "plugins/mnemosyne-wrapper/.install-metadata.json.lock" in entries
-    assert "plugins/.install-user-link" in entries
+    assert "plugins/.install-userlink" in entries
 
     for path in (
         e2e_plugins / ".install-tl0g1tpi",
         e2e_plugins / ".update-abcd1234",
-        e2e_plugins / ".repin-preview-9999",
-        e2e_plugins / ".previous-deadbeef",
+        e2e_plugins / ".repin-preview-9999abcd",
+        e2e_plugins / prev_uuid,
         home / "plugins" / ".install-root1234",
     ):
         shutil.rmtree(path)
@@ -297,16 +306,27 @@ def test_staging_dirs_and_transient_root_files_ignored_while_user_paths_protecte
     assert report["modified"] == {}
     assert "profiles/e2e-second/plugins/hermes-mobile-app-connector/plugin.yaml" in report["added"]
 
+    shutil.rmtree(user_similar_dir)
+    user_similar_file.unlink()
+    bad_similar = vpp.verify_home(str(home), snap)
+    assert not bad_similar["ok"]
+    assert "plugins/.previous-notes/keep.txt" in bad_similar["deleted"]
+    assert "plugins/.publish-user-notes" in bad_similar["deleted"]
+
+    user_similar_dir.mkdir()
+    (user_similar_dir / "keep.txt").write_text("user-owned-root-dir\n", encoding="utf-8")
+    user_similar_file.write_text("user-owned-root-file\n", encoding="utf-8")
+
     (nested_user / "keep.txt").unlink()
     bad_nested = vpp.verify_home(str(home), snap)
     assert not bad_nested["ok"]
     assert "plugins/mnemosyne-wrapper/.install-notes/keep.txt" in bad_nested["deleted"]
 
     (nested_user / "keep.txt").write_text("user-owned\n", encoding="utf-8")
-    _remove_link(home / "plugins" / ".install-user-link")
+    _remove_link(home / "plugins" / ".install-userlink")
     bad_link = vpp.verify_home(str(home), snap)
     assert not bad_link["ok"]
-    assert "plugins/.install-user-link" in bad_link["deleted"]
+    assert "plugins/.install-userlink" in bad_link["deleted"]
 
 
 @pytest.mark.parametrize("marker_name", [
@@ -522,8 +542,8 @@ def test_symlink_replacement_of_catalog_sidecar_or_install_metadata_fails(home, 
 def test_external_profiles_dir_honors_staging_and_in_flight_rules(home, tmp_path):
     ext_profiles = tmp_path / "alt-profiles"
     p_home = ext_profiles / "e2e-ext"
-    (p_home / "plugins" / ".install-abc123" / "plugin").mkdir(parents=True)
-    (p_home / "plugins" / ".install-abc123" / "plugin" / "x.py").write_text("x\n", encoding="utf-8")
+    (p_home / "plugins" / ".install-abc12345" / "plugin").mkdir(parents=True)
+    (p_home / "plugins" / ".install-abc12345" / "plugin" / "x.py").write_text("x\n", encoding="utf-8")
     (p_home / "plugins" / "hermes-mobile-app-connector").mkdir(parents=True)
     (p_home / "plugins" / "hermes-mobile-app-connector" / "plugin.yaml").write_text("name: x\n", encoding="utf-8")
     (p_home / "plugins" / "user-ext").mkdir(parents=True)
@@ -534,10 +554,10 @@ def test_external_profiles_dir_honors_staging_and_in_flight_rules(home, tmp_path
 
     snap = vpp.snapshot_home(str(home), str(ext_profiles))
     snap["_profiles_dir"] = str(ext_profiles)
-    assert not any(".install-abc123" in k or "hermes-mobile-app-connector" in k for k in snap["entries"])
+    assert not any(".install-abc12345" in k or "hermes-mobile-app-connector" in k for k in snap["entries"])
     assert any(k.endswith("e2e-ext/plugins/user-ext/keep.txt") for k in snap["entries"])
 
-    shutil.rmtree(p_home / "plugins" / ".install-abc123")
+    shutil.rmtree(p_home / "plugins" / ".install-abc12345")
     shutil.rmtree(p_home / "plugins" / "hermes-mobile-app-connector")
     marker.unlink()
     assert vpp.verify_home(str(home), snap)["ok"]

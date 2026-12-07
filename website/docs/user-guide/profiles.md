@@ -177,7 +177,7 @@ never start adapters on a half-copied tree. A symlinked source `.env`/`config.ya
 materialized as a private copy first — the clone never writes through to the source.
 
 :::tip Honcho memory + agents
-Memory providers get a hook when an agent that selects them is created or renamed. Honcho (1.2.0 and later) uses it to give a cloned agent its own AI peer in the same user workspace, and keeps that peer on rename; for an imported agent, run `hermes honcho sync`. Each agent builds its own observations and identity. See [Honcho -- Multi-agent / Agents](./features/memory-providers.md#honcho) for details.
+Memory providers get a hook when an agent that selects them is created or renamed. Honcho (1.2.0 and later) uses it to give a cloned agent its own AI peer in the same user workspace, and keeps that peer on rename; for an imported agent, run `hermes honcho sync`. Each agent builds its own observations and identity. See [Honcho -- multiple agents](./features/memory-providers.md#honcho) for details.
 :::
 
 ## Using agents {#using-profiles}
@@ -325,7 +325,7 @@ dashboard with the `coder` agent preselected. The dashboard's Chat tab
 also follows the switcher, spawning a conversation under the selected
 agent's home.
 
-Note: "Set as active" on the dashboard's Agents page is the sticky
+Note: "Set as active" on the dashboard's Profiles page is the sticky
 default for **future CLI/gateway runs** (same as `hermes profile use`) —
 to edit an agent from the dashboard, use the switcher instead.
 

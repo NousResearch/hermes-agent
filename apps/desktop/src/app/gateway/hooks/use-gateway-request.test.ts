@@ -983,4 +983,33 @@ describe('a write the old backend already received, cut off during a planned tra
 
     expect(ran).toEqual({ before: ['pet.generate'], after: ['pet.generate'] })
   })
+
+  it('a stall-probe drop holds and resends a safe read during a planned transition, and refuses unkeyed writes outside one', async () => {
+    const STALL_CUT = 'WebSocket stalled: liveness probe failed (request timed out after 5s: gateway.ping)'
+    const { ran } = twoBackends(STALL_CUT)
+    beginBackendTransition('work', 'restarting', { source: 'launcher' })
+
+    const { result } = renderHook(() => useGatewayRequest())
+    const duringTransition = result.current.requestGateway('session.resume', { session_id: 's1' })
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      endBackendTransition('work', { source: 'launcher' })
+      await duringTransition
+    })
+
+    await expect(duringTransition).resolves.toEqual({ ok: true })
+    expect(ran).toEqual({ after: ['session.resume'], before: ['session.resume'] })
+
+    const unplanned = twoBackends(STALL_CUT)
+    $profileRemoteOverrides.set({})
+    const { result: result2 } = renderHook(() => useGatewayRequest())
+
+    await act(async () => {
+      await expect(result2.current.requestGateway('pet.generate', { prompt: 'a fox' })).rejects.toThrow(STALL_CUT)
+    })
+
+    expect(unplanned.ran).toEqual({ after: [], before: ['pet.generate'] })
+  })
 })

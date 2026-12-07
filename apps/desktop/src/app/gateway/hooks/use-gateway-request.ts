@@ -244,7 +244,7 @@ function errorCode(value: unknown): string | null {
   return typeof code === 'string' ? code.toUpperCase() : null
 }
 
-const HEARTBEAT_TIMEOUT_RE = /heartbeat acknowledgement timed out/i
+const HEARTBEAT_TIMEOUT_RE = /heartbeat acknowledgement timed out|WebSocket stalled: liveness probe failed/i
 
 /**
  * The requests sent again after a planned transition although the backend may

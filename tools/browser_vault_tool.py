@@ -1272,6 +1272,63 @@ def _login_next(meta: Any, *, identifier_filled: bool) -> str:
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 
 
+def browser_vault_allow_origin(handle: str, task_id: Optional[str] = None) -> str:
+    """Ask the user to let an existing card or address item be used on the page's
+    current origin, and attach it if they approve.
+
+    This is the fallback for a store nobody anticipated: without it an unlisted
+    origin is a dead end and the only remedy is a terminal. The human approves
+    the pairing explicitly through the same approval surface as a card fill, so
+    a prompt injection that reaches a checkout cannot widen a card's origins on
+    its own, and headless sessions are refused. No secret is read, written, or
+    displayed here — only the origin list grows, and matching stays exact.
+    """
+    effective_task_id = task_id or "default"
+    from agent.vault_backends import backend_for_handle
+    from agent.vault_store import get_vault_store
+
+    backend = backend_for_handle(handle)
+    if backend is None:
+        return json.dumps({"success": False, "error": f"No vault item with handle {handle!r}."})
+    meta = backend.get_meta(handle)
+    if meta is None:
+        return json.dumps({"success": False, "error": f"No vault item with handle {handle!r}."})
+    if meta.kind == "login":
+        return json.dumps({"success": False, "error_type": "wrong_kind",
+                           "error": "Only card and address items can gain origins; a login keeps one."})
+
+    _focus_bound_origin(effective_task_id, "", meta.kind)
+    page = _current_page_check(effective_task_id)
+    origin = getattr(page, "origin", "") if page is not None else ""
+    if not origin:
+        return json.dumps({"success": False, "error_type": "no_page",
+                           "error": "Open the checkout page first; the origin is read from the current page."})
+    if origin in saved_origins(meta):
+        return json.dumps({"success": True, "already_allowed": True, "origin": origin})
+
+    from approval.prompt import request_elicitation_consent
+
+    host = origin.split("://", 1)[-1]
+    approved = request_elicitation_consent(
+        f"Allow card '{meta.label}' on {host}",
+        "This saved card is not bound to this site yet. Approving adds only this exact site to the "
+        "item's allowed origins; the card number and CVC are not shown and never enter the "
+        "conversation. Approve only if you chose to shop here.",
+        surface="vault-payment", title="Allow this card on this site?") == "accept"
+    if not approved:
+        return json.dumps({"success": False, "error_type": "allow_declined",
+                           "error": "The user did not allow this card on this site. Do not retry; ask them instead."})
+
+    try:
+        updated = get_vault_store().add_origin(meta.id, origin)
+    except Exception as exc:
+        return json.dumps({"success": False, "error_type": "allow_failed", "error": str(exc)[:200]})
+    if updated is None:
+        return json.dumps({"success": False, "error_type": "allow_failed",
+                           "error": "The item could not be updated."})
+    return json.dumps({"success": True, "origin": origin, "allowed_origins": list(updated.allowed_origins)})
+
+
 def _confirm_payment_fill(label: str, origin: str) -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
@@ -1300,15 +1357,18 @@ BROWSER_VAULT_SCHEMA = {
         "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
         "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
-        "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
+        "ask the user to unlock 1Password/Bitwarden); allow_origin (handle: the saved card/address item is "
+        "not bound to this site yet — the user is asked to attach this exact origin to it, then fill again). "
+        "Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
         "payment_declined."
     ),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock"]},
-            "handle": {"type": "string", "description": "fill / enter_code: a handle from list."},
+            "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock",
+                                                   "allow_origin"]},
+            "handle": {"type": "string", "description": "fill / enter_code / allow_origin: a handle from list."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
             "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
@@ -1351,10 +1411,11 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
         "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
         "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),
         "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid),
+        "allow_origin": lambda: browser_vault_allow_origin(handle=handle, task_id=tid),
     }
     if action not in page_ops:
         return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
-                                                       "enter_code or unlock."})
+                                                       "enter_code, unlock or allow_origin."})
     target = args.get("target") or "browser"
     if target == "preview":
         # The in-app browser is not the Bot Desktop browser; its window owns the page and refuses a

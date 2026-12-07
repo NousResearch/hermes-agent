@@ -689,6 +689,35 @@ class VaultStore:
             self._write_all(remaining)
             return True
 
+    def add_origin(self, item_id: str, origin: str) -> Optional[VaultItemMeta]:
+        """Attach one more fill origin to an existing item, after the caller has
+        obtained a human approval for it.
+
+        The point of this method is that a card saved for one store can be used
+        on a store nobody anticipated, without re-entering the number. The
+        approval lives at the call site (an explicit human prompt), never here:
+        this only ever appends an exact origin, and matching stays exact — no
+        wildcard, subdomain, or path inference is derived from the list.
+        """
+        norm = normalize_origin(origin)
+        with self._locked():
+            items = self._read_all()
+            for rec in items:
+                if rec.get("id") != item_id:
+                    continue
+                if rec.get("kind") == "login":
+                    raise VaultError("login items keep a single origin")
+                allowed = list(rec.get("allowed_origins") or ([rec["origin"]] if rec.get("origin") else []))
+                if norm in allowed:
+                    return self._meta(rec)
+                allowed.append(norm)
+                rec["allowed_origins"] = allowed
+                if not rec.get("origin"):
+                    rec["origin"] = allowed[0]
+                self._write_all(items)
+                return self._meta(rec)
+        return None
+
     def get_meta(self, item_id: str) -> Optional[VaultItemMeta]:
         with self._locked():
             for rec in self._read_all():

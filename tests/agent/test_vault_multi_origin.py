@@ -81,3 +81,50 @@ def test_login_items_still_require_an_origin(tmp_path):
         store.add_item("login", "l", {
             "identifier_type": "email", "identifier": "a@b.c", "password": "x",
         })
+
+
+def test_add_origin_attaches_a_new_store(tmp_path):
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "one", dict(_CARD), origin=["https://www.target.com"])
+    updated = store.add_origin(meta.id, "https://oneoff.example")
+    assert set(saved_origins(store.get_meta(meta.id))) == {
+        "https://www.target.com", "https://oneoff.example",
+    }
+    assert updated is not None and updated.origin == "https://www.target.com"  # primary unchanged
+
+
+def test_add_origin_is_idempotent(tmp_path):
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "one", dict(_CARD), origin=["https://www.target.com"])
+    store.add_origin(meta.id, "https://oneoff.example")
+    store.add_origin(meta.id, "https://oneoff.example")
+    assert saved_origins(store.get_meta(meta.id)) == [
+        "https://www.target.com", "https://oneoff.example",
+    ]
+
+
+def test_add_origin_never_widens_matching(tmp_path):
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "one", dict(_CARD), origin=["https://www.target.com"])
+    store.add_origin(meta.id, "https://oneoff.example")
+    allowed = saved_origins(store.get_meta(meta.id))
+    assert "https://oneoff.example" in allowed
+    assert "https://example" not in allowed and "https://www.oneoff.example" not in allowed
+
+
+def test_add_origin_refuses_login_items(tmp_path):
+    store = _store(tmp_path)
+    meta = store.add_item("login", "l", {
+        "identifier_type": "email", "identifier": "a@b.c", "password": "x",
+    }, origin="https://a.example")
+    with pytest.raises(VaultError):
+        store.add_origin(meta.id, "https://b.example")
+
+
+def test_add_origin_rejects_malformed_and_unknown(tmp_path):
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "one", dict(_CARD), origin=["https://www.target.com"])
+    with pytest.raises(VaultError):
+        store.add_origin(meta.id, "nope")
+    assert store.add_origin("vault_missing", "https://ok.example") is None
+

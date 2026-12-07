@@ -26,6 +26,21 @@ def _isolate(tmp_path, monkeypatch):
 
 class TestDynamicRouteLoading:
 
+    def test_bare_route_uses_default_profile_scope(self, monkeypatch):
+        import sys
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        calls = []
+        monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(
+            _profile_runtime_scope=lambda home: calls.append(home) or nullcontext()))
+        monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: f"profile:{name}")
+
+        with WebhookAdapter._profile_scope(None):
+            pass
+
+        assert calls == ["profile:default"]
+
     def test_loads_dynamic_routes(self, tmp_path):
         subs = {"my-hook": {"secret": "dynamic-secret", "prompt": "test", "events": []}}
         (tmp_path / _DYNAMIC_ROUTES_FILENAME).write_text(json.dumps(subs))

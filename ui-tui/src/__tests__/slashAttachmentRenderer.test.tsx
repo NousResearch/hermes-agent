@@ -608,3 +608,57 @@ it('a retired command releases the image the cleared draft was holding', async (
     expect(h.images.get('owner')).toEqual([])
   } finally { h.close() }
 })
+
+/**
+ * Chip deletion is the other way to unattach, and it must make the same per-file decision: a remote
+ * canonical session uploaded the bytes, so erasing the token has to drop the gateway's copy. A
+ * `!gw.isCanonical` guard on the caller suppressed exactly this case.
+ */
+it('a remote canonical gateway detaches the copy when its chip is erased', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    h.composer.actions.syncTokens('')
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * A removed queue item carries files the gateway holds. On a remote canonical session those bytes
+ * were uploaded, so `/queue clear` has to ask for them back — the class of gateway alone does not
+ * settle it.
+ */
+it('a remote canonical gateway releases a removed queue item\'s uploaded images', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.composer.refs.queueRef.current).toHaveLength(1)
+
+    await h.submit('/queue clear')
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})

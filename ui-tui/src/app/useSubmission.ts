@@ -5,7 +5,7 @@ import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
-import { expandTokens, hasImageLabel, imageAttachments, stripImageLabels } from '../domain/attachments.js'
+import { expandTokens, hasImageLabel, imageAttachments, isServerStaged, stripImageLabels } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
@@ -340,7 +340,9 @@ export function useSubmission(opts: UseSubmissionOptions) {
    */
   const releaseQueuedImages = useCallback(
     (item?: QueueItem) => {
-      if (gw.isCanonical) {
+      // A canonical gateway is normally client-staged, but a remote one uploads through
+      // `image.attach_bytes`; ask the gateway whenever it could hold the bytes.
+      if (!isServerStaged(gw)) {
         return
       }
 

@@ -366,7 +366,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       }
 
       for (const token of gone) {
-        if (token.kind === 'image' && !gw.isCanonical) {
+        if (token.kind === 'image') {
           void detachImage(token.path, token.sid)
         }
       }
@@ -374,7 +374,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       gone.forEach(token => unlanded.current.delete(token))
       setComposerTokens(prev => prev.filter(token => !gone.includes(token)))
     },
-    [detachImage, gw, setComposerTokens]
+    [detachImage, setComposerTokens]
   )
 
   const discardToken = useCallback(
@@ -382,11 +382,11 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       setComposerTokens(prev => prev.filter(t => t !== token))
       const shared = tokensRef.current.some(t => t.kind === 'image' && t.path === token.path)
 
-      if (token.kind === 'image' && !shared && !gw.isCanonical) {
+      if (token.kind === 'image' && !shared) {
         void detachImage(token.path, token.sid)
       }
     },
-    [detachImage, gw, setComposerTokens]
+    [detachImage, setComposerTokens]
   )
 
   /**

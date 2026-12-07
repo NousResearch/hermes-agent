@@ -2,10 +2,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import {
   $portalAgentProjects,
@@ -15,14 +18,21 @@ import {
   createPortalProject,
   mergeBackendPortalProjects,
   mergePortalProjectView,
-  portalProjectCacheKey
+  moveSessionToPortalProject,
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport,
+  setPortalProjectSessionsFailed,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { $startWorkSessionRequest } from '@/store/projects'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { PortalAgentProjects } from './portal-agent-projects'
+import { portalProjectsCopy } from './portal-projects-copy'
 
 const requestGatewayForAgent = vi.fn()
 
@@ -48,6 +58,8 @@ function renderProjectList(opts: {
   onResume?: (id: string, row: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  onNewSessionSplit?: NewSessionSplitHandler
+  wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
@@ -88,6 +100,7 @@ function renderProjectList(opts: {
         agent={opts.agent ?? remoteAgent}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
+        onNewSessionSplit={opts.onNewSessionSplit}
         owner={owner}
         projectCounts={projectCounts}
         projectFailed={projectFailed}
@@ -106,22 +119,31 @@ function renderProjectList(opts: {
         searching={false}
         sessionsByProject={sessionsByProject}
       />
-    </TooltipProvider>
+    </TooltipProvider>,
+    opts.wrapper ? { wrapper: opts.wrapper } : undefined
   )
 }
 
 beforeEach(() => {
   window.localStorage.clear()
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectOrderByAgent.set({})
   requestGatewayForAgent.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -248,6 +270,26 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     )
   })
 
+  it('lists only active projects: an archived projects.list row stays in the store but not the sidebar', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/live' }], id: 'p_live', name: 'Alpha Live', primary_path: '/srv/live' },
+      {
+        archived: true,
+        created_at: 2,
+        folders: [{ path: '/srv/old' }],
+        id: 'p_old',
+        name: 'Beta Archived',
+        primary_path: '/srv/old'
+      }
+    ])
+
+    renderProjectList({})
+
+    expect(screen.getByRole('button', { name: /^Alpha Live/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Beta Archived/ })).toBeNull()
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!
@@ -286,6 +328,126 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         15_000
       )
     })
+  })
+
+  it('fetches a collapsed project again on open after a sync found new members, also after a failed refresh', async () => {
+    const project = { id: 'p_cutover', name: 'hermes-gateway-cutover' }
+    mergeBackendPortalProjects(remoteOwner, [project])
+    // Fetched while open earlier, then a refresh failed; the project is collapsed now.
+    setPortalProjectSessionsLoaded(remoteOwner, 'p_cutover', [], [], 0)
+    setPortalProjectSessionsFailed(remoteOwner, 'p_cutover')
+    requestGatewayForAgent.mockImplementation((_connection: unknown, _profile: unknown, method: string) =>
+      Promise.resolve(
+        method === 'projects.list'
+          ? { projects: [project] }
+          : method === 'projects.tree'
+            ? {
+                projects: [
+                  { id: 'p_cutover', isAuto: false, isNoProject: false, sessionCount: 1, sessionIds: ['s-new'] }
+                ]
+              }
+            : { project: null }
+      )
+    )
+    await syncPortalAgentProjects(remoteOwner)
+    requestGatewayForAgent.mockClear()
+
+    $portalProjectExpanded.set({ p_cutover: true })
+    renderProjectList({})
+
+    await waitFor(() => {
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.project_sessions',
+        { profile: 'default', project_id: 'p_cutover' },
+        15_000
+      )
+    })
+  })
+})
+
+describe('PortalAgentProjects New chat (HADESK-437)', () => {
+  const projectWithPath = () =>
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/alpha' }],
+        id: 'p_alpha',
+        name: 'Alpha',
+        primary_path: '/srv/alpha'
+      }
+    ])
+
+  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+    projectWithPath()
+    renderProjectList({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('opens the project New chat as a tab once main already holds a chat', () => {
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+
+  it('opens a pathless project’s New chat as a tab with its agent and armed project', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    createPortalProject(localOwner, 'Local scratch')
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ agent: { ...remoteAgent, connectionId: null }, onNewSessionSplit, owner: localOwner })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Local scratch' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      profile: 'default'
+    })
+  })
+
+  it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('always opens a new tab on a ⌘/⌃-click, even with an empty main', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }), { ctrlKey: true })
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
   })
 })
 
@@ -426,4 +588,26 @@ describe('PortalAgentProjects reordering', () => {
 
     expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
   })
+})
+
+it('offers the legacy project-filing import in the selected language', async () => {
+  const french = { display: { language: 'fr' } }
+  const configClient = { getConfig: async () => french, saveConfig: async () => ({ ok: true }) }
+  requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+  recordPortalBackendProjectSupport(remoteOwner, true)
+  mergeBackendPortalProjects(remoteOwner, [{ id: 'p_one', name: 'One' }])
+  moveSessionToPortalProject(remoteOwner, 's-old', 'p_one')
+  const copy = portalProjectsCopy('fr')
+
+  renderProjectList({
+    wrapper: ({ children }) => (
+      <I18nProvider configClient={configClient as never} initialLocale="fr">
+        {children}
+      </I18nProvider>
+    )
+  })
+
+  expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
 })

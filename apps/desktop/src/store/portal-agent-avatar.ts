@@ -261,8 +261,9 @@ export interface ResolvedPortalAgentAvatar {
   mask: PortalAgentSwatch
 }
 
-/** Resolve one agent's stored appearance: its connection-scoped record, with the bare
- *  (pre-scoping) record filling every key it does not carry. */
+/** Resolve one agent's stored appearance. Local/unscoped agents read the bare key; remote
+ *  connections read ONLY their own `${connectionId}:${profile}` slot so changing a local
+ *  agent's artwork never bleeds onto a same-named remote agent (HADESK-291). */
 function storedAvatarFor(
   storedAvatars: Readonly<Record<string, PortalAgentAvatarConfig>>,
   profile: null | string | undefined,
@@ -270,19 +271,9 @@ function storedAvatarFor(
 ): PortalAgentAvatarConfig | undefined {
   const key = normalizeProfileKey(profile)
   const scopedKey = portalAgentAvatarKey(key, connectionId)
-  const bare = storedAvatars[key]
   const photos = $portalAgentPhotos.get()
-  const scopedPhotoPresent = scopedKey !== key && Object.hasOwn(photos, scopedKey)
-  const resolvedPhoto = scopedPhotoPresent ? photos[scopedKey] : Object.hasOwn(photos, key) ? photos[key] : undefined
-
-  const base =
-    scopedKey === key
-      ? bare
-      : storedAvatars[scopedKey]
-        ? bare
-          ? { ...bare, ...storedAvatars[scopedKey] }
-          : storedAvatars[scopedKey]
-        : bare
+  const base = storedAvatars[scopedKey]
+  const resolvedPhoto = Object.hasOwn(photos, scopedKey) ? photos[scopedKey] : undefined
 
   if (!base && resolvedPhoto === undefined) {
     return undefined
@@ -309,6 +300,7 @@ export function resolvePortalAgentAvatar(
   connectionId?: null | string
 ): ResolvedPortalAgentAvatar {
   const key = normalizeProfileKey(profile)
+  const isRemote = portalAgentAvatarKey(key, connectionId) !== key
   const stored = storedAvatarFor(storedAvatars, key, connectionId)
   const parsedShape = parseOrbShape(overrides?.shape)
   const index = clampAvatarIndex(
@@ -319,7 +311,7 @@ export function resolvePortalAgentAvatar(
   const resolvedColor =
     overrides?.color !== undefined && overrides.color !== null
       ? overrides.color
-      : (stored?.color ?? profileColors[key] ?? resolveProfileColor(key, profileColors))
+      : (stored?.color ?? (isRemote ? resolveProfileColor(key, {}) : (profileColors[key] ?? resolveProfileColor(key, profileColors))))
   const mask = portalAgentSwatch(resolvedColor)
 
   return { image, index, inverted, mask }

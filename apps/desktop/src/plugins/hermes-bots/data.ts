@@ -1453,14 +1453,12 @@ export function isActiveRosterBot(
  *  load-bearing on the nullable overload — callers use it to CLEAR a
  *  selection, so it must never be coerced to a 'default' fallback the way
  *  botRosterKey does. A real row always yields a key (`name` is required). */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botSelectionKey(bot: RosterRow): string
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined {
   return bot?.sourceScoped || bot?.remoteSource ? botRosterKey(bot) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function isDefaultBot(bot: Partial<RosterRow> | null | undefined): boolean {
   // Render-path read (bot-row context menu, hidden-bots selection over the whole roster):
@@ -1635,7 +1633,6 @@ export function botRosterKey(bot: Partial<RosterRow> | null | undefined): string
 /** The key a bot's persisted appearance/meta lives under. Same nullable
  *  contract as botSelectionKey: a real row always resolves to a key, a
  *  partial/absent one may not. */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botMetaKey(bot: RosterRow): string
 export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
@@ -1650,7 +1647,6 @@ export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string |
 
   return resolved.route ? botRouteKey(resolved.route) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
   try {

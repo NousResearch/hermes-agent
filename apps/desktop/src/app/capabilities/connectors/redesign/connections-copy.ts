@@ -17,11 +17,10 @@ export type ConnectionBadge = ToolFacet | 'off'
 export interface ConnectionsCopy {
   badges: Record<ConnectionBadge, string>
   bulk: {
-    discard: string
-    save: string
     someOn: string
     turnAllOff: string
     turnAllOn: string
+    undo: string
   }
   card: {
     add: string
@@ -103,6 +102,8 @@ export interface ConnectionsCopy {
     accounts: string
     addAnAccount: string
     addAnotherAccount: string
+    availableLocalSubtitle: string
+    availableLocalTitle: string
     availableSubtitle: string
     availableToAgents: string
     cancelConnection: string
@@ -141,6 +142,8 @@ export interface ConnectionsCopy {
     disconnected: (name: string) => string
     removed: (name: string) => string
     renamed: (name: string) => string
+    toolsOff: (count: number) => string
+    toolsOn: (count: number) => string
   }
   toolFilters: {
     all: string
@@ -156,7 +159,6 @@ export interface ConnectionsCopy {
   tools: {
     allAreas: string
     areaChipLabel: string
-    back: string
     emptyBody: string
     emptyTitle: string
     errorBody: string
@@ -179,7 +181,6 @@ export interface ConnectionsCopy {
     summary: (on: number, total: number) => string
     title: string
     toolNamePrefix: string
-    unsavedChanges: (count: number) => string
     whatItDoes: string
     whatItDoesHint: string
   }
@@ -188,11 +189,10 @@ export interface ConnectionsCopy {
 export const en: ConnectionsCopy = {
   badges: { destructive: 'Destructive', off: 'Off', read: 'Read', write: 'Write' },
   bulk: {
-    discard: 'Discard',
-    save: 'Save',
     someOn: 'Some on',
     turnAllOff: 'Turn all off',
-    turnAllOn: 'Turn all on'
+    turnAllOn: 'Turn all on',
+    undo: 'Undo'
   },
   card: {
     add: 'Add',
@@ -315,7 +315,9 @@ export const en: ConnectionsCopy = {
     accounts: 'Accounts',
     addAnAccount: '+ Add an account',
     addAnotherAccount: '+ Add another account',
-    availableSubtitle: 'Pause for all agents; stay signed in.',
+    availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
+    availableLocalTitle: 'Available to this agent',
+    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -380,7 +382,9 @@ export const en: ConnectionsCopy = {
     connected: name => `${name} is connected.`,
     disconnected: name => `${name} is disconnected.`,
     removed: name => `${name} was removed.`,
-    renamed: name => `Renamed to ${name}.`
+    renamed: name => `Renamed to ${name}.`,
+    toolsOff: count => `${count} ${count === 1 ? 'tool' : 'tools'} turned off.`,
+    toolsOn: count => `${count} ${count === 1 ? 'tool' : 'tools'} turned on.`
   },
   toolFilters: {
     all: 'All',
@@ -396,7 +400,6 @@ export const en: ConnectionsCopy = {
   tools: {
     allAreas: 'All areas',
     areaChipLabel: 'Area',
-    back: 'Back to connections',
     emptyBody: 'This app has not shared any tools.',
     emptyTitle: 'No tools yet',
     errorBody: 'The tool list could not be read. Try again.',
@@ -410,7 +413,7 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes save together and apply to every agent that uses ${app}.`,
+      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
@@ -420,7 +423,6 @@ export const en: ConnectionsCopy = {
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
     toolNamePrefix: 'Tool name:',
-    unsavedChanges: count => `${count} unsaved changes`,
     whatItDoes: 'What it does',
     whatItDoesHint: 'Choose one or more. All clears other choices.'
   }

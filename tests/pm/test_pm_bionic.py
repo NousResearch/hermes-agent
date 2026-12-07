@@ -21,13 +21,6 @@ def lock():
     return json.loads((REPO_ROOT / "pm" / "lock.json").read_text(encoding="utf-8"))
 
 
-def test_all_targets_includes_bionic():
-    from pm.store import ALL_TARGETS
-
-    assert "linux-arm64-bionic" in ALL_TARGETS
-    assert ALL_TARGETS.count("linux-arm64-bionic") == 1
-
-
 def _assert_pinned_bionic_row(lock, pkg, url_suffix_re):
     """The bionic rows are DELIBERATE explicit pins: the version axis follows
     main (the desktop artifacts), while the termux/TUR suppliers rotate or

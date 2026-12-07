@@ -6,7 +6,7 @@ export const zhHantInbox: InboxCopy = {
   loading: '正在載入收件匣…',
   loadFailed: '無法載入收件匣',
   emptyTitle: '尚無結果',
-  emptyDesc: '排程工作完成後，結果會出現在這裡。',
+  emptyDesc: '此收件匣顯示此設定檔的排程工作傳送到這裡的結果。可在「排程工作」中查看工作的傳送設定與最近執行。',
   running: '執行中',
   unread: '未讀',
   noPreview: '已完成，但沒有回覆。',

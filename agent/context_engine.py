@@ -137,7 +137,7 @@ class ContextEngine(ABC):
     def select_context(
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
         """Optionally *select* (replace) the context for THIS request, pre-generation.
 
         Runs on every provider request (also retries), independent of

@@ -20,6 +20,7 @@ from terminal_backends.backends import (
     _ssh_config_from_config,
 )
 from terminal_backends.config import _quiet
+from terminal_backends.environment_foreground import kill_live_foreground_processes
 from terminal_backends.teardown_scope import owner_scope, wait_for_finalizers
 
 # Log-record parity with the origin module.
@@ -334,7 +335,6 @@ def drain_teardown_workers(timeout: float = 15.0) -> None:
 
 def cleanup_all_environments():
     """Clean up ALL active environments (process exit). Use with caution."""
-    from terminal_backends.environment import kill_live_foreground_processes
     from tools.terminal_tool import _active_environments
     # A command still running when the host exits would outlive it in its own process group.
     kill_live_foreground_processes()

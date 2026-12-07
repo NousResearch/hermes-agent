@@ -565,11 +565,14 @@ same flag the Desktop sidebar's Pinned section uses — pin from either surface
 and both see it.
 
 Restoring a session export (the dashboard import, or a profile adopting a
-stranded session) keeps the pinned, archived and hidden flags, and whether an
-archive came from the `sessions.auto_archive` sweep. A restored pinned session
-stays exempt from retention cleanup, an adopted Bot Mode chat stays hidden, and
-a restored sweep archive still comes back when you resume it. Exports that
-predate these flags restore as ordinary, unpinned, visible sessions.
+stranded session) keeps the pinned, archived and hidden flags, whether an
+archive came from the `sessions.auto_archive` sweep, and the chat's project
+filing. A restored pinned session stays exempt from retention cleanup, an
+adopted Bot Mode chat stays hidden, and a restored sweep archive still comes
+back when you resume it. A chat you detached from its folder's project stays
+detached; a chat filed into a project stays there when this profile has that
+project and it is not archived, and is otherwise filed by its folder again.
+Exports that predate these flags restore as ordinary, unpinned, visible sessions.
 
 ```bash
 # Pin one or more sessions (unique ID prefixes work)

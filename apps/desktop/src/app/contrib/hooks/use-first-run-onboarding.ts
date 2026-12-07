@@ -125,7 +125,7 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
           activationEpoch
         )
 
-  // eslint-disable-next-line no-restricted-syntax -- previous processed mode detects transitions; never read as current state
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous processed mode detects transitions; never read as current state
   useEffect(() => {
     if (skipByHost) {
       markOnboardingDecided()

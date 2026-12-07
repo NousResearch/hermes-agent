@@ -25,9 +25,9 @@ try:
     SLACK_AVAILABLE = True
 except ImportError:
     SLACK_AVAILABLE = False
-    AsyncApp = Any
-    AsyncSocketModeHandler = Any
-    AsyncWebClient = Any
+    AsyncApp: Any = None
+    AsyncSocketModeHandler: Any = None
+    AsyncWebClient: Any = None
 
 import sys
 from pathlib import Path as _Path
@@ -637,9 +637,9 @@ def _extract_text_from_slack_attachments(attachments: list, own_ids: Collection[
         if not isinstance(att, dict) or att.get("is_msg_unfurl") or is_forward(att):
             continue
         got: list[str] = [str(att[key]) for key in ("pretext", "title", "text") if att.get(key)]
-        for field in att.get("fields", []) or []:
-            if isinstance(field, dict):
-                got += [str(field[k]) for k in ("title", "value") if field.get(k)]
+        for entry in att.get("fields", []) or []:
+            if isinstance(entry, dict):
+                got += [str(entry[k]) for k in ("title", "value") if entry.get(k)]
         block_text = _extract_text_from_slack_blocks(att.get("blocks")) if att.get("blocks") else ""
         if block_text:
             got.append(block_text)
@@ -856,7 +856,7 @@ async def _cancel_socket_tasks(tasks: Any) -> None:
         if task.cancelled():
             continue
         if task.exception() is not None:  # pragma: no cover - defensive logging
-            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=True)
+            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=task.exception())
     if still_running:  # pragma: no cover - defensive logging
         logger.warning(
             "[Slack] %d Socket Mode task(s) did not stop within %.1fs", len(still_running),
@@ -1350,7 +1350,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             exc = None
         if exc is not None:
             logger.warning(
-                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=True
+                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=exc
             )
         else:
             logger.warning("[Slack] Socket Mode watchdog exited; restarting")
@@ -1375,7 +1375,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception:  # pragma: no cover - defensive logging
             logger.debug("[Slack] Could not inspect Socket Mode task exception", exc_info=True)
         if exc is not None:
-            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=True)
+            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=exc)
         else:
             logger.warning("[Slack] Socket Mode task exited unexpectedly")
         try:
@@ -1682,7 +1682,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[Slack] Could not load plugin action handlers: %s", e)
             _plugin_handlers = []
-        if self._plugin_actions_app is not self._app:
+        if self._plugin_actions_app is not self._app or self._plugin_actions_wired is None:
             self._plugin_actions_app, self._plugin_actions_wired = self._app, set()
         _plugin_handlers = [(a, cb, n) for a, cb, n in _plugin_handlers
                             if (repr(a), n) not in self._plugin_actions_wired]
@@ -1714,7 +1714,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     # ``(repr(action_id), plugin)`` pairs registered on ``_plugin_actions_app``; reset per AsyncApp.
     _plugin_actions_app: Any = None
-    _plugin_actions_wired: set = frozenset()
+    _plugin_actions_wired: Optional[set[Any]] = None
 
     def rewire_plugin_handlers(self) -> None:
         """Late plugin loads carry both registries: action handlers and ``register_platform_handler``
@@ -4544,9 +4544,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 (_bot_profile.get("name") if isinstance(_bot_profile, dict) else "") or "",
                 event.get("channel", ""), event.get("ts", ""), event.get("thread_ts", ""))
         if event.get("subtype") == "message_changed":
-            event = self._normalize_changed_message(event)
-            if event is None:
+            normalized = self._normalize_changed_message(event)
+            if normalized is None:
                 return None
+            event = normalized
         # Socket Mode redelivers after reconnects. Scope by workspace: ts is only unique per team.
         # Dedup: Slack Socket Mode can redeliver events after reconnects (#4777) Scope the dedup id by
         # workspace: Slack event ts values are only unique within one workspace, so two teams' events with
@@ -4571,8 +4572,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # be an enterprise ``E…`` id (Bolt) and neither field is guaranteed present. With
         # no ``T…`` author id the gate does not fire (documented gap, #143792 follow-ups).
         author_team = ""
-        for field in ("user_team", "team"):
-            value = event.get(field)
+        for key in ("user_team", "team"):
+            value = event.get(key)
             if isinstance(value, str) and value.startswith("T"):
                 author_team = value
                 break

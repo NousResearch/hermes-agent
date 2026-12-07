@@ -1,8 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { CredentialKeyCard, credentialPlaceholder, credentialRowLabel } from './credential-key-ui'
@@ -36,6 +39,7 @@ const credentialElementId = (key: string) => `credential-key-${key}`
 
 export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   // Shared settings "Applies to" scope: fetch + edit the selected profile's
   // env store instead of the active one (undefined → active, the default
   // path — request-shaped so the API helpers never see a primary-targeting
@@ -89,7 +93,11 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
         const label = credentialRowLabel(key, info)
 
         return (
-          <div className="scroll-mt-6 rounded-[6px]" id={credentialElementId(key)} key={key}>
+          <div
+            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
+            id={credentialElementId(key)}
+            key={key}
+          >
             <CredentialKeyCard
               expanded={openKey === key}
               info={info}
@@ -120,6 +128,8 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
         ) : (
           renderCard(entries)
         )
+      ) : redesign ? (
+        <EmptyState title={t.settings.keys.empty} />
       ) : (
         <div className="rounded-lg border border-dashed border-(--ui-stroke-tertiary) px-4 py-8 text-center text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
           {t.settings.keys.empty}

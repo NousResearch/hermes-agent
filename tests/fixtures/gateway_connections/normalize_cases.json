@@ -245,6 +245,47 @@
           ]
         }
       ]
+    },
+    "cloud-machine-link": {
+      "version": 1,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "hermes-1",
+          "kind": "cloud",
+          "label": "Hermes 1",
+          "url": "https://a1.agents.nousresearch.com",
+          "authMode": "oauth",
+          "org": "team-a",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_1",
+          "autoDiscovered": true
+        },
+        {
+          "id": "by-hand",
+          "kind": "cloud",
+          "label": "By hand",
+          "url": "https://a2.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_2",
+          "autoDiscovered": "yes"
+        },
+        {
+          "id": "half",
+          "kind": "cloud",
+          "label": "Half link",
+          "url": "https://a3.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "autoDiscovered": true
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -717,6 +758,46 @@
           "kind": "ssh",
           "label": "Box2",
           "host": "box2.lan"
+        }
+      ]
+    },
+    "cloud-machine-link": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "hermes-1",
+          "kind": "cloud",
+          "label": "Hermes 1",
+          "url": "https://a1.agents.nousresearch.com",
+          "authMode": "oauth",
+          "org": "team-a",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_1",
+          "autoDiscovered": true
+        },
+        {
+          "id": "by-hand",
+          "kind": "cloud",
+          "label": "By hand",
+          "url": "https://a2.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_2"
+        },
+        {
+          "id": "half",
+          "kind": "cloud",
+          "label": "Half link",
+          "url": "https://a3.agents.nousresearch.com",
+          "authMode": "oauth"
         }
       ]
     }

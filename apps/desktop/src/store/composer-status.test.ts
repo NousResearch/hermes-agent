@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -39,7 +40,10 @@ describe('reconcileBackgroundProcesses', () => {
     // Fake timers so the success self-clear (a real setTimeout) is deterministic
     // and never leaks a pending timer between tests.
     vi.useFakeTimers()
+    reconcileBackgroundProcesses(SID, [])
+    resetBackgroundPollingGuard()
     $backgroundStatusBySession.set({})
+    vi.clearAllMocks()
   })
 
   afterEach(() => {

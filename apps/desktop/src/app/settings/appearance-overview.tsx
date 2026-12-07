@@ -8,7 +8,7 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
+import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -19,8 +19,13 @@ import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
-import { SettingsCard, SettingsDisclosure } from './settings-card'
+import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
+import {
+  SettingsPageSearchField,
+  SettingsPageSearchResults,
+  type SettingsPageSearchState
+} from './settings-page-search'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -28,9 +33,10 @@ const ids = SETTING_IDS.appearance
 
 interface AppearanceOverviewProps {
   advanced: ReactNode
+  search: SettingsPageSearchState
 }
 
-export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
+export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps) {
   const { t, locale, isSavingLocale } = useI18n()
   const copy = appearanceOverviewCopy(locale)
   const pages = useSettingsPagesCopy()
@@ -43,59 +49,67 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const artworkChoice = useStore($artworkChoice)
   const advancedRef = useRef<HTMLDetailsElement>(null)
   const pendingSetting = useSettingDeepLink('config:appearance')
-  // Saved general-setting links must reveal their target before highlighting it.
+  // A deep link to a row this page folds into Advanced must reveal the card
+  // before the shared highlight scrolls to it. Ask the DOM where the row
+  // actually landed instead of keeping a list of every overview row here.
   useEffect(() => {
-    if (
-      pendingSetting &&
-      pendingSetting !== ids.theme &&
-      pendingSetting !== ids.simplifiedAgents &&
-      pendingSetting !== ids.language &&
-      pendingSetting !== ids.tips &&
-      pendingSetting !== ids.tours &&
-      pendingSetting !== ids.artwork &&
-      pendingSetting !== ids.chatTextScale &&
-      advancedRef.current
-    ) {
+    if (!pendingSetting || !advancedRef.current) {
+      return
+    }
+
+    const target = document.getElementById(settingElementId(pendingSetting))
+
+    if (target && advancedRef.current.contains(target)) {
       advancedRef.current.open = true
     }
   }, [pendingSetting])
 
   return (
     <SettingsContent>
-      <p className="appearance-overview-intro" data-slot="page-description">
-        {copy.intro}
-      </p>
+      <SettingsPageDescription className="appearance-overview-intro">{copy.intro}</SettingsPageDescription>
+      <SettingsPageSearchField
+        onChange={search.setQuery}
+        placeholder={t.settings.search.appearancePlaceholder}
+        value={search.query}
+      />
+      {search.isSearching ? (
+        <SettingsPageSearchResults
+          entries={search.results}
+          onSelect={() => search.setQuery('')}
+          query={search.query}
+        />
+      ) : (
       <div className="appearance-overview" data-slot="appearance-overview">
-        <section aria-label={t.settings.appearance.themeTitle} className="appearance-mode-section appearance-make-it-yours" id={settingElementId(ids.theme)}>
-          <div className="global-settings-section-head">
+        <section
+          aria-label={t.settings.appearance.themeTitle}
+          className="appearance-mode-section appearance-make-it-yours"
+          id={settingElementId(ids.theme)}
+        >
+          <div className="portal-section-head global-settings-section-head">
             <h3>{t.settings.appearance.themeTitle}</h3>
-            <span>{forHost(pages.savedHere)}</span>
+            <div className="portal-section-trailing">
+              <span className="portal-section-meta">{forHost(pages.savedHere)}</span>
+            </div>
           </div>
           <MakeItYours />
         </section>
 
-        <section aria-label={copy.reading} className="global-settings-section">
-          <div className="global-settings-section-head">
-            <h3>{copy.reading}</h3>
-            <span>{forHost(pages.savedHere)}</span>
-          </div>
+        <SettingsGroup meta={forHost(pages.savedHere)} title={copy.reading}>
           <SettingsCard>
             <RedesignedInterfaceToggle />
             <ListRow
               action={
                 <SegmentedControl
+                  className="appearance-text-size-control"
                   onChange={value => {
                     triggerHaptic('selection')
                     setChatTextScale(Number(value))
                   }}
-                  options={[
-                    { id: '100', label: copy.small },
-                    { id: '110', label: copy.default },
-                    { id: '125', label: copy.large }
-                  ]}
+                  options={CHAT_TEXT_SCALE_PRESETS.map(value => ({ id: String(value), label: `${value}%` }))}
                   value={String(chatTextScale)}
                 />
               }
+              className="appearance-text-size-row"
               description={copy.sizeDescription}
               id={settingElementId(ids.chatTextScale)}
               title={copy.size}
@@ -137,7 +151,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
               />
             )}
           </SettingsCard>
-        </section>
+        </SettingsGroup>
 
         <SettingsDisclosure
           description={copy.advancedDescription}
@@ -147,6 +161,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
           {advanced}
         </SettingsDisclosure>
       </div>
+      )}
     </SettingsContent>
   )
 }

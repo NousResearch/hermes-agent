@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
+import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
@@ -38,12 +39,13 @@ const PLUGINS = new Set(['some-plugin:item'])
 const ids = (items: readonly StatusbarItem[]) => items.map(entry => entry.id)
 
 describe('the redesign’s split of the statusbar', () => {
-  it('puts the chat’s readouts on the bar, workspace first, then plugins’, without waiting or hidden ones', () => {
+  it('puts the chat’s readouts on the bar, workspace first, then plugins’, update pill last, without waiting or hidden ones', () => {
     expect(ids(statusBarItems(BAR, PLUGINS))).toEqual([
       'workspace-cwd',
       'cache-hit-rate',
       'approval-mode',
-      'some-plugin:item'
+      'some-plugin:item',
+      'version-client'
     ])
   })
 
@@ -62,9 +64,10 @@ describe('the redesign’s split of the statusbar', () => {
       'plan-usage',
       'system-resources',
       'approval-mode',
-      'some-plugin:item'
+      'some-plugin:item',
+      'version-client'
     ])
-    expect(ids(systemStatusItems(withReadouts, PLUGINS, true))).toEqual(['agents', 'version-client'])
+    expect(ids(systemStatusItems(withReadouts, PLUGINS, true))).toEqual(['agents'])
     expect(ids(systemStatusItems(withReadouts, PLUGINS, false))).toEqual(
       expect.arrayContaining(['prompt-cache', 'plan-usage', 'system-resources'])
     )
@@ -73,12 +76,26 @@ describe('the redesign’s split of the statusbar', () => {
   it('keeps a readout the user hid in classic off the bar', () => {
     expect(ids(statusBarItems(BAR, PLUGINS, ['cache-hit-rate', 'approval-mode']))).toEqual([
       'workspace-cwd',
-      'some-plugin:item'
+      'some-plugin:item',
+      'version-client'
     ])
   })
 
   it('keeps everything else in the System popover, minus what the chrome already carries', () => {
-    expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents', 'version-client'])
+    expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents'])
+  })
+
+  it('closes the bar with the update pills, app then backend, even when the user hid them', () => {
+    const pills = [
+      item('version-backend', { lockedVisible: true, toggleLabel: 'Backend version' }),
+      item('version-client', { lockedVisible: true, toggleLabel: 'App version' }),
+      ...BAR.filter(entry => entry.id !== 'version-client')
+    ]
+
+    expect(ids(statusBarItems(pills, PLUGINS, ['version-client', 'version-backend'])).slice(-2)).toEqual([
+      'version-client',
+      'version-backend'
+    ])
   })
   it('returns the bar’s items to the popover while it is collapsed', () => {
     expect(ids(systemStatusItems(BAR, PLUGINS, false))).toEqual([
@@ -125,6 +142,8 @@ describe('a viewport the responsive CSS hides the bar on', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+    $browserShortViewport.set(false)
+    $virtualKeyboardOpen.set(false)
     setInterfaceMode('simple')
     setPortalStatusBarOpen(true)
     $shellChoice.set(null)
@@ -161,6 +180,26 @@ describe('a viewport the responsive CSS hides the bar on', () => {
 
     expect(screen.queryByText('workspace-cwd')).toBeNull()
     expect(screen.queryByText('Approval mode')).toBeNull()
+  })
+
+  it.each([
+    ['short viewport', $browserShortViewport],
+    ['raised keyboard', $virtualKeyboardOpen]
+  ])('moves them into the popover while a browser %s hides the bar', (_signal, hidesBar) => {
+    stubViewport(false)
+
+    render(
+      <MemoryRouter>
+        <PortalSystemStatus contributed={PLUGINS} items={BAR} />
+      </MemoryRouter>
+    )
+
+    expect(screen.queryByText('workspace-cwd')).toBeNull()
+    act(() => hidesBar.set(true))
+    expect(screen.getByText('workspace-cwd')).toBeTruthy()
+    expect(screen.getByText('Approval mode')).toBeTruthy()
+    act(() => hidesBar.set(false))
+    expect(screen.queryByText('workspace-cwd')).toBeNull()
   })
 })
 

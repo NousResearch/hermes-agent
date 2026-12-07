@@ -1163,7 +1163,7 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     return last_id
 
 
-def _resolve_last_session(source: str = "cli") -> Optional[str]:
+def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
     """Look up the most recently-used session ID for a source.
 
     Scoped to the current workspace first (git repo root, else cwd) so
@@ -2606,7 +2606,7 @@ def _is_tui_chat_launch(args) -> bool:
 def _agent_subcommand_selected(args) -> bool:
     """True for ``cron run/tick``, ``gateway run``, ``curator run`` (see _AGENT_SUBCOMMANDS)."""
     _sub_attr, _sub_set = _AGENT_SUBCOMMANDS.get(args.command, (None, None))
-    return bool(_sub_attr and getattr(args, _sub_attr, None) in _sub_set)
+    return bool(_sub_attr and _sub_set is not None and getattr(args, _sub_attr, None) in _sub_set)
 
 
 def _should_background_mcp_startup(args) -> bool:

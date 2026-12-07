@@ -1413,4 +1413,4 @@ def consume_detached_handler_exception(task: asyncio.Task) -> None:
 
 def append_text(existing: Optional[str], new: Optional[str]) -> str:
     """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
-    return f"{existing}\n{new}" if existing else new
+    return f"{existing}\n{new}" if existing else (new or "")

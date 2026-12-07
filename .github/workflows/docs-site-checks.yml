@@ -51,6 +51,15 @@ jobs:
       - name: Lint docs diagrams
         run: just docs-lint-diagrams
 
+      - name: Typecheck website TypeScript sources
+        run: |
+          summary="$(just --summary)"
+          if [[ " ${summary} " =~ [[:space:]]docs-typecheck[[:space:]] ]]; then
+            just docs-typecheck
+          else
+            echo "Skipping docs-typecheck: target commit justfile predates recipe"
+          fi
+
       - name: Build Docusaurus
         # Build only the default (en) locale in CI — the full bilingual
         # build runs in deploy-site.yml on push-to-main / release.

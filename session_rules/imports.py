@@ -31,6 +31,7 @@ __all__ = [
 IMPORT_SESSION_TEXT_FIELDS = (
     "source", "user_id", "model", "system_prompt", "end_reason", "cwd", "git_branch", "git_repo_root",
     "billing_provider", "billing_base_url", "billing_mode", "cost_status", "cost_source", "pricing_version", "title",
+    "project_id",
 )
 # ``role`` is validated separately (non-empty string).
 IMPORT_MESSAGE_TEXT_FIELDS = (

@@ -259,6 +259,74 @@ html:root[data-hermes-palette='one-dark'] {
     text-shadow: none;
   }
 }
+
+/* Chats area — state-coded cards, no colored fills (Maintainer preference,
+   02/12/2026): the agent orb keeps its per-agent identity but remapped to the
+   One Dark palette (the portal Figma masks — #0000f2 electric blue et al. —
+   are not Atom colors). Cards read by border, not fill: transparent by
+   default, green when the agent's machine is online, salmon on the selected
+   agent. Tokens only — --portal-orb-mask-* (re-pointed to the theme's own
+   palette), --pane-tab-active-accent, --portal-status-online, #181a1f.
+   Selected comes after online so it wins when an agent is both. */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] {
+  --portal-orb-mask-blue: #61afef;
+  --portal-orb-mask-violet: #c678dd;
+  --portal-orb-mask-pink: #e06c75;
+  --portal-orb-mask-red: #e06c75;
+  --portal-orb-mask-orange: #d19a66;
+  --portal-orb-mask-yellow: #e5c07b;
+  --portal-orb-mask-green: #98c379;
+  --portal-orb-mask-cyan: #56b6c2;
+}
+
+/* Final state system (Maintainer + @design, 07/12/2026): selection lives on
+   the base slot, presence on the dot. The card shell ([data-slot='agent-heading'])
+   loses its inset ring, CRT texture and fill under One Dark — transparent
+   ground, no border at rest (the upstream outer contour separates; a hairline
+   would double-line). The ONLY state channel is a 2px slot pinned to the
+   bottom edge via ::after (absolute, straight corners — the shell's
+   overflow:hidden clips it to the card's rounding, exactly the session-row
+   pattern): transparent at rest (slot reserved → zero layout shift between
+   states), var(--portal-stroke-strong) on hover, var(--pane-tab-active-accent)
+   on the selected agent. Same language as the conversation tabs, which
+   already paint bottom-only salmon via the same token. Presence stays
+   upstream: .portal-machine-state — var(--portal-status-online) green when
+   connected, neutral var(--ui-text-tertiary) otherwise. Focus ring untouched:
+   upstream keeps the keyboard outline on the heading's :focus-visible. */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-sidebar [data-slot='agent-heading'] {
+  --portal-agent-card-fill: transparent;
+  --portal-agent-card-hover: transparent;
+  --portal-sidebar-agent-texture-opacity: 0;
+  box-shadow: var(--portal-sidebar-agent-shadow);
+}
+
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-sidebar [data-slot='agent-heading']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+  pointer-events: none;
+}
+
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-sidebar [data-slot='agent-heading']:hover::after {
+  background: var(--portal-stroke-strong);
+}
+
+/* The upstream active-agent highlight is a WAAPI-stroked SVG rect
+   (.portal-agent-outline, rx=9, var(--portal-text-brand)) that sits inside
+   the shell with its own rounding — the internal rectangular border the
+   Maintainer rejected. Under One Dark the card's selection is the bottom
+   underline only, so the SVG ring goes off. */
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-agent-outline {
+  display: none;
+}
+
+:root[data-shell='portal'][data-hermes-palette='one-dark'] .portal-sidebar [data-slot='agent-heading'][data-active-agent]::after {
+  background: var(--pane-tab-active-accent);
+}
 `
 
 /** Used only for a backend skin, never for an arbitrary installed theme. */

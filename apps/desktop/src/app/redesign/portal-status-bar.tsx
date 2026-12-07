@@ -14,6 +14,7 @@ import {
 } from '@/app/shell/statusbar-controls'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
@@ -41,6 +42,10 @@ const CHAT_STATUS_IDS: readonly string[] = [
   'approval-mode'
 ]
 
+/** The update pills close the bar, after plugin chips, as on the classic bar: a waiting update has
+ *  to be in sight, not two clicks into the Settings menu. */
+const TRAILING_STATUS_IDS: readonly string[] = ['version-client', 'version-backend']
+
 /** Items the redesign's own chrome already carries: the popover's header opens the Command Center,
  *  the tool rail the terminal, and the popover's first card is the gateway's health. */
 const CARRIED_BY_CHROME = new Set(['command-center', 'gateway-health', 'terminal'])
@@ -51,9 +56,13 @@ const OPEN_ATTRIBUTE = 'data-portal-status-bar'
 /** Must match the phone breakpoint in portal-status-bar.css, which takes the whole bar off screen. */
 const BAR_HIDDEN_QUERY = '(max-width: 639.98px), (max-height: 30rem)'
 
-/** Whether the responsive CSS has taken the bar off screen. The bar's preference can still say
- *  "open" there, so the System popover has to take over everything the bar would have carried. */
+/** Whether the responsive CSS has taken the bar off screen: the phone breakpoint, or a browser's
+ *  short-viewport or raised-keyboard signal (lib/browser-viewport.ts). The bar's preference can still
+ *  say "open" there, so the System popover has to take over everything the bar would have carried. */
 function useBarHiddenByViewport(): boolean {
+  const short = useStore($browserShortViewport)
+  const keyboard = useStore($virtualKeyboardOpen)
+
   const [hidden, setHidden] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia(BAR_HIDDEN_QUERY).matches
   )
@@ -72,7 +81,7 @@ function useBarHiddenByViewport(): boolean {
     return () => query.removeEventListener('change', sync)
   }, [])
 
-  return hidden
+  return hidden || short || keyboard
 }
 
 /** The classic approval pill fetches its mode from the statusbar surface, which the redesign only
@@ -97,7 +106,7 @@ function useCollapsedApprovalModeSync(portal: boolean, barOpen: boolean): void {
 }
 
 const onBar = (item: StatusbarItem, contributed: ReadonlySet<string>) =>
-  CHAT_STATUS_IDS.includes(item.id) || contributed.has(item.id)
+  CHAT_STATUS_IDS.includes(item.id) || TRAILING_STATUS_IDS.includes(item.id) || contributed.has(item.id)
 
 /** The classic bar's hide rule: a readout the user switched off stays off. An item without a
  *  toggle is never listed there and always shows; locked ones (the update pills) cannot be hidden. */
@@ -115,7 +124,8 @@ export function statusBarItems(
 
   return [
     ...CHAT_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id)),
-    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id))
+    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id)),
+    ...TRAILING_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id))
   ]
 }
 
@@ -199,9 +209,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // `statusBarItems` has already dropped hidden readouts, so the menu lists the raw candidates
   // instead: a hidden one has to be there to be switched back on. Waiting readouts stay listed
   // too — their toggle does not depend on a value having arrived.
-  const toggleItems = props.items.filter(
-    item => !item.hidden && item.toggleLabel && onBar(item, props.contributed)
-  )
+  const toggleItems = props.items.filter(item => !item.hidden && item.toggleLabel && onBar(item, props.contributed))
 
   const menu = (
     <ContextMenuContent className="w-52">

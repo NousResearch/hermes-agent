@@ -206,11 +206,27 @@ The pool handles different errors differently:
 
 | Error | Behavior | Cooldown |
 |-------|----------|----------|
-| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | 1 hour, or the provider's reset |
+| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | By kind: the provider's reset, 1 hour for a spent allowance, 30s–5 min for a throttle (see below) |
 | **402 Billing/Quota** | Immediately rotate to next key | 1 hour |
 | **401 Auth Expired** | Try refreshing the OAuth token first. Rotate only if refresh fails | 5 minutes |
 | **400 Codex model entitlement** (`The '<model>' model is not supported when using Codex with a ChatGPT account.`) | Bench this key for the rejected model only and rotate to the next key; other models keep using the key. Other 400s never rotate | Until `hermes auth reset` or a re-login with a new token (per model; an entitlement is a plan property, not a window). A caller that names no model still sees the key as available |
 | **All keys exhausted** | Fall through to `fallback_model` if configured | — |
+
+### How long a rate-limited key sits out
+
+Every rate limit that benches a key is sorted into one of three kinds, from the response itself
+(headers, body fields and the error text), and the kind is saved with the cooldown in `auth.json` so
+a restart or another Hermes process keeps the same timer:
+
+| Kind | What the provider said | Cooldown |
+|------|------------------------|----------|
+| **Reset given** | A time the limit reopens: a `Retry-After`, `x-ratelimit-reset*` or `anthropic-ratelimit-*-reset` header, a body field (`resets_at`, `resets_in_seconds`, OpenRouter's `metadata.headers.X-RateLimit-Reset`), or text such as `resets in 8 hours`, `try again in 2h 13m`, `Please retry in 33.5s`, `reset after 3s`, `resets at 3:00 PM` | Until that time |
+| **Allowance spent** | Usage, credit, quota or spend wording (`usage limit reached`, `You exceeded your current quota`, a `402`) and no time | 1 hour |
+| **Throttle** | A plain `429` (`Rate limit exceeded`, `Too many requests`) with no allowance wording and no time, an overload (`Overloaded`) when one benches the key, and a Claude 429 whose `anthropic-ratelimit-unified-status` is `allowed` | 30 seconds, then 2 minutes, then 5 minutes for each repeat on the same key; a key with no throttle for 15 minutes starts over at 30 seconds |
+
+A short burst therefore no longer drains a multi-key pool for an hour, while a key whose allowance is
+really spent stays out until it resets. A pool's only key never sits out a throttle for more than 60
+seconds, since there is nothing to rotate to.
 
 Provider-supplied `reset_at` timestamps override these default cooldowns; a per-model 429 cooldown never runs longer than 8 days, and a per-model usage allowance no longer than 32 days. `hermes auth list` prints every active per-model cooldown under its credential.
 

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useContext, useEffect, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useMemo, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
 import { setArtworkShown } from '@/app/redesign/artwork'
@@ -81,7 +81,8 @@ import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels
 import { AppearanceExtraSlot } from './appearance-contrib'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
-import type { AppearanceSubpageId } from './appearance-subpages'
+import { appearanceSearchEntries } from './appearance-search'
+import { APPEARANCE_SUBPAGES, type AppearanceSubpageId } from './appearance-subpages'
 import { ChatFontSetting } from './chat-font-setting'
 import { MODE_OPTIONS } from './constants'
 import { setNested } from './helpers'
@@ -93,7 +94,14 @@ import {
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
+import {
+  SettingsPageSearchField,
+  SettingsPageSearchResults,
+  type SettingsPageSearchState,
+  useSettingsPageSearch
+} from './settings-page-search'
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
 import { TerminalFontSetting } from './terminal-font-setting'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -453,14 +461,19 @@ interface AppearanceSettingsProps {
 
 export function AppearanceSettings({ subpage }: AppearanceSettingsProps = {}) {
   const redesign = usePortalShell()
+  const { locale, t } = useI18n()
   const [showFeedback, setShowFeedback] = useState(false)
+  // One query spans every sub-page: a hit names the page it lives on, and
+  // clearing it drops the reader back on the page they were already viewing.
+  const entries = useMemo(() => appearanceSearchEntries(t, locale, redesign), [locale, redesign, t])
+  const search = useSettingsPageSearch(entries)
 
   return (
     <InterfaceModeFeedbackContext value={{ showFeedback: showFeedback && !redesign, setShowFeedback }}>
       {redesign && (subpage === undefined || subpage === 'general') ? (
-        <AppearanceOverview advanced={<AppearanceAdvancedSettings />} />
+        <AppearanceOverview advanced={<AppearanceAdvancedSettings />} search={search} />
       ) : (
-        <AppearanceSettingsDetail subpage={subpage} />
+        <AppearanceSettingsDetail search={search} subpage={subpage} />
       )}
     </InterfaceModeFeedbackContext>
   )
@@ -482,7 +495,7 @@ function AppearanceThemeSettings({
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
   const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
-  const defaultLabel = appearanceOverviewCopy(locale).default
+  const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
   const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
@@ -859,10 +872,13 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
+  // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
+  const portal = usePortalShell()
+
   return (
     <>
-      <TabStripRow />
-      <AppActionsRow />
+      {!portal && <TabStripRow />}
+      {!portal && <AppActionsRow />}
       <div id={settingElementId(ids.minimizeToTray)}>
         <MinimizeToTraySetting />
       </div>
@@ -1173,9 +1189,12 @@ function LinkPreviewsRow({ copy }: RowProps) {
 }
 
 function AppearanceChatInteractionSettings() {
+  // The portal shell has no vibe hearts; the dead toggle stays classic-only.
+  const portal = usePortalShell()
+
   return (
     <>
-      <VibeHeartsRow />
+      {!portal && <VibeHeartsRow />}
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
@@ -1386,6 +1405,8 @@ export function AppearanceAdvancedSettings() {
   const { locale } = useI18n()
   const copy = appearanceAdvancedCopy(locale)
   const [query, setQuery] = useState('')
+  // Portal-only surface, and the portal shell has no vibe hearts.
+  const portal = usePortalShell()
 
   useEffect(() => resetTranslucencyPeek, [])
   return (
@@ -1403,7 +1424,7 @@ export function AppearanceAdvancedSettings() {
         <CollapseThinkingRow copy={copy.collapseThinking} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
-        <VibeHeartsRow copy={copy.vibeHearts} />
+        {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
         <BubbleRow copy={copy.bubble} />
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.layout}>
@@ -1434,10 +1455,15 @@ export function AppearanceAdvancedSettings() {
   )
 }
 
-function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
+interface AppearanceSettingsDetailProps extends AppearanceSettingsProps {
+  search: SettingsPageSearchState
+}
+
+function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailProps) {
   const { t, isSavingLocale } = useI18n()
   const { showFeedback } = useContext(InterfaceModeFeedbackContext)!
   const metricsGate = useStore($desktopMetricsGate)
+  const redesign = usePortalShell()
   const a = t.settings.appearance
 
   // A pointer held on the intensity slider when this overlay closes (Escape
@@ -1450,6 +1476,64 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
   const show = (id: AppearanceSubpageId) => subpage === undefined || subpage === id
 
   useSettingDeepLink('config:appearance', page => page !== undefined && show(page as AppearanceSubpageId))
+
+  const bodyRows = (
+    <>
+      {show('general') && (
+        <>
+          <RedesignedInterfaceToggle />
+          {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
+        </>
+      )}
+
+      {show('general') && (
+        <ListRow
+          action={<LanguageSwitcher />}
+          description={isSavingLocale ? t.language.saving : t.language.description}
+          id={settingElementId(ids.language)}
+          title={t.language.label}
+        />
+      )}
+
+      {show('theme') && <AppearanceThemeSettings compact={subpage === undefined} query={query} setQuery={setQuery} />}
+      {show('typography') && <AppearanceTypographySettings />}
+      {show('window-layout') && <AppearanceWindowLayoutSettings />}
+      {show('chat-display') && <AppearanceChatPresentationSettings />}
+
+      {show('window-layout') && <BackdropRow />}
+      {show('chat-display') && <ThreadTimelineRow />}
+
+      <AppearanceBehaviorSettings subpage={subpage} />
+    </>
+  )
+
+  const petRow = show('pet') && (
+    <div
+      className={cn(subpage === undefined ? 'mt-6' : 'global-settings-card-body')}
+      id={settingElementId(ids.pet)}
+    >
+      <PetSettings />
+    </div>
+  )
+
+  if (redesign && subpage !== undefined) {
+    const page = APPEARANCE_SUBPAGES.find(entry => entry.id === subpage)
+
+    return (
+      <SettingsContent>
+        <AppearanceSearchScope placeholder={t.settings.search.appearancePlaceholder} search={search}>
+          <SettingsOverview>
+            <SettingsGroup title={page ? t.settings.subpages[page.labelKey] : a.title}>
+              <SettingsCard>
+                {bodyRows}
+                {petRow}
+              </SettingsCard>
+            </SettingsGroup>
+          </SettingsOverview>
+        </AppearanceSearchScope>
+      </SettingsContent>
+    )
+  }
 
   const content = (
     <>
@@ -1464,41 +1548,11 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
         )}
 
         <div className={subpage === undefined ? 'mt-2' : undefined}>
-          {show('general') && (
-            <>
-              <RedesignedInterfaceToggle />
-              {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
-            </>
-          )}
-
-          {show('general') && (
-            <ListRow
-              action={<LanguageSwitcher />}
-              description={isSavingLocale ? t.language.saving : t.language.description}
-              id={settingElementId(ids.language)}
-              title={t.language.label}
-            />
-          )}
-
-          {show('theme') && (
-            <AppearanceThemeSettings compact={subpage === undefined} query={query} setQuery={setQuery} />
-          )}
-          {show('typography') && <AppearanceTypographySettings />}
-          {show('window-layout') && <AppearanceWindowLayoutSettings />}
-          {show('chat-display') && <AppearanceChatPresentationSettings />}
-
-          {show('window-layout') && <BackdropRow />}
-          {show('chat-display') && <ThreadTimelineRow />}
-
-          <AppearanceBehaviorSettings subpage={subpage} />
+          {bodyRows}
         </div>
       </div>
 
-      {show('pet') && (
-        <div className={subpage === undefined ? 'mt-6' : undefined} id={settingElementId(ids.pet)}>
-          <PetSettings />
-        </div>
-      )}
+      {petRow}
 
       {/* Plugin-provided appearance controls — the sanctioned seam for a
           plugin that used to inject nodes into this page. Top-level page only:
@@ -1508,5 +1562,34 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
     </>
   )
 
-  return <SettingsContent>{content}</SettingsContent>
+  return (
+    <SettingsContent>
+      <AppearanceSearchScope placeholder={t.settings.search.appearancePlaceholder} search={search}>
+        {content}
+      </AppearanceSearchScope>
+    </SettingsContent>
+  )
+}
+
+/** The page-level search above the appearance rows: a live query swaps them for the
+ *  matching settings, grouped by the sub-page each one lives on. */
+function AppearanceSearchScope({
+  children,
+  placeholder,
+  search
+}: {
+  children: ReactNode
+  placeholder: string
+  search: SettingsPageSearchState
+}) {
+  return (
+    <>
+      <SettingsPageSearchField onChange={search.setQuery} placeholder={placeholder} value={search.query} />
+      {search.isSearching ? (
+        <SettingsPageSearchResults entries={search.results} onSelect={() => search.setQuery('')} query={search.query} />
+      ) : (
+        children
+      )}
+    </>
+  )
 }

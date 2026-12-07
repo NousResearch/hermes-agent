@@ -29,9 +29,6 @@ export interface FirstTimeCopy {
       title: string
       subtitle: string
       back: string
-      mode: string
-      light: string
-      dark: string
       color: string
       colors: Record<PortalAccent, string>
       artwork: { title: string; selected: string; names: Record<Artwork, string> }
@@ -166,9 +163,6 @@ const en: FirstTimeCopy = {
       title: 'Make it yours',
       subtitle: 'Give it a task. It learns how you work and keeps going while you’re away.',
       back: 'Back',
-      mode: 'Light or dark',
-      light: 'Light',
-      dark: 'Dark',
       color: 'Color',
       colors: {
         blue: 'Blue',
@@ -327,9 +321,6 @@ const fr: FirstTimeCopy = {
       title: 'À votre image',
       subtitle: 'Confiez-lui une tâche. Il apprend votre façon de travailler et continue pendant votre absence.',
       back: 'Retour',
-      mode: 'Clair ou sombre',
-      light: 'Clair',
-      dark: 'Sombre',
       color: 'Couleur',
       colors: {
         blue: 'Bleu',
@@ -488,9 +479,6 @@ const de: FirstTimeCopy = {
       title: 'Mach es zu deinem',
       subtitle: 'Gib ihm eine Aufgabe. Er lernt, wie du arbeitest, und macht weiter, während du weg bist.',
       back: 'Zurück',
-      mode: 'Hell oder dunkel',
-      light: 'Hell',
-      dark: 'Dunkel',
       color: 'Farbe',
       colors: {
         blue: 'Blau',
@@ -650,9 +638,6 @@ const es: FirstTimeCopy = {
       title: 'Hazlo tuyo',
       subtitle: 'Dale una tarea. Aprende cómo trabajas y sigue mientras no estás.',
       back: 'Atrás',
-      mode: 'Claro u oscuro',
-      light: 'Claro',
-      dark: 'Oscuro',
       color: 'Color',
       colors: {
         blue: 'Azul',
@@ -811,9 +796,6 @@ const ja: FirstTimeCopy = {
       title: '自分好みに',
       subtitle: 'タスクを任せてください。あなたの働き方を学び、留守の間も進め続けます。',
       back: '戻る',
-      mode: 'ライトまたはダーク',
-      light: 'ライト',
-      dark: 'ダーク',
       color: 'カラー',
       colors: {
         blue: 'ブルー',
@@ -972,9 +954,6 @@ const zh: FirstTimeCopy = {
       title: '打造你的风格',
       subtitle: '交给它一个任务。它会了解你的工作方式，并在你离开时继续推进。',
       back: '返回',
-      mode: '浅色或深色',
-      light: '浅色',
-      dark: '深色',
       color: '颜色',
       colors: {
         blue: '蓝色',
@@ -1133,9 +1112,6 @@ const zhHant: FirstTimeCopy = {
       title: '打造你的風格',
       subtitle: '交給它一項任務。它會了解你的工作方式，並在你離開時繼續進行。',
       back: '返回',
-      mode: '淺色或深色',
-      light: '淺色',
-      dark: '深色',
       color: '顏色',
       colors: {
         blue: '藍色',
@@ -1294,9 +1270,6 @@ const ru: FirstTimeCopy = {
       title: 'Под себя',
       subtitle: 'Дайте задачу. Hermes изучит, как вы работаете, и продолжит, пока вас нет.',
       back: 'Назад',
-      mode: 'Светлая или тёмная',
-      light: 'Светлая',
-      dark: 'Тёмная',
       color: 'Цвет',
       colors: {
         blue: 'Синий',
@@ -1455,9 +1428,6 @@ const ar: FirstTimeCopy = {
       title: 'اجعله على ذوقك',
       subtitle: 'أعطه مهمة. يتعلّم طريقة عملك ويواصل أثناء غيابك.',
       back: 'رجوع',
-      mode: 'فاتح أو داكن',
-      light: 'فاتح',
-      dark: 'داكن',
       color: 'اللون',
       colors: {
         blue: 'أزرق',

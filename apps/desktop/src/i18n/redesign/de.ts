@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // German wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const deRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Wenn eine Routine fertig ist, landet ihr Ergebnis hier.',
+    emptyDesc:
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {
+    collectedReliability:
+      'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Maschinen welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
     collectedMilestones:
       'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Routinen',
     sending:
@@ -284,10 +287,6 @@ export const deRedesign: RedesignOverlay = {
       remoteTitle: 'Remote-Rechner',
       remoteAuthHint:
         'Gehostete Rechner verwenden OAuth oder Benutzername und Passwort; selbst gehostete können ein Session-Token verwenden.',
-      cloudSavedTitle: 'Gespeicherte Cloud-Rechner',
-      cloudSavedDesc:
-        'Verwenden Sie einen gespeicherten Rechner, ohne Ihren Standard zu ändern. Melden Sie sich unten an, um Instanzen hinzuzufügen. Namen und Anmeldung verwalten Sie in der Liste der gespeicherten Verbindungen.',
-      cloudUseSaved: 'Rechner verwenden',
       probing: 'Authentifizierungsmethode dieses Rechners wird geprüft…',
       probeError:
         'Dieser Rechner ist noch nicht erreichbar. Prüfen Sie die URL – die Authentifizierungsmethode erscheint, sobald er antwortet.',
@@ -313,9 +312,7 @@ export const deRedesign: RedesignOverlay = {
       applyFailed: 'Rechnereinstellungen konnten nicht angewendet werden',
       saveFailed: 'Rechnereinstellungen konnten nicht gespeichert werden',
       webappHostTitle: 'Hermes-Rechner',
-      envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.',
-      cloudSignedInDesc:
-        'Sie sind angemeldet. Wählen Sie unten einen Agenten; die Session wird automatisch aktualisiert.'
+      envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.'
     },
     profileScope: {
       editsProfile: profile => `Änderungen auf dieser Seite gelten für den Agenten „${profile}“.`
@@ -752,7 +749,8 @@ export const deRedesign: RedesignOverlay = {
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da sein Chat nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
-    browseAllSessions: 'Alle Chats durchsuchen…'
+    browseAllSessions: 'Alle Chats durchsuchen…',
+    sessionControls: 'Chat-Steuerung'
   },
   updates: {
     bundleOutOfSyncDesc:

@@ -14,6 +14,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
+import type * as ConnectorRpcModule from '../data/rpc'
 import { asConnectorError } from '../data/rpc'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
@@ -61,6 +62,19 @@ const { TOOLS } = vi.hoisted(() => ({
     }
   ]
 }))
+
+const { SAVE_POLICY } = vi.hoisted(() => ({
+  SAVE_POLICY: vi.fn(async (..._args: unknown[]) => ({ revision: 'rev-2' }))
+}))
+
+vi.mock('../data/rpc', async importOriginal => {
+  const actual = await importOriginal<typeof ConnectorRpcModule>()
+
+  return {
+    ...actual,
+    setConnectorPolicy: (scope: unknown, change: unknown, expected: unknown) => SAVE_POLICY(scope, change, expected)
+  }
+})
 
 vi.mock('../data/queries', () => ({
   useConnectorTools: () => ({
@@ -218,6 +232,8 @@ function sectionFor(title: string): HTMLElement {
 beforeEach(() => {
   stubMenuDomApis()
   previewInterfaceMode('simple')
+  SAVE_POLICY.mockClear()
+  SAVE_POLICY.mockResolvedValue({ revision: 'rev-2' })
 })
 
 afterEach(() => {
@@ -307,6 +323,30 @@ describe('ConnectionsView directory', () => {
 
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(screen.getByRole('heading', { level: 1, name: 'Slack Tools' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
+  })
+
+  it('reopens the app sheet from the app crumb and closes the tools page', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Slack Tools' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Slack' }))
+
+    expect(screen.getByRole('dialog', { name: 'Slack' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Slack Tools' })).toBeNull()
+  })
+
+  it('returns to Connections from the tools root without reopening the app drawer', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Connected' })).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
   })
 
@@ -404,6 +444,31 @@ describe('ConnectionSheet', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
+  })
+
+  it('describes a local server switch as this agent only, with no sign-in claim', () => {
+    const local: ConnectorCardModel = {
+      inCatalog: false,
+      name: 'everything',
+      residency: 'local',
+      slug: 'everything',
+      state: 'connected',
+      stateWord: 'connected',
+      ways: {
+        hosted: null,
+        local: { serverEnabled: true, serverName: 'everything', state: 'connected', target: 'npx -y server' }
+      }
+    }
+    renderSheet({ card: local, hosted: hostedView() })
+
+    const toggle = screen.getByRole('switch', { name: 'Available to this agent' })
+    const card = toggle.closest('section') as HTMLElement
+
+    expect(within(card).getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
+    expect(card.textContent).not.toMatch(/all agents|signed in/i)
+
+    fireEvent.click(toggle)
+    expect(CONTROLLER.setServerEnabled).toHaveBeenCalledWith('everything', false)
   })
 
   it('portals out of the covered layout, holding only its own header actions', () => {
@@ -562,6 +627,7 @@ function baseToolsProps(overrides: Partial<ConnectionToolsPageProps> = {}): Conn
     },
     onBack: vi.fn(),
     onDisconnect: vi.fn(),
+    onOpenApp: vi.fn(),
     onReconnect: vi.fn(),
     profile: 'default',
     ...overrides
@@ -612,17 +678,21 @@ describe('ConnectionToolsPage', () => {
     expect(screen.getByText('Create issue')).toBeTruthy()
   })
 
-  it('raises the dirty Save/Discard bar and discards cleanly', () => {
+  it('saves a flipped switch immediately and renders no save bar', async () => {
     renderTools()
 
     fireEvent.click(screen.getByRole('switch', { name: 'Turn list_issues off' }))
 
-    const bar = screen.getByRole('region', { name: '1 unsaved changes' })
-    expect(within(bar).getByRole('button', { name: 'Save' })).toBeTruthy()
-
-    fireEvent.click(within(bar).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(SAVE_POLICY).toHaveBeenCalledTimes(1))
+    expect(SAVE_POLICY.mock.calls[0]?.[1]).toMatchObject({
+      connector: 'gmail',
+      disabled_tools: ['old_tool', 'list_issues'],
+      type: 'tools'
+    })
 
     expect(screen.queryByRole('region', { name: '1 unsaved changes' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull()
   })
 
   it('keeps a paused connected app editable on the tools page', () => {
@@ -651,12 +721,15 @@ describe('ConnectionToolsPage', () => {
     expect(screen.getByRole('switch', { name: 'Turn list_issues off' }).hasAttribute('disabled')).toBe(false)
   })
 
-  it('goes back to the app from the tools page', () => {
+  it('opens the app from the trail, and goes back to Connections from its root', () => {
     const onBack = vi.fn()
-    renderTools({ onBack })
+    const onOpenApp = vi.fn()
+    renderTools({ onBack, onOpenApp })
 
     fireEvent.click(screen.getByRole('button', { name: 'Gmail' }))
+    expect(onOpenApp).toHaveBeenCalledTimes(1)
 
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 })

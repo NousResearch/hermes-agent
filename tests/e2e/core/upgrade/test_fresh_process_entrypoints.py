@@ -766,7 +766,9 @@ def test_serve_announces_ready_and_stops_cleanly_on_sigterm(tmp_path):
     report_path = tmp_path / "reaper.json"
     stdout_path, stderr_path = tmp_path / "serve.out", tmp_path / "serve.err"
     with FakeLLMServer() as srv, open(stdout_path, "w", encoding="utf-8") as out, open(stderr_path, "w", encoding="utf-8") as err:
-        write_hermes_home(Path(env["HERMES_HOME"]), srv.base_url)
+        # Serve's own shutdown is under test: with dashboard.sessions unset (gateway) serve starts this
+        # home's gateway, which outlives serve by design and would read as a leftover descendant.
+        write_hermes_home(Path(env["HERMES_HOME"]), srv.base_url, extra_config="dashboard:\n  sessions: legacy\n")
         argv = [PY, str(reaper), str(report_path),
                 PY, "-m", "hermes_cli.main", "serve", "--host", "127.0.0.1", "--port", "0"]
         proc = subprocess.Popen(sandbox_argv(argv, writable=[tmp_path]), env=env, cwd=str(WORKTREE),

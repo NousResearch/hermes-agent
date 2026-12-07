@@ -52,6 +52,11 @@ export type BotsMessages = {
     createEmpty: string
     nameTakenHint: string
     nameFirstHint: string
+    nameReserved: (name: string) => string
+    plugins: string
+    pluginsHint: string
+    noPlugins: string
+    pluginInstallFailed: (name: string) => string
     newerDesktop: string
     newerGateway: string
     emptySkillsHint: string

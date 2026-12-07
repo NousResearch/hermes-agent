@@ -10,8 +10,10 @@ import {
   Fragment,
   type PropsWithChildren,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -46,7 +48,7 @@ import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
-import { useEnterAnimation } from '@/lib/use-enter-animation'
+import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
 import { sessionCommandApprovalPending } from '@/store/prompts'
@@ -59,10 +61,12 @@ import {
   $hideCodeDiffs,
   $toolDisclosureOpen,
   $toolViewMode,
-  setToolDisclosureOpen
+  setToolDisclosureOpen,
+  type ToolViewMode
 } from '@/store/tool-view'
 
 import { isApprovalActivity, isCurrentTurnMessage } from './approval-activity'
+import { DrawerSummary, TOOL_DRAWER_HEIGHT_EASE, TOOL_DRAWER_HEIGHT_MS, ToolDrawerBody, useDrawerMotionInstant } from './drawer'
 import {
   buildToolView,
   clampForDisplay,
@@ -77,13 +81,21 @@ import {
   type SearchResultRow,
   selectMessageRunning,
   toolCopyPayload,
+  toolDiffDisclosureId,
   toolEntryDisclosureId,
   type ToolPart,
   type ToolStatus,
-  type ToolTitleAction
+  type ToolTitleAction,
+  type ToolView
 } from './fallback-model'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import { ToolRunTicker } from './run-ticker'
+import {
+  ToolOutputPreviewBar,
+  type ToolOutputPreviewCopy,
+  type ToolOutputPreviewState,
+  useToolOutputPreview
+} from './tool-output-preview'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
 // the per-row chrome (timer / preview). The flat ToolGroupSlot sets this
@@ -91,6 +103,12 @@ import { ToolRunTicker } from './run-ticker'
 // future embedding surface.
 const ToolEmbedContext = createContext(false)
 const ToolRunDisclosureContext = createContext<string | null>(null)
+
+/** `true` under a finished tool record shown outside a chat (a group reply's tool rows): it holds only
+ *  each call's name, outcome and duration, so every call is one plain row in one counted run, an edit
+ *  included (it has no diff to draw by design), and no live chat's approval stands in for it. The chat's
+ *  own transcript never sets it. */
+export const ToolRecordViewContext = createContext(false)
 
 // A search hit's title is result *content* inside an expanded row, not one of
 // the scaffolding lines, so it keeps the brighter secondary grey.
@@ -105,7 +123,7 @@ const TOOL_HEADER_GLYPH_WRAP_CLASS = cn(SCAFFOLD_GLYPH_CLASS, 'self-center')
 // Glass-style section label that sits above any pre/JSON/output block.
 // Lowercase tracking + tiny size so it reads as a quiet field label rather
 // than a chrome heading. Used for "stdout", "stderr", "Search results", etc.
-const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[0.65rem] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
+const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
 
 // Inset scroll surface for any detail body. The expanded tool row owns the
 // border; the payload itself is just clipped raw text.
@@ -114,10 +132,10 @@ const TOOL_SECTION_SURFACE_CLASS =
 
 const TOOL_EXPANDED_SHELL_CLASS = 'rounded-[0.3125rem] border border-(--ui-stroke-tertiary)'
 
-const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[0.7rem] leading-relaxed')
+const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed')
 
 // Raw args/result dump — reference material, so a notch smaller than a body.
-const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[0.65rem] leading-relaxed')
+const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-relaxed')
 
 /**
  * Technical-mode raw payload, behind a chevron disclosure.
@@ -127,7 +145,15 @@ const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[0
  * a native `<details>`, whose marker is a browser-drawn triangle matching
  * nothing else here.
  */
-function ToolPayloadDisclosure({ args, result }: { args: unknown; result: unknown }) {
+function ToolPayloadDisclosure({
+  args,
+  maxChars,
+  result
+}: {
+  args: unknown
+  maxChars?: number
+  result: unknown
+}) {
   const [open, setOpen] = useState(false)
 
   return (
@@ -147,14 +173,15 @@ function ToolPayloadDisclosure({ args, result }: { args: unknown; result: unknow
       </button>
       {open && (
         <pre className={cn(TOOL_PAYLOAD_PRE_CLASS, 'mt-1 whitespace-pre-wrap wrap-anywhere')}>
-          {technicalTrace(args, result)}
+          {technicalTrace(args, result, maxChars)}
         </pre>
       )}
     </div>
   )
 }
 
-interface ToolStatusCopy {
+interface ToolStatusCopy extends ToolOutputPreviewCopy {
+  outputAlt: string
   statusDone: string
   statusError: string
   statusRecovered: string
@@ -185,7 +212,7 @@ function prettyTechnicalValue(value: unknown): string {
   }
 }
 
-export function technicalTrace(args: unknown, result: unknown): string {
+export function technicalTrace(args: unknown, result: unknown, maxChars?: number): string {
   const parts = [
     ['Arguments', args],
     ['Result', result]
@@ -193,7 +220,7 @@ export function technicalTrace(args: unknown, result: unknown): string {
     .filter(([, value]) => value !== undefined && value !== null)
     .map(([label, value]) => `${label}:\n${prettyTechnicalValue(value)}`)
 
-  return clampForDisplay(parts.join('\n\n'))
+  return clampForDisplay(parts.join('\n\n'), maxChars)
 }
 
 function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
@@ -273,13 +300,13 @@ function leadingStatus(isPending: boolean, status: ToolStatus): ToolStatus | und
 
 function SearchResultsList({ hits }: { hits: SearchResultRow[] }) {
   return (
-    <ol className="m-0 grid list-none gap-2.5 p-0">
+    <ol className="m-0 grid grid-cols-1 min-w-0 list-none gap-2.5 p-0">
       {hits.map((hit, index) => {
         const key = `${hit.url || hit.title}-${index}`
         const trimmedTitle = hit.title.trim()
 
         return (
-          <li className="grid min-w-0 gap-0.5" key={key}>
+          <li className="grid grid-cols-1 min-w-0 gap-0.5" key={key}>
             {hit.url ? (
               <PrettyLink
                 className={cn(SEARCH_HIT_TITLE_CLASS, 'block max-w-full')}
@@ -373,6 +400,74 @@ function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCa
   )
 }
 
+function hasExpandableToolContent(options: {
+  hasSearchHits: boolean
+  isTruncatedPreview: boolean
+  showDetail: boolean
+  showInlineDiff: boolean
+  showPayload: boolean
+  summaryOnly: boolean
+  view: ToolView
+}): boolean {
+  const { hasSearchHits, isTruncatedPreview, showDetail, showInlineDiff, showPayload, summaryOnly, view } = options
+
+  return (
+    !summaryOnly &&
+    Boolean(
+      view.imageUrl ||
+      showInlineDiff ||
+      showDetail ||
+      hasSearchHits ||
+      view.stdout ||
+      view.stderr ||
+      view.terminalCommand ||
+      view.terminalExitCode !== undefined ||
+      showPayload ||
+      isTruncatedPreview
+    )
+  )
+}
+
+/**
+ * A completed file edit with no diff to review is a bare, unexpandable row.
+ * This is almost always a `write_file` create after a reload: only `patch`
+ * persists its diff in the tool result, so creates rehydrate diff-less and
+ * read like dead duplicates of the real diff row. Hide them — but keep
+ * in-flight writes (activity) and failures (errors) visible. A finished
+ * record outside a chat has no diff by design, so there an edit stays a row.
+ */
+function useHidesUndrawnEdit(settledEdit: boolean, view: { inlineDiff?: string; status: ToolStatus }): boolean {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return settledEdit && view.status !== 'error' && !view.inlineDiff && !recordView
+}
+
+/** A record holds no arguments or result, so its rows never offer the technical payload (it would
+ *  show the runtime's empty placeholders as if they were the call's). */
+function useRowToolViewMode(): ToolViewMode {
+  const mode = useStore($toolViewMode)
+
+  return useContext(ToolRecordViewContext) ? 'product' : mode
+}
+
+/** An edit drawn as one (diff card, path title, no duration). A record's edit has no diff by design,
+ *  so there it is a plain row: label, outcome and duration. */
+function useIsDrawnFileEdit(toolName: string): boolean {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return !recordView && isFileEditTool(toolName)
+}
+
+/** A record stores no output, so its rows never show a preview bar or "Show all", nor fetch a full
+ *  output (a chat's row id would name another session's message). */
+function useRowOutputPreview(
+  part: Pick<ToolPart, 'result' | 'resultRowId' | 'resultTruncated'>
+): ToolOutputPreviewState {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return useToolOutputPreview(recordView ? { result: part.result } : part)
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -381,8 +476,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   const messageRunning = useAuiState(selectMessageRunning)
   const embedded = useContext(ToolEmbedContext)
   const runDisclosureId = useContext(ToolRunDisclosureContext)
-  const toolViewMode = useStore($toolViewMode)
+  const toolViewMode = useRowToolViewMode()
   const hideCodeDiffs = useStore($hideCodeDiffs)
+  const instantMotion = useDrawerMotionInstant()
+  const toggleRef = useRef<HTMLButtonElement>(null)
 
   // `ToolFallback` rebuilds the `part` wrapper each render, defeating the memos
   // below and re-running buildToolView (full JSON.stringify of result) on every
@@ -395,11 +492,27 @@ function ToolEntry({ part }: ToolEntryProps) {
     interrupted,
     isError,
     result,
+    resultBytes,
+    resultChars,
+    resultRowId,
+    resultTruncated,
     toolResultMetadata,
     timestamp,
     toolCallId,
     toolName
   } = part
+
+  // The session whose transcript this row is IN, which is not necessarily the
+  // primary one: a tool row inside a session tile must target that tile's session.
+  const {
+    $cwd: $sessionCwd,
+    $runtimeId: $sessionRuntimeId,
+    $storedId: $sessionStoredId,
+    $messages: $sessionMessages
+  } = useSessionView()
+
+  const preview = useRowOutputPreview({ result, resultRowId, resultTruncated })
+  const { effectiveResult, isTruncatedPreview, maxRenderChars } = preview
 
   const stablePart = useMemo<ToolPart>(
     () => ({
@@ -408,7 +521,11 @@ function ToolEntry({ part }: ToolEntryProps) {
       innerToolName,
       interrupted,
       isError,
-      result,
+      result: effectiveResult,
+      resultBytes,
+      resultChars,
+      resultRowId,
+      resultTruncated: isTruncatedPreview,
       toolResultMetadata,
       timestamp,
       toolCallId,
@@ -418,10 +535,14 @@ function ToolEntry({ part }: ToolEntryProps) {
     [
       args,
       completedAt,
+      effectiveResult,
       innerToolName,
       interrupted,
       isError,
-      result,
+      isTruncatedPreview,
+      resultBytes,
+      resultChars,
+      resultRowId,
       toolResultMetadata,
       timestamp,
       toolCallId,
@@ -429,11 +550,17 @@ function ToolEntry({ part }: ToolEntryProps) {
     ]
   )
 
-  const disclosureId = toolEntryDisclosureId(messageId, stablePart)
-  const dismissed = useStore($toolRowDismissed(disclosureId))
-  const isPending = messageRunning && result === undefined && completedAt === undefined
+  const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
   const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
-  const isFileEdit = isFileEditTool(toolName)
+  const isFileEdit = useIsDrawnFileEdit(toolName)
+  // A file edit showing its inline diff is the deliverable, not activity: it
+  // keeps its own disclosure namespace so the next step never retracts it and a
+  // reload never strips its open state.
+  const disclosureId =
+    isFileEdit && inlineDiff
+      ? toolDiffDisclosureId(messageId, stablePart)
+      : toolEntryDisclosureId(messageId, stablePart)
+  const dismissed = useStore($toolRowDismissed(disclosureId))
   const defaultOpen = Boolean(inlineDiff) && !hideCodeDiffs
   const disclosureOpen = useDisclosureOpen(disclosureId, defaultOpen)
   const canDismiss = !isPending && !embedded
@@ -448,10 +575,12 @@ function ToolEntry({ part }: ToolEntryProps) {
   // presentation-only completion marker, never manufacture a result.
   const view = useMemo(() => {
     const p =
-      !isPending && result === undefined ? { ...stablePart, completedAt: stablePart.completedAt ?? 0 } : stablePart
+      !isPending && effectiveResult === undefined
+        ? { ...stablePart, completedAt: stablePart.completedAt ?? 0 }
+        : stablePart
 
     return buildToolView(p, inlineDiff)
-  }, [inlineDiff, isPending, result, stablePart])
+  }, [effectiveResult, inlineDiff, isPending, stablePart])
 
   // Keep counts and saved disclosure intent, but never mount code while hidden.
   // Failed edits still expose their explanation.
@@ -465,15 +594,6 @@ function ToolEntry({ part }: ToolEntryProps) {
   // detected target the old inline card did. Idempotent + dedup'd, so re-renders
   // don't churn.
   const previewTarget = view.previewTarget
-  // The session whose transcript this row is IN, which is not necessarily the
-  // primary one: a tool row inside a session tile must feed that tile's composer.
-
-  const {
-    $cwd: $sessionCwd,
-    $runtimeId: $sessionRuntimeId,
-    $storedId: $sessionStoredId,
-    $messages: $sessionMessages
-  } = useSessionView()
 
   useEffect(() => {
     if (view.status !== 'success' || !previewTarget || !isPreviewableTarget(previewTarget)) {
@@ -533,23 +653,25 @@ function ToolEntry({ part }: ToolEntryProps) {
   const hasSearchHits = Boolean(view.searchHits?.length)
   const searchResultsLabel = part.toolName === 'web_search' ? 'Search results' : view.detailLabel
 
-  const hasExpandableContent =
-    !summaryOnly &&
-    Boolean(
-      view.imageUrl ||
-      showInlineDiff ||
-      showDetail ||
-      hasSearchHits ||
-      view.stdout ||
-      view.stderr ||
-      view.terminalCommand ||
-      view.terminalExitCode !== undefined ||
-      showPayload
-    )
+  const hasExpandableContent = hasExpandableToolContent({
+    hasSearchHits,
+    isTruncatedPreview,
+    showDetail,
+    showInlineDiff,
+    showPayload,
+    summaryOnly,
+    view
+  })
 
   // copyAction reads the uncapped view.detail; clampForDisplay below only bounds
   // what's painted, so the row's Copy button still yields the full output.
+  // When the row still holds a server-truncated preview, Copy fetches the full
+  // row on demand so the user never copies a clipped snippet.
   const copyAction = useMemo(() => toolCopyPayload(stablePart, view), [stablePart, view])
+  const copyText = useMemo(
+    () => preview.resolveCopyText(stablePart, copyAction.text),
+    [copyAction.text, preview, stablePart]
+  )
 
   const diffStats = useMemo(
     () => (isFileEdit && view.inlineDiff ? countDiffLineStats(view.inlineDiff) : null),
@@ -578,6 +700,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   // a completed/failed row that would otherwise sit at the tail of the chat.
   // It goes in the in-flow `action` slot (not `trailing`) so it can't overlap
   // the disclosure caret's hit-target — see the comment above `trailing`.
+  const hidesUndrawnEdit = useHidesUndrawnEdit(isFileEdit && !isPending, view)
   const dismissAction = canDismiss ? (
     <Button
       aria-label={statusCopy.dismiss}
@@ -599,16 +722,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     </Button>
   ) : undefined
 
-  if (dismissed) {
-    return null
-  }
-
-  // A completed file edit with no diff to review is a bare, unexpandable row.
-  // This is almost always a `write_file` create after a reload: only `patch`
-  // persists its diff in the tool result, so creates rehydrate diff-less and
-  // read like dead duplicates of the real diff row. Hide them — but keep
-  // in-flight writes (activity) and failures (errors) visible.
-  if (isFileEdit && !isPending && view.status !== 'error' && !view.inlineDiff) {
+  if (dismissed || hidesUndrawnEdit) {
     return null
   }
 
@@ -628,6 +742,9 @@ function ToolEntry({ part }: ToolEntryProps) {
       <div className={cn(open && 'border-b border-(--ui-stroke-tertiary) px-2 py-1.5')}>
         <DisclosureRow
           action={dismissAction}
+          caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
+          caretEase={TOOL_DRAWER_HEIGHT_EASE}
+          instantMotion={instantMotion}
           onToggle={
             hasExpandableContent
               ? () => {
@@ -641,6 +758,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               : undefined
           }
           open={open}
+          toggleRef={toggleRef}
           trailing={trailing}
         >
           <span
@@ -663,7 +781,7 @@ function ToolEntry({ part }: ToolEntryProps) {
             />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {showDiffStats && diffStats && (
-              <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
+              <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
                 {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
                 {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
               </span>
@@ -672,116 +790,222 @@ function ToolEntry({ part }: ToolEntryProps) {
           </span>
         </DisclosureRow>
       </div>
-      {open && (
-        <div className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5">
-          {copyAction.text && (
-            <CopyButton
-              appearance="inline"
-              className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100"
-              iconClassName="size-3"
-              label={copyAction.label}
-              showLabel={false}
-              side="left"
-              stopPropagation
-              text={copyAction.text}
-            />
+      <ToolDrawerBody focusRef={toggleRef} open={open}>
+        <ToolEntryBody
+          copy={copy}
+          copyAction={{ label: copyAction.label, text: copyText }}
+          detailSections={detailSections}
+          hasSearchHits={hasSearchHits}
+          isFileEdit={isFileEdit}
+          isTruncatedPreview={isTruncatedPreview}
+          maxRenderChars={maxRenderChars}
+          onShowAll={preview.onShowAll}
+          part={stablePart}
+          previewBytes={resultBytes}
+          previewError={preview.previewError}
+          previewLoading={preview.previewLoading}
+          renderDetailAsCode={renderDetailAsCode}
+          searchResultsLabel={searchResultsLabel}
+          showDetail={showDetail}
+          showInlineDiff={showInlineDiff}
+          showPayload={showPayload}
+          toolViewMode={toolViewMode}
+          view={view}
+        />
+      </ToolDrawerBody>
+    </div>
+  )
+}
+
+interface ToolDetailBodyProps {
+  detailSections: { body: string; summary: string }
+  maxRenderChars?: number
+  renderDetailAsCode: boolean
+  view: ToolView
+}
+
+/** Error text, stdout/stderr split, or a normal detail block — one branch each. */
+function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
+  return (
+    view.status === 'error' ? (
+      detailSections.summary || detailSections.body ? (
+        <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-destructive">
+          {detailSections.summary && (
+            <LinkifiedText className="block font-medium" text={detailSections.summary} />
           )}
-          {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
-            <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
-          )}
-          {view.imageUrl && (
-            <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
-              <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
-            </div>
-          )}
-          {hasSearchHits && view.searchHits && (
-            <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-              {view.searchQuery && (
-                <p className="mb-1 flex min-w-0 gap-1.5 wrap-anywhere">
-                  <span className="shrink-0 font-medium text-(--ui-text-tertiary)">Search</span>
-                  <span>{view.searchQuery}</span>
-                </p>
+          {detailSections.body && (
+            <pre
+              className={cn(
+                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
+                detailSections.summary && 'mt-1.5'
               )}
-              {searchResultsLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{searchResultsLabel}</p>}
-              <SearchResultsList hits={view.searchHits} />
-            </div>
+            >
+              {clampForDisplay(detailSections.body, maxRenderChars)}
+            </pre>
           )}
-          {showInlineDiff && (
-            <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
-          )}
-          {showDetail &&
-            !showPayload &&
-            (view.status === 'error' ? (
-              detailSections.summary || detailSections.body ? (
-                <div className="max-w-full text-xs leading-relaxed text-destructive">
-                  {detailSections.summary && (
-                    <LinkifiedText className="block font-medium" text={detailSections.summary} />
-                  )}
-                  {detailSections.body && (
-                    <pre
-                      className={cn(
-                        'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
-                        detailSections.summary && 'mt-1.5'
-                      )}
-                    >
-                      {clampForDisplay(detailSections.body)}
-                    </pre>
-                  )}
-                </div>
-              ) : null
-            ) : view.stdout || view.stderr ? (
-              // Stdout + stderr split: render both as labeled blocks. stderr
-              // is intentionally NOT painted destructive — many CLIs log
-              // informational output there.
-              <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-                {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-                {view.stdout && (
-                  <div className="space-y-0.5">
-                    {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
-                    <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-                      {view.rendersAnsi ? (
-                        <AnsiText text={clampForDisplay(view.stdout)} />
-                      ) : (
-                        clampForDisplay(view.stdout)
-                      )}
-                    </pre>
-                  </div>
-                )}
-                {view.stderr && (
-                  <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
-                    <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
-                    <pre
-                      className={cn(
-                        TOOL_SECTION_PRE_CLASS,
-                        'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
-                      )}
-                    >
-                      {view.rendersAnsi ? (
-                        <AnsiText text={clampForDisplay(view.stderr)} />
-                      ) : (
-                        clampForDisplay(view.stderr)
-                      )}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-                {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-                {renderDetailAsCode ? (
-                  <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-                    {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.detail)} /> : clampForDisplay(view.detail)}
-                  </pre>
-                ) : (
-                  <CompactMarkdown
-                    className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
-                    text={clampForDisplay(view.detail)}
-                  />
-                )}
-              </div>
-            ))}
-          {showPayload && <ToolPayloadDisclosure args={part.args} result={part.result} />}
         </div>
+      ) : null
+    ) : view.stdout || view.stderr ? (
+      // Stdout + stderr split: render both as labeled blocks. stderr
+      // is intentionally NOT painted destructive — many CLIs log
+      // informational output there.
+      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+        {view.stdout && (
+          <div className="space-y-0.5">
+            {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
+            <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+              {view.rendersAnsi ? (
+                <AnsiText text={clampForDisplay(view.stdout, maxRenderChars)} />
+              ) : (
+                clampForDisplay(view.stdout, maxRenderChars)
+              )}
+            </pre>
+          </div>
+        )}
+        {view.stderr && (
+          <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
+            <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
+            <pre
+              className={cn(
+                TOOL_SECTION_PRE_CLASS,
+                'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
+              )}
+            >
+              {view.rendersAnsi ? (
+                <AnsiText text={clampForDisplay(view.stderr, maxRenderChars)} />
+              ) : (
+                clampForDisplay(view.stderr, maxRenderChars)
+              )}
+            </pre>
+          </div>
+        )}
+      </div>
+    ) : (
+      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+        {renderDetailAsCode ? (
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+            {view.rendersAnsi ? (
+              <AnsiText text={clampForDisplay(view.detail, maxRenderChars)} />
+            ) : (
+              clampForDisplay(view.detail, maxRenderChars)
+            )}
+          </pre>
+        ) : (
+          <CompactMarkdown
+            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
+            text={clampForDisplay(view.detail, maxRenderChars)}
+          />
+        )}
+      </div>
+    )
+  )
+}
+
+interface ToolEntryBodyProps {
+  copy: ToolStatusCopy
+  copyAction: { label: string; text: string | (() => Promise<string>) }
+  detailSections: { body: string; summary: string }
+  hasSearchHits: boolean
+  isFileEdit: boolean
+  isTruncatedPreview: boolean
+  maxRenderChars?: number
+  onShowAll?: () => void
+  part: ToolPart
+  previewBytes?: number
+  previewError?: string
+  previewLoading: boolean
+  renderDetailAsCode: boolean
+  searchResultsLabel: string
+  showDetail: boolean
+  showInlineDiff: boolean
+  showPayload: boolean
+  toolViewMode: ToolViewMode
+  view: ToolView
+}
+
+/** The expanded body of one tool row: preview, diff, search hits, stdout/stderr, raw payload. */
+function ToolEntryBody({
+  copy,
+  copyAction,
+  detailSections,
+  hasSearchHits,
+  isFileEdit,
+  isTruncatedPreview,
+  maxRenderChars,
+  onShowAll,
+  part,
+  previewBytes,
+  previewError,
+  previewLoading,
+  renderDetailAsCode,
+  searchResultsLabel,
+  showDetail,
+  showInlineDiff,
+  showPayload,
+  toolViewMode,
+  view
+}: ToolEntryBodyProps) {
+  const hasCopyableOutput = typeof copyAction.text === 'function' || Boolean(copyAction.text)
+
+  return (
+    <div
+      className="relative grid grid-cols-1 w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
+      data-slot="tool-entry-body"
+    >
+      {hasCopyableOutput && (
+        <CopyButton
+          appearance="inline"
+          className="absolute right-4 top-1.5 z-10 h-5 gap-0 rounded-md px-1 opacity-5 transition-opacity group-hover/tool-block:opacity-100 hover:opacity-100 focus-visible:opacity-100"
+          iconClassName="size-3"
+          label={copyAction.label}
+          showLabel={false}
+          side="left"
+          stopPropagation
+          text={copyAction.text}
+        />
+      )}
+      {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
+        <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
+      )}
+      {view.imageUrl && (
+        <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
+          <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
+        </div>
+      )}
+      {hasSearchHits && view.searchHits && (
+        <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+          {view.searchQuery && (
+            <p className="mb-1 flex min-w-0 gap-1.5 wrap-anywhere">
+              <span className="shrink-0 font-medium text-(--ui-text-tertiary)">Search</span>
+              <span>{view.searchQuery}</span>
+            </p>
+          )}
+          {searchResultsLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{searchResultsLabel}</p>}
+          <SearchResultsList hits={view.searchHits} />
+        </div>
+      )}
+      {showInlineDiff && (
+        <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
+      )}
+      {showDetail && !showPayload && (
+        <ToolDetailBody
+          detailSections={detailSections}
+          maxRenderChars={maxRenderChars}
+          renderDetailAsCode={renderDetailAsCode}
+          view={view}
+        />
+      )}
+      {showPayload && <ToolPayloadDisclosure args={part.args} maxChars={maxRenderChars} result={part.result} />}
+      {isTruncatedPreview && (
+        <ToolOutputPreviewBar
+          bytes={previewBytes}
+          copy={copy}
+          error={previewError}
+          loading={previewLoading}
+          onShowAll={onShowAll}
+        />
       )}
     </div>
   )
@@ -798,7 +1022,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-2 rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5 font-mono text-[0.7rem] leading-relaxed">
+    <div className="flex min-w-0 items-center gap-2 rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5 font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed">
       {command && (
         <code className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-(--ui-text-secondary)">
           <span aria-hidden className="select-none text-(--ui-accent-secondary)">
@@ -810,7 +1034,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
       {exitCode !== undefined && (
         <span
           className={cn(
-            'shrink-0 rounded bg-(--ui-bg-tertiary) px-1 py-px text-[0.6rem] tabular-nums',
+            'shrink-0 rounded bg-(--ui-bg-tertiary) px-1 py-px text-[length:calc(0.6rem*var(--conversation-meta-scale,1))] tabular-nums',
             exitCode === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
           )}
         >
@@ -875,38 +1099,43 @@ export function splitRunItems(toolNames: readonly string[]): RunItem[] {
 function ToolRunHeader({
   completedAt,
   count,
+  instant,
   live,
   onToggle,
   open,
   startedAt,
-  summary
+  summary,
+  toggleRef
 }: {
   completedAt?: number
   count: number
+  instant: boolean
   live: boolean
   onToggle?: () => void
   open: boolean
   startedAt?: number
   summary: string
+  toggleRef?: RefObject<HTMLButtonElement | null>
 }) {
   const portal = usePortalShell()
 
   if (portal) {
     return (
-      <div data-conversation-scaffold="" data-tool-summary="">
+      <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
         <button
           aria-expanded={onToggle ? open : undefined}
           className="tool-summary-btn"
           data-slot="disclosure-row-toggle"
           disabled={!onToggle}
           onClick={onToggle}
+          ref={toggleRef}
           type="button"
         >
           <span aria-hidden className="tool-summary-icon">
             {live ? <GlyphSpinner /> : <Codicon name="check" size="1rem" />}
           </span>
           <FadeText className="tool-summary-title">
-            {live ? <span className="shimmer">{summary}</span> : summary}
+            <DrawerSummary instant={instant} live={live} text={summary} />
           </FadeText>
           <span className="tool-summary-count">{count} steps</span>
           <span className="tool-summary-duration">
@@ -918,6 +1147,10 @@ function ToolRunHeader({
               className={cn('tool-summary-chevron', open && 'rotate-180')}
               name="chevron-down"
               size="1rem"
+              style={{
+                transitionDuration: instant ? '0ms' : `${TOOL_DRAWER_HEIGHT_MS}ms`,
+                transitionTimingFunction: instant ? 'linear' : TOOL_DRAWER_HEIGHT_EASE
+              }}
             />
           )}
         </button>
@@ -926,14 +1159,18 @@ function ToolRunHeader({
   }
 
   return (
-    <div data-conversation-scaffold="" data-tool-summary="">
+    <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
+        caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
+        caretEase={TOOL_DRAWER_HEIGHT_EASE}
+        instantMotion={instant}
         onToggle={onToggle}
         open={open}
+        toggleRef={toggleRef}
         trailing={<TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />}
       >
         <FadeText className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>
-          {live ? <span className="shimmer">{summary}</span> : summary}
+          <DrawerSummary instant={instant} live={live} text={summary} />
         </FadeText>
       </ScaffoldRow>
     </div>
@@ -1066,14 +1303,27 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   // or site card leaves them as they are.
   const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
   const currentTurn = useAuiState(state => isCurrentTurnMessage(state.thread.messages, state.message.id))
+  // A finished record shown outside a chat is never the active chat's turn, whatever that chat awaits.
+  const recordView = useContext(ToolRecordViewContext)
   const disclosureId = `tool-run:${key}`
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
-  const representedByApproval = approval && currentTurn && approvalActivity
+  const representedByApproval = !recordView && approval && currentTurn && approvalActivity
   const expanded = count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
+
+  // A live run growing from one call to two swaps the visible row for the
+  // ticker and closes the single-call drawer. That close is a layout hand-off,
+  // not a user retract — land it instantly instead of animating a 460ms list
+  // collapsing underneath the incoming ticker.
+  const previousCount = useRef(count)
+  const grewIntoRun = count >= 2 && previousCount.current < 2 && !expanded
+
+  useLayoutEffect(() => {
+    previousCount.current = count
+  }, [count])
 
   // The original runtime stays mounted while its summary owns the activity.
   // Reveal its footprint gradually when the last approval clears, instead of
@@ -1086,6 +1336,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         count={count}
         enterRef={enterRef}
         expanded={expanded}
+        instantClose={grewIntoRun}
         live={live}
         onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
         reduced={Boolean(reduced)}
@@ -1107,6 +1358,7 @@ function ToolRunFrame({
   count,
   enterRef,
   expanded,
+  instantClose,
   live,
   onToggle,
   reduced,
@@ -1118,8 +1370,9 @@ function ToolRunFrame({
   collapsed: boolean
   completedAt?: number
   count: number
-  enterRef: ReturnType<typeof useEnterAnimation>
+  enterRef: EnterAnimationRef
   expanded: boolean
+  instantClose: boolean
   live: boolean
   onToggle: () => void
   reduced: boolean
@@ -1128,11 +1381,15 @@ function ToolRunFrame({
   startedAt?: number
   summary: string
 }>) {
+  const instant = useDrawerMotionInstant()
+  const toggleRef = useRef<HTMLButtonElement>(null)
+
   return (
     <motion.div
       animate={{ height: collapsed ? 0 : 'auto' }}
       aria-hidden={collapsed || undefined}
-      className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+      // `grid-cols-1` pins `minmax(0, 1fr)` so nowrap summaries and `overflow: clip` tickers cannot blow out an implicit `auto` track.
+      className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
       data-slot="tool-block"
       data-tool-count={count}
       data-tool-group=""
@@ -1146,19 +1403,21 @@ function ToolRunFrame({
         <ToolRunHeader
           completedAt={completedAt}
           count={count}
+          instant={instant}
           live={live}
           onToggle={onToggle}
           open={expanded}
           startedAt={startedAt}
           summary={summary}
+          toggleRef={toggleRef}
         />
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
-      {expanded && (
-        <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+      <ToolDrawerBody focusRef={toggleRef} instant={instantClose} open={expanded}>
+        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
           {children}
         </div>
-      )}
+      </ToolDrawerBody>
     </motion.div>
   )
 }
@@ -1190,6 +1449,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   startIndex
 }) => {
   const showToolActivity = useStore($showToolActivity)
+  const recordView = useContext(ToolRecordViewContext)
 
   // Joined rather than returned as an array: assistant-ui compares selector
   // results with `Object.is` and re-runs them on every store update, so a
@@ -1201,7 +1461,11 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
       .join('\u0000')
   )
 
-  const items = useMemo(() => splitRunItems(toolNameKey.split('\u0000')), [toolNameKey])
+  const items = useMemo(() => {
+    const names = toolNameKey.split('\u0000')
+
+    return recordView ? [{ end: names.length - 1, kind: 'run', start: 0 } as const] : splitRunItems(names)
+  }, [recordView, toolNameKey])
   const rows = Children.toArray(children)
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows
@@ -1233,7 +1497,18 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
  * group-shape changes.
  */
 type TimelineToolCallProps = ToolCallMessagePartProps &
-  Pick<ToolPart, 'completedAt' | 'innerToolName' | 'interrupted' | 'timestamp' | 'toolResultMetadata'>
+  Pick<
+    ToolPart,
+    | 'completedAt'
+    | 'innerToolName'
+    | 'interrupted'
+    | 'resultBytes'
+    | 'resultChars'
+    | 'resultRowId'
+    | 'resultTruncated'
+    | 'timestamp'
+    | 'toolResultMetadata'
+  >
 
 export const ToolFallback = ({
   toolCallId,
@@ -1244,6 +1519,10 @@ export const ToolFallback = ({
   interrupted,
   isError,
   result,
+  resultBytes,
+  resultChars,
+  resultRowId,
+  resultTruncated,
   toolResultMetadata,
   timestamp
 }: TimelineToolCallProps) => {
@@ -1254,6 +1533,10 @@ export const ToolFallback = ({
     interrupted,
     isError,
     result,
+    resultBytes,
+    resultChars,
+    resultRowId,
+    resultTruncated,
     toolResultMetadata,
     timestamp,
     toolCallId,

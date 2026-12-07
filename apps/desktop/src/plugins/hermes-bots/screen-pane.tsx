@@ -158,7 +158,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
       setError(null)
     } catch (err) {
       if (isDisplayUnavailable(err)) {
-        setScreenUnavailable(bot)
+        setScreenUnavailable(bot, request)
       }
 
       setError(err instanceof Error ? err.message : String(err))

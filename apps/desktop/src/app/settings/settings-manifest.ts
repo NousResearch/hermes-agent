@@ -195,12 +195,20 @@ export const SETTINGS_MANIFEST = {
         return { label, description }
       }
     },
-    tabStrip: appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
-    appActions: appearanceSetting(
-      'window-layout',
-      ['titlebar', 'settings gear', 'layout', 'HUD', 'left', 'right', 'tabs'],
-      'appActions'
-    ),
+    tabStrip: {
+      ...appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
+      // Portal decides its built-in zone strips itself; only classic exposes this global default.
+      available: portal => !portal
+    },
+    appActions: {
+      ...appearanceSetting(
+        'window-layout',
+        ['titlebar', 'settings gear', 'layout', 'HUD', 'left', 'right', 'tabs'],
+        'appActions'
+      ),
+      // The portal band owns its tools; classic's titlebar is the only one this row moves.
+      available: portal => !portal
+    },
     minimizeToTray: {
       subpage: 'window-layout',
       keywords: ['tray', 'background', 'minimize', 'dock', 'taskbar', 'menu bar'],
@@ -246,12 +254,16 @@ export const SETTINGS_MANIFEST = {
       'reactions',
       'reactions'
     ),
-    vibeHearts: redesignedAppearanceSetting(
-      'chat-display',
-      ['hearts', 'vibe', 'celebrate', 'confetti', 'fun'],
-      'vibeHearts',
-      'vibeHearts'
-    ),
+    vibeHearts: {
+      ...redesignedAppearanceSetting(
+        'chat-display',
+        ['hearts', 'vibe', 'celebrate', 'confetti', 'fun'],
+        'vibeHearts',
+        'vibeHearts'
+      ),
+      // The portal redesign dropped vibe hearts entirely, so its search must not offer the dead row.
+      available: portal => !portal
+    },
     toolView: redesignedAppearanceSetting(
       'chat-display',
       ['tool display', 'tool call display', 'tool calls', 'tools', 'technical'],

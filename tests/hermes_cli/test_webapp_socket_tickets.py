@@ -281,3 +281,243 @@ def test_a_signed_in_browser_opens_its_voice_streams_with_their_own_tickets(weba
     finally:
         clear_providers()
         _reset_for_tests()
+
+
+def test_a_wake_burst_mints_every_ticket_in_one_request(webapp):
+    """A reconnect burst dials one socket per session (N up to 9 measured in #165247). The batch mints
+    them all in ONE POST, and each ticket is still a real single-use ticket for its own socket."""
+    from hermes_cli.dashboard_auth.ws_tickets import TicketInvalid, consume_ticket
+
+    response = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                  json={"sockets": ["gateway", "gateway", "host-terminal"]})
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {"tickets", "ttl_seconds"}
+    tickets = body["tickets"]
+    assert [entry["socket"] for entry in tickets] == ["gateway", "gateway", "host-terminal"]
+    assert all(set(entry) == {"socket", "ticket", "ttl_seconds"} and 0 < entry["ttl_seconds"] <= 60
+               for entry in tickets)
+    assert len({entry["ticket"] for entry in tickets}) == 3
+    # Batching the round trip did not batch the grant: each is one-use and bound to its own socket.
+    assert consume_ticket(tickets[0]["ticket"])["socket"] == "gateway"
+    with pytest.raises(TicketInvalid):
+        consume_ticket(tickets[0]["ticket"])
+    assert consume_ticket(tickets[2]["ticket"])["socket"] == "host-terminal"
+
+
+def test_a_batched_terminal_ticket_still_opens_one_host_shell_once(webapp):
+    tickets = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                 json={"sockets": ["host-terminal"]}).json()["tickets"]
+    with TestClient(webapp.host) as shells:
+        with shells.websocket_connect(f"ws://localhost/api/host-terminal?ticket={tickets[0]['ticket']}") as ws:
+            assert metadata(ws)["terminalId"]
+        _refused(shells, f"ws://localhost/api/host-terminal?ticket={tickets[0]['ticket']}")
+    assert len(webapp.shells) == 1
+
+
+def test_a_batch_mints_n_tickets_of_one_socket_with_count(webapp):
+    body = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                              json={"socket": "gateway", "count": 4}).json()
+    assert [entry["socket"] for entry in body["tickets"]] == ["gateway"] * 4
+    assert len({entry["ticket"] for entry in body["tickets"]}) == 4
+
+
+@pytest.mark.parametrize(("body", "status"), [
+    ({"sockets": []}, 400),
+    ({"sockets": ["nope"]}, 400),
+    ({"sockets": ["gateway", 7]}, 400),
+    ({"socket": "gateway", "count": 0}, 400),
+    ({"socket": "gateway", "count": "3"}, 400),
+    ({"socket": "gateway", "count": True}, 400),
+    ({"socket": "nope", "count": 2}, 400),
+    ({"sockets": ["gateway"] * 65}, 429),
+    ({"sockets": "gateway"}, 400),
+    ({"sockets": ["gateway"], "count": 2}, 400),
+    ({}, 400),
+    ([], 400),
+])
+def test_a_batch_a_client_cannot_read_is_refused(webapp, body, status):
+    response = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION, json=body)
+    assert response.status_code == status, (body, response.status_code, response.text)
+
+
+def test_a_batch_body_that_is_not_json_is_refused(webapp):
+    response = webapp.client.post("/api/webapp/socket-ticket", headers={**_SESSION, "Content-Type": "application/json"},
+                                  content=b"{not json")
+    assert response.status_code == 400, response.text
+
+
+def test_an_oversized_count_is_refused_before_a_list_of_that_size_exists(webapp):
+    """The cap is read off the NUMBER in the request, never off a list built from it.
+
+    * ``2 ** 100`` first: not an index CPython can hold, so an implementation that builds the list
+      before the check answers OverflowError, never 429.
+    * ``10 ** 9``: would cost the serving process gigabytes if built before the cap.
+    * ``MAX_BATCH_TICKETS + 1``: the boundary, through the ``count`` form.
+    """
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
+
+    for count in (2 ** 100, 10 ** 9, MAX_BATCH_TICKETS + 1):
+        response = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                      json={"socket": "gateway", "count": count})
+        assert response.status_code == 429, (count, response.status_code, response.text)
+
+
+def test_an_oversized_batch_body_is_refused_with_413_without_minting(webapp, monkeypatch):
+    """A batch POST past the 8 KiB body cap answers 413 and mints nothing, checking Content-Length
+    first and stopping a streamed body before buffering past the cap; a 64-entry batch still works."""
+    import asyncio
+
+    from hermes_cli.web_routers import webapp as webapp_router
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
+
+    minted = []
+    real_mint = webapp_router.mint_socket_ticket
+
+    def tracked_mint(*args, **kwargs):
+        ticket = real_mint(*args, **kwargs)
+        minted.append(ticket)
+        return ticket
+
+    monkeypatch.setattr(webapp_router, "mint_socket_ticket", tracked_mint)
+
+    # Content-Length over the cap: refused with 413 and mints nothing.
+    oversized = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                                   json={"sockets": ["gateway"], "pad": "x" * (9 * 1024)})
+    assert oversized.status_code == 413, (oversized.status_code, oversized.text)
+    assert minted == []
+
+    async def probe_asgi(headers, receive):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                 "scheme": "http", "path": "/api/webapp/socket-ticket", "raw_path": b"/api/webapp/socket-ticket",
+                 "query_string": b"", "headers": headers, "client": ("127.0.0.1", 1234), "server": ("localhost", 80)}
+        await webapp.server.app(scope, receive, send)
+        return sent[0]["status"]
+
+    base_headers = [(b"host", b"localhost"), (b"x-hermes-session-token", _TOKEN.encode()),
+                    (b"content-type", b"application/json")]
+
+    # Declared Content-Length past the cap is refused before reading a single chunk from the stream.
+    declared_reads = 0
+
+    async def should_not_read():
+        nonlocal declared_reads
+        declared_reads += 1
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": False}
+
+    declared_status = asyncio.run(probe_asgi([*base_headers, (b"content-length", b"100000")], should_not_read))
+    assert declared_status == 413
+    assert declared_reads == 0
+    assert minted == []
+
+    # Chunked/streamed body without Content-Length stops reading as soon as it crosses the cap.
+    stream_reads = 0
+
+    async def chunked_receive():
+        nonlocal stream_reads
+        stream_reads += 1
+        return {"type": "http.request", "body": b"x" * 4096, "more_body": True}
+
+    stream_status = asyncio.run(probe_asgi(base_headers, chunked_receive))
+    assert stream_status == 413
+    assert stream_reads <= 4, stream_reads
+    assert minted == []
+
+    # A full 64-entry batch stays well within the cap and still mints all 64 unique tickets.
+    full = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION,
+                              json={"sockets": ["gateway"] * MAX_BATCH_TICKETS})
+    assert full.status_code == 200, full.text
+    tickets = full.json()["tickets"]
+    assert len(tickets) == MAX_BATCH_TICKETS
+    assert len({entry["ticket"] for entry in tickets}) == MAX_BATCH_TICKETS
+    assert len(minted) == MAX_BATCH_TICKETS
+
+
+def test_shared_batch_parser_is_the_single_owner_for_route_and_drain_gate(webapp):
+    """The route and the restart-wait drain gate share one pure parser and one body cap in
+    ``web_session_sockets``, agreeing on every form, default, type check, and boundary."""
+    from gateway import drain_control
+    from hermes_cli.web_session_sockets import (
+        BatchTicketParseError,
+        MAX_BATCH_TICKET_BODY_BYTES,
+        MAX_BATCH_TICKETS,
+        parse_socket_ticket_batch,
+    )
+
+    assert not hasattr(drain_control, "_is_gateway_only_ticket_batch")
+    assert not hasattr(drain_control, "RESTART_WAIT_SOCKET_TICKET_BODY_MAX")
+
+    assert parse_socket_ticket_batch(b"", "gateway") is None
+    assert parse_socket_ticket_batch(json.dumps({"sockets": ["gateway", "host-terminal"]}).encode()) == [
+        "gateway", "host-terminal"]
+    assert parse_socket_ticket_batch(json.dumps({"count": 2}).encode(), "gateway") == ["gateway", "gateway"]
+    assert parse_socket_ticket_batch(json.dumps({"socket": "", "count": 2}).encode(), "gateway") == [
+        "gateway", "gateway"]
+
+    # Exact body-size boundary: at the cap succeeds, one byte past raises 413.
+    base = b'{"sockets":["gateway"]}'
+    padded_ok = base + b" " * (MAX_BATCH_TICKET_BODY_BYTES - len(base))
+    assert parse_socket_ticket_batch(padded_ok) == ["gateway"]
+    with pytest.raises(BatchTicketParseError) as too_big:
+        parse_socket_ticket_batch(padded_ok + b" ")
+    assert too_big.value.status_code == 413
+
+    for raw, expected_status in [
+        (b"{not json", 400),
+        (b"[]", 400),
+        (json.dumps({"sockets": ["gateway"], "count": 2}).encode(), 400),
+        (json.dumps({"socket": "gateway", "count": True}).encode(), 400),
+        (json.dumps({"socket": False, "count": 2}).encode(), 400),
+        (json.dumps({"sockets": []}).encode(), 400),
+        (json.dumps({"socket": "gateway", "count": MAX_BATCH_TICKETS + 1}).encode(), 429),
+        (json.dumps({"sockets": ["gateway"] * (MAX_BATCH_TICKETS + 1)}).encode(), 429),
+    ]:
+        with pytest.raises(BatchTicketParseError) as err:
+            parse_socket_ticket_batch(raw, "gateway")
+        assert err.value.status_code == expected_status, (raw, err.value)
+
+    # Non-string falsy socket is rejected by both the route and the drain gate rather than defaulting.
+    bad_socket = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                    headers=_SESSION, json={"socket": False, "count": 2})
+    assert bad_socket.status_code == 400, bad_socket.text
+    runner = SimpleNamespace(_draining=True, _running=True,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    assert drain_control.restart_wait_socket_ticket(
+        runner, "POST", "/api/webapp/socket-ticket", "socket=gateway",
+        body=json.dumps({"socket": False, "count": 2}).encode()) is False
+    assert drain_control.restart_wait_socket_ticket(
+        runner, "POST", "/api/webapp/socket-ticket", "", body=padded_ok) is True
+    assert drain_control.restart_wait_socket_ticket(
+        runner, "POST", "/api/webapp/socket-ticket", "", body=padded_ok + b" ") is False
+
+
+@pytest.mark.parametrize("params", [{"plugin": "example"}, {"connection_id": "conn-1"},
+                                    {"socket": "relay", "plugin": "example", "connection_id": "conn-1"}])
+def test_a_batch_never_carries_a_plugin_or_connection_scope(webapp, params):
+    """Plugin and relayed-plugin tickets bind one plugin and one saved connection each; a batch
+    names neither per entry, so a scoped batch is refused instead of minting unscoped tickets."""
+    response = webapp.client.post("/api/webapp/socket-ticket", params=params, headers=_SESSION,
+                                  json={"sockets": ["gateway"]})
+    assert response.status_code == 400, response.text
+
+
+def test_a_batched_plugin_socket_keeps_the_plugin_id_check(webapp):
+    """A ``plugin`` ticket without a valid plugin id is refused in a batch exactly as alone."""
+    single = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "plugin"}, headers=_SESSION)
+    batch = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION, json={"sockets": ["plugin"]})
+    assert (single.status_code, batch.status_code) == (400, 400), (single.text, batch.text)
+
+
+def test_a_batch_is_still_authenticated_before_anything_is_minted(webapp):
+    assert webapp.client.post("/api/webapp/socket-ticket", json={"sockets": ["gateway"]}).status_code == 401
+
+
+def test_a_bodyless_post_keeps_the_single_ticket_answer(webapp):
+    body = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"}, headers=_SESSION).json()
+    assert set(body) == {"ticket", "ttl_seconds"}

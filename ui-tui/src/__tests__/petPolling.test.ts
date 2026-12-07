@@ -55,7 +55,7 @@ describe('requestPetUpdate', () => {
 
 describe('createPetSingleFlight', () => {
   it('suppresses overlapping polls and permits the next completed poll', async () => {
-    let release = () => undefined
+    let release: () => void = () => undefined
 
     const blocked = new Promise<void>(resolve => {
       release = resolve

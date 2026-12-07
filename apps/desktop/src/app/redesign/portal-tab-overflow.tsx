@@ -18,7 +18,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
+import { $visiblePreviewTabs, browserTabFor, newBrowserTab, openBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { openReview } from '@/store/review'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
@@ -195,6 +195,48 @@ export function PortalTabOverflowChip({
   )
 }
 
+/** Show a Browser in the side panel and reveal its pane: a NEW tab when
+ *  `fresh` (the panel's "+" asks for another page, the way a browser's does),
+ *  else the Browser you had. */
+function showBrowserInPanel(fresh: boolean) {
+  if (fresh) {
+    newBrowserTab()
+  } else {
+    openBrowserTab()
+  }
+
+  const latest = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())
+
+  if (latest) {
+    const paneId = `${PREVIEW_TILE_PREFIX}:${latest.id}`
+    prepareDeveloperToolPanel(paneId)
+    revealTreePane(paneId)
+  }
+}
+
+/** Simple mode's `+` in the side panel tab row: Simple has no developer tools to
+ *  pick from, so it is the Browser's new tab straight away. */
+export function PortalPanelNewTabButton() {
+  const { t } = useI18n()
+
+  return (
+    <Tip label={t.zones.newTab} placement="toolbar">
+      <Button
+        aria-label={t.zones.newTab}
+        className="portal-panel-add-tool [-webkit-app-region:no-drag]"
+        data-slot="portal-panel-new-tab"
+        onClick={() => showBrowserInPanel(true)}
+        onPointerDown={event => event.stopPropagation()}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        <Codicon name="add" size="0.8125rem" />
+      </Button>
+    </Tip>
+  )
+}
+
 /** Engineer-mode `+` button at the far right of the side panel tab row (Figma J4: "Open in this panel"). */
 export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
   const { t } = useI18n()
@@ -232,22 +274,10 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
       id: 'browser',
       label: 'Browser',
       open: browserOpen,
-      onSelect: () => {
-        if (browserPaneId && browserOpen) {
-          activateTreePane(groupId, browserPaneId)
-
-          return
-        }
-
-        openBrowserTab()
-        const latest = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())
-
-        if (latest) {
-          const paneId = `${PREVIEW_TILE_PREFIX}:${latest.id}`
-          prepareDeveloperToolPanel(paneId)
-          revealTreePane(paneId)
-        }
-      }
+      // With a Browser already open this is the panel's way to a SECOND
+      // page (fronting the one you have is its tab's job); else it brings
+      // the Browser back.
+      onSelect: () => showBrowserInPanel(Boolean(browserPaneId && browserOpen))
     },
     {
       icon: 'terminal',

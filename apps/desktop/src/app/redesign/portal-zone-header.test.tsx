@@ -17,6 +17,7 @@ import { en } from '@/i18n/en'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
@@ -761,6 +762,34 @@ it('keeps usePortalZoneHeader stripless state in lockstep with classifyPortalZon
   } finally {
     $layoutTree.set(null)
     disposeExtra()
+    dispose()
+  }
+})
+
+// Simple mode had no "+" in the side panel at all, so keeping a second page
+// meant leaving for the external browser.
+it('gives the Simple-mode side panel a "+" that opens a new Browser tab', () => {
+  const dispose = panes()
+  const disposeTools = registry.registerMany([
+    { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+
+  const side = group([OVERVIEW_PANE_ID, 'test-tool'], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
+
+  try {
+    const { container } = renderZone(side)
+    const plus = container.querySelector<HTMLButtonElement>('[data-slot="portal-panel-new-tab"]')
+
+    expect(plus).not.toBeNull()
+    act(() => plus!.click())
+    expect($previewTabs.get().filter(tab => tab.target.kind === 'url')).toHaveLength(1)
+  } finally {
+    closeRightRail()
+    $layoutTree.set(null)
+    disposeTools()
     dispose()
   }
 })

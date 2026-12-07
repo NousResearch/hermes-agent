@@ -89,3 +89,47 @@ async def test_discard_after_resume_into_a_cold_conversation_resolves_its_lost_t
         assert runner.session_store.peek_session_id(key) == sid  # /discard never rotates the chat
     finally:
         runner.session_store.close_all_db_handles()
+
+
+def _discard_runner(*, authorized=True, authority=None, peeked=None):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        _is_user_authorized_for_source=lambda source: authorized,
+        _session_key_for_source=lambda source: 'agent:main:telegram:dm:42',
+        session_store=SimpleNamespace(peek_session_id=lambda key: peeked),
+        session_authority=authority)
+
+
+class _NoLostTurnAuthority:
+    profile_id = 'p'
+    sessions = {'sid-1': None}  # live: /discard goes straight to the lost-turn lookup
+
+    def logical_owner(self, sid):
+        return sid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runner_kwargs, reason', [
+    ({'authorized': False}, 'sender not authorized'),
+    ({'authority': None}, 'no session authority'),
+    ({'authority': _NoLostTurnAuthority(), 'peeked': None}, 'no routing entry'),
+    ({'authority': _NoLostTurnAuthority(), 'peeked': 'sid-1'}, 'no lost turn on sid-1'),
+], ids=['not_authorized', 'no_authority', 'no_route', 'no_lost_turn'])
+async def test_discard_logs_why_there_was_nothing_to_discard(monkeypatch, caplog, runner_kwargs, reason):
+    """Every "nothing to discard" reply names its cause in the log, so a chat that stays paused after
+    /discard is diagnosable: sender not authorized, no authority, no routing entry, or no lost turn."""
+    from types import SimpleNamespace
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway import slash_commands_session
+    from gateway.slash_commands_session import GatewaySessionCommandsMixin
+
+    class _Admissions:
+        def list(self, session_id):
+            return [SimpleNamespace(status='terminal')]
+    monkeypatch.setattr(slash_commands_session, '_authority_store', lambda authority: SimpleNamespace(admissions=_Admissions()))
+    event = SimpleNamespace(source=SessionSource(platform=Platform.TELEGRAM, chat_id='42'))
+    with caplog.at_level('INFO', logger='gateway.run'):
+        reply = await GatewaySessionCommandsMixin._handle_discard_command(_discard_runner(**runner_kwargs), event)
+    assert 'Nothing to discard' in reply
+    assert any(r.getMessage().startswith('/discard: ' + reason) for r in caplog.records), caplog.text

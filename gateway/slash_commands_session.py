@@ -175,6 +175,7 @@ async def discard_lost_turns(authority, session_id) -> str:
     rows = await asyncio.to_thread(_authority_store(authority).admissions.list, session_id=session_id)
     lost = [row for row in rows if row.status == 'unknown']
     if not lost:
+        logger.info("/discard: no lost turn on %s", session_id)
         return t("gateway.discard.nothing")
     ref = SessionRef(authority.profile_id, session_id)
     done = 0
@@ -280,12 +281,20 @@ class GatewaySessionCommandsMixin:
     async def _handle_discard_command(self, event: MessageEvent) -> str:
         """``/discard``: drop this chat's turn lost in a gateway restart so its queue runs again."""
         from gateway.session_authorities import active_authority
+        # Each early exit replies "nothing to discard"; log which one, so a chat that stays paused
+        # after /discard can be told apart from one that really has no lost turn.
         if not self._is_user_authorized_for_source(event.source):
+            logger.info("/discard: sender not authorized for this chat")
             return t("gateway.discard.nothing")
         authority = active_authority(self)
         session_key = self._session_key_for_source(event.source)
-        sid = authority.logical_owner(self.session_store.peek_session_id(session_key)) if authority else None
+        if authority is None:
+            logger.info("/discard: no session authority for this chat's profile")
+            return t("gateway.discard.nothing")
+        peeked = self.session_store.peek_session_id(session_key)
+        sid = authority.logical_owner(peeked) if peeked else None
         if not sid:
+            logger.info("/discard: no routing entry for %s", session_key)
             return t("gateway.discard.nothing")
         if sid not in authority.sessions:
             # A conversation /resume brought back after a restart is the chat's route but not yet

@@ -320,32 +320,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _publish_execution(self, event_type, payload):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
-            return authority.publish_execution(
-                session_id, generation, event_type, self._stamp_segment(generation, event_type, payload))
+            # ``publish_execution`` stamps the turn's wire identity on reply frames (#144609).
+            return authority.publish_execution(session_id, generation, event_type, payload)
         return False
-
-    def _shared_turn_segments(self, generation):
-        if self._approval_owner is None:
-            return None
-        authority, session_id, _gen = self._approval_owner
-        sessions = getattr(authority, "sessions", None)
-        live = sessions.get(session_id) if hasattr(sessions, "get") else None
-        live_segments = getattr(getattr(live, "event_stream", None), "turn_segments", None)
-        if isinstance(live_segments, tuple) and len(live_segments) == 2 and live_segments[0] == generation:
-            return live_segments[1]
-        return None
-
-    def _stamp_segment(self, generation, event_type, payload):
-        """The turn's wire identity on its reply frames (tui_gateway/stream_segments.py), so a viewer
-        upserts a re-sent delta or seal instead of painting a second copy (#144609). The same
-        stamping rule as tui_gateway's ``_emit``, sharing the ``TurnSegments`` minted at
-        ``message.start`` for this execution generation."""
-        from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
-        segments = getattr(self, "_segments", None)
-        if segments is None or segments[0] != generation:
-            shared = self._shared_turn_segments(generation)
-            segments = self._segments = (generation, shared if shared is not None else TurnSegments())
-        return stamp_reply_frame(segments[1], event_type, payload)
 
     def _publish_api_tool(self, event_type, call_id, tool_name, args, result=None):
         """The retained tool payload reaches the API observers of this exact admission only;

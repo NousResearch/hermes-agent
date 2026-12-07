@@ -584,7 +584,11 @@ def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
     """Provider-scoped alias IDs to retry after exact/case-insensitive catalog lookup misses.
 
     Scoped per provider so a real SKU suffix on another provider is never rewritten:
-    - ``openrouter``: request-time routing modifiers (``:nitro``/``:floor``/``:exacto``/``:online``).
+    - ``openrouter``: request-time routing modifiers (``:nitro``/``:floor``/``:exacto``/``:online``)
+      that change which endpoint serves the request, never which model runs. Deliberately
+      excludes ``:free``, ``:batch``, ``:extended``, and ``:thinking`` — those are real catalog
+      SKUs with their own entries and sometimes different context windows; stripping them would
+      over-report a window and break ``model_overrides`` ``_default`` fill-gap semantics.
     - ``vertex``: Hermes's OpenAI-compat picker prefixes Gemini IDs with ``google/`` while
       models.dev keys ``google-vertex`` without it.
     - ``anthropic``: ``anthropic/`` prefix and dotted versions (``claude-opus-4.8``) that
@@ -608,30 +612,6 @@ def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
                 if alt and alt != model and alt not in candidates:
                     candidates.append(alt)
     return candidates
-
-
-def _openrouter_catalog_lookup_base(provider: str, model: str) -> Optional[str]:
-    """Return the base id to retry a catalog lookup with, or ``None``.
-
-    OpenRouter's ``:nitro`` / ``:floor`` / ``:exacto`` / ``:online`` are
-    request-time routing modifiers: they change which endpoint serves the
-    request, never which model runs. ``/models`` and models.dev list only the
-    base id, so a routed id must resolve to the base model's metadata.
-
-    Scoped to OpenRouter so a genuine ``model:tag`` on another provider (an
-    Ollama tag, a ``:cloud`` catalog key) is never rewritten.
-
-    Deliberately excludes ``:free``, ``:batch``, ``:extended``, and
-    ``:thinking``: those are REAL catalog SKUs with their own entries and
-    their own — sometimes different — context windows. Stripping them would
-    report a window LARGER than the model actually has. Their real entries
-    are found by the exact/case-insensitive passes above, and a genuinely
-    absent SKU must miss so ``model_overrides`` ``_default`` fill-gap
-    semantics still apply.
-    """
-    if provider not in _OPENROUTER_CATALOG_PROVIDERS:
-        return None
-    return openrouter_variant_base(model)
 
 
 def _iter_model_entries(

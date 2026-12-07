@@ -13,6 +13,7 @@ import {
 } from '@/components/pane-shell/tree/model'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
+  $activePresetId,
   $collapsedTreeSides,
   $dismissedPanes,
   $hiddenTreePanes,
@@ -36,6 +37,7 @@ import {
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
+import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
@@ -270,8 +272,42 @@ const isRightRootPanel = (panel: GroupNode | null): boolean => {
   return mainIndex >= 0 && panelIndex > mainIndex
 }
 
+function visibleRightTool(tree: LayoutNode): null | string {
+  const existingPanel = toolPanel(tree)
+
+  if (isRightRootPanel(existingPanel) && existingPanel?.active && isPaneVisible(existingPanel.active)) {
+    return existingPanel.active
+  }
+
+  const row = rootRow()
+
+  if (!row) {
+    return null
+  }
+
+  const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+
+  if (mainIndex < 0) {
+    return null
+  }
+
+  for (const zone of row.children.slice(mainIndex + 1).flatMap(zones)) {
+    if (zone.panes.includes('workspace') || zone.panes.includes('sessions')) {
+      continue
+    }
+
+    const tab = zone.active ?? zone.panes[0]
+
+    if (tab && BUILT_IN_TOOLS.includes(tab) && isPaneVisible(tab)) {
+      return tab
+    }
+  }
+
+  return null
+}
+
 export function evacuateToolsFromSessions(): boolean {
-  if (!panelDocked()) {
+  if (!panelDocked() || $chatOnboardingSolo.get() || $activePresetId.get() === 'demo') {
     return false
   }
 
@@ -282,13 +318,10 @@ export function evacuateToolsFromSessions(): boolean {
     return false
   }
 
-  const existingPanel = toolPanel(tree)
-  const rightActive =
-    isRightRootPanel(existingPanel) && existingPanel?.active && isPaneVisible(existingPanel.active)
-      ? existingPanel.active
-      : null
   const active =
-    rightActive ?? trapped.find(isPaneVisible) ?? (trapped.includes(OVERVIEW_PANE_ID) ? OVERVIEW_PANE_ID : trapped[0])
+    visibleRightTool(tree) ??
+    trapped.find(isPaneVisible) ??
+    (trapped.includes(OVERVIEW_PANE_ID) ? OVERVIEW_PANE_ID : trapped[0])
   prepareDeveloperToolPanel(active)
 
   return true

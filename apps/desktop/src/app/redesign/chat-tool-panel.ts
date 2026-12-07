@@ -162,9 +162,7 @@ export function bindChatToolPanels(): () => void {
     applying = true
 
     try {
-      if (tools.length > 0) {
-        evacuateToolsFromSessions()
-      }
+      evacuateToolsFromSessions()
 
       for (const tool of CHAT_TOOLS) {
         if (TOOL_STORES[tool].get() !== tools.includes(tool)) {

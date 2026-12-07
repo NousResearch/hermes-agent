@@ -10,6 +10,7 @@ that hides a change would be a correctness bug, not a performance win).
 """
 
 import time
+import types
 
 import pytest
 
@@ -41,6 +42,15 @@ class TestSessionsListEtag:
                 db.create_session(sid, source="cli")
         finally:
             db.close()
+
+    def _set_started_at(self, session_id: str, started_at: float):
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_holder import raw_holder
+
+        with open_persistence(profile_scope(home=self.home)) as store:
+            raw_holder(store)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET started_at = ? WHERE id = ?",
+                (started_at, session_id)))
 
     def test_list_carries_a_content_etag_and_no_cache(self):
         self._seed("s-etag-1")
@@ -86,21 +96,27 @@ class TestSessionsListEtag:
         assert fresh.status_code == 200
 
     def test_etag_covers_total_not_just_the_page_window(self):
-        # Same 1-row page under both store sizes; only `total` differs. If the
-        # ETag hashed the rows alone, the second read would answer 304 and the
-        # client would keep a stale total forever.
+        # Seed an older session outside the 1-row `order=created` page so the
+        # returned page stays identical and only `total` changes. If the ETag
+        # omitted `total`, the second read would answer 304 and the client
+        # would keep a stale total forever.
         self._seed("s-window-a")
         first = self.client.get("/api/sessions?limit=1&offset=0&order=created")
         etag = first.headers["etag"]
-        assert first.json()["total"] == 1
+        first_body = first.json()
+        assert first_body["total"] == 1
+        assert [s["id"] for s in first_body["sessions"]] == ["s-window-a"]
 
-        self._seed("s-window-b")
+        self._seed("s-window-older")
+        self._set_started_at("s-window-older", first_body["sessions"][0]["started_at"] - 60)
         changed = self.client.get(
             "/api/sessions?limit=1&offset=0&order=created",
             headers={"If-None-Match": etag})
 
         assert changed.status_code == 200
-        assert changed.json()["total"] == 2
+        changed_body = changed.json()
+        assert changed_body["sessions"] == first_body["sessions"]
+        assert changed_body["total"] == 2
 
     def test_wildcard_and_list_headers_hit_and_miss_correctly(self):
         self._seed("s-etag-5")
@@ -124,28 +140,30 @@ class TestSessionsListEtag:
             "/api/sessions?limit=10&offset=0", headers={"If-None-Match": f"W/{etag}"})
         assert weak.status_code == 304
 
-    def test_volatile_is_active_flip_rotates_the_etag(self):
+    def test_volatile_is_active_flip_rotates_the_etag(self, monkeypatch):
+        from hermes_cli.web_routers import sessions as sessions_router
+
         self._seed("s-etag-active")
-        etag = self.client.get("/api/sessions?limit=10&offset=0").headers["etag"]
+        clock = [time.time()]
+        monkeypatch.setattr(sessions_router, "time", types.SimpleNamespace(time=lambda: clock[0]))
 
-        # Age the session past the active window without touching anything the
-        # ETag could miss: with no messages its effective last activity is
-        # started_at, so this flips is_active true→false — and the body a 304
-        # would protect must therefore differ.
-        from persistence_assembly import open_persistence, profile_scope
-        from tests.fixtures.storage_holder import raw_holder
+        first = self.client.get("/api/sessions?limit=10&offset=0")
+        etag = first.headers["etag"]
+        first_row = next(s for s in first.json()["sessions"] if s["id"] == "s-etag-active")
+        assert first_row["is_active"] is True
 
-        with open_persistence(profile_scope(home=self.home)) as store:
-            raw_holder(store)._execute_write(lambda conn: conn.execute(
-                "UPDATE sessions SET started_at = ? WHERE id = ?",
-                (time.time() - 3600, "s-etag-active")))
-
+        # Advance the route's clock past the active window without modifying
+        # any stored row data: only the computed `is_active` flag flips
+        # true→false, so a 304 would serve a stale active badge.
+        clock[0] += sessions_router._ACTIVE_WINDOW_S + 60
         aged = self.client.get(
             "/api/sessions?limit=10&offset=0", headers={"If-None-Match": etag})
 
         assert aged.status_code == 200
-        row = next(s for s in aged.json()["sessions"] if s["id"] == "s-etag-active")
-        assert row["is_active"] is False
+        aged_row = next(s for s in aged.json()["sessions"] if s["id"] == "s-etag-active")
+        assert aged_row["is_active"] is False
+        assert {k: v for k, v in aged_row.items() if k != "is_active"} == {
+            k: v for k, v in first_row.items() if k != "is_active"}
 
     def test_error_paths_stay_error_paths_under_a_conditional_get(self):
         # A 400 (bad param) must not be turned into a 304 by a validator, and

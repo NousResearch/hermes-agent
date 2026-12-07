@@ -304,3 +304,17 @@ async def test_late_completion_after_timeout_delivers_file_without_repeating_cap
     assert len(captions) == 1
     await adapter.disconnect()
     assert adapter._timed_out_file_ids == {}
+
+
+@pytest.mark.asyncio
+async def test_extensionless_local_path_falls_back_to_file_name_suffix(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    stored = tmp_path / "download"
+    stored.write_bytes(b"audio")
+    item = _chat_item(OWNER, file_id=95, file_name="voice.m4a", msg_type="voice", text="")
+    item["chatItem"]["file"]["fileSource"] = {"filePath": str(stored)}
+    item["chatItem"]["file"]["fileStatus"] = {"type": "rcvComplete"}
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+
+    assert [(e.message_type.value, e.media_urls) for e in events] == [("voice", [str(stored)])]

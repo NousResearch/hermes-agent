@@ -538,7 +538,9 @@ class SimplexAdapter(BasePlatformAdapter):
         file_path = file_source.get("filePath")
         file_id = file_info.get("fileId")
         file_name = str(file_info.get("fileName") or "")
-        ext = Path(file_path).suffix.lower() if file_path else (Path(file_name).suffix.lower() if file_name else "")
+        ext = Path(file_path).suffix.lower() if file_path else ""
+        if not ext and file_name:
+            ext = Path(file_name).suffix.lower()
         file_key = _file_key(chat_item, file_id) if file_id is not None else None
         if file_key is not None and file_key in self._delivered_file_ids:
             return None  # rcvFileComplete already delivered this file

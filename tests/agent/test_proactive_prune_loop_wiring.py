@@ -337,7 +337,7 @@ class TestCommittedPruneIsDedupBoundary:
         from tools.file_tools_read_tracking import _read_tracker
         from tools.skills_tool_dedup import _skill_view_tracker
 
-        skill_stubbed = ("bigskill", "") in _skill_view_tracker.get(task_id, {})
+        skill_stubbed = ("bigskill", "", "") in _skill_view_tracker.get(task_id, {})
         file_in_generation = ("/x/big.txt", 1, 2000) in _read_tracker[task_id]["dedup_generation_reads"]
         return skill_stubbed, file_in_generation
 

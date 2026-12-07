@@ -56,7 +56,7 @@ def _dedup_state():
     """(a skill_view repeat would get the stub, a read_file repeat would get the stub)."""
     with _read_tracker_lock:
         file_stubbed = FILE_KEY in _read_tracker.get(TASK, {}).get("dedup_generation_reads", ())
-    return ("demo-skill", "") in _skill_view_tracker.get(TASK, {}), file_stubbed
+    return ("demo-skill", "", "") in _skill_view_tracker.get(TASK, {}), file_stubbed
 
 
 def _run(agent, history, monkeypatch):

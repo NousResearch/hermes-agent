@@ -373,10 +373,11 @@ class SimplexAdapter(BasePlatformAdapter):
         key = _file_key(chat_item, file_id)
         if key in self._requested_files:
             return
+        if not await self._send_fire_and_forget(f"/freceive {file_id}"):
+            return  # write failed: leave the key unrecorded so a later event retries
         self._requested_files[key] = None
         while len(self._requested_files) > self._max_requested_files:
             self._requested_files.popitem(last=False)
-        await self._send_fire_and_forget(f"/freceive {file_id}")
 
     async def _on_rcv_file_descr_ready(self, resp: dict) -> None:
         """XFTP files fire this before newChatItems; start the download now, the chat item arrives later."""
@@ -627,15 +628,18 @@ class SimplexAdapter(BasePlatformAdapter):
             self._pending_corr_ids.pop()
         return corr_id
 
-    async def _send_ws(self, payload: dict) -> None:
-        """Fire-and-forget JSON write; drops cleanly when the WS is missing/closed."""
+    async def _send_ws(self, payload: dict) -> bool:
+        """Fire-and-forget JSON write; drops cleanly when the WS is missing/closed.
+        Returns whether the write succeeded."""
         if not self._ws:
             logger.debug("SimpleX: WS send dropped (not connected)")
-            return
+            return False
         try:
             await self._ws.send(json.dumps(payload))
         except Exception as e:
             logger.warning("SimpleX: WS send error: %s", e)
+            return False
+        return True
 
     async def _send_command(self, command: str, timeout: float = 30.0) -> Optional[dict]:
         ws = self._ws
@@ -656,9 +660,10 @@ class SimplexAdapter(BasePlatformAdapter):
         self._pending_responses.pop(corr_id, None)
         return None
 
-    async def _send_fire_and_forget(self, command: str) -> None:
-        """Send a command the daemon never replies to with a corrId (e.g. ``/freceive``)."""
-        await self._send_ws({"corrId": self._make_corr_id(), "cmd": command})
+    async def _send_fire_and_forget(self, command: str) -> bool:
+        """Send a command the daemon never replies to with a corrId (e.g. ``/freceive``);
+        returns whether the WebSocket write succeeded."""
+        return await self._send_ws({"corrId": self._make_corr_id(), "cmd": command})
 
     async def _send_items(self, chat_id: str, items: list, error: str) -> SendResult:
         """Send a structured ``/_send`` payload and await the reply."""

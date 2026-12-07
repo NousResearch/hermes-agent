@@ -187,6 +187,33 @@ export interface JsonRpcRequestChannelOptions {
    * A self-declared label for attribution only. A host that names none (the default) sends nothing.
    */
   clientIdentity?: () => CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null>
+  /**
+   * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
+   * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
+   * `onResult` instead of the separate ``client.capabilities`` probe the legacy sequence opens with.
+   * `onUnsupported` runs when the fold could not be answered — a backend that does not know the
+   * method answers ``-32601`` — and the owner keeps the SAME socket: the legacy sequence follows
+   * there, never a redial. Absent, or not advertised, the channel behaves exactly as before.
+   */
+  helloHandshake?: {
+    params: () => Record<string, unknown>
+    onResult: (result: HelloHandshakeResult) => void
+    onUnsupported: () => void
+    /** Bound on the hello request (default `requestTimeoutMs`); a timeout falls back like `-32601`. */
+    timeoutMs?: number
+  }
+}
+
+/**
+ * The ``client.hello`` answer, as far as the transport-agnostic channel cares: it adopts the
+ * capabilities result (the same shape ``client.capabilities`` answers with) and hands the rest to
+ * the owner, which owns the replay contract and narrows these fields itself.
+ */
+export interface HelloHandshakeResult {
+  capabilities_result?: Partial<ClientCapabilitiesResult> | null
+  open_requests?: unknown
+  per_session_replay?: unknown
+  skin_etag?: unknown
 }
 
 export type HeartbeatLiveness = 'any-inbound' | 'response'
@@ -275,9 +302,27 @@ export class JsonRpcRequestChannel {
   private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
-    Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'workingSessionCount'>
+    Omit<
+      JsonRpcRequestChannelOptions,
+      | 'helloHandshake'
+      | 'onEvent'
+      | 'onHeartbeatFailure'
+      | 'onRequestHandlerError'
+      | 'onUncorrelatedError'
+      | 'onUnhandledRequest'
+      | 'workingSessionCount'
+    >
   > &
-    Pick<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'workingSessionCount'>
+    Pick<
+      JsonRpcRequestChannelOptions,
+      | 'helloHandshake'
+      | 'onEvent'
+      | 'onHeartbeatFailure'
+      | 'onRequestHandlerError'
+      | 'onUncorrelatedError'
+      | 'onUnhandledRequest'
+      | 'workingSessionCount'
+    >
 
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
@@ -287,6 +332,7 @@ export class JsonRpcRequestChannel {
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
+      helloHandshake: options.helloHandshake,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
       onRequestHandlerError: options.onRequestHandlerError,
@@ -655,13 +701,56 @@ export class JsonRpcRequestChannel {
 
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
       if ((frame.params as GatewayEvent).type === 'gateway.ready') {
-        this.advertiseCapabilities()
+        this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
       }
 
       this.options.onEvent?.(frame.params as GatewayEvent)
     }
 
     return frame
+  }
+
+  /**
+   * Open the connection with ONE request: the folded handshake when the backend advertised it,
+   * otherwise the `client.capabilities` probe every client has sent since server→client requests
+   * existed. The ready frame is the only thing that can decide — it arrives before the client's first
+   * frame — and it is advisory, not a promise: a backend that answers the fold with an error (`-32601`
+   * from one that does not know it) gets the legacy sequence on the SAME socket through
+   * `onUnsupported`. Either way the client label follows in a call of its own.
+   */
+  private handshake(ready: GatewayEvent<'gateway.ready'>): void {
+    const transport = this.transport
+    const hello = this.options.helloHandshake
+
+    if (!hello || ready.payload?.resumed_handshake !== true) {
+      this.capabilitiesReady = this.probeCapabilities(transport)
+      this.announceClient(transport)
+
+      return
+    }
+
+    this.capabilitiesReady = this.request<HelloHandshakeResult | null>('client.hello', hello.params(), hello.timeoutMs)
+      .then(
+        result => {
+          if (this.transport === transport) {
+            this.adoptCapabilities(result?.capabilities_result)
+            hello.onResult(result ?? {})
+          }
+        },
+        () => {
+          if (this.transport !== transport) {
+            return
+          }
+
+          // Never a redial: the reconnect owner would charge the whole dial again for a round trip
+          // the open socket absorbs. The capabilities probe and the per-session replay follow here.
+          hello.onUnsupported()
+
+          return this.probeCapabilities(transport)
+        }
+      )
+      .catch(() => undefined)
+    this.announceClient(transport)
   }
 
   /**
@@ -672,27 +761,35 @@ export class JsonRpcRequestChannel {
    * the agent for the full deadline. An older backend answers `-32601` here;
    * that is ignored.
    */
-  private advertiseCapabilities(): void {
-    const transport = this.transport
-
-    this.capabilitiesReady = this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
+  private probeCapabilities(transport: JsonRpcTransport | null): Promise<void> {
+    return this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
       .then(result => {
         if (this.transport === transport) {
-          this.backendCountsDeclines = result?.declines_not_shown === true
-          this.backendClarifyBatch = result?.canonical_clarify_batch === true
-          this.backendClientActivity = result?.client_activity === true
-          this.backendProjectSessionsPaging = result?.project_sessions_paging === true
+          this.adoptCapabilities(result)
         }
       })
       .catch(() => undefined)
+  }
 
+  /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */
+  private adoptCapabilities(result?: Partial<ClientCapabilitiesResult> | null): void {
+    this.backendCountsDeclines = result?.declines_not_shown === true
+    this.backendClarifyBatch = result?.canonical_clarify_batch === true
+    this.backendClientActivity = result?.client_activity === true
+    this.backendProjectSessionsPaging = result?.project_sessions_paging === true
+  }
+
+  /**
+   * Which client this is, once per connection generation, after the handshake request and in a call of
+   * its own: an older backend refuses just this one, which is ignored. The host may still be reading
+   * its version, so it can follow other requests.
+   */
+  private announceClient(transport: JsonRpcTransport | null): void {
     if (this.announcedTo === transport) {
       return
     }
 
     this.announcedTo = transport
-    // Which client this is, after server_requests and in a call of its own: an older backend refuses just
-    // this one, which is ignored. The host may still be reading its version, so it can follow other requests.
     void Promise.resolve(this.options.clientIdentity())
       .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
       .catch(() => undefined)

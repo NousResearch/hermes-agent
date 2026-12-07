@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
@@ -5,12 +6,13 @@ import { useI18n } from '@/i18n'
 import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
+import { $activeConnectionId } from '@/store/connections'
 import { notify, notifyError } from '@/store/notifications'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
-import { useSettingsRequestScope } from './profile-scope'
+import { useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import type { EnvRowProps } from './types'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
@@ -50,6 +52,12 @@ export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHe
 // primary/default backend", which is never what a settings page means.
 export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials {
   const profile = useSettingsRequestScope(requestedProfile)
+  const owner = useSettingsOwner()
+  const activeConnectionId = useStore($activeConnectionId)
+  // An owner with a pinned connection carries it on every request; otherwise the
+  // ambient connection routes them, so the same profile name on another machine
+  // is a different env store that must reload.
+  const ambientConnectionId = owner?.connectionId ? null : activeConnectionId
   const { t } = useI18n()
   const credentials = t.settings.credentials
   const toolsets = t.settings.toolsets
@@ -93,8 +101,8 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     })()
 
     return () => void (cancelled = true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
-  }, [profile])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target owner; copy is stable
+  }, [profile, ambientConnectionId])
 
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))

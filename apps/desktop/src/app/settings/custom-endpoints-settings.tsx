@@ -17,6 +17,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { Check, Globe, Loader2, Plus, Save, Trash2, Zap } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
+import { $activeConnectionId } from '@/store/connections'
 import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
@@ -29,7 +30,7 @@ import type {
 
 import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
+import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 
 interface CustomEndpointsSettingsProps {
@@ -344,6 +345,11 @@ export function CustomEndpointsSettings({
   // active profile (request-shaped — never pass null, which retargets primary).
   const requestedProfile = useStore($settingsRequestProfile)
   const scopeProfile = useSettingsRequestScope(requestedProfile)
+  const owner = useSettingsOwner()
+  const activeConnectionId = useStore($activeConnectionId)
+  // A pinned owner carries its own connection; otherwise the ambient connection
+  // routes the load, so a machine switch must reload the same profile's endpoints.
+  const ambientConnectionId = owner?.connectionId ? null : activeConnectionId
   const mounted = useRef(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -405,7 +411,7 @@ export function CustomEndpointsSettings({
       cancelled = true
       mounted.current = false
     }
-  }, [scopeProfile])
+  }, [scopeProfile, ambientConnectionId])
 
   async function handleSave() {
     try {

@@ -44,6 +44,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { recordFeatureUse, settingsArea } from '@/store/desktop-metrics'
 import { bindingsFor } from '@/store/keybinds'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -75,6 +76,7 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { settingsOwnerKey } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -355,6 +357,7 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
+  const activeProfile = useStore($activeGatewayProfile)
   const activeConnectionId = useStore($activeConnectionId)
   const { t, locale } = useI18n()
   const redesignCopy = redesignNavigationCopy(locale)
@@ -781,7 +784,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     />
   ) : activeView === 'providers' ? (
     <ProvidersSettings
-      key={scopeProfile}
+      key={settingsOwnerKey(activeConnectionId, scopeProfile)}
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
@@ -790,9 +793,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       view={providerView}
     />
   ) : activeView === 'keys' ? (
-    <KeysSettings view={keysView} />
+    <KeysSettings key={settingsOwnerKey(activeConnectionId, scopeProfile)} view={keysView} />
   ) : activeView === 'billing' ? (
-    <BillingSettings />
+    <BillingSettings key={settingsOwnerKey(activeConnectionId, activeProfile)} />
   ) : RedesignSettingsPage ? (
     <RedesignSettingsPage />
   ) : activeView === 'web-access' ? (

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { stubResizeObserver } from '@/test/jsdom'
 
 import { envVar } from './test-utils'
@@ -22,8 +23,10 @@ vi.mock('@/hermes', () => ({
 // + import (the first-test timeout flake under CI load).
 const { KeysSettings } = await import('./keys-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $connection } = await import('@/store/session')
 
 beforeEach(() => {
+  $connection.set(null)
   getEnvVars.mockResolvedValue({})
   Object.defineProperty(Element.prototype, 'scrollIntoView', {
     configurable: true,
@@ -33,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   vi.clearAllMocks()
 })
 
@@ -67,6 +71,21 @@ describe('KeysSettings', () => {
     await renderKeysSettings('tools')
 
     await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('default'))
+  })
+
+  it('reloads the env store when the active gateway connection changes', async () => {
+    // Env reads ride the ambient connection; the profile name alone is not an
+    // owner. Switching machines must not leave Machine A's keys on screen while
+    // Save writes them into Machine B.
+    await renderKeysSettings('tools')
+    await waitFor(() => expect(getEnvVars).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      $connection.set({ connectionId: 'machine-b' } as unknown as HermesConnection)
+    })
+
+    await waitFor(() => expect(getEnvVars).toHaveBeenCalledTimes(2))
+    expect(getEnvVars).toHaveBeenLastCalledWith('default')
   })
 
   it('lists tools and excludes settings / channel-managed credentials', async () => {

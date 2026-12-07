@@ -6,8 +6,10 @@ import type { Translations } from '@/i18n'
 import { en } from '@/i18n/en'
 import { fmtDate } from '@/lib/time'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
+import { $activeConnectionId } from '@/store/connections'
 import { FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
+import { $activeGatewayProfile } from '@/store/profile'
 
 import type { BillingRefusal, BillingResult } from './api'
 import { useBillingApi } from './api'
@@ -181,8 +183,16 @@ export interface BillingView {
   usageRows: BillingUsageRowView[]
 }
 
+// Billing answers describe ONE gateway login: the active machine and the profile
+// it serves. Both belong in the key, or a machine/profile switch leaves the
+// previous owner's balance/plan on screen and paints it over the new owner.
+// The `['billing', 'state']` / `['billing', 'subscription']` prefixes still match
+// every scoped key (React Query invalidates by prefix), so credits notices and
+// the dev-fixture switch keep refetching.
 export function useBillingState(enabled = true) {
   const api = useBillingApi()
+  const connectionId = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
   // Paused while a Remote Spending approval swaps this terminal's login (see $stepUpInFlight).
   const pausedForStepUp = useStore($stepUpInFlight)
 
@@ -191,18 +201,25 @@ export function useBillingState(enabled = true) {
     ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
     enabled,
     queryFn: () => api.fetchBillingState(),
-    queryKey: ['billing', 'state']
+    queryKey: ['billing', 'state', connectionId, profile]
   })
 }
 
 export function useSubscriptionState(enabled = true) {
   const api = useBillingApi()
+  const connectionId = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
+  // A step-up parks this terminal's old login; polling here would race the swap
+  // and can flip Billing to `logged_out`, which cancels the approval flow. Pause
+  // exactly like useBillingState so the return from the browser is harmless.
+  const pausedForStepUp = useStore($stepUpInFlight)
 
   return useQuery({
     ...BILLING_QUERY_OPTIONS,
+    ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
     enabled,
     queryFn: () => api.fetchSubscriptionState(),
-    queryKey: ['billing', 'subscription']
+    queryKey: ['billing', 'subscription', connectionId, profile]
   })
 }
 

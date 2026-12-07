@@ -1628,10 +1628,18 @@ def _has_spawnable(conn: sqlite3.Connection, status: str) -> bool:
     if not rows:
         return False
     profile_exists = _profile_exists_fn()
+    board = _kb.get_current_board()
     if profile_exists is None:
-        # Can't introspect — assume spawnable, preserve legacy behavior.
-        return True
-    return any(profile_exists(row["assignee"]) for row in rows)
+        try:
+            from hermes_cli import kanban_db_boards as _kbb
+            return any(_kbb.profile_eligible_for_board(row["assignee"], board) for row in rows)
+        except Exception:
+            return True
+    try:
+        from hermes_cli import kanban_db_boards as _kbb
+        return any(profile_exists(row["assignee"]) and _kbb.profile_eligible_for_board(row["assignee"], board) for row in rows)
+    except Exception:
+        return any(profile_exists(row["assignee"]) for row in rows)
 
 
 def has_spawnable_ready(conn: sqlite3.Connection) -> bool:
@@ -1831,6 +1839,10 @@ def dispatch_once(
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
     """
+    if board is None:
+        from hermes_cli import kanban_db_boards as _kbb
+        board = _kbb.board_for_connection(conn) or _kb.get_current_board()
+
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
             conn,
@@ -1907,11 +1919,7 @@ def _dispatch_lane_task(
     profile_exists = _profile_exists_fn()
     if profile_exists is not None and not profile_exists(assignee):
         result.skipped_nonspawnable.append(task_id)
-        # Per-task diagnostic so ``show``/``tail`` name the missing profile instead of leaving
-        # the card in ``ready`` with zero board evidence (#122422). Unlike a respawn guard the
-        # condition never expires on its own, so write it once: a repeat only when something
-        # else happened on the card since (reassign, comment) — not one row per tick forever,
-        # and not one row per foreign home per tick on a shared board (#101015).
+        # Per-task diagnostic...
         if not dry_run:
             with _kb.write_txn(conn):
                 last = conn.execute(
@@ -1920,6 +1928,23 @@ def _dispatch_lane_task(
                 if (last is None or last["kind"] != "skipped_nonspawnable"
                         or last["payload"] != _kb._json_or_null({"assignee": assignee})):
                     _kb._append_event(conn, task_id, "skipped_nonspawnable", {"assignee": assignee})
+        return False
+    # Board-level profile allowlist (allowed_profiles) enforcement.
+    try:
+        from hermes_cli import kanban_db_boards as _kbb
+        if not _kbb.profile_eligible_for_board(assignee, board):
+            result.skipped_nonspawnable.append(task_id)
+            if not dry_run:
+                with _kb.write_txn(conn):
+                    last = conn.execute(
+                        "SELECT kind, payload FROM task_events WHERE task_id = ? "
+                        "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+                    if (last is None or last["kind"] != "skipped_nonspawnable"
+                            or last["payload"] != _kb._json_or_null({"assignee": assignee})):
+                        _kb._append_event(conn, task_id, "skipped_nonspawnable", {"assignee": assignee})
+            return False
+    except Exception:
+        result.skipped_nonspawnable.append(task_id)
         return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
@@ -2121,12 +2146,20 @@ def _any_spawnable_review(
     if not review_rows:
         return False
     profile_exists = _profile_exists_fn()
+    try:
+        from hermes_cli import kanban_db_boards as _kbb
+        board = _kb.get_current_board()
+    except Exception:
+        board = None
+        _kbb = None
     running = per_profile_running or {}
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
             continue
         if profile_exists is not None and not profile_exists(assignee):
+            continue
+        if _kbb is not None and not _kbb.profile_eligible_for_board(assignee, board):
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue
@@ -2135,7 +2168,7 @@ def _any_spawnable_review(
     return False
 
 
-def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
+def _resolve_default_assignee(default_assignee: Optional[str], board: Optional[str] = None) -> Optional[str]:
     """``kanban.default_assignee`` when it names a real profile this home may
     claim (``kanban.dispatch_profiles`` gated, same predicate as the spawn
     gate). Otherwise ``None`` so an unassigned shared-board card is never
@@ -2146,6 +2179,12 @@ def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
     if name:
         profile_exists = _profile_exists_fn()
         if profile_exists is not None and not profile_exists(name):
+            return None
+        try:
+            from hermes_cli import kanban_db_boards as _kbb
+            if not _kbb.profile_eligible_for_board(name, board):
+                return None
+        except Exception:
             return None
     return name
 
@@ -2223,7 +2262,7 @@ def _dispatch_once_locked(
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     )
-    default_assignee = _resolve_default_assignee(default_assignee)
+    default_assignee = _resolve_default_assignee(default_assignee, board=board)
     spawned = 0
     for row in ready_rows:
         if ready_budget is not None and spawned >= ready_budget:

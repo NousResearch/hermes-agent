@@ -693,17 +693,15 @@ any changed JSON input (including `request_id`, `execution_generation`, and bulk
 flags) under that key returns 409 `idempotency_key_conflict`. Authentication,
 current room permissions, and run ownership are checked before replay.
 
-Approval receipts are process-local and bounded to 1024 per adapter. Successful
-receipts expire after 3600 seconds. Legacy validation refusals and authority 4xx
-refusals before response dispatch (including stale execution generations,
-malformed control bodies, and missing approval prompts) release their reservation,
-so a corrected request may reuse the key. Errors after dispatch, 5xx responses,
-cancellation, and exceptions remain ambiguous; these errors are not cached as
-completed responses.
-Pending or ambiguous resolutions stay reserved until the adapter is replaced,
-so retries cannot repeat an uncertain write.
-A retry during an unresolved operation returns 409 `approval_resolution_pending`;
-capacity exhaustion returns 503 `approval_receipts_full`. Use the generation
+Each adapter holds up to 1024 approval receipts. Each authenticated scope can
+hold up to 64 pending or ambiguous receipts. Successful receipts expire after
+3600 seconds and remain available for replay even at the pending limit.
+An error or cancellation before the approval is dispatched releases the key for
+retry. A legacy resolver that confirms it answered no prompt also releases the
+key. If dispatch started and its outcome is uncertain, the key stays reserved
+until the adapter is replaced. A retry during a pending or ambiguous operation
+returns 409 `approval_resolution_pending`. Capacity exhaustion returns
+503 `approval_receipts_full`. Use the generation
 header to detect receipt loss across restart. This does not change the durable
 run ledger or execution-generation fencing. Without a key, approvals retain
 existing behavior, including legacy once/session/always/deny choices.

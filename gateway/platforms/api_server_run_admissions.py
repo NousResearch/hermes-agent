@@ -1,5 +1,6 @@
 """Volatile approval receipts and their adapter-lifetime generation (#89754)."""
 
+import asyncio
 import logging
 import threading
 import time
@@ -26,6 +27,7 @@ class ApprovalAdmissions:
 
     TTL_SECONDS = 3600
     MAX_RECEIPTS = 1024
+    MAX_PENDING_PER_SCOPE = 64
 
     def __init__(self):
         self.generation = str(uuid.uuid4())
@@ -43,17 +45,26 @@ class ApprovalAdmissions:
                 return ("replay" if receipt.fingerprint == fingerprint else "conflict"), receipt
             if len(self._receipts) >= self.MAX_RECEIPTS:
                 return "full", None
+            pending = sum(1 for (owner, _), entry in self._receipts.items()
+                          if owner == scope and entry.completed_at is None)
+            if pending >= self.MAX_PENDING_PER_SCOPE:
+                return "full", None
             receipt = self._receipts[identity] = _Receipt(fingerprint)
             return "reserved", receipt
 
+    def release(self, scope, key, receipt):
+        with self._lock:
+            if self._receipts.get((scope, key)) is receipt:
+                del self._receipts[(scope, key)]
+
     def complete(self, scope, key, receipt, response, *, retryable=False):
+        if retryable and response.status >= 400:
+            self.release(scope, key, receipt)
+            return
         with self._lock:
             if 200 <= response.status < 300:
                 receipt.response = (response.status, response.body, response.headers["Content-Type"])
                 receipt.completed_at = time.monotonic()
-            elif retryable and 400 <= response.status < 500:
-                del self._receipts[(scope, key)]
-            # Exceptions and ambiguous errors retain their reservation, even for a 4xx.
 
 
 def check_generation(self, request, *, _openai_error):
@@ -127,30 +138,38 @@ async def approval_response(self, request, run_id, body, *, _api_server):
         status, body_bytes, content_type = receipt.response
         return web.Response(status=status, body=body_bytes,
                             headers={"Content-Type": content_type, "Idempotency-Replayed": "true"})
-    # Cancellation and exceptions intentionally retain the reservation: never repeat an ambiguous write.
-    response, retryable = await _resolve_approval(self, request, run_id, body, _api_server=_api_server)
-    self._run_admissions.complete(scope, key, receipt, response, retryable=retryable)
+    dispatched = False
+
+    def on_dispatch():
+        nonlocal dispatched
+        dispatched = True
+
+    try:
+        response, retryable = await _resolve_approval(
+            self, request, run_id, body, _api_server=_api_server, on_dispatch=on_dispatch)
+    except (Exception, asyncio.CancelledError):
+        if not dispatched:
+            self._run_admissions.release(scope, key, receipt)
+        raise
+    self._run_admissions.complete(scope, key, receipt, response, retryable=not dispatched or retryable)
     return response
 
 
-async def _resolve_approval(self, request, run_id, body, *, _api_server):
+async def _resolve_approval(self, request, run_id, body, *, _api_server, on_dispatch=None):
     """Return the response and whether a proven non-mutating refusal may release its key."""
     from gateway.platforms.api_server_runs import _mark_run_event, _respond_authority_run
 
     _openai_error = _api_server._openai_error
     if getattr(self.gateway_runner, 'session_authority', None) is not None:
-        if self._room_grant_token(request) and body.get('choice') not in {'once', 'deny'}:
+        choice = body.get('choice')
+        if self._room_grant_token(request) and choice not in ('once', 'deny'):
             return _json_error(_openai_error, 'Room approvals require once or deny', status=400), True
-        dispatched = False
-
-        def on_dispatch():
-            nonlocal dispatched
-            dispatched = True
-
+        if 'choice' in body and not isinstance(choice, str):
+            return _json_error(_openai_error, 'Approval choice must be a string',
+                               code='invalid_params', status=400), True
         response = await _respond_authority_run(
             self, run_id, body, kind='approval', _api_server=_api_server, on_dispatch=on_dispatch)
-        # The same 4xx can follow a successful mutation and a failed detach.
-        return response, not dispatched and 400 <= response.status < 500
+        return response, False
     from approval.gate import canonical_approval_choice
     choice = canonical_approval_choice(body.get("choice", ""))
     room_scoped = bool(self._room_grant_token(request))
@@ -176,6 +195,8 @@ async def _resolve_approval(self, request, run_id, body, *, _api_server):
             return _json_error(_openai_error, message, code=code, status=status), True
     try:
         from approval.gate import resolve_gateway_approval
+        if on_dispatch is not None:
+            on_dispatch()
         resolved = resolve_gateway_approval(
             approval_session_key, choice, resolve_all=resolve_all, request_id=request_id or None)
     except Exception as exc:

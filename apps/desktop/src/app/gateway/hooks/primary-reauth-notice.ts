@@ -93,7 +93,9 @@ export function createPrimaryReauthState(options: {
 export function notifyPrimaryReauth(detail: string, currentError: () => string): void {
   const foreground = isActivePrimary()
 
-  if (foreground && detail === WEBAPP_LAUNCH_REQUIRED) {return}
+  if (foreground && detail === WEBAPP_LAUNCH_REQUIRED) {
+    return
+  }
 
   notify({
     kind: 'error',

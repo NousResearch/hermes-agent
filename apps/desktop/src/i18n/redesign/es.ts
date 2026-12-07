@@ -24,7 +24,7 @@ export const esRedesign: RedesignOverlay = {
         'Esto desconecta la cuenta para todos los agentes que usan la misma cuenta de Nous, no solo para este agente. Puedes volver a conectarla cuando quieras.',
       nousLine: 'Las apps de Nous siguen a tu cuenta, no al agente.',
       rulesSignIn: 'Inicia sesión para cambiar lo que el agente puede hacer aquí.',
-      appSwitch: (name: string) => `El agente puede usar ${name}`,
+      appSwitch: (name: string) => `El agente puede usar ${name}`
     },
     accounts: {
       removeBody:

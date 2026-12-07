@@ -354,7 +354,8 @@ export function ModelCatalogMenu({
   )
 
   const pickerProviders = usePickerProviders({ customModels, localModelsShown, providers })
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } =
+    useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
 
   const current = controller.current
 
@@ -364,9 +365,12 @@ export function ModelCatalogMenu({
   // exists, else as their own trailing 'Local' group (first download —
   // nothing staged yet, so the catalog has no local provider row).
   const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
-  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
-  const hasLocalGroup =
-    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
+  const shownDownloads = localProviderVisible
+    ? q
+      ? downloads.filter(job => foldIncludes(job.target || '', q))
+      : downloads
+    : []
+  const hasLocalGroup = localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Resolve visibility HERE, against the catalog we actually fetched: an empty
   // provider list would otherwise resolve to an empty key set that reads as
@@ -390,10 +394,22 @@ export function ModelCatalogMenu({
   const favoriteKeys = useFavoriteKeys(pickerProviders)
 
   // Portal only. Classic renders the full catalog exactly as before.
-  const displayedProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
+  const displayedProviders = useFilteredPickerProviders({
+    favoriteKeys,
+    portal,
+    providers: pickerProviders,
+    state: filterState
+  })
 
   const favoriteRows = useMemo(
-    () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys, portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical'))),
+    () =>
+      q
+        ? []
+        : resolveFavoriteRows(
+            displayedProviders,
+            favoriteKeys,
+            portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical')
+          ),
     [displayedProviders, favoriteKeys, q, portal, filterState.favoritesOnly, filterState.sort]
   )
 
@@ -443,7 +459,11 @@ export function ModelCatalogMenu({
   const customSlug =
     slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
 
-  const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
+  const customProviders = useCustomSlugProviders({
+    currentProvider: current.provider,
+    customSlug,
+    providers: displayedProviders
+  })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 
@@ -518,8 +538,7 @@ export function ModelCatalogMenu({
       ? current.provider === 'moa' && row.preset === current.model
       : row.kind === 'custom'
         ? false
-        : catalogProviderMatches(row.provider, current.provider) &&
-          familyModelIds(row.family).includes(current.model)
+        : catalogProviderMatches(row.provider, current.provider) && familyModelIds(row.family).includes(current.model)
 
   const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
 
@@ -1227,7 +1246,7 @@ function ModelFamilyRow({
             ) : null}
             {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
             {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-            {settings.map((setting) => (
+            {settings.map(setting => (
               <ModelChip key={setting} setting>
                 {setting}
               </ModelChip>
@@ -1511,7 +1530,10 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
 
 // Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
 function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
-  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+  const basis = usageBasis(
+    group.provider,
+    group.families.map(family => family.id)
+  )
 
   return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }

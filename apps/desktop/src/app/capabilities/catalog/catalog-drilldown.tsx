@@ -79,15 +79,19 @@ export function useCatalogDrilldown({
       setClosed(null)
       // Chaining from the open category keeps the caller's original shelf and offset; entering
       // from the shelves again starts a fresh Back target.
-      setOpen(active ? { ...active, category } : {
-        category,
-        previousEntries: entries,
-        previousFacets: facets,
-        previousQuery: query,
-        previousSort: sort,
-        returnKey: currentKey,
-        scrollTop: scroller()?.scrollTop ?? 0
-      })
+      setOpen(
+        active
+          ? { ...active, category }
+          : {
+              category,
+              previousEntries: entries,
+              previousFacets: facets,
+              previousQuery: query,
+              previousSort: sort,
+              returnKey: currentKey,
+              scrollTop: scroller()?.scrollTop ?? 0
+            }
+      )
       onChoose(category)
       onActiveChange?.(true)
       // The new page opens at its head, so its breadcrumb is on screen; Back restores the offset.
@@ -172,10 +176,7 @@ export function CatalogDrilldownHead({
 
   return (
     <header className="catalog-drilldown-head">
-      <PageBreadcrumb
-        items={[{ label: MARKET_TITLE, onClick: onBack }, { label }]}
-        label={MARKET_TITLE}
-      />
+      <PageBreadcrumb items={[{ label: MARKET_TITLE, onClick: onBack }, { label }]} label={MARKET_TITLE} />
       <h1 className="catalog-drilldown-title">{label}</h1>
       <p className="catalog-drilldown-subtitle">
         {blurb ? (

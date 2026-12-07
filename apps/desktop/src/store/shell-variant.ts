@@ -54,10 +54,8 @@ export const $portalPreferred = computed([$shellChoice, $shellForced], (choice, 
 /** Whether THIS window renders the portal shell for a stored choice. The HUD does: it is the same
  *  composer and transcript, so it takes the redesign's look (app/redesign/portal-hud.css) while its
  *  own layout stands. The popped-out Browser keeps the classic look; it was never redesigned. */
-export const rendersPortalShell = (
-  choice: boolean | null,
-  enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED
-): boolean => resolvePortalPreferred(choice, $shellForced.get(), enabled) && !isBrowserWindow()
+export const rendersPortalShell = (choice: boolean | null, enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED): boolean =>
+  resolvePortalPreferred(choice, $shellForced.get(), enabled) && !isBrowserWindow()
 
 /** Whether THIS window renders the redesigned (portal) shell — the one presentation read, mirrored
  *  to `<html data-shell="portal">` for CSS. */

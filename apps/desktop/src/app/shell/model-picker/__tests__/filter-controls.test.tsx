@@ -86,7 +86,9 @@ describe('the portal model picker filter row', () => {
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
     expect(within(menu).getByRole('checkbox', { name: 'Favorites only' }).className).toContain('mp-option-checkbox')
-    expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')).toBeTruthy()
+    expect(
+      within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')
+    ).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Most recently used' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).getAttribute('aria-checked')).toBe('true')
     expect(within(menu).getByRole('radio', { name: 'Coding tasks' })).toBeTruthy()

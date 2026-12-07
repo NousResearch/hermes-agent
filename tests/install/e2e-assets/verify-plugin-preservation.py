@@ -289,7 +289,7 @@ def _split_top_level(text: str, sep: str) -> list[str]:
     return parts
 
 
-def _scan_flow_brackets(text: str, stack: list[str]) -> None:
+def _scan_flow_brackets(text: str, stack: list[str], *, closed: bool = False) -> bool:
     quote: str | None = None
     i = 0
     while i < len(text):
@@ -297,6 +297,11 @@ def _scan_flow_brackets(text: str, stack: list[str]) -> None:
             i, quote = _advance_yaml_quote(text, i, quote)
             continue
         ch = text[i]
+        if closed:
+            if ch not in (" ", "\t"):
+                raise ValueError("trailing tokens after flow collection")
+            i += 1
+            continue
         if ch in ("'", '"') and _is_yaml_quote_start(text, i):
             quote = ch
         elif ch == "[":
@@ -306,23 +311,26 @@ def _scan_flow_brackets(text: str, stack: list[str]) -> None:
         elif ch in ("]", "}"):
             if not stack or stack.pop() != ch:
                 raise ValueError("mismatched flow bracket")
+            if not stack:
+                closed = True
         i += 1
     if quote is not None:
         raise ValueError("unclosed YAML quote")
+    return closed
 
 
 def _collect_flow_value(lines: list[str], start: int, first: str) -> tuple[str, int]:
     chunks = [_strip_yaml_comment(first).strip()]
     stack: list[str] = []
-    _scan_flow_brackets(chunks[0], stack)
+    closed = _scan_flow_brackets(chunks[0], stack)
     idx = start + 1
     while stack and idx < len(lines):
         part = _strip_yaml_comment(lines[idx]).strip()
         if part:
             chunks.append(part)
-            _scan_flow_brackets(part, stack)
+            closed = _scan_flow_brackets(part, stack, closed=closed)
         idx += 1
-    if stack:
+    if stack or not closed:
         raise ValueError("unclosed flow collection")
     return " ".join(chunks), idx
 
@@ -476,7 +484,10 @@ def _collect_block_string_list(lines: list[str], start: int, key_indent: int) ->
             break
         if list_indent is None:
             if not is_item:
-                return set(), _skip_yaml_unrelated_value(lines, idx - 1, key_indent, "")
+                if stripped.startswith("["):
+                    flow, nxt = _collect_flow_value(lines, idx, stripped)
+                    return _parse_flow_string_list(flow), nxt
+                raise ValueError("unsupported block value for string list")
             list_indent = indent
         if indent < list_indent or (indent == list_indent and not is_item):
             break
@@ -518,6 +529,10 @@ def _parse_plugins_block(lines: list[str], start: int, parent_indent: int) -> tu
         if indent <= parent_indent:
             break
         if map_indent is None:
+            if raw[indent:].startswith("{"):
+                flow, nxt = _collect_flow_value(lines, idx, raw[indent:])
+                en, dis = _parse_flow_plugins_mapping(flow)
+                return en, dis, nxt
             map_indent = indent
         if indent < map_indent:
             break
@@ -921,7 +936,7 @@ def _walk_plugin_root(
     root_rel: str,
     entries: dict[str, dict],
     *,
-    exclude_in_flight: bool = True,
+    baseline_entries: set[str] | None = None,
 ) -> None:
     root = os.path.normpath(os.path.join(home, root_rel.replace("/", os.sep)))
     # The root itself is an entry: if it is a symlink its identity and
@@ -929,7 +944,19 @@ def _walk_plugin_root(
     entries[root_rel] = _entry_record(root)
     if _is_link(root):
         return  # walking through it would double-record its target
-    in_flight = _in_flight_auto_plugins(root) if exclude_in_flight else set()
+    in_flight = _in_flight_auto_plugins(root)
+    if baseline_entries is not None:
+        prefix = f"{root_rel}/"
+        baseline_dirs = {
+            key[len(prefix):].split("/", 1)[0]
+            for key in baseline_entries
+            if key.startswith(prefix)
+        }
+        skip_dirs = in_flight - baseline_dirs
+        metadata_in_flight: set[str] = set()
+    else:
+        skip_dirs = in_flight
+        metadata_in_flight = in_flight
 
     def _on_walk_error(exc: OSError) -> None:
         raise ScanError(f"unreadable under {root}: {exc}") from exc
@@ -940,10 +967,10 @@ def _walk_plugin_root(
         kept_dirs: list[str] = []
         for name in sorted(dirnames):
             abs_path = os.path.join(dirpath, name)
-            if at_root and _is_skipped_root_dir(abs_path, name, in_flight):
+            if at_root and _is_skipped_root_dir(abs_path, name, skip_dirs):
                 continue
             rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
-            entries[rel] = _entry_record(abs_path, rel, root_rel, in_flight)
+            entries[rel] = _entry_record(abs_path, rel, root_rel, metadata_in_flight)
             if not _is_link(abs_path):
                 kept_dirs.append(name)
         dirnames[:] = kept_dirs
@@ -952,14 +979,14 @@ def _walk_plugin_root(
             if at_root and _is_skipped_root_file(abs_path, name):
                 continue
             rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
-            entries[rel] = _entry_record(abs_path, rel, root_rel, in_flight)
+            entries[rel] = _entry_record(abs_path, rel, root_rel, metadata_in_flight)
 
 
 def snapshot_home(
     home: str,
     profiles_dir: str | None = None,
     *,
-    exclude_in_flight: bool = True,
+    baseline_entries: set[str] | None = None,
 ) -> dict:
     home = os.path.abspath(home)
     roots = plugin_roots(home, profiles_dir)
@@ -969,7 +996,7 @@ def snapshot_home(
             home,
             root_label[len("<home>/"):],
             entries,
-            exclude_in_flight=exclude_in_flight,
+            baseline_entries=baseline_entries,
         )
     return {
         "schema": SCHEMA_VERSION,
@@ -1016,8 +1043,8 @@ def _modification_tolerated(before_rec: dict, after_rec: dict) -> bool:
 
 def verify_home(home: str, snap: dict) -> dict:
     home = os.path.abspath(home)
-    now = snapshot_home(home, snap.get("_profiles_dir"), exclude_in_flight=False)["entries"]
     before = snap["entries"]
+    now = snapshot_home(home, snap.get("_profiles_dir"), baseline_entries=set(before))["entries"]
     deleted = sorted(set(before) - set(now))
     added = sorted(set(now) - set(before))
     modified = {}

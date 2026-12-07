@@ -7,7 +7,7 @@ import {
   useMessagePartText
 } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type FC, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ComponentProps, type FC, type ReactNode, use, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { CatalogInstallTool } from '@/components/assistant-ui/catalog-install-tool'
@@ -19,6 +19,7 @@ import { SetupBeatTool } from '@/components/assistant-ui/setup-beat/setup-beat-t
 import { setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { ThemeTool } from '@/components/assistant-ui/theme-picker/theme-tool'
 import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/assistant-ui/thread/agent-delivery'
+import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
@@ -250,8 +251,10 @@ const ThinkingDisclosure: FC<{
   // A live preview that later settles must not unmount its body — that is the
   // "turn settled and everything jumped" shift. Latch that we showed one so
   // the clip stays. Groups that mount already complete (earlier thoughts in
-  // a still-running turn) never latch, so they stay collapsed.
-  const [sawLivePreview, setSawLivePreview] = useState(false)
+  // a still-running turn) never latch, so they stay collapsed. A measured
+  // duration means this window watched the block run, so a remount (the turn
+  // re-read under its stored ids as it settles) keeps the preview it showed.
+  const [sawLivePreview, setSawLivePreview] = useState(() => thoughtFor !== null && !reasoningCollapsedByDefault)
 
   // Not while collapsed: a block that never showed a preview must not open when the preference lifts.
   if (pending && !sawLivePreview && !reasoningCollapsedByDefault) {
@@ -380,6 +383,9 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
 }) => {
   const showReasoning = useStore($showReasoning)
   const messageId = useAuiState(s => s.message.id)
+  // The turn's list key, not its id: settling re-reads the turn under its stored
+  // ids, and the block's measured duration and played entrance must carry over.
+  const messageKey = use(TranscriptRowKeysContext).keyFor(messageId)
   const messageRunning = useAuiState(s => s.message.status?.type === 'running')
 
   const pending = useAuiState(
@@ -432,7 +438,7 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
       completedAt={completedAt}
       messageRunning={messageRunning}
       pending={pending}
-      timerKey={`reasoning:${messageId}:${startIndex}`}
+      timerKey={`reasoning:${messageKey}:${startIndex}`}
       timestamp={timestamp}
     >
       {children}

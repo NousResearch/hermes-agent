@@ -9,6 +9,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { en } from '@/i18n/en'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
@@ -438,6 +439,8 @@ function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageI
 describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
+    // A block watched running in an earlier case keeps its live preview open on remount.
+    __resetElapsedTimerRegistryForTests()
     $reasoningCollapsedByDefault.set(false)
     setShowReasoningFromConfig(undefined)
     $activeSessionId.set(null)

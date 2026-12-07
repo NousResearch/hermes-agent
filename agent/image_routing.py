@@ -305,6 +305,7 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
     # "unknown" would fall back to attempting the call and reintroduce the bug. This preserves the
     # historical network-on-cold-cache behavior for this one path; the fetch is cached (4h TTL) and
     # backoff-limited after failures.
+    raw = _clean_str(provider)
     canonical = _canonical_provider(provider)
     if canonical == "openai-codex":
         # A Codex ``-900k`` id is a Hermes-side alias of its base slug; the catalog only knows the
@@ -313,7 +314,14 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
         from agent.model_metadata import strip_codex_context_variant_suffix
 
         model = strip_codex_context_variant_suffix(model)
-    caps = get_model_capabilities(canonical, model, allow_network=True)
+    # Keep the 3-argument call when no alias rewrite or inline model_overrides is present;
+    # forward ``override_provider`` / ``config`` when needed so overrides resolve against the exact match.
+    extra: dict[str, Any] = {}
+    if raw and raw != canonical:
+        extra["override_provider"] = raw
+    if isinstance(cfg, dict) and "model_overrides" in cfg:
+        extra["config"] = cfg
+    caps = get_model_capabilities(canonical, model, allow_network=True, **extra)
     return None if caps is None else caps.supports_vision
 
 
@@ -422,7 +430,7 @@ def _lookup_supports_vision(
     if override is not None:
         return override
     canonical = _canonical_provider(provider)
-    if canonical and canonical != _clean_str(provider).lower():
+    if canonical and canonical != _clean_str(provider):
         override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
         if override is not None:
             return override

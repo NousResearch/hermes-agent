@@ -761,3 +761,70 @@ class TestClaudeOpusImageRoutingVariants:
 
             alias_cfg = {"providers": {"nous-portal": {"base_url": "https://proxy.example.test/v1"}}}
             assert decide_image_input_mode("nous-portal", "anthropic/claude-opus-4.8", alias_cfg) == "text"
+
+    def test_mixed_case_provider_honors_lowercase_providers_override(self):
+        """A2: mixed-case provider names like ``Anthropic`` must still hit lowercase
+        ``providers.anthropic.models.<model>.supports_vision: false`` overrides."""
+        cfg = {"providers": {"anthropic": {"models": {"claude-opus-4-8": {"supports_vision": False}}}}}
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("Anthropic", "claude-opus-4-8", cfg) == "text"
+
+    def test_raw_alias_model_overrides_stay_authoritative(self, tmp_path, monkeypatch):
+        """A3: ``model_overrides`` keyed by a raw provider alias (e.g. ``claude-oauth``) must
+        remain authoritative instead of being bypassed after canonicalization to ``anthropic``."""
+        import hermes_yaml as yaml
+
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+            "model_overrides": {"claude-oauth": {"claude-opus-4-8": {"supports_vision": False}}},
+        }), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("claude-oauth", "claude-opus-4-8", {}) == "text"
+
+        # Per-alias _default override also wins over the Claude fill-gap on a catalog miss,
+        # even when a global _default sets another field (A3).
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+            "model_overrides": {
+                "_default": {"context_window": 500000},
+                "claude-oauth": {"_default": {"supports_vision": False}},
+            },
+        }), encoding="utf-8")
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("claude-oauth", "claude-opus-4-8-fast", {}) == "text"
+
+        # A6: suffix-keyed (:cloud) text-only catalog hit counts as a catalog hit, so a per-alias
+        # _default.supports_vision: true must NOT override it.
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({
+            "model_overrides": {"claude-oauth": {"_default": {"supports_vision": True}}},
+        }), encoding="utf-8")
+        cloud_registry = {
+            "anthropic": {
+                "id": "anthropic",
+                "models": {
+                    "claude-text-only:cloud": {
+                        "id": "claude-text-only:cloud",
+                        "modalities": {"input": ["text"]},
+                    },
+                },
+            },
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value=cloud_registry):
+            assert decide_image_input_mode("claude-oauth", "claude-text-only", {}) == "text"
+
+        # A3 (inline cfg): model_overrides passed via cfg must apply even with empty on-disk config.
+        (tmp_path / "config.yaml").write_text("{}\n", encoding="utf-8")
+        inline_cfg = {
+            "model_overrides": {"claude-oauth": {"claude-opus-4-8": {"supports_vision": False}}},
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("claude-oauth", "claude-opus-4-8", inline_cfg) == "text"
+
+        # A8: partial raw-alias model entry preserves canonical explicit fields (supports_vision: false).
+        merged_cfg = {
+            "model_overrides": {
+                "claude-oauth": {"claude-opus-4-8": {"context_window": 300000}},
+                "anthropic": {"claude-opus-4-8": {"supports_vision": False}},
+            },
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("claude-oauth", "claude-opus-4-8", merged_cfg) == "text"

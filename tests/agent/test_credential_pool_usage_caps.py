@@ -20,7 +20,7 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
     for var in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(var, raising=False)
-    for state in (caps._cache, caps._warned_at, caps._guard_stuck):
+    for state in (caps._cache, caps._failed_at, caps._refreshing, caps._warned_at, caps._guard_stuck):
         state.clear()
     monkeypatch.setattr(caps, "_guard_open_until", 0.0)
     _config(monkeypatch, seven_day=80)
@@ -135,3 +135,101 @@ def test_concurrent_turns_through_the_real_usage_read_and_cache_never_block(monk
     for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
     assert len(finished) == 12 and caps.guard_state() == {"off_for": 0.0, "stuck": 0}
+
+
+def _endpoint(monkeypatch, **used):
+    """Fake usage endpoint behind the real ``read_usage``: one weekly window per login."""
+    from datetime import UTC, datetime
+
+    from agent import account_usage
+
+    def fetch(api_key=None):
+        label = next(label for label in used if api_key == f"fixture-access-{label}")
+        window = SimpleNamespace(label="Current week", used_percent=used[label],
+                                 reset_at=datetime.fromtimestamp(WEEK, tz=UTC))
+        return SimpleNamespace(windows=[window])
+
+    monkeypatch.setattr(account_usage, "_fetch_anthropic_account_usage", fetch)
+
+
+def _check(agent):
+    """One request's check, then let the usage reads it started land in the cache."""
+    moved = caps.enforce_usage_caps(agent)
+    for thread in list(getattr(caps, "_refreshing", {}).values()):
+        thread.join(5)
+    return moved
+
+
+def test_every_login_over_its_cap_through_the_real_usage_read_keeps_the_session(monkeypatch):
+    _endpoint(monkeypatch, main=95.0, backup=95.0)
+    agent, pool = _session("main", "backup")
+    assert [_check(agent) for _ in range(4)] == [False] * 4
+    assert agent.swaps == [] and pool._current_id != "row-backup"
+    assert all(_status(pool, label).last_status != "exhausted" for label in ("main", "backup"))
+
+
+def test_an_unread_login_becomes_a_target_once_the_check_has_read_it_under_its_cap(monkeypatch):
+    _endpoint(monkeypatch, main=95.0, backup=10.0)
+    agent, pool = _session("main", "backup")
+    assert _check(agent) is False and _status(pool, "main").last_status != "exhausted"  # main not read yet
+    assert _check(agent) is True and agent.swaps == ["backup"]  # main over its cap: backup read, then chosen
+    assert _status(pool, "main").last_error_reason == "usage_cap"
+
+
+def _clock(monkeypatch):
+    """Wall clock of the caps module that a test can move forward; returns the offset holder."""
+    offset = [0.0]
+    monkeypatch.setattr(caps, "time", SimpleNamespace(
+        time=lambda: time.time() + offset[0], monotonic=time.monotonic, sleep=time.sleep))
+    return offset
+
+
+def test_requests_further_apart_than_the_cache_ttl_still_move_the_session(monkeypatch):
+    _endpoint(monkeypatch, main=95.0, backup=10.0)
+    offset = _clock(monkeypatch)
+    agent, pool = _session("main", "backup")
+    caps._cache["row-main"] = (time.time(), {"seven_day": (95.0, WEEK)})
+    moved = []
+    for _ in range(6):  # one request every 4 minutes
+        moved.append(_check(agent))
+        offset[0] += 240
+    assert moved[0] is True and agent.swaps[0] == "backup"
+    assert _status(pool, "main").last_error_reason == "usage_cap"
+
+
+def test_a_slow_candidate_read_keeps_the_session_within_the_guard_budget(monkeypatch):
+    from datetime import UTC, datetime
+
+    from agent import account_usage
+
+    release = threading.Event()
+
+    def fetch(api_key=None):
+        if api_key == "fixture-access-backup":
+            release.wait(30)
+        window = SimpleNamespace(label="Current week", used_percent=10.0,
+                                 reset_at=datetime.fromtimestamp(WEEK, tz=UTC))
+        return SimpleNamespace(windows=[window])
+
+    monkeypatch.setattr(account_usage, "_fetch_anthropic_account_usage", fetch)
+    agent, pool = _session("main", "backup")
+    caps._cache["row-main"] = (time.time(), {"seven_day": (95.0, WEEK)})
+    started = time.monotonic()
+    try:
+        assert caps.enforce_usage_caps(agent) is False
+        assert time.monotonic() - started < caps._GUARD_BUDGET_SECONDS
+        assert agent.swaps == [] and _status(pool, "main").last_status != "exhausted"
+        assert caps.guard_state() == {"off_for": 0.0, "stuck": 0}  # the wait ended inside the budget
+    finally:
+        release.set()
+        for thread in list(caps._refreshing.values()):
+            thread.join(5)
+
+
+def test_an_old_under_cap_reading_never_makes_a_login_a_swap_target(monkeypatch):
+    _endpoint(monkeypatch, main=95.0, backup=95.0)
+    agent, pool = _session("main", "backup")
+    caps._cache["row-backup"] = (time.time() - 6 * 3600, {"seven_day": (10.0, WEEK)})
+    assert [_check(agent) for _ in range(4)] == [False] * 4
+    assert agent.swaps == [] and pool._current_id != "row-backup"
+    assert all(_status(pool, label).last_status != "exhausted" for label in ("main", "backup"))

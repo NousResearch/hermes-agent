@@ -192,15 +192,22 @@ credential_pool_usage_caps:
         seven_day: 50
 ```
 
-Before each request Hermes reads the plan windows of the login in use (cached for three minutes).
+Before each request Hermes checks the plan windows of the login in use. The reading comes from a
+cache that is refreshed in the background at most every three minutes, so a request normally never
+waits on the usage endpoint; the first request after start-up has no reading yet and is not capped.
 Once a window is at or above its cap, that login is benched until the window resets and the session
-continues on the next pooled login that is still under its own caps. `hermes auth list` shows the
+continues on the next pooled login that has been read as under its own caps within the last three
+minutes. When the login in use is over its cap and a candidate has no such recent reading, the check
+starts that candidate's read and waits for it up to two and a half seconds; if the reading arrives
+under its caps the session moves there on this request, otherwise it stays. `hermes auth list` shows the
 bench with the reason `usage_cap`. A session that left a higher-priority login goes back to it once
 the window reopens.
 
 The check fails open. Unknown usage never benches a login, and when every login is over its caps the
-session stays where it is. The check runs with a five-second budget: if a usage read hangs, the
-request goes out on the credential it has and the check stays off until the read returns. Rotation
+session stays where it is. A failed usage read is retried after ten minutes, and the last good
+reading of a window counts until that window resets. The rest of the check runs with a five-second
+budget: if it hangs, the request goes out on the credential it has and the check stays off until it
+returns. Rotation
 on a provider 429 works as before. Without a `credential_pool_usage_caps` entry for the provider the
 feature is off. API keys have no plan windows and are never capped.
 

@@ -41,7 +41,7 @@ param(
     [switch]$SkipSetup,
     [switch]$Json,
     [switch]$IncludeDesktop,
-    # Hermes-Setup's "Keep Hermes running in the background" box: -InstallGatewayService
+    # Hermes-Setup's "Run Hermes in the background at login" box: -InstallGatewayService
     # installs the login service best-effort even with -NonInteractive; -NoGatewayService
     # records the opt-out. Neither: the gateway stage asks (interactive runs only).
     [switch]$InstallGatewayService,

@@ -78,7 +78,7 @@ export const $mode = atom<AppMode>('install')
 export const $bootstrap = atom<BootstrapStateModel>(INITIAL)
 export const $logPath = atom<string | null>(null)
 export const $hermesHome = atom<string | null>(null)
-/// Welcome screen's "Keep Hermes running in the background" box; checked by default.
+/// Welcome screen's "Run Hermes in the background at login" box; checked by default.
 export const $installGatewayService = atom<boolean>(true)
 
 /** What the gateway stage actually did with that box, for the success screen. */

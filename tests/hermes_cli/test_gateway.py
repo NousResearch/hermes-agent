@@ -1155,7 +1155,7 @@ def test_install_if_missing_only_installs_when_no_service_exists(monkeypatch, in
     monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
     monkeypatch.setattr(gateway, "_service_backend", lambda: "launchd")
     monkeypatch.setattr(gateway, "launchd_install",
-                        lambda force, start_now, force_unit_path=False: installs.append({"start_now": start_now}))
+                        lambda force, start_now, force_unit_path=False, **_kw: installs.append({"start_now": start_now}))
 
     gateway._cmd_install(SimpleNamespace(if_missing=True, force=False, system=False, run_as_user=None, **options))
 

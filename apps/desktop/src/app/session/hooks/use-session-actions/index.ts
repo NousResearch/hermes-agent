@@ -42,6 +42,7 @@ import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
+import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -153,7 +154,7 @@ import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
-import { applyNewSessionTitle, setNewSessionTitle } from './new-session-title'
+import { applyNewSessionTitle } from './new-session-title'
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
@@ -491,12 +492,11 @@ export function useSessionActions({
     (options: boolean | FreshSessionDraftOptions = false) => {
       const draftOptions = typeof options === 'boolean' ? { replaceRoute: options } : options
 
-      // A profile switch re-issuing this draft keeps its `/new` title too.
       if (!draftOptions.preserveProfileSwitch) {
         invalidateNewChatIntent()
-        setNewSessionTitle(draftOptions.title ?? null)
       }
 
+      setNewSessionTitle(draftOptions.title) // Only `/new <name>` names its own draft.
       const preserveRoute = draftOptions.preserveRoute ?? false
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false

@@ -13,8 +13,10 @@ import json
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from tests.hermes_cli import test_webapp_gated_sign_out as webapp_gate
 from tests.hermes_cli.test_webapp_gated_sign_out import _sign_in_with_oauth, _sign_in_with_password
-from tests.hermes_cli.test_webapp_gated_sign_out import gated  # noqa: F401 - pytest fixture
+
+gated = webapp_gate.gated  # the Webapp behind the sign-in gate (a password and an OAuth provider)
 
 ORIGIN = {"Origin": "http://hermes.lan:9120"}
 SECRET = "alice-personal-secret-XYZ123"
@@ -52,7 +54,7 @@ def _same_answer(hidden, unknown, row_id: str) -> None:
     assert hidden.text.replace(row_id, "X") == unknown.text.replace("no-such-row", "X")
 
 
-def test_a_connection_one_person_saves_is_answered_to_another_as_no_such_connection(gated):  # noqa: F811
+def test_a_connection_one_person_saves_is_answered_to_another_as_no_such_connection(gated):
     alice, bob = gated.browser(), gated.browser()
     for client in (alice, bob):
         client.headers.update(ORIGIN)

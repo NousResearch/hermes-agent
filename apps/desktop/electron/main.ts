@@ -8224,15 +8224,9 @@ async function saveRegistryConnection(input: any = {}) {
   const merged = mergeConnectionInput({ ...input, token, headers }, existing)
   const entry = normalizeConnectionInput(merged, registry)
 
-  // The gateway's machine-sync ids ride an edit that keeps the machine's address.
-  if (existing && existing.url === entry.url) {
-    Object.assign(entry, cloudMachineFields(existing))
-  }
-
-  // Whose row it is on the gateway's Webapp rides every edit (only that store sets it).
-  if (existing) {
-    Object.assign(entry, savedByField(existing))
-  }
+  // The gateway's machine-sync ids ride an edit that keeps the machine's address; who saved the row
+  // on its Webapp (only that store sets it) rides every edit.
+  Object.assign(entry, existing && existing.url === entry.url ? cloudMachineFields(existing) : {}, savedByField(existing ?? {}))
 
   // Token-auth remotes must actually have a token to be dialable. OAuth and
   // cloud entries authenticate via cookies/native tokens instead.

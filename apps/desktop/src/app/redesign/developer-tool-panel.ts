@@ -45,7 +45,7 @@ import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $paneStates, setPaneWidthOverride } from '@/store/panes'
+import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $lastApprovalContentPane } from '@/store/session-focus'
@@ -115,11 +115,17 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
 
   const stopStates = $paneStates.subscribe(absorb)
   const stopShell = $portalShell.listen(absorb)
+  const stopReset = onPaneWidthReset(paneId => {
+    if ($portalShell.get() && (paneId === null || isTool(paneId))) {
+      $developerToolPanelWidth.set(null)
+    }
+  })
 
   return () => {
     stopWidth()
     stopStates()
     stopShell()
+    stopReset()
   }
 }
 

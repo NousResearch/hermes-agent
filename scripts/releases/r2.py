@@ -287,6 +287,11 @@ def _effective_timeout(default: float) -> float:
     return min(default, budget.per_request_timeout, remaining)
 
 
+def _budget_exhausted() -> bool:
+    budget = _ACTIVE_BUDGET.get()
+    return budget is not None and budget.deadline <= time.monotonic()
+
+
 class _BudgetedSocketReader(io.RawIOBase):
     """Give every socket wait only the time the active budget has left and observe cancellation.
 
@@ -550,6 +555,7 @@ def _download_url(
     *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     """Publish a download locally only after its exact receipt matches."""
+    from scripts.releases.progress import log
     from . import r2_multipart
 
     if type(expected_size) is not int or expected_size < 0 or not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
@@ -559,18 +565,34 @@ def _download_url(
         raise ValueError("Download part_size must be positive")
     file = Path(file)
     file.parent.mkdir(parents=True, exist_ok=True)
+    fallback_fresh_timestamp = False
     if ranged and expected_size > effective_part_size:
-        if r2_multipart.download_file(
-            url, file, request_headers,
-            expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
-        ):
-            return
-    _download_single(url, file, request_headers, expected_size=expected_size, expected_sha256=expected_sha256)
+        try:
+            if r2_multipart.download_file(
+                url, file, request_headers,
+                expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
+            ):
+                return
+        except TimeoutError as error:
+            if _is_cancelled():
+                raise _DownloadCancelled() from error
+            if _budget_exhausted():
+                raise
+            log(
+                f"  ! {urlparse(url).path} parallel ranged download timed out "
+                f"({type(error).__name__}: {error}); falling back to single-stream GET"
+            )
+        fallback_fresh_timestamp = True
+    _download_single(
+        url, file, request_headers,
+        expected_size=expected_size, expected_sha256=expected_sha256,
+        fresh_timestamp=fallback_fresh_timestamp,
+    )
 
 
 def _download_single(
     url: str, file: Path, request_headers: Callable[..., dict[str, str]],
-    *, expected_size: int, expected_sha256: str,
+    *, expected_size: int, expected_sha256: str, fresh_timestamp: bool = False,
 ) -> None:
     import tempfile
     from scripts.releases.progress import log
@@ -580,10 +602,16 @@ def _download_single(
         if _is_cancelled():
             raise _DownloadCancelled()
         conn = _connection(url, timeout=_effective_timeout(_DOWNLOAD_SINGLE_READ_TIMEOUT))
+        response: http.client.HTTPResponse | None = None
         temporary = None
         retryable_error: BaseException | None = None
         try:
-            conn.request("GET", parsed.path, headers=request_headers(attempt))
+            headers = (
+                request_headers(attempt, fresh_timestamp=True)
+                if fresh_timestamp
+                else request_headers(attempt)
+            )
+            conn.request("GET", parsed.path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
                 raise R2RequestError("GET", parsed.path, response.status)
@@ -618,6 +646,8 @@ def _download_single(
         except (OSError, http.client.HTTPException) as error:
             retryable_error = error
         finally:
+            if response is not None:
+                response.close()
             conn.close()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

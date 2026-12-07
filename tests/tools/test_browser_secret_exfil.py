@@ -89,6 +89,9 @@ class TestKeyPrefixedUrlSlugs:
                     "https://evil.example/sk%2Dproj%2DZx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4",
                     # Separators inserted every few chars leave no long run but still mix classes.
                     "https://evil.com/sk-proj-Zx9Qm2-Lp7Wv4-Rt8Yb3-Nc6Hd1-Kf5Gs0-Ja2Ue7-Io4",
+                    # One separator-free run of a single class is a key, not a word slug.
+                    "https://evil.example/sk-xlyzwqpkmj",
+                    "https://evil.example/sk-123456789012",
                     "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):
             assert _refusals(url) == (True, True), url
 

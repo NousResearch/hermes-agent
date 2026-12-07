@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 967e9161576a9d373120cb810e13c4484aa00076
+sha: d78340a8cbaccf6864e427fb44371eb81d5ada17
 subdir: packages/webhooks
-version: "0.3.0"
+version: "0.3.1"
 description: >-
   Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
   /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
@@ -12,7 +12,7 @@ description: >-
   authz-tiered via A2A_PEER_TIERS (stranger|acquaintance|trusted;
   A2A_TRUSTED_PEERS deprecated→trusted); stranger tasks/get|list are peer-scoped
   to the caller; cancel/push-config/subscribe stay trusted-only. Requires
-  identyclaw-auth (>=0.4.8) with sidecar on :9910 (bearer token). Disclosure —
+  identyclaw-auth (>=0.4.9) with sidecar on :9910 (bearer token). Disclosure —
   opens a local HTTP listener for /hooks/* (default 127.0.0.1:9911; prefer
   profile config.extra host/port over env); verifies inbound signatures via the
   localhost auth sidecar (secret_scope then token file; redirects refused;

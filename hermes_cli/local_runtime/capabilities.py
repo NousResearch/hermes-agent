@@ -95,7 +95,10 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
         if engine is None:
             return None
         try:
-            vision = engine.capabilities(raw_id).get("vision")  # absent ({} included) = unknown: defaults apply
+            from agent.local_engine_call import QUICK_CALL_TIMEOUT_S, call_engine
+
+            caps = call_engine(engine, f"capabilities {raw_id}", lambda: engine.capabilities(raw_id), QUICK_CALL_TIMEOUT_S)
+            vision = caps.get("vision")  # absent ({} included) = unknown: defaults apply
             return None if vision is None else bool(vision)
         except Exception:  # health: allow BLE001 -- a plugin engine's capability probe failing reads as "unknown", never breaks image routing
             logger.warning("local engine %s capabilities failed", engine_name, exc_info=True)

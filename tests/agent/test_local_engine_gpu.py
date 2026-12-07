@@ -282,3 +282,30 @@ def test_an_engine_whose_availability_raises_is_skipped(hermes_home, register_lo
 def test_touch_with_an_empty_model_id_is_ignored():
     gpu.touch("llamacpp", "")
     assert list(gpu._last_used) == []
+
+
+def test_an_engine_whose_eject_hangs_is_skipped(two_engines, monkeypatch, caplog):
+    a, b = two_engines
+    monkeypatch.setattr(gpu, "EJECT_TIMEOUT_S", 0.05)
+    fake = Gpu(free_mib=0)
+    fake.attach(b)
+    release = threading.Event()
+    a.eject = lambda model_id: release.wait(10)
+    gpu.touch("bbb", "y")  # a's models were never touched, so they go first
+    try:
+        with caplog.at_level(logging.WARNING, logger=gpu.logger.name):
+            assert gpu.make_room("requester", 1000, free_mib=fake.free) == ["bbb:y"]
+    finally:
+        release.set()
+    assert "could not eject" in caplog.text
+
+
+def test_an_engine_whose_listing_hangs_does_not_hide_the_others(two_engines, monkeypatch):
+    a, _b = two_engines
+    monkeypatch.setattr(gpu, "QUICK_CALL_TIMEOUT_S", 0.05)
+    release = threading.Event()
+    a.list_models = lambda: release.wait(10)
+    try:
+        assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == ["bbb:y"]
+    finally:
+        release.set()

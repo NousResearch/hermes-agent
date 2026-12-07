@@ -23,7 +23,10 @@ def _engine_declared_context_length(model: str) -> Optional[int]:
     if engine is None:
         return None
     try:
-        declared = next((m.context_length for m in engine.list_models() if m.id == model_id), None)
+        from agent.local_engine_call import QUICK_CALL_TIMEOUT_S, call_engine
+
+        models = call_engine(engine, "list_models", engine.list_models, QUICK_CALL_TIMEOUT_S)
+        declared = next((m.context_length for m in models if m.id == model_id), None)
     except Exception:  # plugin code: a broken engine must not break context resolution
         logger.debug("local engine %r list_models failed during context lookup", engine_name, exc_info=True)
         return None

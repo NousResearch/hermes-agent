@@ -1,5 +1,6 @@
 """A model qualified with a registered local engine resolves through that engine, not server.json."""
 
+import threading
 from collections import OrderedDict
 
 import pytest
@@ -254,3 +255,19 @@ def test_loading_makes_no_room_when_nothing_needs_it(llamacpp, register_local_en
     assert order == [("load", "gemma")]
     if scenario == "llamacpp-only":
         assert llamacpp.listed == 0  # a llama.cpp-only install never lists engines on load
+
+
+def test_an_engine_that_hangs_past_its_budget_is_a_typed_error(engine, monkeypatch):
+    import agent.local_engine_call as call
+    import hermes_cli.runtime_provider_custom as custom
+
+    monkeypatch.setattr(custom, "_ENGINE_READY_BUDGET_S", 0.05)
+    monkeypatch.setattr(call, "READY_GRACE_S", 0.05)
+    release = threading.Event()
+    engine.ensure_ready = lambda model_id, budget_s: release.wait(10)
+    try:
+        with pytest.raises(LocalRuntimeUnavailableError, match="did not answer") as ei:
+            resolve_runtime_provider(requested="llamacpp", target_model="strata:q")
+    finally:
+        release.set()
+    assert ei.value.retryable is False

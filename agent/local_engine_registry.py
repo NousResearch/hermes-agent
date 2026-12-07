@@ -113,7 +113,10 @@ def _engine_model_ids(engine: LocalEngine) -> list[str]:
     if not is_available_safe(engine, logger, "local engine %s.is_available() raised %s"):
         return []
     try:
-        return [qualify(engine.name, m.id) for m in engine.list_models()]
+        from agent.local_engine_call import QUICK_CALL_TIMEOUT_S, call_engine
+
+        return [qualify(engine.name, m.id)
+                for m in call_engine(engine, "list_models", engine.list_models, QUICK_CALL_TIMEOUT_S)]
     except Exception:  # health: allow BLE001 -- one broken engine must not hide the others' models
         logger.warning("local engine %s list_models failed", engine.name, exc_info=True)
         return []

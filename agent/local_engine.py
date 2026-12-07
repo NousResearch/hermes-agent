@@ -12,7 +12,8 @@ job (:func:`agent.local_engine_registry.qualify`).
 
 Threading and scope: :meth:`LocalEngine.ensure_ready` is called from the resolver on any thread,
 inside the caller's profile scope. It must return within ``budget_s`` seconds or raise
-:class:`EngineUnavailable`; its message is shown to the user as is. The other methods back UI
+:class:`EngineUnavailable`; its message is shown to the user as is. The framework enforces this:
+:mod:`agent.local_engine_call` stops waiting for a call past its deadline. The other methods back UI
 calls and must be cheap enough for a request handler. :meth:`~LocalEngine.availability` and
 :meth:`~LocalEngine.is_available` run on every picker paint: no network, no long waits.
 """

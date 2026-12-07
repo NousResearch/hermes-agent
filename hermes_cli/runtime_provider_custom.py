@@ -821,14 +821,22 @@ def _unregistered_engine_prefix(model: str) -> Optional[str]:
     return prefix
 
 
+_ENGINE_READY_BUDGET_S = 20.0  # how long a plugin engine may take to make a model servable for a turn
+
+
 def _resolve_engine_runtime(rp, engine_name: str, model_id: str, requested_provider: str,
                             explicit_api_key: Optional[str]) -> dict[str, Any]:
     """Runtime for a model served by a plugin local engine: the engine readies it and names the endpoint."""
     engine = get_engine(engine_name)
     if engine is None:
         raise _engine_missing(engine_name)
+    from agent.local_engine_call import READY_GRACE_S, call_engine
+
+    budget_s = _ENGINE_READY_BUDGET_S
     try:
-        endpoint = engine.ensure_ready(model_id, budget_s=20.0)
+        # The framework enforces the budget: a plugin that hangs past it (plus a grace) is unavailable.
+        endpoint = call_engine(engine, f"ensure_ready {model_id}",
+                               lambda: engine.ensure_ready(model_id, budget_s=budget_s), budget_s + READY_GRACE_S)
     except (EngineUnavailable, EngineBusy) as exc:
         raise LocalRuntimeUnavailableError(str(exc), retryable=isinstance(exc, EngineBusy)) from exc
     touch(engine.name, model_id)

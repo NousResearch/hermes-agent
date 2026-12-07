@@ -45,6 +45,8 @@ The runtime resolver calls `ensure_ready(model_id, budget_s=20.0)` in the caller
 
 If `ensure_ready` cannot finish inside `budget_s` (a slow model load), start the work in the background and raise `EngineBusy`, so the next turn finds it ready.
 
+Hermes enforces the deadlines. It runs your engine's calls on a worker thread and stops waiting after `budget_s` plus 10 s for `ensure_ready`, 30 s for `eject` during GPU sharing, and 10 s for `list_models` and `capabilities`. The caller then gets `EngineUnavailable` ("did not answer"). Your call is not killed: it keeps running, and a later call for the same operation and model waits on it instead of starting another. A hang therefore costs the user one stalled turn, never a frozen chat, but keep to the budget yourself so the answer is never thrown away.
+
 ## Profiles
 
 One Hermes process serves many profiles, and a plugin registers into the profile that loaded it. Engine calls from REST routes and jobs run inside the owning profile's scope, so engine state you keep must not assume one global profile; derive paths and config from the active profile rather than caching them at import.

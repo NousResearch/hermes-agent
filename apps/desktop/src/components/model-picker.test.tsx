@@ -116,15 +116,17 @@ describe('ModelPickerDialog engine pill', () => {
         {
           slug: 'llamacpp',
           name: 'Local',
-          models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:q'],
-          model_engines: { 'strata:q': { engine: 'strata', engine_label: 'Strata' } },
+          models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:qwen4-35b-a3b'],
+          model_engines: { 'strata:qwen4-35b-a3b': { engine: 'strata', engine_label: 'Strata' } },
           authenticated: true
         }
       ]
     })
     renderPicker()
 
-    const engineRow = (await screen.findByText('strata:q')).closest('[cmdk-item]')
+    // The pill names the engine, so the row shows the engine's own id, not `strata:` again.
+    const engineRow = (await screen.findByText('qwen4-35b-a3b')).closest('[cmdk-item]')
+    expect(screen.queryByText('strata:qwen4-35b-a3b')).toBeNull()
     const bareRow = screen.getByText('Qwen3.6-27B-UD-Q4_K_XL').closest('[cmdk-item]')
 
     expect(engineRow?.querySelector('[data-model-engine-pill]')?.textContent).toBe('Strata')

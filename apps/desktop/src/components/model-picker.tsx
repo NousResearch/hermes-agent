@@ -39,7 +39,7 @@ import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 import type { HermesGateway } from '../hermes'
 import { startManualOnboarding } from '../store/onboarding'
 
-import { modelEngineLabel, ModelEnginePill } from './model-engine-pill'
+import { modelEngineDisplayId, modelEngineLabel, ModelEnginePill } from './model-engine-pill'
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
 import { Badge } from './ui/badge'
@@ -402,7 +402,7 @@ function ModelResults({
               value={`${provider.slug}:${model}`}
             >
               <span className={cn('min-w-0 flex-1 truncate', dimmed && !isCurrent && 'text-muted-foreground')}>
-                <HighlightMatches foldSeparators query={search} text={model} />
+                <HighlightMatches foldSeparators query={search} text={modelEngineDisplayId(provider, model)} />
               </span>
               {engineLabel && <ModelEnginePill label={engineLabel} onPrimary={isCurrent} />}
               {loadProgress && (

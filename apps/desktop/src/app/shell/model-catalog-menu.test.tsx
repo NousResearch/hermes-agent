@@ -706,8 +706,8 @@ describe('in-flight local downloads', () => {
 
 describe('engine pill on Local rows', () => {
   const LOCAL_ROW = {
-    model_engines: { 'strata:q': { engine: 'strata', engine_label: 'Strata' } },
-    models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:q'],
+    model_engines: { 'strata:qwen4-35b-a3b': { engine: 'strata', engine_label: 'Strata' } },
+    models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:qwen4-35b-a3b'],
     name: 'Local',
     slug: 'llamacpp'
   }
@@ -716,10 +716,12 @@ describe('engine pill on Local rows', () => {
     getGlobalModelOptions.mockResolvedValue({ providers: [LOCAL_ROW] })
     renderMenu()
 
-    const engineRow = (await screen.findByText(/strata:q/i)).closest('[data-slot="dropdown-menu-sub-trigger"]')
+    const engineRow = (await screen.findByText(/Qwen4 35B A3B/i)).closest('[data-slot="dropdown-menu-sub-trigger"]')
     const bareRow = screen.getByText(/Qwen3\.6 27B/i).closest('[data-slot="dropdown-menu-sub-trigger"]')
 
     expect(engineRow?.querySelector('[data-model-engine-pill]')?.textContent).toBe('Strata')
+    // The pill names the engine, so the name does not repeat it ("Strata:Qwen4 35B A3B").
+    expect(engineRow?.textContent).not.toMatch(/strata:/i)
     expect(bareRow).not.toBeNull()
     expect(bareRow?.querySelector('[data-model-engine-pill]')).toBeNull()
   })

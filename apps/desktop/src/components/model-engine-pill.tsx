@@ -11,6 +11,16 @@ export function modelEngineLabel(provider: ModelOptionProvider, model: string): 
   return provider.model_engines?.[model]?.engine_label ?? null
 }
 
+/** The id to show for `model` in a row that carries an engine pill: the engine's own
+ *  (unqualified) id, since the pill already names the engine (`strata:qwen3` → `qwen3`).
+ *  Every other model id is returned unchanged. Selection and search keep the qualified id. */
+export function modelEngineDisplayId(provider: ModelOptionProvider, model: string): string {
+  const engine = provider.model_engines?.[model]?.engine
+  const prefix = engine ? `${engine}:` : ''
+
+  return prefix && model.startsWith(prefix) ? model.slice(prefix.length) : model
+}
+
 /** The engine tag shown beside a Local model — the same primary Pill the Local
  *  Models page puts on its engine rows, so the tag reads identically on both
  *  surfaces. `onPrimary` keeps it legible on a row filled with the primary colour. */

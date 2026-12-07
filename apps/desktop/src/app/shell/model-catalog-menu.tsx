@@ -23,7 +23,7 @@ import {
   useState
 } from 'react'
 
-import { modelEngineLabel, ModelEnginePill } from '@/components/model-engine-pill'
+import { modelEngineDisplayId, modelEngineLabel, ModelEnginePill } from '@/components/model-engine-pill'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
@@ -1066,7 +1066,7 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const { name, tag } = modelDisplayParts(modelEngineDisplayId(provider, family.id))
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const engineLabel = modelEngineLabel(provider, family.id)

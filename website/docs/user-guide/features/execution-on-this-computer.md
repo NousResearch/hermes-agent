@@ -1,0 +1,86 @@
+---
+title: Execution on This Computer
+sidebar_position: 17
+description: "Let a remote or Hermes Cloud agent run commands and read and edit files on the computer where the Hermes Desktop app is open."
+---
+
+# Execution on This Computer
+
+When the Hermes Desktop app is connected to an agent on **another machine** (a remote gateway, an
+SSH connection or Hermes Cloud; see [Desktop connections](../multi-connection-desktop.md)), that agent's tools normally act on the machine it runs on. With
+**Execution on this computer** turned on, the agent can also act on the computer you are chatting
+from: run commands, read, write, edit and search files, all in the same chat.
+
+The agent keeps its own machine as the default. It acts on your computer only when you ask about
+or want something done there, or when the task needs your local machine.
+
+## Turning it on
+
+In the Desktop app open **Settings → Your computer** and set **Execution on this computer**:
+
+| Setting | What happens |
+|---|---|
+| **Off** (default) | The agent cannot touch this computer. |
+| **Ask every time** | Each action shows a card in the chat (*Run on your computer?*) with the full command or file change: **Allow once**, **Allow for this chat** or **Deny**. |
+| **Always allow** | Actions run without a card. Hermes's own [command approvals](../security.md) still apply to dangerous commands. |
+
+The setting is for this computer and applies to every remote connection the app has open. It only
+appears in the Desktop app (never in the web dashboard) and only matters for a connection to another
+machine: an agent running on this same computer already acts here.
+
+Changing the setting takes effect at the agent's next turn. Turning it on or off, or chatting from a
+different computer, changes the agent's tools and system prompt, so that turn starts a fresh prompt
+cache for the chat.
+
+## What the agent sees
+
+The agent's `terminal`, `read_file`, `write_file`, `patch` and `search_files` tools gain an optional
+`device` parameter:
+
+- `device="agent"` (the default): the machine the agent runs on.
+- `device="user"`: your computer, through the Desktop app.
+
+Its system prompt gets a short **User's computer** section naming your OS and version, architecture,
+hostname, user name, home folder, the shell commands run with, and the starting folder. A Windows
+user on a Linux cloud agent is therefore described as Windows, and the agent writes commands and paths
+for it.
+
+Background commands work too: `terminal(background=true, device="user")` starts the process on your
+computer, and `process_manage` polls, reads and stops it there.
+
+## The shell on your computer
+
+Commands run with a POSIX shell, so the agent's file tools work the same everywhere:
+
+- **macOS / Linux**: `bash` (falling back to `sh`).
+- **Windows**: Git Bash, from [Git for Windows](https://git-scm.com/download/win). Paths look like
+  `/c/Users/you`, and PowerShell is reachable with `powershell.exe -NoProfile -Command ...`. Without Git
+  for Windows nothing can run; the setting shows a warning and the agent is told so.
+
+Commands run as you, with your environment, in your home folder by default. Each command's output is
+capped (the latest part is kept) and its timeout is enforced by the app, which kills the whole
+process tree on a timeout or when the agent's turn is interrupted.
+
+## Security
+
+- The Desktop app is the authority. Every action carries a grant the app itself issued for this chat
+  and this setting; the app refuses anything else, and turning the setting **Off** revokes them at once.
+- Requests go only to the app window that turned the setting on: another viewer of the same chat
+  (the web dashboard, a second window) never receives them and cannot answer them.
+- If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
+  clear "not connected" error; nothing falls back to running on the agent's machine.
+- Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as
+  for the agent's own machine.
+
+## Not covered yet
+
+`computer_use` (driving your computer's apps) is not offered with `device="user"`; it acts only on
+the agent's own machine.
+
+## For developers
+
+The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`), answered with
+`device_bridge: true`, and the server→client requests `device.authorize`, `device.exec`,
+`device.cancel` and `device.release` (`tui_gateway/contracts/`). The gateway keeps one sticky device per
+session (`gateway/user_device_bridge.py`); the tool side is `tools/user_device/` and the `device`
+terminal backend (`terminal_backends/device.py`), which runs each command as one `device.exec`.

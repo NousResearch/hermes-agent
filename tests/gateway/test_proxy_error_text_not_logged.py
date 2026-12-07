@@ -20,9 +20,6 @@ PASSWORDS = ['p{a}ss|w0rd^9"<>', "pässwörd99", "pa ss wo rd", "abc", "socks5",
 SHAPES = ["bob:{pw}@127.0.0.1:1", "http://bob:{pw}#x@127.0.0.1:1"]
 CASES = [pytest.param(shape.format(pw=pw), pw, id=f"{pw}|{shape.split(':')[0]}")
          for pw in PASSWORDS for shape in SHAPES]
-# Sites that build their client from the resolved proxy: a scheme-less value resolves to
-# ``http://...`` there (as curl and httpx read it), so only the '#' shape still fails to build.
-UNBUILDABLE_CASES = [case for case in CASES if "://" in case.values[0]]
 
 
 def _aiohttp_error(proxy, *, as_url=False):
@@ -46,6 +43,33 @@ def _httpx_error(proxy):
     except Exception as exc:
         return exc
     raise AssertionError("httpx accepted the malformed proxy")
+
+
+def _client_then_offline_request(**kw):
+    """Stand-in for PTB's ``HTTPXRequest``: build a client on the resolved proxy, then send one request.
+    A scheme-less value now resolves to ``http://...`` and builds, so its failure comes after
+    construction: the proxy at 127.0.0.1:1 refuses the connect (no network involved). The stand-in's
+    own httpcore DEBUG trace is not a Hermes call site (and its ``socket_options=`` matches the
+    ``socks5`` password's pieces), so it stays out of the captured logs."""
+    trace = logging.getLogger("httpcore")
+    level = trace.level
+    trace.setLevel(logging.INFO)
+    try:
+        with httpx.Client(proxy=kw.get("proxy"), trust_env=False) as client:
+            client.get("http://api.telegram.org/")
+    finally:
+        trace.setLevel(level)
+    raise AssertionError("the refused loopback proxy accepted a request")
+
+
+def _offline_proxy_error(proxy):
+    from utils.env import normalize_proxy_url
+
+    try:
+        _client_then_offline_request(proxy=normalize_proxy_url(proxy))
+    except Exception as exc:
+        return exc
+    raise AssertionError("unreachable")
 
 
 def _assert_safe(text, password, exc):
@@ -89,15 +113,15 @@ def _telegram_adapter(monkeypatch, proxy):
     return tg, tg.TelegramAdapter(PlatformConfig(enabled=True, token="123456:TOKEN"))
 
 
-@pytest.mark.parametrize("proxy, password", UNBUILDABLE_CASES)
+@pytest.mark.parametrize("proxy, password", CASES)
 def test_telegram_connect_error(monkeypatch, caplog, proxy, password):
     tg, adapter = _telegram_adapter(monkeypatch, proxy)
     with caplog.at_level(logging.DEBUG), \
-            patch.object(tg, "HTTPXRequest", lambda **kw: httpx.AsyncClient(proxy=kw.get("proxy"))), \
+            patch.object(tg, "HTTPXRequest", _client_then_offline_request), \
             patch.object(adapter, "_acquire_platform_lock", return_value=True), \
             patch.object(adapter, "_write_runtime_status_safe"):
         assert asyncio.run(adapter.connect()) is False
-    exc = _httpx_error(proxy)
+    exc = _offline_proxy_error(proxy)
     _assert_safe(adapter._fatal_error_message or "", password, exc)
     _assert_safe(_logs(caplog), password, exc)
 
@@ -118,7 +142,7 @@ def test_telegram_polling_error_after_retries(monkeypatch, caplog, proxy, passwo
     _assert_safe(_logs(caplog), password, exc)
 
 
-@pytest.mark.parametrize("proxy, password", UNBUILDABLE_CASES)
+@pytest.mark.parametrize("proxy, password", CASES)
 def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, password):
     import sys
 
@@ -128,11 +152,10 @@ def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, p
 
     monkeypatch.setenv("TELEGRAM_PROXY", proxy)
     monkeypatch.setattr(sys.modules["telegram"], "Bot", lambda **kw: MagicMock())
-    monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest",
-                        lambda **kw: httpx.AsyncClient(proxy=kw["proxy"]))
+    monkeypatch.setattr(sys.modules["telegram.request"], "HTTPXRequest", _client_then_offline_request)
     with caplog.at_level(logging.DEBUG):
         send_message_senders._telegram_bot("123456:TOKEN")
-    _assert_safe(_logs(caplog), password, _httpx_error(proxy))
+    _assert_safe(_logs(caplog), password, _offline_proxy_error(proxy))
 
 
 @pytest.mark.parametrize("proxy, password", CASES)

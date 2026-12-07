@@ -15,6 +15,7 @@ import {
   isRenamedDescendantPath
 } from '@/lib/preview-file-target'
 import { readJson, writeKey } from '@/lib/storage'
+import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
@@ -654,6 +655,21 @@ function resolveActiveTab(tabs: PreviewTab[], activeTabId: RightRailTabId | null
 // boot no session is focused yet, and re-homing onto the focused session's
 // tabs is the preview tiles' job once one is.
 selectRightRailTab(resolveActiveTab($previewTabs.get(), $rightRailActiveTabId.get())?.id ?? null)
+
+// Closing a just-opened tab returns to the tab it was opened from
+// (lib/tab-opener.ts), the same rule the pane tree applies; selecting any
+// other tab forgets it. Without this the close below re-selects the slot
+// neighbour and its reveal overrides the tree's opener choice.
+let previewOpener: null | TabOpener = null
+$rightRailActiveTabId.listen(active => (previewOpener = keepOpener(previewOpener, active)))
+
+/** Select a tab just added to the strip, remembering `opener`: the tab that was
+ *  selected BEFORE the add, since docking the new pane can already move the
+ *  selection onto it (the tree's active pane names the tab). */
+function selectNewPreviewTab(id: RightRailTabId, opener: null | RightRailTabId): void {
+  selectRightRailTab(id)
+  previewOpener = openedFrom(id, opener)
+}
 
 /** The target the rail is currently showing, or null when it has no tabs. */
 export const $previewTarget = computed(
@@ -1481,6 +1497,7 @@ export function openPreview(
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
+  const opener = $rightRailActiveTabId.get()
   $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
 
   setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
@@ -1492,7 +1509,13 @@ export function openPreview(
   }
 
   noteExplicitPreviewOpen(id)
-  selectRightRailTab(id)
+
+  if (existing) {
+    selectRightRailTab(id)
+  } else {
+    selectNewPreviewTab(id, opener)
+  }
+
   $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
 }
 
@@ -1558,12 +1581,13 @@ export function newBrowserTab() {
   const id = mintBrowserTabId()
 
   recordFeatureUse('browser_pane')
+  const opener = $rightRailActiveTabId.get()
   $previewTabs.set([
     ...$previewTabs.get(),
     { id, pinned: false, sessionId: currentSessionId($focusedStoredSessionId.get()) ?? undefined, target: blankPage() }
   ])
   noteExplicitPreviewOpen(id)
-  selectRightRailTab(id)
+  selectNewPreviewTab(id, opener)
 }
 
 /** A link's "Open in in-app browser": a NEW Browser tab, like a browser's
@@ -1635,6 +1659,9 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   const visible = $visiblePreviewTabs.get()
   const visibleIndex = visible.findIndex(tab => tab.id === activeId)
   const remaining = visible.filter(tab => !tabIds.has(tab.id))
+  // Read before the write: removing the pane lets the tree move the selection,
+  // which forgets the relation.
+  const relation = previewOpener
 
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
@@ -1643,7 +1670,16 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   $previewTabs.set(next)
 
   if (activeId && tabIds.has(activeId)) {
-    const nextId = remaining[Math.min(Math.max(visibleIndex, 0), remaining.length - 1)]?.id ?? null
+    const slot = remaining[Math.min(Math.max(visibleIndex, 0), remaining.length - 1)]?.id ?? null
+    // `remaining` is the focused drawer's visible tabs, so a hidden opener
+    // falls back to the slot rule.
+    const opener = closeTarget(
+      relation,
+      activeId,
+      remaining.map(tab => tab.id),
+      null
+    )
+    const nextId = remaining.find(tab => tab.id === opener)?.id ?? slot
 
     if (nextId) {
       noteExplicitPreviewOpen(nextId)

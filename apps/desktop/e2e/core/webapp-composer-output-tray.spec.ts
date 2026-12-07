@@ -65,12 +65,19 @@ function readJoin(page: Page) {
   })
 }
 
-// Floating Composer adds a 6px grab band above the docked card: the join must close it too.
-for (const floating of [false, true]) {
-  test(`redesign composer: + stays still with a whole focus ring; outputs join the card and leave one at a time (floating composer ${floating ? 'on' : 'off'})`, async () => {
+// Floating Composer adds a 6px grab band above the docked card, and a popped-out composer keeps a
+// 5px grab platform on all four sides: the join must close the band above the card in both.
+const MODES = [
+  { floating: false, name: 'docked', poppedOut: false },
+  { floating: true, name: 'floating composer on', poppedOut: false },
+  { floating: true, name: 'floating composer popped out', poppedOut: true }
+] as const
+
+for (const { floating, name, poppedOut } of MODES) {
+  test(`redesign composer: + stays still with a whole focus ring; outputs join the card and leave one at a time (${name})`, async () => {
     test.setTimeout(180_000)
 
-    await withWebapp(`webapp-composer-output-tray-${floating ? 'floating' : 'docked'}`, async (sandbox, provider, browser) => {
+    await withWebapp(`webapp-composer-output-tray-${name.replaceAll(' ', '-')}`, async (sandbox, provider, browser) => {
       const site = path.join(sandbox.root, 'site')
       fs.mkdirSync(site, { recursive: true })
       const files = ['index.html', 'status.html'].map(name => path.join(site, name))
@@ -90,11 +97,22 @@ for (const floating of [false, true]) {
         { overwrite: true }
       )
       const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 840 } })
+      if (poppedOut) {
+        // The window's float placement is per-origin storage, not a synced preference.
+        await context.addInitScript(() =>
+          window.localStorage.setItem(
+            'hermes.desktop.composerPopout.window.v1',
+            JSON.stringify({ poppedOut: true, position: { bottom: 24, right: 24 } })
+          )
+        )
+      }
+
       const page = await context.newPage()
       await page.goto(webappLaunchLink(sandbox))
       await expect(composer(page)).toBeVisible({ timeout: 120_000 })
       await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
       await expect(page.locator('[data-slot="composer-drag-region"]')).toHaveCount(floating ? 1 : 0)
+      await expect(page.locator('[data-slot="composer-root"][data-popped-out]')).toHaveCount(poppedOut ? 1 : 0)
 
       // `+`: opening and closing its menu neither turns nor moves the glyph; Escape returns focus to
       // it with a focus ring the card's clip does not cut down to one edge.
@@ -108,7 +126,11 @@ for (const floating of [false, true]) {
       await page.keyboard.press('Escape')
       await expect(page.getByRole('menu')).toHaveCount(0)
       await expect(add).toBeFocused()
-      expect((await readAdd(page)).ringInsideClip, 'the whole focus ring is visible').toBe(true)
+      // Polled: the button's `transition-all` grows the ring in from the UA's 3px outset outline over
+      // 100ms, and the popped-out card is no taller than the `+`, so a first-frame read pokes out.
+      await expect
+        .poll(async () => (await readAdd(page)).ringInsideClip, { message: 'the whole focus ring is visible' })
+        .toBe(true)
 
       // Output-only: the agent's files sit in a tray that shares the card's edges and its one divider.
       await send(page, 'U1-write make two pages')

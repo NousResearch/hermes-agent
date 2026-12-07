@@ -5,7 +5,12 @@ import json
 import re
 import time
 
-from agent.redact import redact_sensitive_text, redact_terminal_output
+from agent.redact import (
+    clear_vault_redaction_values,
+    redact_sensitive_text,
+    redact_terminal_output,
+    register_vault_redaction_value,
+)
 from agent.redact_structured import redact_structured
 
 SECRET = 918273645546372819
@@ -20,6 +25,14 @@ def test_structured_masks_numeric_credentials_and_keeps_other_numbers():
         assert str(SECRET) not in json.dumps(out) and "123456" not in json.dumps(out)
         assert "3.14159" not in json.dumps(out)
         assert (out["max_tokens"], out["port"], out["ratio"], out["token"]) == (4096, 8080, 0.5, True)
+
+
+def test_structured_masks_number_equal_to_registered_secret_and_keeps_siblings():
+    register_vault_redaction_value("123456")
+    try:
+        assert redact_structured({"value": 123456, "port": 8080}) == {"value": "***", "port": 8080}
+    finally:
+        clear_vault_redaction_values()
 
 
 def test_text_masks_bare_numeric_credential_fields_in_json_and_repr():

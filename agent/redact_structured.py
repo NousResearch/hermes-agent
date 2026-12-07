@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent.redact_secret_sources import redact_secret_source_values
+from agent.redact_vault_values import redact_registered_vault_values
+
 _MASK = "***"
 _SENTINEL = "[redaction-unverified]"
 
@@ -67,10 +70,14 @@ def _redact_number(value: float, key: Any) -> Any:
         return _MASK
     from agent.redact import _is_numeric_secret_key
 
-    # The key check first: the full text pass per number made number-heavy payloads ~2.6x slower.
-    if not isinstance(key, str) or not _is_numeric_secret_key(key):
+    # Cheap checks first: the full text pass per number made number-heavy payloads ~2.6x slower. A
+    # number equal to a registered exact secret takes the full pass too, or _settled rejects the
+    # whole payload and its safe siblings with it.
+    keyed = isinstance(key, str)
+    if not (keyed and _is_numeric_secret_key(key)) and redact_secret_source_values(
+            redact_registered_vault_values(literal)) == literal:
         return value
-    field = json.dumps(key, ensure_ascii=False) + ": " + literal
+    field = (json.dumps(key, ensure_ascii=False) + ": " if keyed else "") + literal
     return value if _redact(field) == field else _MASK
 
 

@@ -533,6 +533,113 @@ def test_external_profiles_dir_honors_staging_and_in_flight_rules(home, tmp_path
     assert not vpp.verify_home(str(home), snap)["ok"]
 
 
+@pytest.mark.parametrize(
+    ("marker_name", "config_yaml", "plugin_name", "manifest_yaml"),
+    [
+        (
+            "default-plugins.installing-langfuse",
+            "plugins:\n  disabled:\n    - langfuse\n",
+            "langfuse",
+            "name: langfuse\n",
+        ),
+        (
+            "default-plugins.placed-langfuse",
+            "plugins:\n  enabled: [langfuse]\n",
+            "langfuse",
+            "name: langfuse\n",
+        ),
+        (
+            "left-core.installing-weixin",
+            "plugins:\n  enabled:\n    - weixin\n",
+            "weixin",
+            "name: weixin\n",
+        ),
+        (
+            "left-core.placed-weixin",
+            "plugins:\n  disabled: ['weixin']\n",
+            "weixin",
+            "name: weixin\n",
+        ),
+        (
+            "default-plugins.installing-weixin",
+            "plugins:\n  enabled: [platforms/weixin]\n",
+            "weixin",
+            "name: weixin\n",
+        ),
+        (
+            "default-plugins.installing-weixin",
+            "plugins: {disabled: [\"weixin-custom\"]}\n",
+            "weixin",
+            "name: weixin-custom\n",
+        ),
+        (
+            "default-plugins.installing-hermes-mobile-app-connector",
+            "_default_plugins_installed:\n  - hermes-mobile-app-connector\n",
+            "hermes-mobile-app-connector",
+            "name: hermes-mobile-app-connector\n",
+        ),
+        (
+            "left-core.placed-weixin",
+            "_left_core_installed: [weixin]\n",
+            "weixin",
+            "name: weixin\n",
+        ),
+    ],
+)
+def test_leftover_marker_never_hides_user_selected_or_recorded_plugin(
+    home, marker_name, config_yaml, plugin_name, manifest_yaml
+):
+    profile = home / "profiles" / "user-picked"
+    p_dir = profile / "plugins" / plugin_name
+    p_dir.mkdir(parents=True)
+    (p_dir / "plugin.yaml").write_text(manifest_yaml, encoding="utf-8")
+    (p_dir / "keep.txt").write_text("user data\n", encoding="utf-8")
+    meta = profile / "plugins" / ".install-metadata.json"
+    meta.write_text(
+        json.dumps({plugin_name: {"catalog": {"name": plugin_name}, "revision": "a" * 40}}),
+        encoding="utf-8",
+    )
+    (profile / "cache").mkdir(parents=True)
+    (profile / "cache" / marker_name).write_text("", encoding="utf-8")
+    (profile / "config.yaml").write_text(config_yaml, encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    keep_key = f"profiles/user-picked/plugins/{plugin_name}/keep.txt"
+    meta_key = "profiles/user-picked/plugins/.install-metadata.json"
+    assert keep_key in snap["entries"]
+    assert plugin_name in snap["entries"][meta_key]["install_metadata"]
+
+    shutil.rmtree(p_dir)
+    meta.write_text("{}", encoding="utf-8")
+    report = vpp.verify_home(str(home), snap)
+    assert not report["ok"]
+    assert keep_key in report["deleted"]
+    assert meta_key in report["modified"]
+
+
+def test_leftover_marker_fails_closed_when_config_yaml_is_malformed_or_runs_under_stdlib_only(home, tmp_path):
+    profile = home / "profiles" / "broken-cfg"
+    p_dir = profile / "plugins" / "langfuse"
+    p_dir.mkdir(parents=True)
+    (p_dir / "keep.txt").write_text("keep\n", encoding="utf-8")
+    (profile / "cache").mkdir(parents=True)
+    (profile / "cache" / "default-plugins.installing-langfuse").write_text("", encoding="utf-8")
+    (profile / "config.yaml").write_text("plugins: [unterminated\n", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert "profiles/broken-cfg/plugins/langfuse/keep.txt" in snap["entries"]
+
+    (profile / "config.yaml").write_text("plugins:\n  disabled:\n    - langfuse\n", encoding="utf-8")
+    snap_path = tmp_path / "stdlib-snap.json"
+    r = subprocess.run(
+        [sys.executable, "-I", "-S", VERIFIER, "snapshot", "--home", str(home), "--out", str(snap_path)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    stdlib_snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    assert "profiles/broken-cfg/plugins/langfuse/keep.txt" in stdlib_snap["entries"]
+
+
 def test_install_metadata_additive_update_tolerated_but_loss_or_tampering_fails(home):
     meta = home / "plugins" / ".install-metadata.json"
     initial = {

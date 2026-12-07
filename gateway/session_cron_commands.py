@@ -18,6 +18,16 @@ def cron_read(tokens):
     return None
 
 
+# Writes that only flip a job's paused fields and return at once (``pause|resume <id>`` and
+# ``pause|resume all``), unlike ``run``, which waits for the job, so a viewer's connection may send them.
+_INSTANT_WRITES = frozenset({'pause', 'resume'})
+
+
+def cron_instant_write(tokens) -> bool:
+    """True for a ``/cron`` write a viewer's connection may send (see ``_INSTANT_WRITES``)."""
+    return bool(tokens) and tokens[0].lower() in _INSTANT_WRITES
+
+
 async def run_cron(authority, arg) -> dict:
     """``/cron <arg>`` off the owner loop in the owning profile: the store is written here, never by a client."""
     from gateway.session_info_reads import owner_lines

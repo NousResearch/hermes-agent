@@ -3,8 +3,8 @@
 Callable from any thread, including a timer or the plugin's own background work with no session
 bound. The target is ``session_key`` or ``origin`` (the conversations ``inject_message`` reaches),
 else the session bound in the calling context. Consent is the ``conversation.cards`` capability,
-read from the plugin's own profile. Admission and delivery live in ``gateway/plugin_cards.py``;
-this side checks consent and hands the call to the gateway loop. Never raises.
+read from the plugin's own profile. The local backend resolves its live sessions and the gateway
+admits its own routes on its event loop. Never raises.
 
 ``cancelled``, ``post_failed`` and ``timeout`` are UNCERTAIN results (``certain: False``): the card
 may have landed. Do not inject a fallback turn on them. Retry the same card id and unchanged payload
@@ -26,6 +26,40 @@ logger = logging.getLogger("hermes_cli.plugins")
 CAPABILITY = "conversation.cards"
 _TIMEOUT_S = 30.0
 _POLL_S = 0.25  # how often a waiting thread checks that the gateway loop is still there
+
+
+# The standalone backend serves every loaded plugin profile and checks the target's own home.
+# Only its lifespan installs this hook; an unrelated plugin process never opens a session store.
+_tui_host = None
+
+
+def set_tui_host(host) -> None:
+    global _tui_host
+    _tui_host = host
+
+
+def has_tui_card_host() -> bool:
+    return _tui_host is not None
+
+
+def clear_tui_host(host) -> None:
+    global _tui_host
+    if _tui_host is host:
+        _tui_host = None
+
+
+def _local_post(host, ctx, card, key):
+    try:
+        return host(card, session_key=key, plugin_home=ctx._manager.home_path, plugin_id=ctx.plugin_id)
+    except Exception as exc:  # a store write may have committed before the exception
+        logger.warning("local plugin_card plugin=%s post failed", ctx.plugin_id, exc_info=True)
+        return _err("post_failed", str(exc)[:512])
+
+
+def _unavailable(host, origin):
+    if host is not None and origin is None:
+        return _err("no_conversation", "no live backend session of this plugin's profile matches the key")
+    return _err("gateway_unavailable", "no live gateway is running in this process")
 
 
 def _err(code: str, detail: str = "") -> dict[str, Any]:
@@ -76,10 +110,15 @@ async def apost(ctx: Any, card: Any, *, session_key=None, origin=None) -> dict[s
     key, where, refusal = _prepare(ctx, session_key, origin)
     if refusal is not None:
         return refusal
+    host = _tui_host
+    if host is not None and where is None:
+        result = await asyncio.to_thread(_local_post, host, ctx, card, key)
+        if result is not None:
+            return result
     from hermes_cli.plugin_messages import _gateway_loop
     runner, loop = _gateway_loop()
     if runner is None or loop is None:
-        return _err("gateway_unavailable", "no live gateway is running in this process")
+        return _unavailable(host, where)
     coro = _post(runner, ctx, card, key, where)
     try:
         task = loop.create_task(coro, context=_gateway_context(runner))
@@ -133,10 +172,15 @@ def post(ctx: Any, card: Any, *, session_key=None, origin=None) -> dict[str, Any
     key, where, refusal = _prepare(ctx, session_key, origin)
     if refusal is not None:
         return refusal
+    host = _tui_host
+    if host is not None and where is None:
+        result = _local_post(host, ctx, card, key)
+        if result is not None:
+            return result
     from hermes_cli.plugin_messages import _gateway_loop, _on_gateway_loop
     runner, loop = _gateway_loop()
     if runner is None or loop is None:
-        return _err("gateway_unavailable", "no live gateway is running in this process")
+        return _unavailable(host, where)
     if _on_gateway_loop():
         return _err("on_event_loop", "called from the gateway event loop: use await ctx.apost_card(...)")
     coro = _post(runner, ctx, card, key, where)

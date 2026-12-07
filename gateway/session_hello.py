@@ -36,17 +36,22 @@ def handlers(connection):
 async def hello(connection, ref, params):
     """Answer the folded handshake: capabilities, skin etag, every watermark's replay, open requests."""
     from tui_gateway.connection_capabilities import ClientCapabilitiesRefused, apply_client_capabilities
+    from tui_gateway.contracts.canonical_hello import MAX_HELLO_SESSIONS
 
+    raw_caps = params.get("capabilities")
+    if raw_caps is not None and not isinstance(raw_caps, dict):
+        raise AuthorityRefusal("invalid_params", field="capabilities")
+    watermarks = _validated_map(params.get("watermarks"), "watermarks", MAX_HELLO_SESSIONS)
+    epochs = _validated_map(params.get("session_epochs"), "session_epochs", MAX_HELLO_SESSIONS)
+    profiles = _validated_map(params.get("session_profiles"), "session_profiles", MAX_HELLO_SESSIONS)
     try:
-        capabilities = apply_client_capabilities(connection.transport, params.get("capabilities") or {})
+        capabilities = apply_client_capabilities(connection.transport, raw_caps or {})
     except ClientCapabilitiesRefused as exc:
         # Refused before anything else in the declaration took effect, as ``client.capabilities`` does.
         raise AuthorityRefusal("invalid_params", field="capabilities.client", detail=exc.problem) from exc
-    epochs = params.get("session_epochs") or {}
-    profiles = params.get("session_profiles") or {}
     replay, open_requests, seen = [], [], set()
     # Insertion order of ``watermarks`` is the client's own cursor order; nothing here re-sorts it.
-    for session_id, last_seen in (params.get("watermarks") or {}).items():
+    for session_id, last_seen in watermarks.items():
         entry, waiting = await _session_replay(
             connection, session_id, last_seen, epochs.get(session_id), profiles.get(session_id)
         )
@@ -59,6 +64,14 @@ async def hello(connection, ref, params):
             open_requests.append(request)
     return {"capabilities_result": capabilities, "skin_etag": _skin_etag(connection),
             "per_session_replay": replay, "open_requests": open_requests}
+
+
+def _validated_map(value, field: str, limit: int) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or len(value) > limit:
+        raise AuthorityRefusal("invalid_params", field=field)
+    return value
 
 
 async def _session_replay(connection, session_id, last_seen, epoch, profile=None):

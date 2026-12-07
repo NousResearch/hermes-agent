@@ -3,6 +3,7 @@ import { translateNow } from '@/i18n'
 import { $activeConnectionId } from '@/store/connections'
 import { dismissNotification, notify, RECOVERY_ACTIONS } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
+import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
 
 /**
  * Proactive warning when config.yaml has structure problems (a custom provider
@@ -74,4 +75,11 @@ export async function warnIfConfigIssues(): Promise<boolean> {
   })
 
   return true
+}
+
+/** Every proactive backend warning a boot or agent switch raises: a terminal backend that fails
+ * its probe, and config.yaml problems the gateway only printed to its own stderr. */
+export function warnIfBackendNeedsAttention(): void {
+  void warnIfTerminalBackendUnavailable()
+  void warnIfConfigIssues()
 }

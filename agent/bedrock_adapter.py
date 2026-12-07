@@ -421,6 +421,23 @@ def bedrock_openai_base_url(region: str) -> str:
     return f"https://bedrock-mantle.{resolved}.api.aws/openai/v1"
 
 
+def bedrock_openai_runtime_base_url(region: str) -> str:
+    """Base URL for the Mantle OpenAI-compatible route (#149486).
+
+    A key_cmd bearer targets the user's own gateway, never Amazon's real Mantle host: it always
+    needs the active context's AWS_ENDPOINT_URL_BEDROCK_RUNTIME, the same endpoint
+    ``bedrock_runtime_base_url`` requires for the Converse/AnthropicBedrock paths. A plain
+    AWS_BEARER_TOKEN_BEDROCK (AWS IAM Identity Center) and unscoped SDK auth are legitimate at
+    Amazon's host and keep riding the real regional Mantle endpoint."""
+    from agent.secret_scope import current_secret_scope
+    if _bedrock_command_token_source() is not None:
+        scope = current_secret_scope()
+        endpoint = _scoped_bedrock_endpoint(os.environ if scope is None else scope, "bedrock-runtime", required=True)
+        assert endpoint is not None  # required=True always raises instead of returning None
+        return endpoint
+    return bedrock_openai_base_url(region)
+
+
 def _mantle_url_parts(base_url: str) -> tuple[Optional[str], str]:
     """(region or None if not a Mantle host, normalized path) for a base URL."""
     parsed = urlparse(str(base_url or ""))

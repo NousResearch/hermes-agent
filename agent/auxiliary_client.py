@@ -4541,7 +4541,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
     try:
         from agent.bedrock_adapter import (
             has_aws_credentials, is_anthropic_bedrock_model, resolve_bedrock_runtime_region,
-            bedrock_openai_uses_mantle, bedrock_openai_base_url, resolve_bedrock_bearer_token,
+            bedrock_openai_uses_mantle, bedrock_openai_runtime_base_url, resolve_bedrock_bearer_token,
             configure_bedrock_openai_client_kwargs,
         )
         from agent.anthropic_adapter import build_anthropic_bedrock_client
@@ -4561,7 +4561,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
         # Module-level lazy ``OpenAI`` proxy on purpose so tests can patch("agent.auxiliary_client.OpenAI").
         client_kwargs: dict[str, Any] = {
             "api_key": resolve_bedrock_bearer_token() or "aws-sdk",
-            "base_url": bedrock_openai_base_url(region),
+            "base_url": bedrock_openai_runtime_base_url(region),  # key_cmd bearer: own gateway, never AWS (#149486)
         }
         configure_bedrock_openai_client_kwargs(client_kwargs)
         client = OpenAI(**client_kwargs)

@@ -43,6 +43,7 @@ def adapter(monkeypatch):
     inst._bot_user_id = "bot-user-id"
     inst._cb_host, inst._cb_port, inst._cb_secret = "127.0.0.1", 18766, "test-secret"
     inst._cb_rate = {}
+    inst._cb_peer_nets = None
     inst._cb_pending = {}
     inst._mm_pickers = {}
     inst._mm_clarifies = {}
@@ -365,3 +366,83 @@ async def test_gate_none_is_not_a_refusal_clarify_tap_proceeds(adapter):
     body = _json.loads(resp.text)
     assert "p1" not in adapter._mm_clarifies, "None-gate must be a pass-through"
     assert "update" in body
+
+
+# --- callback peer pinning (review round 3, P1: forged tap resolves approvals as anyone) --
+#
+# The URL secret is a bearer capability that ships in the card's props, so on any bind
+# that reaches beyond loopback the NETWORK POSITION must be enforced, not merely
+# recommended: only the Mattermost server's own peer address may deliver taps.
+
+import ipaddress as _ip
+
+
+@pytest.mark.asyncio
+async def test_non_pinned_peer_refused_before_anything_else(adapter):
+    adapter._cb_peer_nets = [_ip.ip_network("198.51.100.7")]
+    adapter._cb_pending = _approval_entry()
+    resp = await adapter._handle_mm_callback(_FakeRequest(
+        {"user_id": "u1", "context": {"rid": "req1", "ch": "once"}},
+        secret="test-secret", remote="203.0.113.7"))
+    assert resp.status == 403
+    assert "req1" in adapter._cb_pending, "a refused peer must never touch the card"
+
+
+@pytest.mark.asyncio
+async def test_pinned_peer_passes_the_gate(adapter):
+    adapter._cb_peer_nets = [_ip.ip_network("198.51.100.0/29")]
+    adapter._cb_pending = {}
+    resp = await adapter._handle_mm_callback(_FakeRequest(
+        {"user_id": "u1", "context": {"rid": "nope", "ch": "once"}},
+        secret="test-secret", remote="198.51.100.7"))
+    assert resp.status != 403, "a pinned peer reaches the normal (here unknown-rid) path"
+
+
+@pytest.mark.asyncio
+async def test_configure_peers_prefers_the_explicit_list(adapter):
+    adapter._cb_bind = "0.0.0.0"
+    adapter.config = SimpleNamespace(extra={"callback_allowed_peers": "10.0.0.5, 192.168.0.0/24"})
+    await adapter._cb_configure_peers()
+    assert adapter._cb_peer_nets == [_ip.ip_network("10.0.0.5"), _ip.ip_network("192.168.0.0/24")]
+
+
+@pytest.mark.asyncio
+async def test_configure_peers_derives_the_server_url_host(adapter, monkeypatch):
+    import asyncio as _aio
+    adapter._cb_bind = "0.0.0.0"
+    adapter._base_url = "http://mm.invalid:8065"
+
+    async def fake_ai(*args, **kw):  # patched at class level: called bound, (loop, host, port, ...)
+        return [(2, 1, 6, "", ("198.51.100.9", 0))]
+
+    monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", fake_ai)
+    await adapter._cb_configure_peers()
+    assert adapter._cb_peer_nets == [_ip.ip_address("198.51.100.9")]
+
+
+@pytest.mark.asyncio
+async def test_configure_peers_warn_only_when_derivation_fails(adapter, monkeypatch):
+    import asyncio as _aio
+    adapter._cb_bind = "0.0.0.0"
+    adapter._base_url = "http://unresolvable.invalid:8065"
+
+    async def boom(*args, **kw):  # bound call, see above
+        raise OSError("no dns")
+
+    monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", boom)
+    await adapter._cb_configure_peers()
+    assert adapter._cb_peer_nets is None, "unknown topology stays warn-only, never bricked"
+
+
+@pytest.mark.asyncio
+async def test_loopback_bind_without_config_stays_unpinned(adapter, monkeypatch):
+    import asyncio as _aio
+    adapter._cb_bind = "127.0.0.1"
+    adapter._base_url = "http://mm.invalid:8065"
+
+    async def never(*args, **kw):  # bound call, see above; patched on the loop class
+        raise AssertionError("loopback bind must not derive peers")
+
+    monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", never)
+    await adapter._cb_configure_peers()
+    assert adapter._cb_peer_nets is None

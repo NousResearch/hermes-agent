@@ -210,6 +210,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._cb_pending: dict[str, Any] = {}  # request_id → {post_id, channel_id, session_key, created}
         self._cb_settle_tasks: set = set()  # in-flight retire edits (approval-wait observers)
         self._cb_rate: dict[str, tuple[float, int]] = {}  # peer ip → (window start, hits)
+        self._cb_peer_nets: Optional[list] = None  # None = no pinning; else only these peers may deliver taps
         self._mm_pickers: dict[str, Any] = {}  # post_id → model-picker state (bounded by _PICKER_CAP)
         self._mm_clarifies: dict[str, Any] = {}  # post_id → clarify card state
         self._mm_confirms: dict[str, Any] = {}  # post_id → slash-confirm card state
@@ -817,6 +818,49 @@ class MattermostAdapter(BasePlatformAdapter):
 
     _CALLBACK_CHOICES = frozenset({"once", "session", "always", "deny"})
 
+    async def _cb_configure_peers(self) -> None:
+        """Peer pinning for the callback listener: WHICH network peers may deliver taps.
+
+        An explicit ``callback_allowed_peers`` (comma-separated IPs/CIDRs) decides wherever
+        it is set — the escape hatch for a proxy in front of Mattermost, whose IP is then the
+        real peer and the URL host would be the wrong one. When unset and the bind reaches
+        beyond loopback, the configured server URL's host is resolved as best-effort pinning:
+        Mattermost POSTs integration actions from its own process, so for a direct URL the
+        peer IS that host. Derivation failing leaves the listener warn-only rather than
+        bricking unknown topologies. Loopback binds need no pinning — reachability is already
+        the boundary there, and the per-startup URL secret plus the identity gates stand.
+        """
+        import ipaddress
+        from urllib.parse import urlparse
+        raw = str(_extra_or_secret(self.config.extra, "callback_allowed_peers", "MATTERMOST_CALLBACK_ALLOWED_PEERS", "") or "")
+        nets: list = []
+        for item in raw.replace(";", ",").split(","):
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                nets.append(ipaddress.ip_network(item, strict=False))
+            except ValueError:  # health: allow BLE001 -- a bad CIDR entry is a config typo, not a crash
+                logger.warning("Mattermost: ignoring unparsable callback_allowed_peers entry %r", item)
+        source = "callback_allowed_peers"
+        if not nets and self._cb_bind not in ("127.0.0.1", "localhost", "::1"):
+            source = "MATTERMOST_URL host"
+            host = urlparse(self._base_url).hostname or ""
+            try:
+                infos = await asyncio.get_running_loop().getaddrinfo(host, None) if host else []
+                nets = [ipaddress.ip_address(a) for a in dict.fromkeys(i[4][0] for i in infos)]
+            except (OSError, ValueError):
+                source = ""
+                nets = []
+        self._cb_peer_nets = nets or None
+        if self._cb_peer_nets:
+            logger.info("Mattermost: callback peer pinning ON (%d network(s) from %s)", len(nets), source)
+        elif self._cb_bind not in ("127.0.0.1", "localhost", "::1"):
+            logger.warning("Mattermost: callback listener is reachable beyond loopback (%s) with NO peer "
+                           "pinning — set callback_allowed_peers (or firewall the bind) to the Mattermost "
+                           "server; the callback URL is readable in card props by anyone who can read the card",
+                           self._cb_bind)
+
     async def _start_callback_listener(self) -> None:
         """Serve the button-callback route (idempotent: a reconnect keeps the running listener).
 
@@ -839,11 +883,7 @@ class MattermostAdapter(BasePlatformAdapter):
             return
         self._cb_runner = runner
         logger.info("Mattermost: button-callback listener on %s:%s", self._cb_bind, self._cb_port)
-        if self._cb_bind not in ("127.0.0.1", "localhost", "::1"):
-            logger.warning("Mattermost: callback listener is reachable beyond loopback (%s) — "
-                           "restrict it to the Mattermost server at the firewall; the callback URL "
-                           "is readable in card props by anyone who can read the card",
-                           self._cb_bind)
+        await self._cb_configure_peers()
 
     async def _stop_callback_listener(self) -> None:
         runner, self._cb_runner = self._cb_runner, None
@@ -1019,9 +1059,24 @@ class MattermostAdapter(BasePlatformAdapter):
         _retire_after_settle()  # a settle that landed while the card was in flight
         return SendResult(success=True, message_id=data["id"])
 
+    def _cb_peer_allowed(self, peer: str) -> bool:
+        """Whether ``peer`` is one of the pinned callback sources (see _cb_configure_peers).
+        No pinning configured is permissive — the secret path and identity gates stand; an
+        unparseable remote against a pinned list never passes."""
+        if self._cb_peer_nets is None:
+            return True
+        import ipaddress
+        try:
+            peer_ip = ipaddress.ip_address(peer)
+        except ValueError:
+            return False
+        return any(peer_ip in net for net in self._cb_peer_nets)
+
     async def _handle_mm_callback(self, request: Any) -> Any:
         """One button tap. Defense in depth (the platform signs nothing on action callbacks, so
-        the body is treated as a self-report): rate limit → secret path → pending-card match →
+        the body is treated as a self-report): rate limit → pinned peer (non-loopback binds:
+        only the Mattermost server's network, see ``_cb_configure_peers``) → secret path →
+        pending-card match →
         tap↔card binding (body post/channel must equal the registry's own card state) →
         server-side identity check (``_tapper_verified`` re-reads the claimed user from the
         channel-membership API, fail-closed) → sender authorization gate → the card's own
@@ -1036,6 +1091,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if self._cb_rate_limited(peer):
             logger.warning("Mattermost: callback rate limit exceeded (peer %s)", peer)
             return aiohttp.web.json_response({"id": "mm-callback-rate-limited"}, status=429)
+        if not self._cb_peer_allowed(peer):
+            logger.warning("Mattermost: callback refused from non-pinned peer %s", peer)
+            return aiohttp.web.json_response({"id": "mm-callback-peer-pinned"}, status=403)
         secret = request.match_info.get("secret", "")
         if not secret or not hmac.compare_digest(secret, self._cb_secret):
             logger.warning("Mattermost: callback rejected — unknown secret path (peer %s)", request.remote)

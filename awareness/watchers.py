@@ -1,0 +1,152 @@
+"""Built-in pull watchers as data: per app, which read-only tools form its change feed and where the
+items, ids, cursor and summary fields sit in their responses.
+
+Every tool named here must be on ``tools.connectors.read_allowlist.READ_ALLOWLIST`` (a hosted call to
+anything else is refused by ``connector_read``). An MCP server gets the definition whose feed tool it
+exposes under the same name, read-only marked like any other MCP read.
+
+Outlook has no row yet: its change-feed tool slugs are not confirmed on the Portal listing.
+
+A path is a tuple of steps: a key, ``"*"`` (every element of a list, flattened), or a mapping
+(the first list element whose fields match it, e.g. a Gmail header by name). Placeholders in call
+arguments: ``{cursor}``, ``{now}`` (tick start, RFC 3339), ``{horizon}`` (now + the app's window),
+``{id}`` (the item id, detail calls only). An argument whose placeholder has no value is dropped.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from types import MappingProxyType
+from typing import Any, Mapping, Optional
+
+__all__ = ["DEFINITIONS", "Call", "CursorFrom", "WatcherDefinition", "path_get", "path_values"]
+
+Path = tuple[Any, ...]
+
+
+class CursorFrom(str, Enum):
+    response = "response"      # the feed response carries the next cursor (Gmail historyId)
+    tick_start = "tick_start"  # the tick's start time (Calendar updatedMin)
+    max_item = "max_item"      # the largest value of an item field (Slack ts)
+
+
+@dataclass(frozen=True)
+class Call:
+    tool: str
+    args: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class WatcherDefinition:
+    app: str
+    feed: Call                          # incremental: uses {cursor}
+    items: Path                         # where the changed items sit in a feed response
+    item_id: tuple[tuple[Path, ...], ...]  # parts joined with ":"; each part: candidate paths
+    cursor_from: CursorFrom
+    summary: Mapping[str, tuple[Path, ...]]   # field -> candidate paths, first non-empty wins
+    cursor_path: Path = ()              # CursorFrom.response / max_item: where the cursor sits
+    bootstrap: Optional[Call] = None    # first tick (no cursor): recent items instead of the feed
+    bootstrap_items: Path = ()
+    start_cursor: Optional[Call] = None # first tick: the call whose response holds the first cursor
+    start_cursor_path: Path = ()
+    detail: Optional[Call] = None       # per item, when the feed only names it: uses {id}
+    detail_unless: str = ""             # skip the detail call for an item that already has this key
+    next_page: Path = ()                # response path of the next page token
+    page_arg: str = ""
+    window_days: int = 0                # {horizon} = now + window_days
+
+
+_GMAIL_ID = (("id",), ("messageId",))
+_GMAIL_SUMMARY = {
+    "from": (("sender",), ("payload", "headers", {"name": "From"}, "value")),
+    "subject": (("subject",), ("payload", "headers", {"name": "Subject"}, "value")),
+    "snippet": (("snippet",), ("preview", "body")),
+    "labels": (("labelIds",),),
+    "thread": (("threadId",),),
+}
+
+DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
+    "gmail": WatcherDefinition(
+        app="gmail",
+        start_cursor=Call("GMAIL_GET_PROFILE", {"user_id": "me"}),
+        start_cursor_path=("historyId",),
+        bootstrap=Call("GMAIL_FETCH_EMAILS", {"user_id": "me", "max_results": 10, "label_ids": ["INBOX"],
+                                              "include_payload": False}),
+        bootstrap_items=("messages", "*"),
+        feed=Call("GMAIL_LIST_HISTORY", {"user_id": "me", "start_history_id": "{cursor}",
+                                         "history_types": ["messageAdded"], "max_results": 100}),
+        items=("history", "*", "messagesAdded", "*", "message"),
+        next_page=("nextPageToken",), page_arg="page_token",
+        cursor_from=CursorFrom.response, cursor_path=("historyId",),
+        detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
+                                                          "format": "metadata"}),
+        detail_unless="subject",
+        item_id=(_GMAIL_ID,),
+        summary=_GMAIL_SUMMARY,
+    ),
+    "googlecalendar": WatcherDefinition(
+        app="googlecalendar",
+        feed=Call("GOOGLECALENDAR_EVENTS_LIST", {
+            "calendarId": "primary", "updatedMin": "{cursor}", "timeMin": "{now}", "timeMax": "{horizon}",
+            "singleEvents": True, "showDeleted": True, "maxResults": 100}),
+        items=("items", "*"),
+        next_page=("nextPageToken",), page_arg="pageToken",
+        cursor_from=CursorFrom.tick_start,
+        window_days=14,
+        # One row per revision: a later edit of the same event is a new change.
+        item_id=((("id",),), (("updated",),)),
+        summary={
+            "title": (("summary",),),
+            "start": (("start", "dateTime"), ("start", "date")),
+            "organizer": (("organizer", "email"),),
+            "status": (("status",),),
+        },
+    ),
+    "slack": WatcherDefinition(
+        app="slack",
+        # "to:me" is Slack search's DMs-and-mentions view; the filter keeps only those two kinds.
+        feed=Call("SLACK_SEARCH_MESSAGES", {"query": "to:me", "sort": "timestamp", "sort_dir": "desc",
+                                            "count": 50}),
+        items=("messages", "matches", "*"),
+        cursor_from=CursorFrom.max_item, cursor_path=("ts",),
+        item_id=((("channel", "id"),), (("ts",),)),
+        summary={
+            "from": (("username",), ("user",)),
+            "channel": (("channel", "name"),),
+            "text": (("text",),),
+        },
+    ),
+})
+
+
+def _unwrap(value: Any) -> Any:
+    """Hosted responses arrive wrapped in ``{"data": ...}`` (sometimes twice); MCP ones bare."""
+    while isinstance(value, Mapping) and isinstance(value.get("data"), Mapping):
+        value = value["data"]
+    return value
+
+
+def path_values(value: Any, path: Path) -> list[Any]:
+    """Every value at ``path`` (``"*"`` fans out over lists)."""
+    current = [_unwrap(value)]
+    for step in path:
+        nxt: list[Any] = []
+        for node in current:
+            if step == "*":
+                nxt.extend(node if isinstance(node, list) else [])
+            elif isinstance(step, Mapping):
+                match = next((el for el in node if isinstance(el, Mapping)
+                              and all(el.get(k) == v for k, v in step.items())), None) \
+                    if isinstance(node, list) else None
+                if match is not None:
+                    nxt.append(match)
+            elif isinstance(node, Mapping) and step in node:
+                nxt.append(_unwrap(node[step]))
+        current = nxt
+    return current
+
+
+def path_get(value: Any, path: Path) -> Any:
+    found = path_values(value, path)
+    return found[0] if found else None

@@ -730,6 +730,8 @@ exclude-newer-package = { certifi = false, ty = "2026-12-03T12:00:00Z" }
 include = [
   "agent",
   "agent.*",
+  "awareness",
+  "awareness.*",
   "tools",
   "tools.*",
   "hermes_cli",

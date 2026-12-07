@@ -142,6 +142,10 @@ Manage accounts in any of these places:
 
 Scripts read connected apps without the model through `hermes connectors call` (read-only tools only),
 for example a [cron watcher](cron.md#watching-a-connected-app) that wakes the agent only on new mail.
+
+To have Hermes notice changes in an account by itself, turn on [watching](watching-accounts.md) for it
+(`hermes connectors watch gmail/work on`, or answer yes after connecting). Nothing is watched by
+default.
 - [Nous Portal](https://portal.nousresearch.com).
 
 ---

@@ -1966,10 +1966,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
         },
-        # Remote connector discovery/lifecycle through the Nous tool gateway.
-        # The flag is the user's off switch; availability additionally requires
-        # the portal sign-in every managed tool gates on.
-        "connectors": {"enabled": True},
+        # Remote connector discovery/lifecycle through the Nous tool gateway. ``enabled`` is the user's
+        # off switch (availability also needs the portal sign-in); ``watch`` lists the accounts the
+        # user let Hermes watch for changes (`hermes connectors watch`), empty = nothing watched.
+        "connectors": {"enabled": True, "watch": []},
     },
     "logging": {  # File logging to ~/.hermes/logs/: agent.log captures INFO+, errors.log WARNING+.
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING

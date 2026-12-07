@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from cron.builtin_jobs import builtin_runner
 from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from pathlib import Path
@@ -583,6 +584,9 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        if (builtin := builtin_runner(script_path)) is not None:
+            # Hermes's own job code (cron.builtin_jobs), run in process under the bound profile scope.
+            return builtin(job)
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
                                interpreter=job.get("interpreter"))
 

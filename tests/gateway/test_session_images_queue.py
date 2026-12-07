@@ -1,4 +1,5 @@
 """Non-canonical image.attach_bytes -> plain prompt.submit queueing on the gateway authority."""
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -342,3 +343,115 @@ async def test_sibling_profile_staged_images_stay_profile_scoped(tmp_path, monke
         assert ops_conn.staged_images.get('s')
         await primary.close()
         assert not ops_conn.staged_images
+
+
+@pytest.mark.asyncio
+async def test_canonical_clients_never_auto_attach_deleted_staged_images(tmp_path, monkeypatch):
+    """TUI (runtime.describe) and desktop/webapp/tui clients manage attachments explicitly."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with open_persistence(profile_scope(home=home)) as db:
+        authority = _make_authority(home, db, monkeypatch)
+
+        # Case 1: TUI negotiates runtime.describe, pastes an image, deletes the chip, sends text only.
+        tui = _attach_connection(authority, sub_id='tui-viewer')
+        described = await tui.dispatch({'id': 1, 'method': 'runtime.describe', 'params': {}})
+        assert 'result' in described, described
+        uploaded = await _upload(tui, PNG, 'deleted-paste.png')
+        assert 'result' in uploaded, uploaded
+        assert not tui.staged_images.get('s')
+        sent = await _submit(tui, 'tui-text-only', 'Plain text after deleting image')
+        assert 'result' in sent, sent
+        assert 'attachments_v1' not in _admission_payload(db, 'tui-text-only')
+
+        # Explicit attachments still work unchanged on canonical connections.
+        explicit = await _submit(
+            tui, 'tui-explicit', 'Explicit image',
+            attachments=[{'path': uploaded['result']['path'], 'mime': uploaded['result']['mime']}],
+        )
+        assert 'result' in explicit, explicit
+        assert _admission_payload(db, 'tui-explicit')['attachments_v1']['media_types'] == ['image/png']
+        await tui.close()
+
+        # Case 2: Desktop / Webapp client label via client.capabilities never auto-attaches.
+        desktop = _attach_connection(authority, sub_id='desktop-viewer')
+        desktop.transport.client_identity = {'kind': 'desktop', 'name': 'hermes-desktop'}
+        up_desktop = await _upload(desktop, PNG, 'desktop-deleted.png')
+        assert 'result' in up_desktop, up_desktop
+        sent_desktop = await _submit(desktop, 'desktop-text-only', 'Text only')
+        assert 'result' in sent_desktop, sent_desktop
+        assert 'attachments_v1' not in _admission_payload(db, 'desktop-text-only')
+        await desktop.close()
+
+        # Case 3: Mobile / unlabeled clients still auto-attach on plain prompt.submit.
+        mobile = _attach_connection(authority, sub_id='mobile-viewer')
+        mobile.transport.client_identity = {'kind': 'mobile', 'name': 'hermes-mobile-ios'}
+        up_mobile = await _upload(mobile, PNG, 'mobile.png')
+        assert 'result' in up_mobile, up_mobile
+        sent_mobile = await _submit(mobile, 'mobile-plain', 'Describe this photo')
+        assert 'result' in sent_mobile, sent_mobile
+        assert _admission_payload(db, 'mobile-plain')['attachments_v1']['media_types'] == ['image/png']
+        await mobile.close()
+
+
+@pytest.mark.asyncio
+async def test_upload_during_in_flight_plain_submit_is_kept_for_next_submit(tmp_path, monkeypatch):
+    """An image staged while a plain submit awaits authority.submit is not discarded."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with open_persistence(profile_scope(home=home)) as db:
+        authority = _make_authority(home, db, monkeypatch)
+        owner = _attach_connection(authority)
+
+        first_img = await _upload(owner, PNG, 'first.png')
+        assert 'result' in first_img, first_img
+
+        real_submit = authority.submit
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def gated_submit(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await real_submit(*args, **kwargs)
+
+        monkeypatch.setattr(authority, 'submit', gated_submit)
+        in_flight = asyncio.create_task(_submit(owner, 'turn-1', 'First turn'))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        # Stage a second image while turn-1 is still awaiting authority.submit.
+        second_img = await _upload(owner, GIF, 'second.gif')
+        assert 'result' in second_img, second_img
+        release.set()
+        r1 = await asyncio.wait_for(in_flight, timeout=2.0)
+        assert 'result' in r1, r1
+        assert _admission_payload(db, 'turn-1')['attachments_v1']['media_types'] == ['image/png']
+
+        monkeypatch.setattr(authority, 'submit', real_submit)
+        r2 = await _submit(owner, 'turn-2', 'Second turn')
+        assert 'result' in r2, r2
+        assert _admission_payload(db, 'turn-2')['attachments_v1']['media_types'] == ['image/gif']
+        await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_same_connection_retry_of_plain_submit_reuses_admitted_staged_images(tmp_path, monkeypatch):
+    """Retrying a plain prompt.submit with the same submission_id on the same socket returns the receipt."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with open_persistence(profile_scope(home=home)) as db:
+        authority = _make_authority(home, db, monkeypatch)
+        owner = _attach_connection(authority)
+
+        uploaded = await _upload(owner, PNG, 'retry.png')
+        assert 'result' in uploaded, uploaded
+
+        first = await _submit(owner, 'same-sub-id', 'Lost ACK turn')
+        assert 'result' in first, first
+        retry = await _submit(owner, 'same-sub-id', 'Lost ACK turn')
+        assert 'result' in retry, retry
+        assert retry['result']['admission_id'] == first['result']['admission_id']
+        await owner.close()

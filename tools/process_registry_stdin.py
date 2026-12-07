@@ -11,6 +11,8 @@ is plain data and is never doubled.
 import importlib.util
 import sys
 import threading
+import weakref
+from dataclasses import dataclass, field
 
 try:
     import termios
@@ -65,47 +67,63 @@ def stdin_unavailable_error(session) -> str:
             "Relaunch it with terminal(background=true, pty=true) to send input.")
 
 
-_lock_guard = threading.Lock()
+@dataclass
+class _PtyInput:
+    """What the agent has typed into one PTY: ``line`` is the pending edit buffer (``None`` once the
+    settings were unreadable: close then sends one EOF), ``lnext`` a literal-next waiting for its
+    byte. ``lock`` covers writing a chunk and replaying it, and deciding and sending EOFs: the
+    reader thread's query replies and write_stdin otherwise record in a different order than the
+    terminal received them."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    line: bytearray | None = field(default_factory=bytearray)
+    lnext: bool = False
 
 
-def _input_lock(pty) -> threading.Lock:
-    """One lock per PTY over writing a chunk and replaying it, and over deciding and sending EOFs:
-    the reader thread's query replies and write_stdin otherwise record in a different order than
-    the terminal received them."""
-    with _lock_guard:
-        lock = getattr(pty, "_hermes_input_lock", None)
-        if lock is None:
-            lock = pty._hermes_input_lock = threading.Lock()
-    return lock
+# Keyed by the PTY object, not stored on it: the PTY is a foreign object (ptyprocess, a test fake).
+_inputs: "weakref.WeakKeyDictionary[object, _PtyInput]" = weakref.WeakKeyDictionary()
+_inputs_guard = threading.Lock()
+
+
+def _input(pty) -> _PtyInput:
+    with _inputs_guard:
+        return _inputs.setdefault(pty, _PtyInput())
+
+
+def _line_attrs(pty):
+    """The PTY's termios attributes, or ``None`` when unreadable (closed fd, no fd)."""
+    if termios is None:
+        return None
+    try:
+        return termios.tcgetattr(pty.fd)
+    except (termios.error, OSError, AttributeError, ValueError, TypeError):
+        return None
 
 
 def write_pty(pty, raw: bytes) -> None:
     """Write ``raw`` to a POSIX PTY and replay it through the line discipline (see _record_write)."""
-    with _input_lock(pty):
+    state = _input(pty)
+    with state.lock:
         pty.write(raw)
-        _record_write(pty, raw)
+        _record_write(state, pty, raw)
 
 
-def _record_write(pty, raw: bytes) -> None:
+def _record_write(state: _PtyInput, pty, raw: bytes) -> None:
     """Replay a write through the line discipline the PTY has now, keeping its pending edit buffer
     and a pending literal-next (Ctrl-V quotes the next byte, even one in a later write).
 
     The last byte alone does not say whether a line is pending: an erased character leaves the buffer
-    empty, and ``IGNCR`` drops a trailing CR. ``None`` = settings unreadable (close sends one EOF)."""
+    empty, and ``IGNCR`` drops a trailing CR."""
     if not raw or termios is None:
         return
-    try:
-        attrs = termios.tcgetattr(pty.fd)
-    except (termios.error, OSError, AttributeError, ValueError):
-        attrs = None
-    line, literal = getattr(pty, "_hermes_line", bytearray()), getattr(pty, "_hermes_lnext", False)
+    attrs = _line_attrs(pty)
+    line, literal = state.line, state.lnext
     if attrs is None:
         line, literal = None, False
     elif not attrs[3] & termios.ICANON:
         line, literal = bytearray(), False  # raw mode: every byte is readable at once, nothing pends
     elif line is not None:
         literal = _canonical_feed(line, raw, attrs, literal)
-    pty._hermes_line, pty._hermes_lnext = line, literal
+    state.line, state.lnext = line, literal
 
 
 def _cc(cc, index_name: str) -> int | None:
@@ -192,21 +210,18 @@ def send_pty_eof(pty) -> None:
     """End the reader's input with as many EOFs as the edit buffer needs: a pending literal-next
     takes the first one as data, a non-empty line takes one to be handed over, and one more then
     reports end of input."""
-    with _input_lock(pty):
-        for _ in range(_eofs_needed(pty)):
+    state = _input(pty)
+    with state.lock:
+        for _ in range(_eofs_needed(state, pty)):
             pty.sendeof()
-        if getattr(pty, "_hermes_line", None) is not None:
-            pty._hermes_line, pty._hermes_lnext = bytearray(), False  # the EOFs handed everything over
+        if state.line is not None:
+            state.line, state.lnext = bytearray(), False  # the EOFs handed everything over
 
 
-def _eofs_needed(pty) -> int:
-    line, literal = getattr(pty, "_hermes_line", None), getattr(pty, "_hermes_lnext", False)
-    if termios is None or (not line and not literal):
+def _eofs_needed(state: _PtyInput, pty) -> int:
+    if termios is None or (not state.line and not state.lnext):
         return 1  # nothing pending, or unknown settings: the single EOF that main always sent
-    try:
-        lflag = termios.tcgetattr(pty.fd)[3]
-    except (termios.error, OSError, AttributeError, ValueError):
+    attrs = _line_attrs(pty)
+    if attrs is None or not attrs[3] & termios.ICANON:
         return 1
-    if not lflag & termios.ICANON:
-        return 1
-    return 3 if literal else 2
+    return 3 if state.lnext else 2

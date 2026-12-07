@@ -293,7 +293,7 @@ function peerCount(connections: RelayConnection[]): number {
 
 /** Human label per connection id, from the registry — the only place that has one.
  *  A `host.profileRoutes()` route carries identity alone, so without this the roster a
- *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", tools/bot_mode_probe.py) and
+ *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", bots/roster_probe.py) and
  *  its refusal text name machines by raw connection id. A build with no registry rejects
  *  the call, and ids stay. */
 async function connectionLabels(): Promise<Map<string, string>> {

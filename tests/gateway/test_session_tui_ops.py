@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import transcript_rows
 from tests.gateway.test_session_busy_controls import owner, settled
 from tests.gateway.fixtures.local_recovery_probe import rpc, websocket
 
@@ -155,16 +156,16 @@ def test_session_export_json_restores_with_its_title_through_import_sessions(tmp
                 assert 'result' in renamed, renamed
                 data = json.loads((await rpc(ws, 'session.export', session_id=sid, format='json'))['result']['content'])
                 assert data['title'] == 'Saved Title' and all('active' in m for m in data['messages']), data
-                with SessionDB(db_path=tmp_path / 'restored.db') as restored:
-                    assert restored.import_sessions([data])['ok']
-                    assert restored.get_session(data['id'])['title'] == 'Saved Title'
-                    assert 'SAVE_ME' in [m['content'] for m in restored.get_messages(data['id'])]
+                with open_persistence(profile_scope(home=tmp_path / 'restored')) as restored:
+                    assert restored.maintenance.import_sessions([data]).ok
+                    assert restored.sessions.get(data['id']).title == 'Saved Title'
+                    assert 'SAVE_ME' in [m['content'] for m in transcript_rows(restored, data['id'])]
         asyncio.run(probe())
 
 def _checkpoint(home, cwd, reason):
     """A checkpoint in the owner profile's shared store (what the agent takes before a write)."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.checkpoint_manager import CheckpointManager
+    from agent.checkpoints.manager import CheckpointManager
     token = set_hermes_home_override(str(home))
     try:
         assert CheckpointManager(enabled=True).ensure_checkpoint(str(cwd), reason)
@@ -238,7 +239,7 @@ def test_rollback_lists_diffs_and_restores_the_session_cwd_and_rewinds_the_last_
 def _agent_write(home, path, text):
     """A file write Hermes made (and recorded in the agent-write ledger that safe restore reads)."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.checkpoint_manager import CheckpointManager
+    from agent.checkpoints.manager import CheckpointManager
     path.write_text(text)
     token = set_hermes_home_override(str(home))
     try:
@@ -355,11 +356,29 @@ def test_cli_only_commands_refuse_with_what_to_use_instead(tmp_path):
         async def probe():
             async with websocket(home, desc) as ws:
                 sid = (await rpc(ws, 'session.create', request_id='refuse', source='tui', toolsets=[]))['result']['session_id']
-                for command, hint in [('export', 'hermes profile export'), ('import x.tar.gz', 'hermes profile import'),
-                                      ('snapshot', 'hermes backup'), ('snap list', 'hermes backup'),
-                                      ('handoff telegram', 'hermes --cli'), ('hatch a cat', 'hermes --cli'),
+                for command, hint in [('backup export', 'hermes profile export'),
+                                      ('backup import x.tar.gz', 'hermes profile import'),
+                                      ('backup snapshot', 'hermes backup'), ('backup snapshot list', 'hermes backup'),
+                                      ('handoff telegram', 'hermes --cli'), ('pet hatch a cat', 'hermes --cli'),
                                       ('worktree new', 'hermes -w'), ('palette', 'Type /')]:
                     refused = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['error']
                     assert refused['message'] == 'unsupported_command', (command, refused)
                     assert hint in refused['data'].get('detail', ''), (command, refused)
+        asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_retired_names_and_platform_verbs_answer_a_local_session(tmp_path):
+    """A retired name answers its rename and runs nothing; ``/platforms pause`` names where it works."""
+    from hermes_cli.commands import retired_command_notice
+    with owner(tmp_path) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = (await rpc(ws, 'session.create', request_id='retired', source='tui', toolsets=[]))['result']['session_id']
+                for command in ('snapshot list', 'export', 'platform pause telegram', 'set_home'):
+                    answer = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['result']
+                    assert answer['output'] == retired_command_notice(command.split()[0]), (command, answer)
+                paused = (await rpc(ws, 'slash.exec', command='platforms pause telegram', session_id=sid))['error']
+                assert paused['message'] == 'unsupported_command', paused
+                assert '/platforms pause' in paused['data'].get('detail', ''), paused
         asyncio.run(probe())

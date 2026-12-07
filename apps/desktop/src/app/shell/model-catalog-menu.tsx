@@ -2,10 +2,11 @@ import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@her
 import {
   DEFAULT_REASONING_EFFORT,
   planBlocks,
+  providerUsageBasis,
   sectionAt,
   splitRecommended,
-  usageLevel,
-  usageTag
+  usageBasis,
+  usageChip
 } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
@@ -21,7 +22,7 @@ import {
   useState
 } from 'react'
 
-import { PlanLimitLine, UsageLevelTag } from '@/components/model-picker'
+import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
@@ -165,12 +166,16 @@ export interface ModelMenuController {
    *  need to batch it. Values are already capability-gated by the menu. */
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
-    row: { model: string; provider: string }
+    row: { model: string; provider: string },
+    pickToken?: number
   ) => void
+  /** Allocate an ownership token for a model pick so its trailing applyPreset
+   *  can verify no newer pick started on the same surface while it was in flight. */
+  beginSelect?: () => number
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string) => Promise<boolean | void> | void
+  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -441,8 +446,9 @@ export function ModelCatalogMenu({
     // is applied through setOptions below instead.
     const variantFast = !(caps?.fast ?? false) && !!family.fastId
     const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+    const pickToken = controller.beginSelect?.()
 
-    if ((await controller.select(targetId, provider.slug)) === false) {
+    if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
       return false
     }
 
@@ -462,7 +468,8 @@ export function ModelCatalogMenu({
         effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
-      { model: family.id, provider: provider.slug }
+      { model: family.id, provider: provider.slug },
+      pickToken
     )
 
     return true
@@ -826,6 +833,8 @@ export function ModelCatalogMenu({
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
+                {/* Window plans: what every multiplier is against, once under the group heading. */}
+                {!collapsed && !search ? <GroupUsageBasis group={group} /> : null}
                 {!collapsed &&
                   group.families.map((family, familyIdx) => (
                     <Fragment key={`${group.provider.slug}:${family.id}`}>
@@ -1011,11 +1020,36 @@ interface ModelFamilyRowProps {
   search: string
 }
 
+function rowSpeedSetting(
+  fastControl: FastControl,
+  tier: string | undefined,
+  ultrafastSupported: boolean,
+  labels: { fast: string; ultrafast: string }
+): string | null {
+  if (fastControl.kind === 'none' || !fastControl.on) {
+    return null
+  }
+
+  if (fastControl.kind === 'variant') {
+    return labels.fast
+  }
+
+  if (fastControl.canEnable === false) {
+    return null
+  }
+
+  if (tier === 'ultrafast') {
+    return ultrafastSupported ? labels.ultrafast : null
+  }
+
+  return labels.fast
+}
+
 /** One model family row: the favorite star, the trigger that commits the
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
  *  differently. */
-// health: allow CC -- usage-window plans: the Large/Free tag replaces the price on tagged rows; this row was over target on main
+// health: allow CC -- usage-window plans: the multiplier/Free chip replaces the price on window rows; this row was over target on main
 function ModelFamilyRow({
   controller,
   current,
@@ -1056,8 +1090,9 @@ function ModelFamilyRow({
   // fronts the base, so fall back to it when only the fast variant is unpriced.
   const pricing = provider.pricing?.[family.id] ?? (family.fastId ? provider.pricing?.[family.fastId] : undefined)
 
-  // Window plans: no price (the plan covers it); the tag shows only for Large / Free.
-  const rowLevel = usageLevel(provider, family.id)
+  // Window plans: no price (the plan covers it); the gateway's multiplier or Free instead.
+  const windowPlan = provider.plan_usage?.kind === 'usage_window'
+  const chip = usageChip(provider, family.id)
 
   // Managed local model loading into memory right now: real load percent,
   // keyed by exact model id (remote providers never collide with GGUF stems).
@@ -1086,11 +1121,10 @@ function ModelFamilyRow({
   // be the same chip on every row, so it shows only on the active model and
   // on a row whose remembered preset chose one.
   const settings = [
-    fastControl.kind !== 'none' && fastControl.on && !(fastControl.kind === 'param' && fastControl.canEnable === false)
-      ? effTier === 'ultrafast'
-        ? t.shell.modelOptions.ultrafast
-        : copy.fast
-      : null,
+    rowSpeedSetting(fastControl, effTier, Boolean(caps?.ultrafast), {
+      fast: copy.fast,
+      ultrafast: t.shell.modelOptions.ultrafast
+    }),
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
     (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
@@ -1190,8 +1224,8 @@ function ModelFamilyRow({
             <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
           </span>
         ) : null}
-        {showPricing && pricing && !rowLevel ? <ModelPrice pricing={pricing} /> : null}
-        {rowLevel ? <UsageLevelTag level={usageTag(provider, family.id)} /> : null}
+        {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
+        {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
         {settings.map(setting => (
           <ModelChip key={setting} setting>
             {setting}
@@ -1368,12 +1402,10 @@ function groupModels(
   for (const provider of providers) {
     let allFamilies = collapseModelFamilies(provider.models ?? [])
 
-    // The catalog row is a hint, not the authority: an OpenRouter current
-    // model the returned catalog omits must still render and stay selectable,
-    // or the picker has no active-model row at all (#57534). The backend
-    // injects current_model into the row when it can, but the renderer cannot
-    // rely on that — the row may arrive from a cache that predates the switch.
+    // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
+    // Codex choices the backend omitted. The composer still shows the current model.
     if (
+      (provider.slug !== 'openai-codex' || provider.is_user_defined) &&
       catalogProviderMatches(provider, current.provider) &&
       current.model &&
       !allFamilies.some(family => family.id === current.model || family.fastId === current.model)
@@ -1458,7 +1490,10 @@ function nousPricingPoll(data: ModelOptionsResult | undefined, updates: number):
 // current-model pin above, so a pinned custom model lands under "Other models" instead of taking the
 // first pick's "Recommended" heading.
 function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]): ModelFamily[] {
-  const split = splitRecommended(provider, families.map(family => family.id))
+  const split = splitRecommended(
+    provider,
+    families.map(family => family.id)
+  )
 
   if (!split) {
     return families
@@ -1467,6 +1502,13 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
   const byId = new Map(families.map(family => [family.id, family]))
 
   return [...split.recommended, ...split.other].flatMap(id => byId.get(id) ?? [])
+}
+
+// Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
+function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
+  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+
+  return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }
 
 // Window plans, no query: "Recommended" above the first of the plan's featured families and

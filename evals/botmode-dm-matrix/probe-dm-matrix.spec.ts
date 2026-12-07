@@ -45,7 +45,7 @@ test.beforeAll(async () => {
     PYTHONPATH: repo, HERMES_SINGLE_QUERY_LINGER_SECONDS: '30' })
   for (const name of ['alpha', 'beta', 'gamma']) {
     const h = path.join(sandbox.hermesHome, 'profiles', name)
-    execFileSync(python, ['-c', 'import sys; from pathlib import Path; from hermes_state import SessionDB; d=SessionDB(db_path=Path(sys.argv[1])/"state.db"); d.create_session("matrix-"+sys.argv[2],"cli",cwd=sys.argv[3]); d.set_session_title("matrix-"+sys.argv[2],"Bot Chat"); d.close()', h, name, sandbox.root], { env, cwd: repo })
+    execFileSync(python, ['-c', 'import sys; from pathlib import Path; from persistence.conversation.sessions import NewSession; from persistence_assembly import open_persistence, profile_scope; d=open_persistence(profile_scope(home=Path(sys.argv[1])), eager=True); d.sessions.create(NewSession(session_id="matrix-"+sys.argv[2], source="cli", cwd=sys.argv[3])); d.sessions.set_title("matrix-"+sys.argv[2], "Bot Chat"); d.close()', h, name, sandbox.root], { env, cwd: repo })
   }
   const { app, page } = await launchDesktop(env)
   fixture = { app, page, sandbox, mock, mockUrl: mock.url, cleanup: async () => {
@@ -80,7 +80,7 @@ function py(code: string, args: string[] = []) {
   return JSON.parse(execFileSync(python, ['-c', code, ...args], { env, cwd: repo, encoding: 'utf8' }))
 }
 function owner(name: string) {
-  return py('import json,sys; from tools.bot_live_delivery import find_canonical_live_owner; print(json.dumps(find_canonical_live_owner(sys.argv[1])))', [home(name)])
+  return py('import json,sys; from bots.live_delivery import find_canonical_live_owner; print(json.dumps(find_canonical_live_owner(sys.argv[1])))', [home(name)])
 }
 function home(name: string) {
   return name === 'default' ? fixture.sandbox.hermesHome : path.join(fixture.sandbox.hermesHome, 'profiles', name)

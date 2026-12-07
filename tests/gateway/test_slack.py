@@ -914,11 +914,11 @@ class TestSlackProxyBehavior:
 
             def action(self, action_id):
                 self.registered_actions.append(action_id)
-
                 def decorator(fn):
                     return fn
 
                 return decorator
+            view = action  # Bolt's view(callback_id) decorator: same registration shape
 
         class FakeSocketModeHandler:
             def __init__(self, app, app_token, proxy=None):
@@ -3469,7 +3469,7 @@ class TestSendImageSSRFGuards:
             return url == "https://public.example/image.png"
 
         with (
-            patch("tools.url_safety.is_safe_url", side_effect=fake_is_safe_url),
+            patch("utils.url_safety.is_safe_url", side_effect=fake_is_safe_url),
             patch("httpx.AsyncClient", side_effect=fake_async_client),
         ):
             result = await adapter.send_image(

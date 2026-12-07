@@ -57,7 +57,8 @@ _FREE_TIER_RETRYABLE_KINDS = {"rate_limited", "at_capacity", "outage"}
 _NON_RETRYABLE_REASONS = {
     "auth", "auth_permanent", "billing", "billing_unverified", "content_policy_blocked",
     "provider_policy_blocked", "data_policy_denied", "model_not_found", "format_error", "ssl_cert_verification",
-    "context_overflow", "interpreter_shutdown", "upstream_blocked",
+    "context_overflow", "interpreter_shutdown", "upstream_blocked", "region_blocked",
+    "guardrail_blocked", "reasoning_configuration",
 }
 
 # Providers whose base_url is user-supplied rather than a known vendor.
@@ -126,9 +127,27 @@ def _provider_label(provider: str) -> str:
         return provider
 
 
-def auth_kind(provider: Optional[str]) -> str:
+def _agent_signed_in(agent: Any, slug: str) -> bool:
+    """True when ``agent`` sent ``slug``'s request with a sign-in grant rather than an API key.
+
+    Anthropic is on the API-keys tab yet is often reached through a Claude Code or Hermes login
+    (or an ``sk-ant-oat`` token in ``ANTHROPIC_TOKEN``, which the pool stores as an ``api_key``
+    row): the adapter's own OAuth verdict is the authority there (#158828)."""
+    if agent is None or str(getattr(agent, "provider", "") or "").strip().lower() != slug:
+        return False
+    if slug == "anthropic" and getattr(agent, "_is_anthropic_oauth", False) is True:
+        return True
+    current = getattr(getattr(agent, "_credential_pool", None), "current", None)
+    entry = current() if callable(current) else None
+    return getattr(entry, "auth_type", "") == "oauth"
+
+
+def auth_kind(provider: Optional[str], agent: Any = None) -> str:
     """``"oauth"`` for providers whose credential is an OAuth/subscription grant
-    (desktop Accounts tab), ``"api_key"`` for everything else."""
+    (desktop Accounts tab) or whose live credential on ``agent`` is a sign-in,
+    ``"api_key"`` for everything else."""
+    if _agent_signed_in(agent, (provider or "").strip().lower()):
+        return "oauth"
     try:
         from hermes_cli.provider_catalog import provider_catalog_by_slug
 
@@ -140,7 +159,7 @@ def auth_kind(provider: Optional[str]) -> str:
 
 def _disk_full(candidate: Any) -> bool:
     try:
-        from hermes_state_errors import is_disk_full_error
+        from storage_errors import is_disk_full_error
 
         return bool(is_disk_full_error(candidate))
     except Exception:  # pragma: no cover - defensive import guard
@@ -169,7 +188,7 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         if not error_text and not reason:
             return None
         # Disk-full wins outright: the fix (free space) is unrelated to the
-        # provider stack; hermes_state owns the pattern list.
+        # provider stack; storage_errors owns the pattern list.
         if error_text and _disk_full(error_text):
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
         if result.get("billing_block") or reason in ("billing", "billing_unverified"):
@@ -195,6 +214,11 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
             if message := str(free_tier.get("message") or ""):
                 surface["message"] = message
             return surface
+        # The primary's login lapsed at route time and the fallback was refused too: signing the primary
+        # back in is the fix, so the card names it. A fallback rate limit or overflow keeps its own card.
+        if (reason in ("auth", "auth_permanent") and isinstance(primary := result.get("primary_auth_failure"), dict)
+                and primary.get("provider")):
+            return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
         if not reason:  # failed result without a classified reason (legacy paths)
             drop = _looks_like_stream_drop(error_text)
             return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
@@ -204,6 +228,13 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         if not isinstance(retryable, bool):
             retryable = reason not in _NON_RETRYABLE_REASONS
         surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+        if reason == "invalid_provider" and error_text:
+            # The resolver's sentence names the stale provider and where to pick another one.
+            surface["message"] = error_text
+        if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
+            # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
+            surface["auth_kind"] = "oauth"
+            surface.pop("api_key_env", None)
         # When the provider named the moment its limit lifts (Retry-After / ``resets_at``,
         # ``agent/turn_recovery.py::_stamp_limit_reset``) the card can say "Limit resets at HH:mm"
         # next to Retry instead of leaving the user to guess (#98852). Epoch seconds.

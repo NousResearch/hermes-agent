@@ -320,13 +320,35 @@ export function listOAuthProviders(profile?: ProfileScope): Promise<OAuthProvide
   })
 }
 
+export interface DisconnectOAuthResult {
+  connections_url?: null | string
+  mode?: string
+  ok: boolean
+  provider: string
+  revoke_error?: null | string
+  revoked?: boolean
+}
+
 export function disconnectOAuthProvider(
   providerId: string,
-  profile?: null | string
-): Promise<{ ok: boolean; provider: string }> {
-  return hermesApi<{ ok: boolean; provider: string }>({
+  profile?: null | string,
+  options?: { mode?: 'disconnect' | 'sign_out'; sub?: string }
+): Promise<DisconnectOAuthResult> {
+  const params = new URLSearchParams()
+
+  if (options?.mode) {
+    params.set('mode', options.mode)
+  }
+
+  if (options?.sub) {
+    params.set('sub', options.sub)
+  }
+
+  const query = params.toString()
+
+  return hermesApi<DisconnectOAuthResult>({
     ...profileScoped(profile),
-    path: `/api/providers/oauth/${encodeURIComponent(providerId)}`,
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}${query ? `?${query}` : ''}`,
     method: 'DELETE'
   })
 }

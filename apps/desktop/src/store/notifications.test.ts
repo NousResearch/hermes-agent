@@ -201,6 +201,22 @@ test('an unrelated invalid_params keeps the generic toast', () => {
   expect(lastMessage()).toBe('invalid_params')
 })
 
+// #148486: a refused reload.mcp names the server that did not connect in data.detail; the toast
+// showed only the reason code, so the user could not tell which server blocked "Everything on".
+test('a gateway refusal toast shows the reason the gateway named', () => {
+  notifyError(
+    new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { reason: 'mcp_servers_unavailable', field: 'mcp_servers', detail: 'did not connect: zoho' }
+    }),
+    'MCP reload failed'
+  )
+
+  const toast = $notifications.get()[0]
+  expect(toast?.title).toBe('MCP reload failed')
+  expect(toast?.detail).toBe('did not connect: zoho')
+})
+
 // #143133: a model pick or option change on a chat whose launch API key changed showed the raw
 // `launch_credentials_unavailable` code. Every retry repeats it; a new chat runs on the current key.
 test('a launch-credentials refusal says the key changed and offers a new chat', () => {

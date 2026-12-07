@@ -27,7 +27,9 @@ from gateway.platforms.base import (
 from gateway.platforms.event import ProcessingOutcome
 from gateway.platforms.helpers import clarify_text_with_choices
 from agent.i18n import t
+from gateway.relay.adapter_auth import RelayAuthLifecycleMixin
 from gateway.relay.adapter_discord_interaction import RelayDiscordInteractionMixin
+from gateway.relay.admitted_authors import note_delivered
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.egress import (
     EGRESS_DECLINE_CODE,
@@ -36,7 +38,7 @@ from gateway.relay.egress import (
     log_decline,
 )
 from gateway.relay.media import RelayMediaClient
-from gateway.relay.transport import RelayTransport
+from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC
 
 logger = logging.getLogger(__name__)
@@ -114,7 +116,7 @@ def _profile_from_session_key(session_key: str) -> Optional[str]:
     return None if profile == "default" else profile
 
 
-class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
+class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePlatformAdapter):
     """Generic relay adapter advertising a connector-negotiated capability profile."""
 
     # The connector splits to max_message_length (never pre-truncate); its result cannot report a lost chunk.
@@ -835,11 +837,16 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             setter = getattr(self._transport, setter_name, None)
             if callable(setter):
                 setter(handler)
-        if not await self._transport.connect():
-            return False
+        try:
+            if not await self._transport.connect():
+                return False
+        except RelayCredentialsMissing as exc:
+            return self._await_relay_credentials(exc)
         # Adopt the connector-advertised descriptor in place of the placeholder.
         try:
             descriptor = await self._transport.handshake()
+        except RelayCredentialsMissing as exc:
+            return self._await_relay_credentials(exc)
         except Exception as exc:
             logger.warning("relay handshake failed: %s", exc)
             return False
@@ -848,38 +855,6 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         if hasattr(self._transport, "auth_revoked"):
             self._start_revocation_monitor()
         return True
-
-    def _start_revocation_monitor(self) -> None:
-        """Spawn (once) the task turning a transport auth-revocation into a clean
-        non-retryable 'relay disabled' fatal. Idempotent."""
-        if self._revocation_monitor is not None and not self._revocation_monitor.done():
-            return
-        try:
-            self._revocation_monitor = asyncio.create_task(
-                self._watch_for_revocation(), name="relay-revocation-monitor"
-            )
-        except RuntimeError:
-            # No running loop (a unit test calling connect() via a stub).
-            self._revocation_monitor = None
-
-    async def _watch_for_revocation(self, poll_interval_s: float = 1.0) -> None:
-        """Poll for a terminal 4401 revocation (opt-out), then surface a non-retryable
-        `relay_disabled` fatal so the adapter is cleanly removed rather than queued
-        for reconnection (the credential is dead until the instance is recreated)."""
-        transport = self._transport
-        if transport is None:
-            return
-        while not getattr(transport, "auth_revoked", False):
-            await asyncio.sleep(poll_interval_s)
-        logger.warning("relay credential revoked (opt-out) — marking the relay adapter disabled")
-        self._set_fatal_error(
-            "relay_disabled", "Relay disabled (opted out — recreate the instance to re-enable)",
-            retryable=False,
-        )
-        try:
-            await self._notify_fatal_error()
-        except Exception:
-            logger.debug("relay revocation fatal-error notify failed", exc_info=True)
 
     def _apply_descriptor(self, descriptor: CapabilityDescriptor) -> None:
         """Adopt a (re)negotiated descriptor into the live capability surface."""
@@ -908,6 +883,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             self._evict_oldest(self._seen_inbound, self._SEEN_INBOUND_MAX)
         try:
             self._capture_ingress_scope(event)
+            note_delivered(event.source)  # a delivered Discord message: its author is admitted here
             await self._remember_discord_labels(event.source)
             self._stamp_slack_session_thread(event)
             # A structured prompt answer resolves its waiting primitive and is CONSUMED —
@@ -1044,15 +1020,13 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         await localize_inbound_media(event, self._get_media_client)
 
     def prime_routing_cache(self, event) -> None:
-        """Warm the per-chat egress routing caches from a SYNTHETIC event: a completion
-        turn injected right after a restart (durable async-delegation replay) reaches
-        handle_message with the caches COLD, so its replies egress without
-        scope_id/user_id and the connector's fail-closed tenant guard declines them."""
+        """Fill cold scope/user egress caches for a restored turn; preserve newer live routing."""
         if event is None or getattr(event, "source", None) is None:
             return
-        self._capture_scope(event)
+        self._capture_scope(event, fill_only=True)
 
-    def _capture_scope(self, event) -> None:
+
+    def _capture_scope(self, event, fill_only: bool = False) -> None:
         """Remember a chat's egress discriminators from an inbound event. Never raises.
 
         scope_id: scoped (guild/channel) message → routing-table resolution. user_id:
@@ -1067,12 +1041,13 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             if not chat:
                 return
             chat = str(chat)
+            put = dict.setdefault if fill_only else dict.__setitem__
             # Underlying platform's string VALUE, skipping the generic RELAY
             # fallback (the connector's session default handles egress then).
             platform = getattr(src, "platform", None)
             platform_value = getattr(platform, "value", platform)
             if platform_value and platform_value != "relay":
-                self._platform_by_chat[chat] = str(platform_value)
+                put(self._platform_by_chat, chat, str(platform_value))
             for attr, cache in (
                 ("user_id", self._dm_user_by_chat), ("scope_id", self._scope_by_chat),
                 ("chat_type", self._chat_type_by_chat),
@@ -1080,11 +1055,11 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             ):
                 value = getattr(src, attr, None)
                 if value:
-                    cache[chat] = str(value)
+                    put(cache, chat, str(value))
             # Latest message ts: the status anchor for typing frames that carry no turn's own anchor.
             message_id, _chat = _event_ids(event)
             if message_id:
-                self._last_inbound_ts_by_chat[chat] = str(message_id)
+                put(self._last_inbound_ts_by_chat, chat, str(message_id))
         except Exception:
             pass
 
@@ -1905,7 +1880,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Native-button exec approval over the relay (the press resolves via
-        tools.approval.resolve_gateway_approval). When the lane is unavailable the send FAILS
+        approval.gate.resolve_gateway_approval). When the lane is unavailable the send FAILS
         (success=False) so run.py's button→text fallback runs."""
         options = [{"id": choice, "label": label, **({"style": style} if style else {})}
                    for label, choice, style in prompt.actions]
@@ -1926,7 +1901,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
         """Three-button slash-command confirmation over the relay (resolves via
-        tools.slash_confirm.resolve; success=False falls back to text-intercept)."""
+        approval.slash_confirm.resolve; success=False falls back to text-intercept)."""
         options = [
             {"id": "once", "label": t("platform.relay.confirm_approve_once"), "style": "primary"},
             {"id": "always", "label": t("platform.relay.confirm_always_approve")},
@@ -1997,19 +1972,12 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             )
             return True
         pending = self._pending_prompts.get(str(prompt_id)) or {}
-        from gateway.approval_actor import approval_refusal, refusal_text, runner_admin_ids
-        actor = None
-        if pending.get("kind") == "exec_approval":
-            # Identity first: this answer is consumed before handle_message, and without the transport
-            # identity the admin lookup read the routed runtime profile instead of the bot-owning one.
-            self._canonicalize(event.source)
-            actor = {"actor_id": getattr(event.source, "user_id", ""), "admin_ids": runner_admin_ids(event.source)}
-        if actor and (requester := approval_refusal(
-                str(pending.get("session_key") or ""), actor["actor_id"], admin_ids=actor["admin_ids"],
-                request_id=pending.get("request_id"))):
+        from gateway.relay.prompt_resolvers import prompt_actor, prompt_refusal
+        actor = prompt_actor(self, event) if pending.get("kind") in ("exec_approval", "slash_confirm", "clarify") else None
+        if actor and (refusal := prompt_refusal(pending, actor, option_id)):
             # Left pending: only the requester (or an approver) can consume it.
             self._send_lifecycle_ack(str(pending.get("chat_id") or getattr(event.source, "chat_id", "")),
-                                     refusal_text(requester), self._prompt_reply_metadata(event))
+                                     refusal, self._prompt_reply_metadata(event))
             return True
         state = self._pop_prompt(prompt_id)
         if state is None:

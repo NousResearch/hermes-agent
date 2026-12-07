@@ -22,6 +22,32 @@ interface RosterSnapshotInput {
   activeSourceRoster: RosterRow[]
 }
 
+/** Publish the tab caption for every bot chat: the bot's own display name, except the `default`
+ *  profile, whose real identity is the signed-in Unitalk agent name the sidebar and Settings show
+ *  (#99152 keeps the tab naming the bot, not its placeholder stored title). */
+export function publishWorkspaceOwnerLabels(roster: RosterRow[], allMeta: Record<string, BotMeta>) {
+  const agentName = host.state?.unitalkAgentName?.get?.() ?? null
+  let needsAgentName = false
+
+  roster.forEach(bot => {
+    const isDefault = String(bot?.name ?? '').trim().toLowerCase() === 'default'
+
+    if (isDefault && !agentName) {
+      needsAgentName = true
+    }
+
+    const base = displayName(bot, botRosterMeta(bot, allMeta))
+
+    host.setWorkspaceOwnerLabel?.(botWorkspaceOwnerKey(bot), isDefault && agentName ? agentName : base)
+  })
+
+  // Load the name once when the default bot is present and it is not in hand yet;
+  // the listener in plugin.tsx re-publishes the labels when it lands.
+  if (needsAgentName) {
+    void host.refreshUnitalkAgent?.()
+  }
+}
+
 /** Publish one roster snapshot to the shared state every Bot Mode reader and the shell use: the
  *  roster atom, tab owner labels, the source inventory, and the per-snapshot side effects (avatar
  *  pulls, inbound activity, messaging-protocol backfill). The Bots pane publishes while it is
@@ -37,9 +63,7 @@ export function publishRosterSnapshot({
   $lastRoster.set(roster.filter(row => !row?.ghost))
   // Tabs caption a bot chat by its bot (#99152); republished with the
   // roster so a rename follows and tiles restored at boot resolve.
-  roster.forEach(bot => {
-    host.setWorkspaceOwnerLabel?.(botWorkspaceOwnerKey(bot), displayName(bot, botRosterMeta(bot, allMeta)))
-  })
+  publishWorkspaceOwnerLabels(roster, allMeta)
 
   if (Array.isArray(data?.sources)) {
     $lastSources.set(data.sources)

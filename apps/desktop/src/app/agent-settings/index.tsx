@@ -18,6 +18,7 @@ import { PathText } from '@/components/ui/path-text'
 import { RowButton } from '@/components/ui/row-button'
 import { CountSkeleton } from '@/components/ui/skeleton'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
+import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { platformStatusTone } from '@/lib/platform-status'
@@ -31,7 +32,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, ensureGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import type { HermesConfigRecord, ProfileInfo } from '@/types/hermes'
 
@@ -340,6 +341,14 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
   const { generalPage } = useAgentSettingsEditorCopy()
   const connected = useStore($gatewayState) === 'open'
   const isDefault = useIsDefaultAgent(owner, profile)
+  // The default profile's real identity is the signed-in Unitalk agent name the
+  // sidebar and Settings already show, not the generic "Unitalk" placeholder.
+  const signedInName = useUnitalkAgentName()
+  const title = profile
+    ? normalizeProfileKey(profile.name) === 'default' && signedInName
+      ? signedInName
+      : settingsScopeLabel(profile)
+    : owner.profile
 
   return (
     <PageHeader
@@ -368,7 +377,7 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
           size={56}
         />
       }
-      title={profile ? settingsScopeLabel(profile) : owner.profile}
+      title={title}
     />
   )
 }
@@ -548,7 +557,10 @@ function AgentSettingsContent({
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
   const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
-  const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
+  const signedInName = useUnitalkAgentName()
+  const scopeName = settingsScopeLabel(profile ?? { name: owner.profile })
+  const agentName =
+    normalizeProfileKey(profile?.name ?? owner.profile) === 'default' && signedInName ? signedInName : scopeName
 
   // An old link to the Connectors page this agent's settings had.
   if (isAgentConnectorsLink(params)) {

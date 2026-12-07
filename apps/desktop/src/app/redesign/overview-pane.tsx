@@ -20,6 +20,7 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
+import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
@@ -296,7 +297,11 @@ function OverviewPaneContent() {
   const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
-  const name = !profile || profile === 'default' ? DEFAULT_AGENT_DISPLAY_NAME : agentLabel(profile)
+  // The default profile reads as the signed-in Unitalk agent name (the one the
+  // sidebar and Settings show), not the generic placeholder.
+  const signedInName = useUnitalkAgentName()
+  const isDefaultProfile = !profile || profile === 'default'
+  const name = isDefaultProfile ? (signedInName ?? DEFAULT_AGENT_DISPLAY_NAME) : agentLabel(profile)
 
   const openRoutine = (job: (typeof routines)[number]) => {
     selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))

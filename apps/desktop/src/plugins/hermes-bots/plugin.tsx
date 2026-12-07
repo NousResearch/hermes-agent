@@ -82,6 +82,7 @@ import {
   selectedRosterBot,
   sessionOwnsWorkspace
 } from './roster-pane'
+import { publishWorkspaceOwnerLabels } from './roster-pane-lifecycle'
 import { startRosterPublisher } from './roster-publisher'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { startScreenAutoRaise } from './screen-autoraise'
@@ -371,6 +372,13 @@ export default {
     primeOnGatewayOpen(host.state.gateway.get())
     const unbindRosterPrime = host.state.gateway.listen(primeOnGatewayOpen)
 
+    // The `default` profile's tab caption is the signed-in Unitalk agent name.
+    // Re-publish the owner labels the moment the name lands, so a tab that
+    // registered before the fetch finished stops reading "Unitalk".
+    const unbindUnitalkAgentLabel = host.state?.unitalkAgentName?.listen?.(() => {
+      publishWorkspaceOwnerLabels($lastRoster.get(), $botMeta.get())
+    })
+
     // #93492 root fix: the registry pushes a lifecycle event when a
     // connection is removed. The gateway store already disposes the dead
     // sockets; the persisted group-chat rosters referencing that connection
@@ -408,6 +416,10 @@ export default {
 
         if (typeof unbindRosterPrime === 'function') {
           unbindRosterPrime()
+        }
+
+        if (typeof unbindUnitalkAgentLabel === 'function') {
+          unbindUnitalkAgentLabel()
         }
 
         if (typeof unbindConnectionsChanged === 'function') {

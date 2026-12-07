@@ -1,5 +1,9 @@
 import { atom } from 'nanostores'
 
+import { cloudSignInRefusalOf } from '@/lib/browser-transport'
+import { isCloudColdStart } from '@/lib/cloud-cold-start'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+
 /**
  * The real failure (not a cold start, not a sign-in refusal) the user's own dial of a Hermes Cloud
  * machine last met, by saved row id: a stopped machine, lost access, an update it needs. While one
@@ -30,4 +34,22 @@ export function noteCloudDialFailure(connectionId: null | string | undefined, er
 
 export function cloudDialFailure(connectionId: null | string | undefined): null | string {
   return connectionId ? ($cloudDialFailures.get()[connectionId] ?? null) : null
+}
+
+/** One dial of saved row *connectionId* settled (*err* null = it opened). For a Hermes Cloud row,
+ *  a real failure (not its cold start, not a refused login, which has its own prompt) is recorded
+ *  and a good dial clears it. Returns whether a real failure now stands: that dial waits on the
+ *  user, so nothing redials it in the background. Every Cloud dial (the window's own, a secondary
+ *  socket) records through here, so every surface reads the same failure. */
+export function noteCloudRowDialOutcome(connectionId: null | string | undefined, err: unknown): boolean {
+  const cloud = $connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
+
+  if (!cloud) {
+    return false
+  }
+
+  const real = Boolean(err) && !cloudSignInRefusalOf(err) && !isCloudColdStart(err)
+  noteCloudDialFailure(connectionId, real ? err : null)
+
+  return real
 }

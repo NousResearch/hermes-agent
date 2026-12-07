@@ -7,7 +7,7 @@ import { isCloudColdStart } from '@/lib/cloud-cold-start'
 import { clearCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
-import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
+import { cloudDialFailure, noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, refreshConnectionsRegistry } from '@/store/connections'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
@@ -70,7 +70,7 @@ export function notePrimaryDialOutcome(err: unknown, current = true): void {
     return
   }
 
-  noteCloudDialFailure(row.id, err && !cloudSignInRefusalOf(err) && !isCloudColdStart(err) ? err : null)
+  noteCloudRowDialOutcome(row.id, err)
 
   if (!err) {
     clearCloudSignInRefused(row.id)

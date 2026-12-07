@@ -62,6 +62,8 @@ export const arDiagnostics = {
       diskFull: 'القرص ممتلئ — حرّر مساحة ثم أعد المحاولة.',
       methodNotAllowed: 'رفضت خلفية سطح المكتب هذا الطلب (405 Method Not Allowed). جرب إعادة تشغيل Hermes Desktop.',
       microphonePermission: 'تم رفض إذن الميكروفون.',
+      errorPage: (status: null | number) =>
+        status === null ? 'أعاد الخادم خطأً. حاول مرة أخرى.' : `أعاد الخادم خطأً (${status}). حاول مرة أخرى.`,
       openaiRejectedApiKey: 'رفض OpenAI مفتاح API.',
       openaiTtsNeedsKey: 'يتطلب OpenAI TTS المفتاح VOICE_TOOLS_OPENAI_KEY أو OPENAI_API_KEY.',
       codeSkewRestartRequired: 'بعد التحديث ما زال هذا الخلفية يشغّل كودا قديما. أعد تشغيله لتحميل الكود الجديد.'
@@ -92,6 +94,14 @@ export const arDiagnostics = {
       approvalTitleNamed: session => `مطلوب موافقة — ${session}`,
       approveAction: 'موافقة',
       rejectAction: 'رفض',
+      accessTitle: 'مطلوب الوصول إلى مجلد',
+      accessTitleNamed: session => `مطلوب الوصول إلى مجلد — ${session}`,
+      accessReadBody: folder => `قراءة فقط: ${folder}`,
+      accessReadWriteBody: folder => `قراءة وكتابة: ${folder}`,
+      networkTitle: 'مطلوب الوصول إلى موقع',
+      networkTitleNamed: session => `مطلوب الوصول إلى موقع — ${session}`,
+      allowAction: 'السماح',
+      denyAction: 'رفض',
       inputTitle: 'مطلوب إدخال',
       inputTitleNamed: session => `مطلوب إدخال — ${session}`,
       inputBody: 'ينتظر Hermes ردّك.',

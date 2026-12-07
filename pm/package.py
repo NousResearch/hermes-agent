@@ -14,6 +14,50 @@ if TYPE_CHECKING:
     from pm.store import Store
 
 
+def denied_store_entry(exc: BaseException, root: Path) -> Optional[Path]:
+    """The store entry under *root* that *exc* was refused on, when this user cannot even list it.
+
+    An elevated (Administrator) install can publish an entry whose permissions name no entry for
+    the user at all (#126860): every later rename, read or launch by the user is refused, however
+    often it is retried. A file another process holds open still lists, so this tells the two apart.
+    """
+    if not isinstance(exc, PermissionError):
+        return None
+    base = Path(native(root))
+    for name in (exc.filename, exc.filename2):
+        if not name:
+            continue
+        try:
+            first = Path(native(name)).relative_to(base).parts[:1]
+        except ValueError:
+            continue
+        if not first:
+            continue
+        entry = Path(root) / first[0]
+        try:
+            os.listdir(entry)
+        except PermissionError:
+            return entry
+        except OSError:
+            continue
+    return None
+
+
+_POWERSHELL_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
+def denied_entry_remedy(entry: Path) -> str:
+    """The one step that gives this user back an entry they are locked out of."""
+    if os.name == "nt":
+        # A single-quoted PowerShell literal, so a `$` or backtick in the path reaches icacls as is.
+        # PowerShell ends that literal at any quote-class character (O’Neil), and reads one doubled
+        # as itself.
+        quoted = "'" + "".join(c * 2 if c in _POWERSHELL_SINGLE_QUOTES else c for c in native(entry)) + "'"
+        return (f'open PowerShell with "Run as administrator" and run: icacls {quoted} /reset /t /c /q '
+                "(it gives the entry the tools folder's permissions back), then run the command again")
+    return f"give this user read access to {native(entry)} again (chown/chmod), then run the command again"
+
+
 class InstallError(RuntimeError):
     def __init__(self, package: str, cause: str, remedy: str = ""):
         self.package = package
@@ -92,6 +136,30 @@ class Package:
     # Windows ARM64 built-in emulation (no native arm64 artifact exists).
     # The arch guard accepts the x64 PE on these targets.
     emulated_arch_targets: frozenset[str] = frozenset()
+
+    minimum_glibc: dict[str, tuple[int, int]] = {}
+
+    def host_abi_reason(self, target: str, glibc: tuple[int, ...]) -> str | None:
+        """Execution eligibility given host ABI facts, independent of pin availability."""
+        floor = self.minimum_glibc.get(target)
+        if floor is None or glibc >= floor:
+            return None
+        version = ".".join(map(str, glibc))
+        return f"{self.name} requires glibc >= {floor[0]}.{floor[1]} on {target} (host has {version})"
+
+    def native_abi_reason(self, target: str) -> str | None:
+        from pm.store import current_target
+
+        if target not in self.minimum_glibc or target != current_target():
+            return None
+        try:
+            libc, _, version = (os.confstr("CS_GNU_LIBC_VERSION") or "").partition(" ")
+            parts = version.split(".")
+            if libc != "glibc" or len(parts) < 2 or not all(part.isdecimal() for part in parts):
+                raise ValueError(f"unexpected libc version: {libc} {version}")
+            return self.host_abi_reason(target, tuple(map(int, parts)))
+        except (OSError, ValueError) as exc:
+            return f"cannot determine host glibc version: {exc}"
 
     def missing_reason(self, target: str) -> Optional[str]:
         return self.gaps.get(target)
@@ -365,8 +433,30 @@ def _entry_listing(entry: Path, limit: int = 12) -> str:
 def _missing_reason(binary: Path, entry: Path) -> str:
     """Why a package's expected binary is not where it should be — the
     diagnosis that tells you whether the pin's layout is wrong."""
-    rel = binary.relative_to(entry).as_posix()
-    return f"{rel} missing under {native(entry)}; {_entry_listing(entry)}"
+    try:
+        listing = _entry_listing(entry)
+    except PermissionError as exc:
+        return _locked_out_reason(binary, entry, exc)
+    return f"{binary.relative_to(entry).as_posix()} missing under {native(entry)}; {listing}"
+
+
+def _absent_reason(path: Path, entry: Path, absent: str) -> str:
+    """*absent* for a file ``is_file()`` did not find, unless this user cannot open *entry* at all."""
+    try:
+        os.listdir(entry)
+    except PermissionError as exc:
+        return _locked_out_reason(path, entry, exc)
+    except OSError:
+        pass  # no entry at all: the file is simply absent
+    return absent
+
+
+def _locked_out_reason(path: Path, entry: Path, exc: PermissionError) -> str:
+    # is_file() reads an unlistable entry as absent. That entry is unverifiable, not missing:
+    # on Windows it is typically one published from an elevated session (#126860), which a
+    # plain reinstall cannot replace either.
+    rel = path.relative_to(entry).as_posix()
+    return f"cannot verify {rel}: this user cannot open {native(entry)} ({exc.strerror or exc}); {denied_entry_remedy(entry)}"
 
 
 def _probe_reason(binary: Path, proc: subprocess.CompletedProcess) -> str:

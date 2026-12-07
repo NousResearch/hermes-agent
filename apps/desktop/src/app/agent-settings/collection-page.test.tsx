@@ -1,0 +1,233 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
+import {
+  $agentPlugins,
+  $agentPluginsOwnerKey,
+  $agentPluginsProfile,
+  $agentPluginsStatus
+} from '@/store/agent-plugins'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
+
+import { AddonsCollection, bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'
+
+const { request } = vi.hoisted(() => ({
+  request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
+}))
+
+const saveFields = vi.fn(async (_writes: { key: string; value: unknown }[]) => ({}))
+
+vi.mock('./use-config-field-save', () => ({
+  useConfigFieldSave: () => ({
+    config: { data: {} },
+    get: () => true,
+    saveFields
+  })
+}))
+
+const owner = { connectionId: 'homelab', profile: 'workbot' }
+const setToolsetEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'kanban', ok: true }))
+const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
+
+vi.mock('../settings/settings-owner-request', () => ({
+  useSettingsGatewayRequest: () => Object.assign(request, { ownerKey: '["homelab","workbot"]' })
+}))
+vi.mock('@/api/toolsets', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getToolsets: vi.fn(async () => []),
+  setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
+}))
+vi.mock('@/contrib/runtime-loader', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  uninstallDiskPlugin: (id: string) => uninstallDiskPlugin(id)
+}))
+
+beforeEach(() => {
+  $agentPlugins.set([])
+  $agentPluginsProfile.set('workbot')
+  $agentPluginsOwnerKey.set('["homelab","workbot"]')
+  $agentPluginsStatus.set('ready')
+  $pluginRecords.set({})
+  $pluginDecisions.set({})
+  request.mockClear()
+  setToolsetEnabled.mockClear()
+  uninstallDiskPlugin.mockClear()
+})
+
+afterEach(() => {
+  cleanup()
+  saveFields.mockReset()
+  saveFields.mockResolvedValue({})
+  dropPlugin('kanban')
+  dropPlugin('accent-picker')
+  $pluginRecords.set({})
+  $pluginDecisions.set({})
+  settleConfirm(false)
+})
+
+const items: CollectionItem[] = [
+  { enabled: true, id: 'a', name: 'A' },
+  { enabled: false, id: 'b', name: 'B' },
+  { enabled: false, id: 'c', name: 'Needs setup', needsSetup: 'Needs a key' }
+]
+
+describe('collection page states', () => {
+  it('shows a real loading state, never the load-failure copy', () => {
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[]}
+        loading
+        onRetry={() => {}}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    expect(screen.getByText('On')).toBeTruthy()
+    expect(window.document.querySelector('[aria-busy="true"]')).toBeTruthy()
+    expect(screen.queryByText('Couldn’t load this list.')).toBeNull()
+  })
+
+  it('shows the load failure with a working Retry', () => {
+    const retry = vi.fn()
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed
+        items={[]}
+        loading={false}
+        onRetry={retry}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    expect(screen.getByRole('alert').textContent).toContain('Couldn’t load this list.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
+  it('computes only the eligible delta for a bulk flip', () => {
+    expect(bulkDelta(items, false).map(item => item.id)).toEqual(['a'])
+    expect(bulkDelta(items, true).map(item => item.id)).toEqual(['b'])
+  })
+
+  it('offers Turn all off when every eligible row is on, ignoring setup rows', () => {
+    const onToggleAll = vi.fn(async () => {})
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[
+          { enabled: true, id: 'a', name: 'A' },
+          { enabled: false, id: 'c', name: 'Needs setup', needsSetup: 'Needs a key' }
+        ]}
+        loading={false}
+        onRetry={() => {}}
+        onToggle={async () => {}}
+        onToggleAll={onToggleAll}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off' }))
+    expect(onToggleAll).toHaveBeenCalledWith(false)
+  })
+
+  it('retries the failed memory write from the banner', async () => {
+    saveFields.mockRejectedValueOnce(new Error('gateway down'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <MemoryCollection owner={{ connectionId: 'local', profile: 'default' }} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Memory: On' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(saveFields).toHaveBeenCalledTimes(2))
+    expect(saveFields.mock.calls[1]?.[0]).toEqual([{ key: 'memory.memory_enabled', value: false }])
+  })
+})
+
+describe('AddonsCollection desktop plugins', () => {
+  const renderAddons = () =>
+    render(
+      <MemoryRouter>
+        <AddonsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+  it('lists bundled and user-installed desktop plugins under Runs in the app', () => {
+    $agentPlugins.set([
+      { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }
+    ])
+    $pluginRecords.set({
+      'accent-picker': {
+        file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+        id: 'accent-picker',
+        kind: 'disk',
+        name: 'Accent Picker',
+        status: 'loaded'
+      },
+      'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'disabled' },
+      kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' }
+    })
+
+    renderAddons()
+
+    expect(screen.getByText('Runs in the app')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Bot Mode: Off' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Accent Picker: On' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
+    expect(screen.getByRole('switch', { name: 'Langfuse: On' })).toBeTruthy()
+  })
+
+  it('toggles kanban for the app and its toolset on this agent’s backend', async () => {
+    publishPlugin(
+      { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+      { activate: () => undefined, deactivate: () => undefined }
+    )
+
+    renderAddons()
+    fireEvent.click(screen.getByRole('switch', { name: 'Kanban: Off' }))
+
+    await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
+    expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, owner)
+  })
+
+  it('uninstalls a user-installed desktop plugin after confirmation', async () => {
+    $pluginRecords.set({
+      'accent-picker': {
+        file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+        id: 'accent-picker',
+        kind: 'disk',
+        name: 'Accent Picker',
+        status: 'loaded'
+      }
+    })
+
+    renderAddons()
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
+
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
+    expect(uninstallDiskPlugin).not.toHaveBeenCalled()
+
+    settleConfirm(true)
+
+    await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+  })
+})

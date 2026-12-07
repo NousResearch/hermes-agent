@@ -49,4 +49,8 @@ export interface WebAccessTranslations {
   noLan: string
   modePublic: string
   modePublicDetail: (port: number) => string
+  /** The served sign-in can admit more than one account (`providers`: their names, comma-joined). */
+  multiAccount: (providers: string) => string
+  /** Label of the docs link on that warning. */
+  multiAccountDocs: string
 }

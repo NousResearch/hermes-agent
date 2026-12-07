@@ -33,7 +33,7 @@ def test_handler_switches_numbering_without_losing_content(tmp_path, document):
 @pytest.mark.parametrize("document", [False, True], ids=["text", "notebook"])
 def test_unnumbered_reads_keep_line_and_output_budgets(tmp_path, monkeypatch, document):
     from tools import file_tools
-    from tools.tool_output_limits import get_max_line_length
+    from tools.results import get_max_line_length
 
     path = tmp_path / ("budget.ipynb" if document else "budget.txt")
     long_line = "x" * (get_max_line_length() + 20)
@@ -68,7 +68,7 @@ def test_budget_exact_line_boundary_can_continue(tmp_path, monkeypatch):
 
 
 def test_default_read_supports_legacy_formatter_override(tmp_path):
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.file_operations import ShellFileOperations
 
     class LegacyFileOperations(ShellFileOperations):

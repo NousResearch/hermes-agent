@@ -180,9 +180,9 @@ def _eager_reconcile_own_session_db() -> None:
     """Bring this process's own state.db schema current at startup — read-only first.
 
     The dashboard is a view layer; the gateway owns the writer. A healthy store
-    must never see a second writable ``SessionDB`` from this process (its
-    close-time checkpoint and a possible FTS rebuild in ``_init_fts`` are the
-    two-writer corruption vector, #107688 / #100896). Access-mode semantics
+    must never see a second writer from this process (its close-time checkpoint
+    and a possible FTS rebuild are the two-writer corruption vector, #107688 /
+    #100896). Access-mode semantics
     (no bootstrap of a missing store; one additive catch-up of a store that lags
     SCHEMA_SQL, only while no gateway owns it, #79531 / #140315) live in the routers' own-store opener,
     :func:`hermes_cli.web_server_sessions._open_session_db_at_path`. Never
@@ -190,9 +190,8 @@ def _eager_reconcile_own_session_db() -> None:
     """
     try:
         from hermes_cli.web_server_sessions import _open_session_db_for_profile
-        from hermes_state_registry import release_or_close
 
-        release_or_close(_open_session_db_for_profile(None, read_only=True))
+        _open_session_db_for_profile(None, read_only=True).close()
     except Exception as exc:
         _log.warning(
             "startup schema reconcile of state.db failed (%s); session "
@@ -405,10 +404,15 @@ def _port_bind_conflict(host: str, port: int) -> bool:
 
     ``port == 0`` (ephemeral) never conflicts, so it is skipped. Any probe
     error other than address-in-use returns ``False`` so uvicorn surfaces it
-    with its normal diagnostics (bad host, EACCES, …).
+    with its normal diagnostics (bad host, EACCES, …). After a backend
+    migration retired the old backend, this home's gateway on *port* is a
+    conflict whatever the OS would allow (``web_server_port_holder``).
     """
     if not port:
         return False
+    from hermes_cli.web_server_port_holder import gateway_port_after_migration
+    if gateway_port_after_migration(port) is not None:
+        return True
     import socket as _socket
 
     family = _socket.AF_INET6 if ":" in host else _socket.AF_INET
@@ -455,9 +459,24 @@ def _write_machine_sentinel_line(line: str) -> None:
             pass
 
 
-def _report_port_in_use(host: str, port: int) -> None:
-    """Print the machine sentinel + a human hint naming likely holders."""
+def _report_port_in_use(host: str, port: int, *, headless: Optional[bool] = None) -> int:
+    """Print the machine sentinel + a human hint naming the holder; return the exit code.
+
+    The sentinel line is always first. When this home's gateway holds the address (proved by the
+    gateway itself and its live listener, ``web_server_port_holder``) the hint says so and the code is EX_CONFIG: a
+    retry never frees the port, so a supervisor should stop. Anything else keeps the generic
+    hint and :data:`PORT_IN_USE_EXIT_CODE`."""
+    from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+    from hermes_cli.web_server_port_holder import (
+        describe_gateway_holder, gateway_holding_port, gateway_port_after_migration,
+    )
+
     _write_machine_sentinel_line(_PORT_IN_USE_SENTINEL.format(port=port))
+    # After a backend migration the gateway on *port* is the holder for any address of that port.
+    holder = gateway_holding_port(port, host=host) or gateway_port_after_migration(port)
+    if holder is not None:
+        print("\n".join(describe_gateway_holder(holder, host, port, headless=headless)), flush=True)
+        return GATEWAY_FATAL_CONFIG_EXIT_CODE
     print(
         f"  Port {port} on {host} is already in use — likely another "
         "'hermes serve' / 'hermes dashboard' backend or the Hermes gateway. "
@@ -465,6 +484,7 @@ def _report_port_in_use(host: str, port: int) -> None:
         "(--port 0 picks a free ephemeral port).",
         flush=True,
     )
+    return PORT_IN_USE_EXIT_CODE
 
 
 _DEFAULT_DASHBOARD_FORWARDED_ALLOW_IPS = ("127.0.0.1", "::1")
@@ -538,22 +558,30 @@ def _uvicorn_console_logging() -> None:
     from uvicorn.logging import AccessFormatter, DefaultFormatter
 
     formats = LOGGING_CONFIG["formatters"]
-    for name, stream, formatter in (
-        ("uvicorn", sys.stderr, DefaultFormatter(formats["default"]["fmt"])),
-        ("uvicorn.access", sys.stdout, AccessFormatter(formats["access"]["fmt"])),
+    for name, stream, formatter_cls, fmt in (
+        ("uvicorn", sys.stderr, DefaultFormatter, formats["default"]["fmt"]),
+        ("uvicorn.access", sys.stdout, AccessFormatter, formats["access"]["fmt"]),
     ):
         logger = logging.getLogger(name)
         logger.propagate = False
+        # No console on this stream (Windows pythonw / a detached service: CPython sets the missing
+        # stdio to None). uvicorn's ColourizedFormatter reads sys.stdout.isatty() when use_colors is
+        # unset, and StreamHandler(None) adopts the same None stream and raises on the first emit --
+        # both crashed the gateway before any adapter started (#144932).
+        if stream is None:
+            continue
         if not logger.handlers:  # a second listener in this process keeps the first one's
             handler = logging.StreamHandler(stream)
-            handler.setFormatter(formatter)
+            # Passed explicitly: the formatter must judge the stream it actually writes to, and the
+            # default would read sys.stdout even for the stderr handler.
+            handler.setFormatter(formatter_cls(fmt, use_colors=getattr(stream, "isatty", lambda: False)()))
             logger.addHandler(handler)
     # LOGGING_CONFIG's level for the parent; uvicorn.Config sets only the child loggers' levels.
     logging.getLogger("uvicorn").setLevel(logging.INFO)
 
 
 def build_listener_server(served_app, host: str, port: int, *, auth_required: bool,
-                          ws_ping: Optional[tuple[float, float]] = None,
+                          ws_ping: Optional[tuple[Optional[float], Optional[float]]] = None,
                           timeout_graceful_shutdown: Optional[float] = 3, lifespan: str = "auto"):
     """uvicorn ``Config`` + ``Server`` for a dashboard or gateway-session listener (FastAPI-free, so
     the gateway can build its session listener without importing the dashboard app).
@@ -563,23 +591,22 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     The ping only detects half-open connections (proxy 524, dropped tunnels), impossible on
     loopback where a dead client sends a real FIN/RST -> WebSocketDisconnect. So: no ping on
     loopback; non-loopback sits behind a Cloudflare Tunnel (~100s idle) and keeps a config-driven
-    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20. *ws_ping* overrides
-    both (SSH-isolated Desktop backends).
+    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20, failed only after
+    two consecutive missed pongs while the detection budget stays under that idle cap (#165247: one
+    miss is a suspended client, not a gone peer). An explicit ``null``/``0`` turns the ping off for
+    a local-only ``0.0.0.0`` bind (#88617). Both rules live in ``web_server_keepalive``, shared
+    with ``web_server._build_uvicorn_server``. *ws_ping* overrides the cadence (SSH-isolated
+    Desktop backends).
     """
     import uvicorn
     from hermes_cli.config import load_config
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES, _LOOPBACK_HOST_VALUES
+    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
 
     try:
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
-
-    def _ws_ping_setting(key: str, default: float = 20.0) -> float:
-        try:
-            return float(dash_cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -587,8 +614,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     # bind, or a loopback bind behind a public URL / tunnel, which engages the auth gate) compresses.
     per_message_deflate = auth_required or host not in _LOOPBACK_HOST_VALUES
     if ws_ping is None:
-        ws_ping = (None, None) if host in _LOOPBACK_HOST_VALUES else (
-            _ws_ping_setting("ws_ping_interval"), _ws_ping_setting("ws_ping_timeout"))
+        ws_ping = listener_ws_ping(host, dash_cfg)
     _uvicorn_console_logging()
     config = uvicorn.Config(
         served_app, host=host, port=port, log_level="warning", log_config=None,
@@ -599,6 +625,10 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         # Loopback-only unless the operator trusts a bounded upstream proxy, so
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(dash_cfg),
+        # Two-strike policy (web_server_keepalive): extends the transport's own failure path when
+        # the cadence fits the tunnel idle cap; otherwise "auto" (pings off / one cycle already
+        # owns the budget / no sansio keepalive) and the auto-resolved transport stays untouched.
+        ws=strike_keepalive_protocol(ws_ping),
         ws_ping_interval=ws_ping[0],
         ws_ping_timeout=ws_ping[1],
         ws_per_message_deflate=per_message_deflate,

@@ -287,12 +287,19 @@ class TestFreeTierCooldownCutoff:
         from agent.turn_recovery import free_tier_cooldown_ends_turn, max_retries_exhausted_result
         err = _plain_429(90)
         assert free_tier_cooldown_ends_turn(_agent(platform="desktop"), err, WELCOME) is True
+        from agent.agent_runtime_helpers import extract_api_error_context
+        agent = TestTerminalResultsCarryTheFreeTierBlock._terminal_agent()
+        # The real reader turns the body's retry_after into the reset_at a limit line is built from.
+        agent._extract_api_error_context = extract_api_error_context
         result = max_retries_exhausted_result(
-            TestTerminalResultsCarryTheFreeTierBlock._terminal_agent(), err, _classify(err), attempts=1,
+            agent, err, _classify(err), attempts=1,
             is_rate_limited=True, error_msg="429", api_kwargs=None, api_messages=[], messages=[],
             conversation_history=[], api_call_count=1, approx_tokens=10, provider="nous", base_url=WELCOME,
             model="nous/welcome")
-        assert "refreshes in about 2 minutes" in result["final_response"]
+        # The allowance is several limits, so the soonest reset is not promised to the user.
+        assert "refresh" not in result["final_response"] and "2 minutes" not in result["final_response"]
+        assert "Limit resets" not in result["final_response"] and "failure_resets_at" not in result
+        assert "different provider" in result["final_response"]
         assert result["free_tier"]["kind"] == "rate_limited"
 
     def test_a_subagent_of_a_desktop_session_keeps_waiting(self):

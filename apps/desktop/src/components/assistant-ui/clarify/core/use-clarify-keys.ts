@@ -12,6 +12,8 @@ interface ClarifyKeysOptions {
   isStaged: (question: ClarifyQuestion, row?: number) => boolean
   onClear?: (question: ClarifyQuestion) => void
   onConfirm: () => void
+  /** Other on a question with choices: the caller hands typing to the main composer. */
+  onOther?: (question: ClarifyQuestion) => void
   onToggle: (question: ClarifyQuestion, choice: string) => void
   other?: boolean
   questions: ClarifyQuestion[]
@@ -26,6 +28,7 @@ export function useClarifyKeys({
   isStaged,
   onClear,
   onConfirm,
+  onOther,
   onToggle,
   other = true,
   questions,
@@ -60,11 +63,19 @@ export function useClarifyKeys({
     (index: number) => {
       onOtherFocus(index)
 
+      const question = questions[index]
+
+      if (question?.choices?.length && onOther) {
+        onOther(question)
+
+        return
+      }
+
       const block = formRef.current?.querySelectorAll<HTMLElement>('[data-clarify-batch-question]')[index]
 
       block?.querySelector<HTMLTextAreaElement>('textarea')?.focus()
     },
-    [formRef, onOtherFocus]
+    [formRef, onOther, onOtherFocus, questions]
   )
 
   // A multi-select is never "open": zero picks is a valid answer ("pick any"). Counting it
@@ -233,5 +244,5 @@ export function useClarifyKeys({
     shortcuts
   ])
 
-  return { activeQuestion: questionIndex, cursorRow: row, focusQuestion, focusRow, onOtherFocus, pick }
+  return { activeQuestion: questionIndex, cursorRow: row, focusOther, focusQuestion, focusRow, onOtherFocus, pick }
 }

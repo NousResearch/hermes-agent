@@ -8,7 +8,7 @@ const config: Config = {
   tagline: 'The self-improving AI agent',
   favicon: 'img/favicon.ico',
 
-  url: 'https://hermes-agent.nousresearch.com',
+  url: 'https://hermesagent.com',
   baseUrl: '/docs/',
 
   organizationName: 'NousResearch',
@@ -42,8 +42,6 @@ const config: Config = {
   ],
 
   plugins: [
-    // Static /plugins/<name> and /plugins/by/<author> pages generated from the catalog JSON.
-    './plugins/plugin-catalog-pages',
     [
       '@docusaurus/plugin-client-redirects',
       {
@@ -186,17 +184,12 @@ const config: Config = {
           label: 'Docs',
         },
         {
-          to: '/skills',
-          label: 'Skills',
+          href: 'https://hermesagent.com/marketplace',
+          label: 'Marketplace',
           position: 'left',
         },
         {
-          to: '/plugins',
-          label: 'Plugins',
-          position: 'left',
-        },
-        {
-          href: 'https://hermes-agent.nousresearch.com/',
+          href: 'https://hermesagent.com/',
           label: 'Download',
           position: 'left',
         },
@@ -205,7 +198,7 @@ const config: Config = {
           position: 'right',
         },
         {
-          href: 'https://hermes-agent.nousresearch.com',
+          href: 'https://hermesagent.com',
           label: 'Home',
           position: 'right',
         },
@@ -244,8 +237,8 @@ const config: Config = {
         {
           title: 'More',
           items: [
-            { label: 'Desktop Download', href: 'https://hermes-agent.nousresearch.com/' },
-            { label: 'Compare Hermes Agent', href: 'https://hermes-agent.nousresearch.com/compare' },
+            { label: 'Desktop Download', href: 'https://hermesagent.com/' },
+            { label: 'Compare Hermes Agent', href: 'https://hermesagent.com/compare' },
             { label: 'GitHub', href: 'https://github.com/NousResearch/hermes-agent' },
             { label: 'Nous Research', href: 'https://nousresearch.com' },
           ],

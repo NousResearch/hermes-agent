@@ -46,7 +46,7 @@ export const enApproval: ApprovalCopy = {
     allowSession: 'Allow for this chat',
     deny: 'Deny',
     badge: 'Your computer',
-    badgeHint: 'This ran on your computer, not on the agent’s machine.',
+    badgeHint: 'This ran on your computer, not where the agent runs.',
     sendFailed: 'Could not send your answer'
   }
 }

@@ -151,7 +151,7 @@ async def _resolve_approval(self, request, run_id, body, *, _api_server):
             self, run_id, body, kind='approval', _api_server=_api_server, on_dispatch=on_dispatch)
         # The same 4xx can follow a successful mutation and a failed detach.
         return response, not dispatched and 400 <= response.status < 500
-    from tools.approval import canonical_approval_choice
+    from approval.gate import canonical_approval_choice
     choice = canonical_approval_choice(body.get("choice", ""))
     room_scoped = bool(self._room_grant_token(request))
     raw_request_id = body.get("request_id")
@@ -175,7 +175,7 @@ async def _resolve_approval(self, request, run_id, body, *, _api_server):
         if failed:
             return _json_error(_openai_error, message, code=code, status=status), True
     try:
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolved = resolve_gateway_approval(
             approval_session_key, choice, resolve_all=resolve_all, request_id=request_id or None)
     except Exception as exc:

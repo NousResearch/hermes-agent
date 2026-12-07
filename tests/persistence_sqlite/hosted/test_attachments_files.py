@@ -127,6 +127,7 @@ def test_crash_leftovers_are_renamed_inside_the_sweep_and_unlinked_after_it(host
 
 def test_orphan_sweep_serializes_with_concurrent_canonical_blob_commit(hosted, monkeypatch):
     repo, path = _repo(hosted)
+    repo.prepare(placement="profile")  # the sweep is a step of a prepared file: its schema exists
     root = repo._blob_root("profile")
     entered_sweep, release_sweep, writer_done = threading.Event(), threading.Event(), threading.Event()
     errors: list[BaseException] = []

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { persistentAtom } from '../persisted'
@@ -189,5 +190,28 @@ describe('machine UI preferences sync', () => {
 
     expect(store.snapshot().values).toEqual({ [DENSITY]: 'detailed' })
     expect(window.localStorage.getItem(MODE)).toBe('x'.repeat(10))
+  })
+
+  it('reads the store before the first write made on a host snapshot, retrying while it is unreachable', async () => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    window.localStorage.setItem('hermes:ui-preferences:generation', 'g1')
+    window.localStorage.setItem(DENSITY, 'compact')
+    const read = vi.fn(store.bridge.read).mockRejectedValueOnce(new Error('offline'))
+
+    stop = startUiPreferencesSync({ ...store.bridge, read, snapshot: store.snapshot() })
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).not.toHaveBeenCalled()
+
+    writeKey(DENSITY, 'detailed')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(store.writes).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.writes).toEqual([{ values: { [DENSITY]: 'detailed' } }])
   })
 })

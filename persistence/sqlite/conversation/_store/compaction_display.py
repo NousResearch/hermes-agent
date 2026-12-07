@@ -3,12 +3,22 @@
 
 from __future__ import annotations
 from typing import Any, Iterable
-from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+from session_rules.turns import _STEER_MARKER_LEAD, MODEL_ONLY_DISPLAY_METADATA_KEY, STEER_DISPLAY_KIND
 from persistence.sqlite._schema_ddl import _sql_json_extract
 
 
 _ORIGINAL_VISIBLE_SQL = (
     f"COALESCE({_sql_json_extract('original.display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
+
+
+def display_copy_order_sql(alias: str) -> str:
+    """ORDER BY that puts the row shown for a display slot first among its *alias* rows: the live copy, then
+    the newest. A steer row whose content holds the turn's prompt (its words are only in the ``api_content``
+    sidecar) comes after every other row: one stored before its sidecar was keyed shares the prompt's slot and
+    never stands for it. The marker's lead is ASCII, so it reads the same in a JSON-encoded parts list."""
+    return (f"CASE WHEN {alias}.display_kind = '{STEER_DISPLAY_KIND}' "
+            f"THEN instr(COALESCE({alias}.content, ''), '{_STEER_MARKER_LEAD}') = 0 ELSE 0 END, "
+            f"{alias}.active DESC, {alias}.id DESC")
 
 
 def not_a_later_tool_copy_sql(alias: str) -> str:

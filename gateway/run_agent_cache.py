@@ -219,7 +219,7 @@ class GatewayAgentCacheMixin:
             and runtime_kwargs.get("credential_pool") is None
             and override.get("provider")
         ):
-            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"), model)
         return model, runtime_kwargs
 
     def _snapshot_session_model_override(self, session_key: str) -> dict:
@@ -442,7 +442,7 @@ class GatewayAgentCacheMixin:
             state.persistent.approvals = None
             state.persistent.update_prompt_pending = False
         for mod, attr, what in (
-            ("tools.slash_confirm", "clear", "slash-confirm"), ("tools.approval", "clear_session", "approval"),
+            ("approval.slash_confirm", "clear", "slash-confirm"), ("approval.gate", "clear_session", "approval"),
         ):
             try:
                 clear = getattr(importlib.import_module(mod), attr)
@@ -564,7 +564,7 @@ class GatewayAgentCacheMixin:
         # The turn's hard interrupt reaches only its in-turn children; background delegations were
         # detached at dispatch and would otherwise run to completion and wake the session later.
         # Each interrupted unit still returns as a completion (status=interrupted, partial output).
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupt_for_session(
             session_key=session_key, reason=invalidation_reason,
             parent_session_id=str(getattr(running_agent, "session_id", "") or ""))

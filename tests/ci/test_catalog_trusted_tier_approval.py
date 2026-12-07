@@ -1,0 +1,201 @@
+"""scripts/ci/catalog_trusted_tier_approval.py: which catalog changes need a named approval, and whose counts."""
+
+from __future__ import annotations
+
+import base64
+import sys
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts" / "ci"))
+
+import catalog_trusted_tier_approval as gate
+
+ENTRY = 'name: {name}\nrepo: https://github.com/o/{name}\nsha: "{sha}"\n'
+TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
+
+
+def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
+        into: str = "main", fork: bool | str = False, indexed: bool = True) -> dict:
+    """An open PR on head ``h``; a fork PR (``fork`` = its owner, or True) is invisible to the
+    commit lookup, as on GitHub."""
+    return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
+            "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": (fork if isinstance(fork, str) else "fork") if fork else "o"}}},
+            "changed_files": len(files) if changed_files is None else changed_files,
+            "_files": files, "_reviews": reviews, "_fork": fork,
+            "_indexed": indexed}
+
+
+def _github(base: dict[str, str], head: dict[str, str], prs: list[dict], search_status: int = 200):
+    """A canned GitHub API: file trees at the merge base and the head, open PRs on head ``h``."""
+    posted: list[dict] = []
+    trees = {"mb": base, "h": head}
+    by_number = {pr["number"]: pr for pr in prs}
+
+    def fetch(method, path, body):
+        if method == "POST":
+            posted.append(body)
+            return 201, {}
+        route, _, query = path.partition("?")
+        if "/contents/" in route:
+            text = trees[query.split("ref=")[1]].get(route.split("/contents/")[1])
+            if text is None:
+                return 404, None
+            return 200, {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        page_one = urllib.parse.parse_qs(query).get("page", ["1"]) == ["1"]
+        if route == "/repos/o/r/commits/h/pulls":
+            return 200, [pr for pr in prs if not pr["_fork"]] if page_one else []
+        if route == "/search/issues":  # a just-opened PR may not be indexed yet
+            if search_status != 200:
+                return search_status, None
+            return 200, {"items": [{"number": pr["number"]} for pr in prs if pr["_indexed"]]}
+        if route == "/repos/o/r/pulls":
+            head_ref = urllib.parse.parse_qs(query)["head"][0]
+            same_branch = [pr for pr in prs
+                           if f"{pr['head']['repo']['owner']['login']}:{pr['head']['ref']}" == head_ref]
+            return 200, same_branch if page_one else []
+        if route.startswith("/repos/o/r/compare/"):
+            return 200, {"merge_base_commit": {"sha": "mb"}}
+        parts = route.split("/")  # ['', 'repos', 'o', 'r', 'pulls', N, (files|reviews)]
+        pr = by_number[int(parts[5])]
+        if len(parts) == 6:
+            return 200, pr
+        return 200, pr[f"_{parts[6]}"] if page_one else []
+
+    return fetch, posted
+
+
+def _status(monkeypatch, fetch, posted, relayed: int = 7) -> str:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.delenv("RUN_URL", raising=False)
+    argv = ["--sha", "h", "--base", "main", "--relay-title", f"Relay PR {relayed}"]
+    assert gate.main(argv, fetch=fetch) == 0
+    # Pending goes up before judging, so a run that dies leaves the head blocked.
+    assert posted[0]["state"] == "pending" and posted[-1]["context"] == gate.CONTEXT
+    return posted[-1]["state"]
+
+
+def test_only_trust_grants_are_gated(monkeypatch):
+    base = {
+        "plugin-catalog/kept.yaml": ENTRY.format(name="kept", sha="a" * 40) + "tier: verified\n",
+        "plugin-catalog/promoted.yaml": ENTRY.format(name="promoted", sha="a" * 40),
+        "plugin-catalog/defaulted.yaml": ENTRY.format(name="defaulted", sha="a" * 40) + "tier: verified\n",
+        "plugin-catalog/plain.yaml": ENTRY.format(name="plain", sha="a" * 40),
+    }
+    head = {
+        "plugin-catalog/kept.yaml": ENTRY.format(name="kept", sha="b" * 40) + "tier: verified\n",  # pin bump only
+        "plugin-catalog/promoted.yaml": ENTRY.format(name="promoted", sha="a" * 40) + 'tier: "verified"\n',
+        "plugin-catalog/defaulted.yaml": base["plugin-catalog/defaulted.yaml"] + "default: true\n",
+        "plugin-catalog/moved.yaml": ENTRY.format(name="renamed", sha="a" * 40) + "tier: official\n",
+        "plugin-catalog/plain.yaml": ENTRY.format(name="plain", sha="b" * 40) + "tier: community\n",
+        "plugin-catalog/broken.yaml": "tier: [verified\n",
+        "docs/verified.yaml": "tier: verified\n",
+    }
+    pr = _pr(7, [{"filename": name, "status": "modified"} for name in head], [])
+    fetch, posted = _github(base, head, [pr])
+
+    assert _status(monkeypatch, fetch, posted) == "failure"
+    assert gate.gated_entries(fetch, "o/r", pr) == [
+        "plugin-catalog/promoted.yaml: community -> verified",
+        "plugin-catalog/defaulted.yaml: default: true newly set",
+        "plugin-catalog/moved.yaml: new entry -> official",
+        "plugin-catalog/broken.yaml: <unreadable> entry",
+    ]
+
+    ungated = [{"filename": name, "status": "modified"}
+               for name in ("plugin-catalog/kept.yaml", "plugin-catalog/plain.yaml")]
+    fetch, posted = _github(base, head, [_pr(7, ungated, [])])
+    assert _status(monkeypatch, fetch, posted) == "success"
+    # GitHub truncated the file list: what it dropped could be a promotion.
+    fetch, posted = _github(base, head, [_pr(7, ungated, [], changed_files=3001)])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+    # Too many entries to read within the shared API budget: gated without reading them.
+    bulk = [{"filename": f"plugin-catalog/e{n}.yaml", "status": "modified"}
+            for n in range(gate.MAX_ENTRIES_READ + 1)]
+    fetch, posted = _github(base, head, [_pr(7, bulk, [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
+
+
+def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch):
+    def review(user, state, commit="h"):
+        return {"user": user, "state": state, "commit_id": commit}
+
+    assert gate.approved_by([review(OTHER, "APPROVED"), review(None, "APPROVED")], "h") == []
+    # A later comment leaves the approval standing; a later dismissal or change request voids it.
+    assert gate.approved_by([review(TEKNIUM, "APPROVED"), review(TEKNIUM, "COMMENTED")], "h") == ["teknium1"]
+    assert gate.approved_by([review(TEKNIUM, "APPROVED"), review(TEKNIUM, "DISMISSED"),
+                             review(MARK, "APPROVED"), review(MARK, "CHANGES_REQUESTED")], "h") == []
+    # An approval of an earlier head does not carry to a force-pushed one.
+    assert gate.approved_by([review(TEKNIUM, "APPROVED", commit="old")], "h") == []
+    assert gate.approved_by([review(MARK, "CHANGES_REQUESTED"), review(MARK, "APPROVED")], "h") == [
+        "unsupportedpastels"]
+
+    # Two PRs from one fork branch share head h: one into main, one into a side branch that
+    # already holds the entry. The commit lookup sees neither (forks), so they are found through
+    # the relayed number and that branch. The side-branch PR never speaks for the status, so only
+    # a named approval on the PR into main turns it green, whichever PR the relay ran for.
+    base = {"plugin-catalog/x.yaml": ENTRY.format(name="x", sha="a" * 40)}
+    head = {"plugin-catalog/x.yaml": base["plugin-catalog/x.yaml"] + "tier: verified\n"}
+    promotion = [{"filename": "plugin-catalog/x.yaml", "status": "modified"}]
+    side = _pr(8, [], [], into="side", fork=True, indexed=False)
+    fetch, posted = _github(base, head, [side])
+    assert _status(monkeypatch, fetch, posted, relayed=8) == "pending"  # no verdict to give
+    for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):
+        gated = _pr(7, promotion, [review(reviewer, "APPROVED")], fork=True, indexed=False)
+        fetch, posted = _github(base, head, [side, gated])
+        assert _status(monkeypatch, fetch, posted, relayed=8) == expected
+        fetch, posted = _github(base, head, [side, gated])
+        assert _status(monkeypatch, fetch, posted, relayed=7) == expected
+
+    # Anyone can open a duplicate PR into main at a public head commit. The approval belongs to
+    # the commit, so an unapproved duplicate cannot hold the approved head red.
+    approved = _pr(7, promotion, [review(MARK, "APPROVED")], fork=True)
+    duplicate = _pr(9, promotion, [], fork="mallory")  # another fork: found only through search
+    fetch, posted = _github(base, head, [approved, duplicate])
+    assert _status(monkeypatch, fetch, posted, relayed=9) == "success"
+    # A flood of duplicates, older or newer, neither hides the approval nor multiplies the
+    # diff reads: the grants are read once for the head.
+    late = _pr(500, promotion, [review(MARK, "APPROVED")], fork=True)
+    flood = [late] + [_pr(100 + n, promotion, [], fork=f"m{n}") for n in range(25)]
+    fetch, posted = _github(base, head, flood)
+    reads = []
+    assert _status(monkeypatch, lambda m, path, b: (reads.append(path), fetch(m, path, b))[1],
+                   posted, relayed=110) == "success"
+    assert sum("/files" in path for path in reads) == 1
+    # Search down (its rate limit is low): the relayed PR is still judged, and a run that loses
+    # the PR it would need fails closed rather than keeping the head's old status.
+    monkeypatch.setattr(gate, "SEARCH_BACKOFF_S", 0)
+    fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
+    assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
+    fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
+    assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"
+
+def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
+    """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under
+    it is a maintainer's review of that commit, never an author's own call."""
+    review = [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "vendor key to vendor API"}]
+    old = {"name": "p", "sha": "a" * 40}
+    assert gate._grant(old, {**old, "reviewed_scan_findings": review}) == "reviewed_scan_findings applied at this pin"
+    reviewed = {**old, "reviewed_scan_findings": review}
+    assert gate._grant(reviewed, {**reviewed, "sha": "b" * 40}) == "reviewed_scan_findings applied at this pin"
+    assert gate._grant(reviewed, {**reviewed, "reviewed_scan_findings": review * 2}) is not None
+    # Unchanged list at the same pin, or the list dropped: grants nothing.
+    assert gate._grant(reviewed, {**reviewed, "description": "x"}) is None
+    assert gate._grant(reviewed, {**old, "sha": "b" * 40}) is None
+
+
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"subdir": "plugins/other"}, True),
+    ({"repo": "https://github.com/someone-else/p"}, True),
+    ({"some_future_key": "x"}, True),
+    ({"description": "reworded", "screenshots": ["https://github.com/o/p/raw/a/s.png"]}, False),
+])
+def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(change, gated):
+    """The exemption covers one plugin's content: re-pointing the entry at another directory or repo at
+    the same sha (or any key not known to be display-only) reuses it for content no maintainer read."""
+    reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
+                "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "r"}]}
+    assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated

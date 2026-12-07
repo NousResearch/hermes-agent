@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import tomllib
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from tools.file_operations_common import ExecuteResult, LintResult
 
@@ -142,6 +142,16 @@ class LintMixin:
     ``_has_command``, ``_escape_shell_arg``, ``_escape_native_tool_arg`` and
     ``env`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+
     def _check_lint(self, path: str, content: Optional[str] = None) -> LintResult:
         """Syntax-check ``path``: in-process linter when one matches the
         extension (``content`` avoids a re-read), else the shell linter table."""
@@ -186,7 +196,7 @@ class LintMixin:
             # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
             result = self._exec(linter_cmd.replace("{file}", self._escape_native_tool_arg(path)), timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
-            from tools.ansi_strip import strip_ansi
+            from utils.text import strip_ansi
             cleaned = strip_ansi(result.stdout).strip()
             # Collapse to one line — the npx banner is multi-line ASCII art.
             first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), cleaned[:120])
@@ -200,7 +210,7 @@ class LintMixin:
 
         from hermes_cli._subprocess_compat import windows_hide_flags
         from hermes_constants import with_hermes_node_path
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
 
         tool, *args = _MANAGED_NODE_LINTERS[ext]
         executable = shutil.which(tool, path=with_hermes_node_path({"PATH": ""})["PATH"])
@@ -244,7 +254,7 @@ class LintMixin:
     def _lsp_local_only(self) -> bool:
         """True iff the backend's files are the host's (``uses_host_filesystem``). LSP servers run on
         the host and can't see files inside Docker/Modal/SSH/Daytona or a confining local sandbox."""
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         return env_uses_host_filesystem(getattr(self, "env", None))  # tests may build via __new__
 
@@ -320,6 +330,14 @@ class LintMixin:
         detection, disabled-server set, broken-pair short-circuit). Any failure →
         False so the shell linter still runs."""
         return bool(self._lsp_call("enabled_for", path, False))
+
+    def _record_tool_write(self, path: str, content: str) -> None:
+        """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
+        verdict about the file is dropped only once it changes outside the file tools
+        (``agent.lsp.deferred.pop_notes``)."""
+        if self._lsp_local_only():
+            from agent.lsp import deferred  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+            deferred.record_write(os.path.abspath(path), content)
 
     def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
                                post_content: Optional[str] = None, started: Optional[float] = None) -> str:

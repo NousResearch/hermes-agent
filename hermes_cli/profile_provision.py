@@ -251,8 +251,20 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             path, quiet=request.quiet, problems=problems))
         if request.quiet:  # nothing printed them: the caller (a gateway's client) shows them
             result.warnings.extend(line.strip().removeprefix("⚠ ") for line in problems if line.strip())
-        from hermes_cli.default_plugins import spawn_install
-        step("default plugins", lambda: spawn_install(path))  # detached: a create never waits on git
+        from hermes_cli import default_plugins
+
+        def _ensure_profile_defaults() -> None:
+            timeout = default_plugins.PROFILE_CREATE_ENSURE_TIMEOUT
+            code, payload = default_plugins.ensure_defaults(homes=[path], timeout=timeout, say=logger.info)
+            if code == default_plugins.ENSURE_EXIT_TIMEOUT:
+                result.warnings.append(
+                    f"default plugins: timed out after {int(timeout)}s; continuing in background")
+            elif code == default_plugins.ENSURE_EXIT_OWED:
+                owed = ", ".join(str(x) for x in payload.get("owed") or ())
+                result.warnings.append(
+                    f"default plugins: could not install ({owed or 'unknown'}); will retry on next start")
+
+        step("default plugins", _ensure_profile_defaults)
     if request.alias:
         result.alias_path, result.alias_collision = step(
             "alias wrapper", lambda: write_alias(request.name), default=(None, None))
@@ -428,9 +440,11 @@ def _mirror_secret(path: Path, launch_home: Path, name: str, wanted) -> bool:
 
 
 def _env_over_stub(src: Path, dst: Path) -> bool:
-    """Mirror .env only over the seeded comment-only stub, never over a clone's own secrets."""
+    """Mirror .env only over the seeded comment-only stub, never over a clone's own secrets. The
+    destination is read as the file it is: in a home a plugin runs elsewhere it otherwise reads as
+    empty, and a clone made under a marked name would lose its keys to the launch profile's."""
     from agent.secret_scope import load_env_file
-    return bool(load_env_file(src)) and not load_env_file(dst)
+    return bool(load_env_file(src)) and not load_env_file(dst, for_overwrite_check=True)
 
 
 def _mirror_voice_sections(path: Path) -> bool:
@@ -508,8 +522,8 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
     """Copy the launch profile's .env / auth.json / voice sections into a new profile, recording each
     item in ``mirrored`` (best-effort per item). ``auth_home`` (default: the launch profile) is the
     auth.json source; ``provision_profile`` passes ``_logins_home(...)``, the store the new profile's
-    source signs in with. ``share_auth`` skips the copy
-    when that is the root, so the new profile reads the root's auth.json; a named source's own
+    source signs in with. ``share_auth`` skips the copy when that is the root, so a new profile without
+    its own auth.json (a ``--clone-all`` copies the source's, if it has one) reads the root's; a named source's own
     auth.json is copied instead, so its keys stay paired with its logins.
     Returns the providers whose single-use logins were left out of a copy (read from the root instead)."""
     from hermes_constants import get_hermes_home
@@ -532,7 +546,7 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
             # Single-use OAuth grants stay in the root store; the profile reads them via the pool fallback.
             def _strip_grants():
                 from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-                stripped = strip_cloned_single_use_oauth_grants(path)
+                stripped = strip_cloned_single_use_oauth_grants(path, source_profile_dir=auth_home)
                 return tuple(sorted({*stripped["pool"], *stripped["providers"]}))
             kept_root = _try("OAuth grant strip", _strip_grants, ()) or ()
     mirrored["voice"] = _try("voice sections", lambda: _mirror_voice_sections(path), False)

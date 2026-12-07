@@ -270,7 +270,8 @@ def dependencies(args) -> None:
         from pm.testenv import ensure_testenv
 
         # CI and activation select the same side environment, never PM facts.
-        python = ensure_testenv(project, extras)
+        env = dict(os.environ) if getattr(args, "skip_native_build", False) else None
+        python = ensure_testenv(project, extras, env=env)
         venv = python.parent.parent
     else:
         sync_venv(extras, explicit=True, plugins=Members([]))
@@ -296,6 +297,7 @@ def main() -> None:
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument("--extras", type=parse_extras, default="")
     parser.add_argument("--test-environment", action="store_true")
+    parser.add_argument("--skip-native-build", action="store_true")
     parser.add_argument("--packages", type=parse_package_list, default=[], help="extra PM tools beyond the toolchain roots (e.g. ffmpeg)")
     args = parser.parse_args()
     if args.toolchain == "node" and (args.extras is not None or args.test_environment):

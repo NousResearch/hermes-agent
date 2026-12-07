@@ -140,7 +140,7 @@ API 请求被封装在 `_interruptible_api_call()` 中，该方法在后台线�
 for each tool_call in response.tool_calls:
     1. 从 tools/registry.py 解析处理器
     2. 触发 pre_tool_call 插件 hook
-    3. 检查是否为危险命令（tools/approval.py）
+    3. 检查是否为危险命令（approval/gate.py）
        - 若危险：调用 approval_callback，等待用户确认
     4. 使用参数 + task_id 执行处理器
     5. 触发 post_tool_call 插件 hook
@@ -182,7 +182,7 @@ for each tool_call in response.tool_calls:
 agent 通过 `IterationBudget` 追踪迭代次数：
 
 - 默认：500 次迭代（可通过 `agent.max_turns` 配置）
-- 每个 agent 拥有独立预算。子 agent 获得独立预算，上限为 `delegation.max_iterations`（默认 50）——父 agent 与子 agent 的总迭代次数可超过父 agent 的上限
+- 每个 agent 拥有独立预算。子 agent 获得独立预算，来自 `delegation.max_iterations`，与 `agent.max_turns` 使用同一个 `resolve_turn_limit` 解析（默认不限；正整数为上限）——父 agent 与子 agent 的总迭代次数可超过父 agent 的上限
 - 达到 100% 时，agent 停止并返回已完成工作的摘要
 
 ### 回退模型
@@ -228,7 +228,7 @@ agent 通过 `IterationBudget` 追踪迭代次数：
 | `agent/context_compressor.py` | 默认引擎——有损摘要算法 |
 | `agent/prompt_caching.py` | Anthropic prompt 缓存标记和缓存指标 |
 | `agent/auxiliary_client.py` | 用于辅助任务的辅助 LLM 客户端（视觉、摘要） |
-| `model_tools.py` | 工具 schema 集合，`handle_function_call()` 分发 |
+| `tools/schemas.py`, `tools/calls.py` | 工具 schema 集合，`handle_function_call()` 分发 |
 
 ## 相关文档
 

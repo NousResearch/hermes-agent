@@ -13,8 +13,8 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from gateway.platforms import api_server_runs
 from gateway.platforms.api_server import _api_request_profile
 from tests.gateway.test_api_server_runs import _make_adapter
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 
 
 @pytest_asyncio.fixture

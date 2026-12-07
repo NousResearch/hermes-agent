@@ -322,8 +322,11 @@ gateway restart; typed as text it works at once.
 | `/policy field <group> <plugin>.<field>=<value> …` / `clear [<plugin>]` | bot owners; server admins without `env_name` fields | several fields in one write, typed by the plugin's schema; `<plugin>.<field>=` unsets one; a direct message or the CLI only |
 | `/policy check <profile>` | bot owners; server admins for a profile a restricted group of their server runs in | nothing; runs the baseline check of a restricted profile |
 
-- **Bot owners** are `allow_admin_from` of the bot's own profile (an empty list names nobody); the CLI
-  has their rights. **Server admins** are users of an `admin: true` group. They manage only their own
+- **Bot owners** are `allow_admin_from` of the root `<platform>:` block in the bot's own profile's
+  `config.yaml`, read like the groups (a change applies about a second later; an empty list, a list
+  written with a `${VAR}`, and a file that does not parse name nobody; where another block of the
+  file also lists `allow_admin_from` for the platform, only ids both list count); the CLI has their
+  rights. **Server admins** are users of an `admin: true` group. They manage only their own
   server, and there only the restricted groups listed after every group a bot owner manages; they
   cannot set `restricted=false`, `admin=true`, `users_from`, the bot's profile, `env_name` fields or
   `force=true`. A group's profile they set must be one a restricted group of their server already runs

@@ -1,7 +1,8 @@
 """``/policy``: manage the access groups of a server (``gateway.access_groups``) from a chat or the CLI.
 
-Two tiers. A *bot owner* (``allow_admin_from`` of the bot's own profile; an empty list names nobody)
-and the local CLI may do everything. A *server admin* (a user of an ``admin: true`` group) manages only
+Two tiers. A *bot owner* (``allow_admin_from`` of the bot's own profile, as the access-group table
+reads it: :func:`gateway.access_groups.bot_owner_ids`; an empty list names nobody) and the local CLI
+may do everything. A *server admin* (a user of an ``admin: true`` group) manages only
 their own server, and there only the restricted groups listed after every group a bot owner manages
 (an earlier group decides who reaches the later ones, so changing it would change who is an admin): no
 ``enable``/``disable``, no ``restricted=false``, ``admin=true``, ``users_from``, ``env_name`` fields or
@@ -79,15 +80,17 @@ class Caller:
 
 async def handle(runner: Any, event: Any) -> str:
     """The gateway's ``/policy``, run off the event loop (one command may parse and rewrite a large
-    config.yaml)."""
-    from gateway.slash_access import _bot_owner_ids
+    config.yaml, and the bot's owners come from the access-group table, which may be rebuilt for it)."""
     source = event.source
     user_id = str(getattr(source, "user_id", None) or "")
     chat = str(getattr(source, "chat_type", "") or "").lower()
-    caller = Caller(platform=str(getattr(source.platform, "value", source.platform)), user_id=user_id,
-                    owner=bool(user_id) and user_id in _bot_owner_ids(runner, source), runner=runner,
-                    scope_id=None if chat in ("dm", "direct", "private") else getattr(source, "scope_id", None))
-    return await asyncio.to_thread(run, caller, event.get_command_args())
+    platform, args = str(getattr(source.platform, "value", source.platform)), event.get_command_args()
+    scope_id = None if chat in ("dm", "direct", "private") else getattr(source, "scope_id", None)
+
+    def as_caller() -> str:
+        owner = bool(user_id) and user_id in access_groups.bot_owner_ids(runner, platform)
+        return run(Caller(platform=platform, user_id=user_id, owner=owner, scope_id=scope_id, runner=runner), args)
+    return await asyncio.to_thread(as_caller)
 
 
 def run_cli(args: str) -> str:

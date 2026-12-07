@@ -1068,7 +1068,7 @@ gateway:
 | `name` | `a-z`, `0-9`, `_`, `-`, up to 32 characters | required | unique in the server |
 | `users` | list of user ids | `[]` | |
 | `roles` | list of role ids in this server | `[]` | a group with roles is restricted |
-| `users_from` | `[allow_admin_from]` | `[]` | counts the ids in the root `<platform>:` block's `allow_admin_from` of the same file as `users` (the bot's owners, without repeating them per server); a list written with a `${VAR}` names nobody here |
+| `users_from` | `[allow_admin_from]` | `[]` | counts the ids in the root `<platform>:` block's `allow_admin_from` of the same file as `users` (the bot's owners, without repeating them per server); a list written with a `${VAR}` names nobody here, and where another block also lists `allow_admin_from` for the platform, only ids both list count |
 | `profile` | profile name | required | must be served by this gateway |
 | `restricted` | bool | `true` | `false` only for a group without roles |
 | `admin` | bool | `false` | `true` only without roles and with `restricted: false` |
@@ -1174,8 +1174,11 @@ prompt, which plugins it loads, or cron jobs the operator creates in it.
 Slash gating is always on in a governed server, whatever `allow_admin_from`,
 `group_allow_admin_from` and `user_allowed_commands` say for the chat's scope:
 
-- **Bot owners**, the ids in `allow_admin_from` of the bot's own profile, run
-  every command.
+- **Bot owners**, the ids in `allow_admin_from` of the root `<platform>:` block
+  of the file the groups are read from, run every command. The list is read
+  with the groups, so an id removed from it is no bot owner from about a second
+  later on; a list written with a `${VAR}` names nobody, and where another
+  block also lists `allow_admin_from` for the platform, only ids both list count.
 - **Server admins**, users of an `admin: true` group who are no bot owners, run
   a fixed list of commands for their own session, chat and server, `/policy`
   for their server among them
@@ -1209,7 +1212,7 @@ The default profile, which owns the bot:
 ```yaml
 # ~/.hermes/config.yaml
 discord:
-  allow_admin_from: ["<your user id>"]  # the bot's owners; users_from reads this block only
+  allow_admin_from: ["<your user id>"]  # the bot's owners in governed servers and users_from: this block only
 gateway:
   multiplex_profiles: true
   require_profile_route: [discord]      # nothing on Discord falls through to this profile
@@ -1348,7 +1351,8 @@ without a readable `config.yaml` (then nothing is governed; see below).
   of the admin group, or a bot owner taken off `allow_admin_from`, can still
   answer an approval raised before that change, by its button or a plain-text
   reply, until the prompt times out (`approvals.timeout`); a typed `/approve` is
-  checked against the current groups.
+  checked against the current groups and bot owners, while "always" counts the
+  bot owners recorded with the prompt.
 - **Some commands slip past the tiers.** `/status` and `/context` sent while a
   turn runs are answered before slash gating; Discord's native `/thread` admits
   by group but is not part of the tiers.
@@ -1366,7 +1370,7 @@ backup Hermes keeps of the file:
 
 | Setting | The file stops parsing | No good copy |
 |---|---|---|
-| `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again; a gateway that starts while it does not parse governs nothing and marks no profile restricted. No copy is used | the same |
+| `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again, and no one is a bot owner there (the CLI keeps its rights); a gateway that starts while it does not parse governs nothing and marks no profile restricted. No copy is used | the same |
 | `gateway.require_profile_route` (bot profile, read at start) | the last good copy; every platform if that copy lacks it but the file sets it | every platform if the file sets it, else off |
 | `discord.history_backfill` (serving profile) | no backfill for its turns; no copy is used | no backfill |
 | `context_references.enabled` | the last good copy | references stay literal |

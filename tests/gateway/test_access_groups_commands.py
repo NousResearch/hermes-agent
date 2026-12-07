@@ -5,8 +5,9 @@ else keeps the /help, /whoami floor, even with an empty ``allow_admin_from``), a
 no skill or bundle command (idle and mid-run), and an approval prompt answers to its requester, the
 server's admins and the bot's owners, never to anyone admitted; a restricted group's requester may
 only deny. The group core has its own tests (``test_access_groups.py``), so most tests here patch its
-``source_resolution``, ``server_policy`` and ``current_access`` with one table: a governed Discord
-server with an ``operators`` admin group and a restricted ``members`` role group. The tests at the end
+``source_resolution``, ``server_policy``, ``current_access`` and ``bot_owner_ids`` with one table: a
+governed Discord server with an ``operators`` admin group and a restricted ``members`` role group, and
+the bot's owner. The tests at the end
 read their table from config.yaml through the real core.
 """
 
@@ -31,6 +32,11 @@ OPERATORS = access_groups.AccessGroup(name="operators", profile="default", users
                                       restricted=False, admin=True)
 MEMBERS = access_groups.AccessGroup(name="members", profile="members", roles=frozenset({GUILD}))
 POLICY = access_groups.ServerPolicy(platform="discord", scope_id=GUILD, groups=(OPERATORS, MEMBERS))
+OWNERS = frozenset({OWNER})  # the bot's owners the table reads from ``discord.allow_admin_from``
+
+
+def _owners(runner, platform):
+    return OWNERS if str(getattr(platform, "value", platform)) == "discord" else frozenset()
 SKILL_REFUSED = "⛔ Skill and bundle commands such as /demo are not available to your access group in this server."
 
 
@@ -61,6 +67,7 @@ def governed(monkeypatch):
     monkeypatch.setattr(access_groups, "server_policy",
                         lambda runner, platform, scope_id, **_: POLICY if (platform, scope_id) == ("discord", GUILD) else None)
     monkeypatch.setattr(access_groups, "current_access", _current_access)
+    monkeypatch.setattr(access_groups, "bot_owner_ids", _owners)
 
 
 def _source(user_id, scope_id=GUILD):
@@ -224,6 +231,7 @@ async def test_a_server_without_any_admin_is_still_gated(governed, monkeypatch):
     """No admin group and no ``allow_admin_from``: an empty admin list does not turn gating off there."""
     members_only = access_groups.ServerPolicy(platform="discord", scope_id=GUILD, groups=(MEMBERS,))
     monkeypatch.setattr(access_groups, "server_policy", lambda runner, platform, scope_id, **_: members_only)
+    monkeypatch.setattr(access_groups, "bot_owner_ids", lambda runner, platform: frozenset())
     runner = _bot({})
     runner._handle_model_command = AsyncMock(return_value="model-ran")
     assert "⛔" in await runner._handle_message(_event("/model gpt-5", _source(MEMBER)))
@@ -544,7 +552,7 @@ def test_through_the_real_table_gating_reads_admins_and_tiers_from_config(tmp_pa
     monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
     groups = [{"name": "operators", "users": [ADMIN], "profile": "default", "restricted": False, "admin": True},
               {"name": "members", "roles": [GUILD], "profile": "members"}]
-    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"gateway": {
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"discord": {"allow_admin_from": [OWNER]}, "gateway": {
         "multiplex_profiles": True, "access_groups": {"discord": {GUILD: {"groups": groups}}}}}), encoding="utf-8")
     served = [("default", tmp_path), ("members", tmp_path / "profiles" / "members")]
     runner = _bot({"allow_admin_from": [OWNER]})

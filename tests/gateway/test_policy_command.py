@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -335,14 +335,128 @@ async def test_nobody_enables_a_server_while_no_bot_owner_is_listed(home):
     assert _digest(home) == before
 
 
+# --- who is a bot owner: config.yaml as the table reads it -----------------------------------------
+
+
+def _restart_runner(extra=DM_EXTRA):
+    """A runner whose own config lists OWNER in ``allow_admin_from``, as the gateway read it at its start."""
+    runner = _runner(extra)
+    runner._handle_restart_command = AsyncMock(return_value="restart-ran")
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_an_owner_removed_from_allow_admin_from_is_no_bot_owner_from_the_next_table(home, monkeypatch):
+    """An owner removed from ``discord.allow_admin_from`` but still listed by id in an admin group keeps
+    that group's server-admin commands and nothing more, from the table that reads the edit on: no host
+    command, no ``/policy`` for another server, no owner on an approval prompt. Base: the owner's tier
+    lasts while the gateway's own config, read at its start, still lists them."""
+    import gateway.run as gateway_run
+    from approval.context import prompt_authority
+    from gateway import slash_access
+    from gateway.session_context import access_source_scope
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    groups = [{**OPERATORS, "users": [ADMIN, OWNER]}, MEMBERS]
+    _write(home, groups)
+    runner = _restart_runner()
+    monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+    assert await _say(runner, OWNER, "/restart") == "restart-ran"
+    _write(home, groups, owners=(STRANGER,))
+
+    assert "⛔" in await _say(runner, OWNER, "/restart")
+    runner._handle_restart_command.assert_awaited_once()
+    assert slash_access.acts_on_host(runner, _source(OWNER)) is False
+    with access_source_scope(_source(OWNER)):
+        assert prompt_authority(OWNER, "o", "group")["owners"] == [STRANGER]
+    before = _digest(home)
+    assert await _say(runner, OWNER, f"/policy enable server={OTHER_GUILD}", scope_id=None) == NOT_YOURS
+    assert _digest(home) == before
+    assert (await _say(runner, OWNER, "/policy pause")).startswith("Done")  # a server admin of its server
+
+
+@pytest.mark.asyncio
+async def test_an_owner_added_to_allow_admin_from_is_a_bot_owner_from_the_next_table(home, monkeypatch):
+    """The other direction of the same reading. Base: not while the gateway's own config lacks the id."""
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    _write(home)
+    runner = _restart_runner()
+    assert "⛔" in await _say(runner, ADMIN, "/restart")
+    _write(home, owners=(OWNER, ADMIN))
+    assert await _say(runner, ADMIN, "/restart") == "restart-ran"
+
+
+def test_while_config_yaml_does_not_parse_a_governed_server_has_no_bot_owner(home, monkeypatch):
+    """The table then refuses every message of the servers it governed, and cannot tell whether the edit
+    that broke the file removed an owner: a turn already running raises its prompts to the server's
+    admins, never to an owner. The CLI keeps a bot owner's rights. Base: the owners of the gateway's start."""
+    import gateway.run as gateway_run
+    from approval.context import prompt_authority
+    from gateway import slash_access
+    from gateway.session_context import access_source_scope
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    _write(home)
+    runner = _restart_runner()
+    monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+    assert slash_access.governed_slash_policy(runner, _source(OWNER)).is_admin(OWNER)
+    (home / "config.yaml").write_text(COMMENT + f"discord: {{allow_admin_from: [{OWNER}]\n", encoding="utf-8")
+
+    policy = slash_access.governed_slash_policy(runner, _source(OWNER))
+    assert policy is not None and not policy.is_admin(OWNER)
+    with access_source_scope(_source(ADMIN)):
+        authority = prompt_authority(ADMIN, "a", "group")
+    assert authority["owners"] == [] and ADMIN in authority["admins"]
+
+
+def _merged(base, extra):
+    return {**base, **{key: _merged(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict)
+                       else value for key, value in extra.items()}}
+
+
+@pytest.mark.parametrize("other", [
+    {"gateway": {"platforms": {"discord": {"extra": {"allow_admin_from": [OWNER]}}}}},
+    {"discord": {"extra": {"allow_admin_from": [OWNER]}}},
+    {"platforms": {"discord": {"allow_admin_from": [OWNER]}}},
+], ids=["gateway-platforms-extra", "root-extra", "platforms"])
+def test_an_owner_list_also_written_elsewhere_names_only_ids_both_list(home, other):
+    """The gateway's loader may prefer the other block (``platforms.<p>.extra`` outranks the root block):
+    the root block never makes an owner of an id the gateway's own config leaves out."""
+    from gateway import slash_access
+    _write(home, owners=(OWNER, STRANGER))
+    (home / "config.yaml").write_text(yaml.safe_dump(_merged(yaml.safe_load((home / "config.yaml").read_text()),
+                                                             other)), encoding="utf-8")
+    runner = _restart_runner()
+    assert access_groups.bot_owner_ids(runner, "discord") == frozenset({OWNER})
+    assert not slash_access.governed_slash_policy(runner, _source(STRANGER)).is_admin(STRANGER)
+
+
+def test_an_owner_list_written_with_an_env_reference_names_no_bot_owner(home, monkeypatch):
+    """As for ``users_from``: the table would not see the variable change. Base: the start's value."""
+    from gateway import slash_access
+    monkeypatch.setenv("OWNER_ID", OWNER)
+    _write(home, owners=("${OWNER_ID}",))
+    assert not slash_access.governed_slash_policy(_restart_runner(), _source(OWNER)).is_admin(OWNER)
+
+
+@pytest.mark.asyncio
+async def test_outside_governed_servers_the_gateways_own_lists_still_decide(home, monkeypatch):
+    """Direct messages and servers without an entry keep the admin lists of the gateway's own config, as
+    without access groups, whatever ``discord.allow_admin_from`` of config.yaml says now."""
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    _write(home, owners=())
+    runner = _restart_runner({**DM_EXTRA, "group_allow_admin_from": [OWNER]})
+    assert await _say(runner, OWNER, "/restart", scope_id=None) == "restart-ran"
+    assert await _say(runner, OWNER, "/restart", scope_id=OTHER_GUILD) == "restart-ran"
+
+
 # --- the gate, the loop, the state reported ----------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_policy_is_offered_only_while_access_groups_is_set(home):
+async def test_policy_is_offered_only_while_access_groups_is_set(home, monkeypatch):
     """Base: no ``/policy`` at all. Live: setting the first server needs no restart for the text
     command; Discord's menu is built from the same gate when the adapter connects."""
     from hermes_cli.commands import _is_gateway_available, _resolve_config_gates, gateway_help_lines, resolve_command
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)  # the owners: the table's read
     _write(home, with_groups=False)
     runner = _runner()
     assert "policy" not in _resolve_config_gates()
@@ -373,6 +487,19 @@ async def test_the_gateway_loop_stays_free_while_policy_reads_and_writes(home, c
     _write(home)
     reply = await _say(_runner(), ADMIN, f"/policy group helpers roles={ROLE} profile=members")
     assert reply.startswith("Done") and len(threads) >= 4 and loop_thread not in threads
+
+
+@pytest.mark.asyncio
+async def test_policy_in_a_direct_message_looks_the_bot_owners_up_off_the_loop(home, monkeypatch):
+    """Nothing else reads the table for a direct message: the owners are looked up on the command's
+    thread, where a changed file may have its table built."""
+    loop_thread, built = threading.get_ident(), []
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    monkeypatch.setattr(access_groups, "_build", lambda *a, _real=access_groups._build, **kw: (
+        built.append(threading.get_ident()), _real(*a, **kw))[1])
+    _write(home)
+    reply = await _say(_runner(), OWNER, f"/policy status server={GUILD}", scope_id=None)
+    assert "operators" in reply and built and loop_thread not in built
 
 
 @pytest.mark.asyncio
@@ -701,6 +828,7 @@ def commands_table(monkeypatch):
     monkeypatch.setattr(access_groups, "server_policy", lambda runner, platform, scope_id, **_: commands_suite.POLICY
                         if (platform, scope_id) == ("discord", commands_suite.GUILD) else None)
     monkeypatch.setattr(access_groups, "current_access", commands_suite._current_access)
+    monkeypatch.setattr(access_groups, "bot_owner_ids", commands_suite._owners)
     gate._gateway_queues.clear()
     yield
     gate._gateway_queues.clear()

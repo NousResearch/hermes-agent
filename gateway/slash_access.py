@@ -251,7 +251,7 @@ SERVER_ADMIN_COMMANDS: frozenset[str] = frozenset({
 
 def governed_slash_policy(runner: Any, source: Any) -> Optional[SlashAccessPolicy]:
     """Slash gating for a source from a server ``gateway.access_groups`` governs: always on there,
-    whatever the scope lists say. The bot's owners (``allow_admin_from`` of the bot's profile) are
+    whatever the scope lists say. The bot's owners (:func:`gateway.access_groups.bot_owner_ids`) are
     its admins; a server admin who is no owner runs :data:`SERVER_ADMIN_COMMANDS`, everyone else only
     the always-allowed floor (the policy is the sender's: built for ``source.user_id``). ``None`` for
     an ungoverned server, and for a missing *runner* or *source* (an approval callback outside a
@@ -263,7 +263,7 @@ def governed_slash_policy(runner: Any, source: Any) -> Optional[SlashAccessPolic
         if not access.governed:
             return None
         platform = str(getattr(source.platform, "value", source.platform))
-        owners = _bot_owner_ids(runner, source)
+        owners = access_groups.bot_owner_ids(runner, platform)
         server_admin = str(getattr(source, "user_id", None) or "") in _server_admin_ids(
             runner, platform, getattr(source, "scope_id", None))
         commands = _server_admin_commands() if server_admin else frozenset()
@@ -298,12 +298,6 @@ def host_command_refusal(runner: Any, source: Any, command: Optional[str]) -> Op
         return None
     from agent.i18n import t
     return t("gateway.unauthorized.admin_only", command=command, suffix="").strip()
-
-
-def _bot_owner_ids(runner: Any, source: Any) -> frozenset[str]:
-    """``allow_admin_from`` of *source*'s platform in the runner's config: only the default profile's
-    bot serves a governed server, never a profile a source was routed to."""
-    return _coerce_id_list(_platform_extra(getattr(runner, "config", None), source).get("allow_admin_from"))
 
 
 def _server_admin_ids(runner: Any, platform: str, scope_id: Any) -> frozenset[str]:
@@ -354,7 +348,7 @@ def govern_prompt_authority(authority: dict, source: Any = None) -> dict:
             return authority
         platform, scope_id = (access.platform, access.scope_id) if access is not None else \
             (str(getattr(bound.platform, "value", bound.platform)), bound.scope_id)
-        owners = _bot_owner_ids(runner, bound)
+        owners = access_groups.bot_owner_ids(runner, platform)
         admins = owners | _server_admin_ids(runner, platform, scope_id)
         restricted, listed = access is None or access.restricted is not False, access is not None
     except Exception:

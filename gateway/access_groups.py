@@ -161,6 +161,7 @@ class _Table:
     error: Optional[str] = None  # the file does not parse (or cannot be read)
     from_file: bool = False  # built from (or kept for) a config.yaml that existed
     notes: tuple[str, ...] = ()  # keys that govern nothing as written (``_key_notes``)
+    owners: Mapping[str, frozenset[str]] = _EMPTY  # platform -> the bot's owners (:func:`bot_owner_ids`)
 
 
 _NO_TABLE = _Table()
@@ -307,11 +308,15 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
         logger.info("Access groups: %s can be read again", path)
     servers: dict[str, dict[str, ServerPolicy]] = {}
     restricted: set[str] = set()
+    listed = {str(name) for name, block in effective.items() if isinstance(block, dict) and "allow_admin_from" in block}
+    owners = {platform: owner_ids(effective, platform, layers[:2]) for platform in listed | set(section)}
     for platform, entries in section.items():
-        owners = owner_ids(effective, platform, layers[:2])
+        if _transition(("owners", platform), owners[platform] is None) is not True and owners[platform] is None:
+            logger.warning("Access groups: %s.allow_admin_from uses a ${...} reference; it names no bot owner "
+                           "and users_from nobody", platform)
         built = servers.setdefault(platform, {})
         for scope_id, entry in entries.items():
-            policy = built[scope_id] = _server(platform, scope_id, entry, layers[2:], owners)
+            policy = built[scope_id] = _server(platform, scope_id, entry, layers[2:], owners[platform])
             restricted.update(_restricted_profiles_of(policy, entry))
             if _transition(("entry", platform, scope_id), policy.error) != policy.error and policy.error:
                 logger.warning("Access groups: %s server %s is refused: %s", platform, scope_id, policy.error)
@@ -319,7 +324,8 @@ def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Tabl
     if _transition(("keys", str(path)), notes) != notes and notes:
         logger.warning("Access groups: %s; those entries govern nothing", "; ".join(notes))
     return _Table(signature=signature, servers=_frozen(servers), restricted=frozenset(restricted),
-                  from_file=user_sig is not None, notes=notes)
+                  from_file=user_sig is not None, notes=notes,
+                  owners=MappingProxyType({platform: ids or frozenset() for platform, ids in owners.items()}))
 
 
 def _key_notes(section: dict[str, dict[str, Any]]) -> tuple[str, ...]:
@@ -362,7 +368,10 @@ def _may_hold_section(path: Path, user_sig: Any) -> bool:
 
 
 def _unreadable(previous: _Table, signature: Any, path: Path, exc: Exception) -> _Table:
-    """Every server *previous* governed stays governed and refuses everyone."""
+    """Every server *previous* governed stays governed and refuses everyone, and no one is a bot owner:
+    owners act on every server and on the host, and the edit that broke the file may have removed one.
+    A server's admins stay as last read, with its groups (they answer prompts of turns already running
+    there)."""
     error = f"{path.name} cannot be read ({type(exc).__name__})"
     if previous.error is None and previous.servers:
         logger.warning("Access groups: %s; the %d governed servers refuse every message until it parses",
@@ -399,8 +408,6 @@ def _server(platform: str, scope_id: str, entry: Any, raw_sections: tuple,
     policy = parse_server(platform, scope_id, entry)
     if policy.error or not any(group.users_from for group in policy.groups):
         return policy
-    if _transition(("owners", platform), owners is None) is not True and owners is None:
-        logger.warning("Access groups: %s.allow_admin_from uses a ${...} reference; users_from names nobody", platform)
     groups = tuple(replace(group, users=group.users | (owners or frozenset())) if group.users_from else group
                    for group in policy.groups)
     return replace(policy, groups=groups)
@@ -420,17 +427,33 @@ def owner_ids(config: dict, platform: str, layers: tuple) -> Optional[frozenset[
     """``<platform>.allow_admin_from`` of the bot's profile (the root ``<platform>:`` block of this
     file): a list, a comma separated text or a single id; anything that is not an id (``*``
     included) names nobody. ``None`` when a layer writes it with a ``${VAR}``: the table would not
-    see the variable change, so ``users_from`` names nobody."""
+    see the variable change, so ``users_from`` names nobody. Where the list is also written in a
+    block the gateway's loader may prefer (an ``extra:`` block, ``platforms.<platform>``,
+    ``gateway.platforms.<platform>``, ``gateway.<platform>``), only ids every one of them lists
+    count: never an owner the gateway's own config does not name."""
     def listed(layer: Any) -> Any:
         block = layer.get(platform) if isinstance(layer, dict) else None
         return block.get("allow_admin_from") if isinstance(block, dict) else None
 
+    def ids(raw: Any) -> frozenset[str]:
+        items = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else \
+            (raw,) if isinstance(raw, int) and not isinstance(raw, bool) else ()
+        return frozenset(text for item in items if ID.match(text := str(item).strip()))
+
     if any(_has_env_ref(listed(layer)) for layer in layers):
         return None
-    raw = listed(config)
-    items = raw.split(",") if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else \
-        (raw,) if isinstance(raw, int) and not isinstance(raw, bool) else ()
-    return frozenset(text for item in items if ID.match(text := str(item).strip()))
+    gateway = config.get("gateway") if isinstance(config, dict) else None
+    blocks = [config.get(platform) if isinstance(config, dict) else None]
+    blocks += [section.get(platform) for section in (config.get("platforms") if isinstance(config, dict) else None,
+                                                    gateway.get("platforms") if isinstance(gateway, dict) else None)
+               if isinstance(section, dict)]
+    blocks.append(gateway.get(platform) if isinstance(gateway, dict) else None)
+    blocks += [block.get("extra") for block in list(blocks) if isinstance(block, dict)]
+    owners = ids(listed(config))
+    for block in blocks[1:]:
+        if isinstance(block, dict) and "allow_admin_from" in block:
+            owners &= ids(block["allow_admin_from"])
+    return owners
 
 
 def _restricted_profiles_of(policy: ServerPolicy, entry: Any) -> set[str]:
@@ -988,6 +1011,15 @@ def _live_runner() -> Any:
 def admin_ids(policy: ServerPolicy) -> frozenset[str]:
     """User ids of the server's admin groups (``admin: true``; those list ``users`` only)."""
     return frozenset(user for group in policy.groups if group.admin for user in group.users)
+
+
+def bot_owner_ids(runner: Any, platform: Any) -> frozenset[str]:
+    """The bot's owners on *platform*, as the table read them where ``users_from`` reads them:
+    ``<platform>.allow_admin_from`` of the root block of the file :func:`policy_config_path` names
+    (:func:`owner_ids`), so a change reaches them when it reaches the groups. Nobody while that list
+    is written with a ``${VAR}`` or the file cannot be read. Every question about a governed server
+    "is this sender one of the bot's owners" asks this, never the configuration the gateway started with."""
+    return _table(runner).owners.get(str(getattr(platform, "value", platform)), frozenset())
 
 
 def restricted_profiles(runner: Any = None) -> frozenset[str]:

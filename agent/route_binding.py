@@ -92,6 +92,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    leaving_primary = not getattr(agent, "_fallback_activated", False)
+    prior_fields = {name: getattr(agent, name, None) for name in _INSTALL_ROLLBACK_FIELDS}
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
     from hermes_cli.fallback_config import resolve_entry_api_key
     agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
@@ -106,16 +108,23 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    agent._fallback_activated = True
 
     choice = agent._route_pool_choice = route.pool_choice
-    _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
-    if provider == "moa":
-        from agent.moa_loop import bind_moa_runtime
-        bind_moa_runtime(agent, model)
-    else:
-        from agent.client_lifecycle import _swap_fallback_clients
-        _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
+    try:
+        _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
+        if provider == "moa":
+            from agent.moa_loop import bind_moa_runtime
+            bind_moa_runtime(agent, model)
+        else:
+            from agent.client_lifecycle import _swap_fallback_clients
+            _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
+    except Exception:
+        if leaving_primary:
+            _undo_failed_install(agent, prior_fields)
+        raise
+    # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
+    # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
+    agent._fallback_activated = True
 
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
     sync_credential_pool_entry_id(agent)
@@ -129,6 +138,31 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     if commit_pool_choice and choice is not None:
         choice.commit()
     return old_model, old_provider
+
+
+# Set by ``bind_route_entry`` before the client install and not covered by the primary snapshot.
+_INSTALL_ROLLBACK_FIELDS = (
+    "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
+    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
+)
+
+
+def _undo_failed_install(agent: Any, prior_fields: dict[str, Any]) -> None:
+    """Put an agent whose fallback install failed back on its primary route, unmarked, so the
+    turn's deferred primary rebuild still runs on one consistent route. If the primary cannot be
+    reinstalled either, mark the fallback active: the next turn's ``restore_primary_runtime``
+    then reverts the half-swapped route, as it did before."""
+    from agent.route_verdicts import restore_primary_route_verdicts
+    try:
+        rt = agent._primary_runtime
+        reinstall_runtime_snapshot(agent, rt)
+        restore_primary_route_verdicts(agent, rt)
+    except Exception:  # health: allow BLE001 -- any reinstall failure keeps the next-turn restore
+        logger.warning("Could not reinstall the primary after a failed fallback install", exc_info=True)
+        agent._fallback_activated = True
+        return
+    for name, value in prior_fields.items():
+        setattr(agent, name, value)
 
 
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:

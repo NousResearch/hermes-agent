@@ -100,7 +100,7 @@ export interface CollectionItem {
 export interface CollectionAppWideSection {
   description: string
   items: readonly CollectionItem[]
-  onRemove?: (item: CollectionItem) => void
+  onRemove?: (item: CollectionItem) => Promise<unknown> | void
   onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
   title: string
 }
@@ -114,7 +114,7 @@ export interface SwitchCollectionProps {
   loading: boolean
   onConfigure?: (item: CollectionItem) => void
   /** Uninstall a `removable` row (it confirms first). */
-  onRemove?: (item: CollectionItem) => void
+  onRemove?: (item: CollectionItem) => Promise<unknown> | void
   onRetry: () => void
   onSetup?: (item: CollectionItem) => void
   onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
@@ -255,7 +255,11 @@ export function SwitchCollection({
               aria-label={`${t.skills.plugins.uninstall}: ${item.name}`}
               className="text-destructive hover:text-destructive"
               disabled={pending.has(item.id) || bulkBusy}
-              onClick={() => remove(item)}
+              onClick={() =>
+                void withPending(item, async () => {
+                  await remove(item)
+                })
+              }
               size="xs"
               variant="text"
             >
@@ -692,7 +696,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     // A unified package's desktop half goes with its agent half; its folder grants follow.
     const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
 
-    void runAgentPluginUninstall(
+    return runAgentPluginUninstall(
       request,
       row,
       desktop,
@@ -704,9 +708,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   function removeDesktop(item: CollectionItem) {
     const record = desktopPlugins.get(item.id)
 
-    if (record) {
-      void runDesktopPluginUninstall(request, record, owner.profile, p)
-    }
+    return record ? runDesktopPluginUninstall(request, record, owner.profile, p) : undefined
   }
 
   return (

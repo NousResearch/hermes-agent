@@ -8,7 +8,10 @@ import {
   $agentPlugins,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus
+  $agentPluginsStatus,
+  type AgentPluginRow,
+  type GatewayRequest,
+  loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
@@ -263,7 +266,7 @@ describe('PluginsCollection', () => {
     expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
-    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'Langfuse', profile: 'workbot' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
@@ -271,31 +274,88 @@ describe('PluginsCollection', () => {
 
     settleConfirm(true)
 
-    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'Langfuse', profile: 'workbot' }))
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
   })
 
-  // The app's desktop halves come from this window's gateway: removing a plugin from an agent on it
-  // must refresh them (its desktop half goes too), while an agent on another machine only reloads.
-  it.each([
-    ['this window’s gateway', 'local', 1],
-    ['another machine', 'homelab', 0]
-  ])('after an uninstall on an agent on %s, refreshes the app’s desktop halves only on this window’s gateway', async (_where, connectionId, rescans) => {
-    $agentPlugins.set([{ description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }])
+  /** Load `plugins` as `workbot`'s list through the real store, so the page's request owns it. */
+  async function loadWorkbot(plugins: AgentPluginRow[]) {
+    $agentPlugins.set(plugins)
     request.mockImplementation(async (_method, params) =>
       params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
     )
+    await loadAgentPlugins(Object.assign(request, { ownerKey: '["homelab","workbot"]' }) as GatewayRequest, 'workbot')
+    request.mockClear()
+  }
+
+  const user = (key: string, name: string): AgentPluginRow => ({
+    description: '',
+    key,
+    name,
+    source: 'user',
+    status: 'enabled',
+    version: '1'
+  })
+
+  async function uninstall(name: string) {
+    fireEvent.click(screen.getAllByRole('button', { name: `Uninstall: ${name}` }).at(-1)!)
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
+    settleConfirm(true)
+  }
+
+  it('uninstalls the plugin the user picked when two installs share a name, and keeps the other', async () => {
+    await loadWorkbot([user('first/demo-review', 'demo-review'), user('second/demo-review', 'demo-review')])
+    renderPlugins()
+
+    await uninstall('demo-review')
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'second/demo-review' }))
+    await waitFor(() => expect($agentPlugins.get().map(row => row.key)).toEqual(['first/demo-review']))
+  })
+
+  // The app's desktop halves are copied from this machine's plugins folder: removing a plugin from an
+  // agent here refreshes them; an agent on another machine only reloads its list.
+  it.each([
+    ['this machine', 'local', 1],
+    ['another machine', 'homelab', 0]
+  ])('after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents', async (_where, connectionId, rescans) => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
     render(
       <MemoryRouter>
         <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
       </MemoryRouter>
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
-    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
-    settleConfirm(true)
+    await uninstall('Langfuse')
 
-    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'Langfuse' }))
     await waitFor(() => expect(manageCall('list')).toBeDefined())
-    await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans))
+    expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
+  })
+
+  it('still refreshes the desktop halves when the user opens another agent mid-uninstall, without repainting its list', async () => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
+    let finishRemove: (value: unknown) => void = () => undefined
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'remove' ? new Promise(resolve => (finishRemove = resolve)) : { plugins: [] }
+    )
+    const page = render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId: 'local', profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    await uninstall('Langfuse')
+    await waitFor(() => expect(manageCall('remove')).toBeDefined())
+    page.unmount()
+
+    const research = Object.assign(
+      vi.fn(async () => ({ plugins: [user('exa', 'Exa')] })),
+      { ownerKey: '["homelab","research"]' }
+    ) as unknown as GatewayRequest
+    await loadAgentPlugins(research, 'research')
+    finishRemove({ ok: true })
+
+    await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(1))
+    expect(manageCall('list')).toBeUndefined()
+    expect($agentPlugins.get().map(row => row.key)).toEqual(['exa'])
   })
 })

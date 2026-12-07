@@ -327,8 +327,8 @@ function AgentSettingsContent({
     return <Navigate replace to={agentConnectorsHref(owner)} />
   }
 
-  // An agent's routines are the Routines page's; an old section link goes there.
-  if (route.kind === 'routines') {
+  // An agent's routines and connected apps have their own pages; an old section link goes there.
+  if (route.kind === 'routines' || route.kind === 'connections') {
     return <Navigate replace to={agentPageHref(owner, route)} />
   }
 
@@ -390,7 +390,7 @@ function subpageLabel(
   sectionLabels: AgentSettingsLabels,
   editorCopy: EditorCopy
 ): { label: string; description?: string } | null {
-  if (route.kind === 'overview' || route.kind === 'routines') {
+  if (route.kind === 'overview' || route.kind === 'routines' || route.kind === 'connections') {
     return null
   }
 

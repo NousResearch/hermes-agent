@@ -1,0 +1,46 @@
+name: belo
+title: Belo AI
+repo: https://github.com/belo-ai-app/belo-hermes
+sha: "ef3bff53e34550f19720876ce2818d55610d80ab"
+description: >-
+  Data analysis you can verify in Telegram, WhatsApp, and the Hermes CLI:
+  query Belo Lake (FRED, Eurostat, OECD, ECB, BIS, World Bank, Google Data
+  Commons, IBGE, and Banco Central do Brasil) or your own databases and files
+  with SQL, R, or Python, and receive phone-sized chart, table, and app cards
+  with a short link and pocket A5 methodology PDFs carrying the executed code.
+  Native zero-dependency Python plugin registering the bundled `belo:belo`
+  chat-delivery skill plus read-only `/belo` and `hermes belo` setup helpers.
+  Disclosure — the plugin code makes no network calls, spawns no subprocesses,
+  reads no credentials or files outside its own tree, ships no telemetry, and
+  contains no self-updater (updates arrive only through sha-bump PRs in this
+  catalog). Actual data analysis and chat delivery run on Belo AI's hosted
+  Streamable HTTP MCP server at https://belo.ai/mcp, configured separately via
+  `hermes mcp add belo --url https://belo.ai/mcp --auth oauth` (or `mcp_servers.belo` with `auth: oauth` /
+  bearer API key) and a Belo account; tool results returned by Belo reach the
+  user's configured model provider, and remote MCP tools can evolve
+  independently of this pinned plugin commit. Delivery is read-only and keeps
+  private results private under existing workspace permissions, though media
+  sent into a group chat is visible to that group.
+maintainer: belo-ai-app
+tier: community
+category: tools
+requires_hermes: ">=0.21.0"
+docs_url: https://belo.ai/connectors
+version: "1.0.0"
+image: https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/screenshot-chart-card.png
+  - https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/screenshot-methodology-pdf.png
+  - https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/screenshot-table-card.png
+  - https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/screenshot-data-summary-pdf.png
+  - https://raw.githubusercontent.com/belo-ai-app/belo-hermes/ef3bff53e34550f19720876ce2818d55610d80ab/docs/media/screenshot-app-card.png
+readme: true
+platforms: []
+known_issues:
+  - "Requires connecting the hosted Belo MCP server (`hermes mcp add belo --url https://belo.ai/mcp --auth oauth`, or adding `https://belo.ai/mcp` with `auth: oauth` in `config.yaml` and running `hermes mcp login belo`)."
+  - "For business WhatsApp numbers, use the official WhatsApp Cloud API rather than the WhatsApp Web (Baileys) bridge."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

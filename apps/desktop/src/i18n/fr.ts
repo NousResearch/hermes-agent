@@ -3852,6 +3852,8 @@ export const frOverrides = {
       hideTabBar: "Masquer la barre d'onglets",
       openInNewTab: 'Ouvrir dans un nouvel onglet',
       openInSplit: 'Ouvrir en split',
+      alreadyOpen: 'Déjà ouvert',
+      openInNewTabAlreadyOpen: 'Ouvrir dans un nouvel onglet, indisponible, déjà ouvert',
       copyIdFailed: "Impossible de copier l'ID de session",
       sessionActions: 'Actions de session',
       sessionRunning: 'Session en cours',

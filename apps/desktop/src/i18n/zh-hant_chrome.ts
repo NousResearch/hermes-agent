@@ -207,6 +207,8 @@ export const zhHantChrome = {
       unarchive: '取消封存',
       newWindow: '新視窗',
       openInTerminal: '在終端機中開啟',
+      alreadyOpen: '已開啟',
+      openInNewTabAlreadyOpen: '在新分頁中開啟，無法使用，已開啟',
       copyIdFailed: '無法複製工作階段 ID',
 
       sessionActions: '工作階段動作',

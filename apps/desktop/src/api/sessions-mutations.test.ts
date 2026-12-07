@@ -7,8 +7,15 @@ vi.mock('@/store/transcript-tail', () => ({ recordTranscriptTail: vi.fn() }))
 vi.mock('./client', async importOriginal => ({
   ...await importOriginal<typeof ClientApi>(), hermesApi: vi.fn()
 }))
-import { hermesApi, setApiRequestConnection, setApiRequestProfile } from './client'
-import { deleteSession, renameSession, setSessionArchived, setSessionPinnedRemote, setSessionUnreadRemote } from './sessions'
+import { hermesApi, setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from './client'
+import {
+  deleteSession,
+  getSessionMutationSnapshot,
+  renameSession,
+  setSessionArchived,
+  setSessionPinnedRemote,
+  setSessionUnreadRemote
+} from './sessions'
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
 
@@ -164,4 +171,102 @@ it('sidebar edits on an older headless serve fall back to the base write', async
   })
   await expect(renameSession('ssh', 'name', 'work')).rejects.toThrow('Not Found')
   expect(writes).toEqual([])
+})
+
+it('routes setSessionPinnedRemote and renameSession with a ProfileScope connectionId onto the owning gateway', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 1 } as never
+    }
+
+    return { ok: true, pinned: true, title: 'New' } as never
+  })
+
+  await setSessionPinnedRemote('remote-1', true, { connectionId: 'remote-b', profile: 'agent-a' })
+  await renameSession('remote-1', 'New', { connectionId: 'remote-b', profile: 'agent-a' })
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-1',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-1',
+      profile: 'agent-a'
+    }
+  ])
+})
+
+it('pins mutation-snapshot and mutateSessionHttp to the known remote owner when caller passes only a bare profile', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 2 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  setSessionOwnerResolver(id =>
+    id === 'remote-owned-1' ? { connectionId: 'remote-b', profile: 'agent-a' } : undefined
+  )
+
+  try {
+    await getSessionMutationSnapshot('remote-owned-1', 'agent-a')
+    await setSessionArchived('remote-owned-1', true, 'agent-a')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-owned-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: undefined,
+      path: '/api/sessions/remote-owned-1/mutation-snapshot?profile=agent-a',
+      profile: 'agent-a'
+    },
+    {
+      connectionId: 'remote-b',
+      method: 'PATCH',
+      path: '/api/sessions/remote-owned-1',
+      profile: 'agent-a'
+    }
+  ])
 })

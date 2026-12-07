@@ -176,3 +176,22 @@ it('renames an uncached remote result on its exact owner instead of the active g
     mutate.mockRestore()
   }
 })
+
+it('preserves connection_id from a cached remote-only session row when ownerRoute is omitted', async () => {
+  const mutate = vi.spyOn(sessionApi, 'mutateSessionHttp').mockResolvedValue({ title: 'Renamed remote' })
+  $selectedStoredSessionId.set('local-active-chat')
+  $sessions.set([
+    { connection_id: 'remote-b', id: 'remote-only-1', profile: 'agent-a', title: 'Old remote title' } as never
+  ])
+
+  try {
+    await renameSessionPreferringRpc('remote-only-1', 'Renamed remote')
+    expect(mutate).toHaveBeenCalledWith('remote-only-1', 'PATCH', { title: 'Renamed remote' }, {
+      connectionId: 'remote-b',
+      profile: 'agent-a'
+    })
+    expect(renameSession).not.toHaveBeenCalled()
+  } finally {
+    mutate.mockRestore()
+  }
+})

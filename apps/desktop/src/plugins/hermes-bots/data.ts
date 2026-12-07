@@ -1124,6 +1124,25 @@ export function cachedUnionRoster(): RosterSnapshot | null {
  *  source label so BotRow can badge them, warm the captured agent, and route
  *  every open directly through that descriptor. Pure — exercised directly by
  *  the tests. */
+function activeSourceRosterRow(profile: RosterRow, name: string, activeId: string): RosterRow {
+  if (!activeId || activeId === 'local') {
+    return { ...profile, name }
+  }
+
+  return {
+    ...profile,
+    connectionId: activeId,
+    name,
+    route: {
+      connectionId: activeId,
+      mode: 'remote',
+      profile: name,
+      targetProfile: String(profile?.targetProfile || name).trim() || name
+    },
+    sourceScoped: true
+  }
+}
+
 export function mergeMultiSourceRoster(
   local: RosterSnapshot | null | undefined,
   union: UnionRoster | null | undefined,
@@ -1184,10 +1203,7 @@ export function mergeMultiSourceRoster(
     }
 
     if (!activeByName.has(name)) {
-      activeByName.set(name, {
-        ...profile,
-        name
-      })
+      activeByName.set(name, activeSourceRosterRow(profile, name, activeId))
     }
   }
 

@@ -360,6 +360,7 @@ describe('listSidebarSessions storage health', () => {
 describe('session reads pin the owner connection (#125372)', () => {
   beforeEach(() => {
     // Ambient default: no explicit pin, no owner stamp.
+    hermesApi.mockResolvedValue({ messages: [], sessions: [], total: 0 } as never)
     vi.mocked(client.capabilityScoped).mockReturnValue({})
     vi.mocked(client.sessionReadOwnerPin).mockReturnValue({})
   })
@@ -408,5 +409,36 @@ describe('searchSessions profile scope', () => {
       path: '/api/sessions/search?q=zebra&profile=research',
       profile: 'research'
     })
+  })
+})
+
+describe('listAllProfileSessions multi-connection windowing', () => {
+  it('keeps up to limit rows per connection instead of dropping remote-only profiles behind local rows', async () => {
+    hermesApi.mockResolvedValue({
+      sessions: [
+        ...Array.from({ length: 5 }, (_, index) => ({
+          connection_id: 'local',
+          id: `local-${index}`,
+          last_active: 2000 - index,
+          profile: 'default'
+        })),
+        ...Array.from({ length: 3 }, (_, index) => ({
+          connection_id: 'remote-b',
+          id: `remote-${index}`,
+          last_active: 1000 - index,
+          profile: 'agent-a'
+        }))
+      ],
+      total: 8
+    } as never)
+
+    const result = await listAllProfileSessions(5, 1, 'exclude', 'recent', 'all')
+
+    expect(result.sessions.filter(s => s.connection_id === 'local')).toHaveLength(5)
+    expect(result.sessions.filter(s => s.connection_id === 'remote-b').map(s => s.id)).toEqual([
+      'remote-0',
+      'remote-1',
+      'remote-2'
+    ])
   })
 })

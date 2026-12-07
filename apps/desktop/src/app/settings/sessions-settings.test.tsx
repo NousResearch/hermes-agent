@@ -78,6 +78,32 @@ describe('SessionsSettings unarchive', () => {
     expect($messagingSessions.get()[0]?.archived).toBe(false)
     expect($sessions.get()).toEqual([])
   })
+
+  it('routes archived restore for a remote-only profile to its owning connectionId, not local', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'remote-archived-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived chat'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const button = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
+
+    await act(async () => fireEvent.click(button))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('remote-archived-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+  })
 })
 
 describe('SessionsSettings archive deep link', () => {

@@ -14,7 +14,7 @@ import { $lastRoster } from './data'
 import { $groupChats, updateGroupChat } from './group-chat'
 import { groupMemberKey, groupSessionMemberKey } from './group-membership'
 import { backendTargetProfile, botConnectionRoute, requestForBot } from './routing'
-import type { GroupMember, RosterRow } from './types'
+import type { GroupMember, ProfileRoute, RosterRow } from './types'
 
 /** The slice of the plugin context the scheduler needs to park its timer. */
 interface HideSweepContext {
@@ -216,15 +216,84 @@ function pruneMissingRoomSession({ group, id, key }: RoomSessionEntry) {
   })
 }
 
+/** Resolve the owning gateway route for a background visibility sweep.
+ *  Never falls back to the window's ambient connection when a roster row names
+ *  a connectionId, carries remote/source-scoped flags with no connectionId
+ *  (owner removed), or points at an unreachable / connect-on-demand source. */
+function sweepBotRoute(bot: RosterRow): { route: null | ProfileRoute; skip: boolean } {
+  const name = String(bot?.name || '').trim()
+
+  if (
+    !name ||
+    bot.ghost ||
+    bot.sourceMissing ||
+    bot.unserved ||
+    bot.sourceReachable === false ||
+    Boolean(String(bot.sourceError || '').trim())
+  ) {
+    return { route: null, skip: true }
+  }
+
+  let route: null | ProfileRoute = null
+
+  try {
+    route = botConnectionRoute(bot)
+  } catch {
+    return { route: null, skip: true }
+  }
+
+  if (route) {
+    return String(route.connectionId || '').trim() ? { route, skip: false } : { route: null, skip: true }
+  }
+
+  if (bot.remoteSource || bot.sourceScoped) {
+    return { route: null, skip: true }
+  }
+
+  const connectionId = String(bot.connectionId || '').trim()
+
+  if (connectionId) {
+    return {
+      route: {
+        connectionId,
+        mode: connectionId === 'local' ? 'local' : 'remote',
+        profile: name,
+        targetProfile: String(bot.targetProfile || name).trim() || name
+      },
+      skip: false
+    }
+  }
+
+  return { route: null, skip: false }
+}
+
 /** Reconcile durable visibility through the source's primary REST backend.
  *  Never fall back to requestForBot: that compatibility path activates an
  *  absent profile backend, which is worse than deferring this best-effort sweep. */
-function hidePersistedBotSession(bot: RosterRow, sessionId: string, profileOverride = '') {
+function hidePersistedBotSession(
+  bot: RosterRow,
+  sessionId: string,
+  profileOverride = '',
+  resolvedRoute?: null | ProfileRoute
+) {
   if (typeof host.setPersistedSessionHidden !== 'function') {
     return Promise.resolve()
   }
 
-  const route = botConnectionRoute(bot)
+  let route: null | ProfileRoute
+
+  if (resolvedRoute !== undefined) {
+    route = resolvedRoute
+  } else {
+    const resolved = sweepBotRoute(bot)
+
+    if (resolved.skip) {
+      return Promise.resolve()
+    }
+
+    route = resolved.route
+  }
+
   const fallback = String(bot?.name || '').trim() || 'default'
   const profile = profileOverride || backendTargetProfile(route, fallback)
 
@@ -307,15 +376,39 @@ async function sweepBotProfileSessions(nowSeconds = Date.now() / 1000) {
 
   if (!roster) {
     // Plugin load can run before the Bots pane hydrates $lastRoster — fall
-    // back to the active gateway's own profile list (local bots; remote
-    // sources get covered by the next sweep once the roster cache exists).
+    // back to the active gateway's own profile list and pin its connectionId
+    // before awaiting so a concurrent switch back to local cannot misroute
+    // remote-only profiles onto the local gateway.
     try {
+      const activeConnectionId = String(host.state.connectionId?.get?.() || '').trim()
       const activeBot = {
         name: String(host.state.profile?.get?.() || 'default').trim() || 'default'
       }
 
       const res = (await requestForBot(activeBot, 'profiles.list', {})) as ProfilesListResult
-      roster = Array.isArray(res?.profiles) ? res.profiles : []
+      const raw = Array.isArray(res?.profiles) ? res.profiles : []
+
+      roster = activeConnectionId
+        ? raw.map(bot => {
+            const name = String(bot?.name || '').trim()
+
+            if (!name || bot?.route?.connectionId || bot?.connectionId) {
+              return bot
+            }
+
+            return {
+              ...bot,
+              connectionId: activeConnectionId,
+              route: {
+                connectionId: activeConnectionId,
+                mode: activeConnectionId === 'local' ? ('local' as const) : ('remote' as const),
+                profile: name,
+                targetProfile: String(bot?.targetProfile || name).trim() || name
+              },
+              sourceScoped: true
+            }
+          })
+        : raw
     } catch {
       return
     }
@@ -329,8 +422,14 @@ async function sweepBotProfileSessions(nowSeconds = Date.now() / 1000) {
         return
       }
 
+      const resolved = sweepBotRoute(bot)
+
+      if (resolved.skip) {
+        return
+      }
+
       try {
-        const route = botConnectionRoute(bot)
+        const route = resolved.route
         const profile = backendTargetProfile(route, name)
 
         const res = await host.listPersistedSessions(route, {
@@ -342,7 +441,7 @@ async function sweepBotProfileSessions(nowSeconds = Date.now() / 1000) {
         await Promise.all(
           rows
             .filter(row => isBotModeSweepCandidate(row, nowSeconds))
-            .map(row => Promise.resolve(hidePersistedBotSession(bot, row.id, profile)).catch(() => undefined))
+            .map(row => Promise.resolve(hidePersistedBotSession(bot, row.id, profile, route)).catch(() => undefined))
         )
       } catch {
         /* older gateway / unreachable source — leave this profile alone */

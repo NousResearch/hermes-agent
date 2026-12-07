@@ -1014,4 +1014,126 @@ describe('saved SSH machines in the Webapp', () => {
       ['research', undefined]
     ])
   })
+
+  it('merges saved remote gateways into all-profiles sidebar reads without starving remote-only profiles or waking asleep ones', async () => {
+    const requests: RecordedRequest[] = []
+    const localRows = Array.from({ length: 50 }, (_, index) => ({
+      id: `local-${index}`,
+      last_active: 2000 - index,
+      profile: 'default',
+      title: `Local ${index}`
+    }))
+    const miniRows = [
+      { id: 'mini-unpinned-1', last_active: 1500, profile: 'agent-a', title: 'Remote unpinned chat' },
+      { id: 'mini-pinned-1', last_active: 1000, pinned: true, profile: 'agent-a', title: 'Remote pinned chat' }
+    ]
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL, init?: RequestInit) => {
+        const path = url.pathname
+        const background = recorded(requests, url, init)
+
+        if (path === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (path === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: { profile_totals: { default: 50 }, sessions: localRows, total: 50 }
+          })
+        }
+
+        if (path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          expect(background).toBe(true)
+          expect(url.searchParams.has('profile')).toBe(false)
+
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: { profile_totals: { 'agent-a': 2 }, sessions: miniRows, total: 2 }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        sessions: Array<{ connection_id?: string; id: string; profile?: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50&cron_limit=50&messaging_limit=100',
+      profile: 'local-only-ambient'
+    })
+
+    const miniRecents = sidebar.recents.sessions.filter(row => row.connection_id === 'mini')
+    expect(miniRecents.map(row => `${row.profile}:${row.id}`)).toEqual([
+      'agent-a:mini-unpinned-1',
+      'agent-a:mini-pinned-1'
+    ])
+    expect(sidebar.recents.sessions.filter(row => row.connection_id === 'local')).toHaveLength(50)
+    expect(sidebar.recents.uncovered_connections).toEqual([])
+    expect(
+      requests.some(req => req.path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' && req.background)
+    ).toBe(true)
+  })
+
+  it('reports sleeping saved gateways in uncovered_connections without failing the sidebar read', async () => {
+    const requests = servingGateway({ miniAsleep: true })
+    const desktop = install()
+    await desktop.connections!.list()
+
+    const sidebar = await desktop.api<{
+      recents: { sessions?: unknown[]; uncovered_connections?: string[] }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.uncovered_connections).toEqual(['mini'])
+    expect(
+      requests.some(req => req.path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' && req.background)
+    ).toBe(true)
+  })
+
+  it('excludes non-archived pinned backfill rows when merging archived=only pages across gateways', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          return json({ sessions: [{ archived: false, id: 'local-pin', pinned: true, profile: 'default' }], total: 0 })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+          return json({
+            sessions: [
+              { archived: true, id: 'mini-arch', pinned: false, profile: 'agent-a' },
+              { archived: false, id: 'mini-pin', pinned: true, profile: 'agent-a' }
+            ],
+            total: 1
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const page = await desktop.api<{ sessions: Array<{ connection_id?: string; id: string }> }>({
+      path: '/api/profiles/sessions?limit=500&offset=0&archived=only&order=recent&profile=all'
+    })
+
+    expect(page.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['mini:mini-arch'])
+  })
 })

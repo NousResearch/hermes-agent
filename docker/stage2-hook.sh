@@ -104,15 +104,18 @@ validate_uid_gid() {
 HERMES_UID="${HERMES_UID:-${PUID:-}}"
 HERMES_GID="${HERMES_GID:-${PGID:-}}"
 
-# Remap hermes UID without walking $HERMES_HOME. `usermod -u` always
-# recursively chowns files under the user's home directory; when that
-# home is the data volume (/opt/data) and contains FUSE mounts
-# (rclone, etc.), the chown can hang forever in uninterruptible sleep
-# and stall the entire s6 cont-init boot (#77072). Hermes-managed path
-# ownership is repaired by the targeted chown block below — usermod
-# only needs to update the passwd entry here.
+# Remap the hermes UID without letting usermod walk the data volume. `usermod -u`
+# re-owns every file under the user's passwd home, and that home is /opt/data:
+# a big volume costs a full walk on EVERY boot with a non-default PUID (the
+# image's passwd always starts at 10000), ~35 min on a TrueNAS ixVolume, and a
+# FUSE mount inside it can hang the walk forever (#77072, #35025). Point the
+# passwd home at an empty private dir for the UID change instead, and re-own
+# the old UID's files ourselves only when the volume shows that UID last ran
+# here (its top-level dir is still the old UID's), staying on that filesystem.
+# A volume a remapped boot already migrated is skipped without a walk.
 remap_hermes_uid() {
     new_uid="$1"
+    old_uid=$(id -u hermes)
     original_home=$(getent passwd hermes | cut -d: -f6)
     [ -n "$original_home" ] || original_home="${HERMES_HOME:-/opt/data}"
     # Private, unpredictable scratch. Do not fall back to a fixed
@@ -123,15 +126,19 @@ remap_hermes_uid() {
         return 1
     }
     chmod 700 "$staging"
-    # Point home at an empty staging dir for the UID change so usermod's
-    # automatic home-tree chown never enters $HERMES_HOME / FUSE mounts.
     usermod -d "$staging" hermes
     usermod_rc=0
     usermod -u "$new_uid" hermes || usermod_rc=$?
     # Always restore home even if the UID change failed mid-flight.
     usermod -d "$original_home" hermes
     rm -rf "$staging"
-    return "$usermod_rc"
+    [ "$usermod_rc" -eq 0 ] || return "$usermod_rc"
+    if [ -d "$original_home" ] && [ ! -L "$original_home" ] && \
+       [ "$(stat -c %u "$original_home" 2>/dev/null)" = "$old_uid" ]; then
+        echo "[stage2] Re-owning $original_home files from UID $old_uid to $new_uid (first boot with this UID)"
+        find "$original_home" -xdev -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null || \
+            echo "[stage2] Warning: re-owning files under $original_home failed (rootless container?) — continuing"
+    fi
 }
 
 if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID" != "$(id -u hermes)" ]; then

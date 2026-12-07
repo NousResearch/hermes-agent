@@ -11,10 +11,14 @@ output polls); the app refuses anything else.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import shlex
 import threading
 import uuid
+from pathlib import Path
 
-from terminal_backends.environment import BaseEnvironment
+from terminal_backends.environment import BaseEnvironment, FileFetchError
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from tools.user_device.routes import (
     NOT_RUN_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
@@ -24,6 +28,8 @@ _CANCEL_TIMEOUT_S = 10
 _MAX_TIMEOUT_S = 86_400
 # Exit code for an exec the app refused or could not start (the command never ran).
 _NOT_RUN_EXIT = 126
+# Raw bytes per fetch exec: ~700 KB of base64, under the app's ~1 MiB output cap.
+_FETCH_CHUNK_BYTES = 512 * 1024
 
 
 class DeviceEnvironment(BaseEnvironment):
@@ -87,6 +93,34 @@ class DeviceEnvironment(BaseEnvironment):
                 pass  # gone with its connection, or already finished
 
         return _ThreadedProcessHandle(exec_fn, cancel_fn=cancel)
+
+    def fetch_file(self, remote_path: str, local_dest: Path, *, max_bytes: int) -> None:
+        """``BaseEnvironment.fetch_file`` in chunks: the app keeps only the tail of an exec's output (about
+        1 MiB), so a file sent as one base64 blob past ~750 KiB would lose its head. Raises ``FileFetchError``."""
+        quoted = shlex.quote(remote_path)
+        sized = self.execute(f"[ -f {quoted} ] && wc -c < {quoted}", timeout=30, rewrite_compound_background=False)
+        tail = str(sized.get("output") or "").strip().splitlines()[-1:] or [""]
+        if int(sized.get("returncode") or 0) != 0 or not tail[0].strip().isdigit():
+            raise FileFetchError(f"could not read {remote_path!r} on the user's computer")
+        size = int(tail[0].strip())
+        if size > max_bytes:
+            raise FileFetchError(f"{remote_path!r} exceeds the {max_bytes // (1024 * 1024)} MB delivery limit")
+        data = bytearray()
+        for offset in range(0, size, _FETCH_CHUNK_BYTES):
+            marker = f"__HERMES_FETCH_{uuid.uuid4().hex[:12]}__"
+            chunk = self.execute(f"echo {marker}; tail -c +{offset + 1} < {quoted} | head -c {_FETCH_CHUNK_BYTES} | base64; "
+                                 f"echo {marker}", timeout=60, rewrite_compound_background=False)
+            output = str(chunk.get("output") or "")
+            first, last = output.find(marker), output.rfind(marker)
+            if first == -1 or last <= first:
+                raise FileFetchError(f"transfer of {remote_path!r} from the user's computer was cut off")
+            try:
+                data += base64.b64decode("".join(output[first + len(marker):last].split()), validate=True)
+            except (ValueError, binascii.Error) as exc:
+                raise FileFetchError(f"transfer of {remote_path!r} was corrupted in transit: {exc}") from exc
+        if len(data) != size:
+            raise FileFetchError(f"transfer of {remote_path!r} came back {len(data)} of {size} bytes")
+        Path(local_dest).write_bytes(bytes(data))
 
     def _prepare_command(self, command: str) -> tuple[str, str | None]:
         """Sent as written: this host's SUDO_PASSWORD / sudo cache belong to this machine, never the user's

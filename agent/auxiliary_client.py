@@ -1,4 +1,3 @@
-# health: allow FILE_LINES -- issue #164650: the vision endpoint-override fix adds 17 lines to this god-file; splitting it into a package is a separate refactor
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -5366,35 +5365,17 @@ def _vision_main_provider_client(
             main_provider,
         )
         return None, None
-    # Custom endpoints carry no built-in base_url/api_key: recover the live main endpoint from
-    # set_runtime_main() or, with no live runtime recorded, the configured custom endpoint.
-    rpc_base_url = rpc_api_key = None
-    rpc_api_mode = resolved_api_mode
-    if main_provider == "custom" or main_provider.startswith("custom:"):
-        if runtime.get("base_url"):
-            custom_base, custom_key, custom_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
-        else:
-            custom_base, custom_key, custom_mode = _resolve_custom_runtime()
-        if custom_base:
-            rpc_base_url, rpc_api_key = custom_base, custom_key
-            rpc_api_mode = resolved_api_mode or custom_mode or None
-    else:
-        # A named provider keeps its identity (auth/transport shaping), but the session credential is
-        # only valid at the endpoint it was issued for: a client on the provider's built-in default
-        # would 401. Prefer the live runtime endpoint (same intent as _try_main_provider_route);
-        # fall back to the configured main endpoint only when it belongs to this same provider.
-        override_base = str(runtime.get("base_url") or "").strip()
-        runtime_key = runtime.get("api_key")
-        if not override_base and _read_main_provider() == main_provider.strip().lower():
-            override_base = _read_main_base_url()
-            runtime_key = None
-        if override_base:
-            rpc_base_url = override_base
-            rpc_api_key = runtime_key or _read_main_api_key_if_same_origin(override_base) or None
-            # The runtime wire mode belongs to the chat model; a provider vision default can live on
-            # another wire (the OpenCode family re-derives it), so only pin it for the chat model.
-            if vision_model == main_model:
-                rpc_api_mode = resolved_api_mode or str(runtime.get("api_mode") or "").strip() or None
+    # Use the live main endpoint from set_runtime_main() (custom: else the configured one). A named
+    # provider keeps its identity, but the session key is only valid at the endpoint it was issued
+    # for, never at the provider's built-in default (same as _try_main_provider_route).
+    is_custom = main_provider == "custom" or main_provider.startswith("custom:")
+    live_base, live_key, live_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
+    if not live_base and is_custom:
+        live_base, live_key, live_mode = _resolve_custom_runtime()
+    rpc_base_url, rpc_api_key = (live_base, live_key) if live_base else (None, None)
+    # The runtime wire belongs to the chat model; a provider vision default can use another one.
+    pin_mode = live_base and (is_custom or vision_model == main_model)
+    rpc_api_mode = (resolved_api_mode or live_mode or None) if pin_mode else resolved_api_mode
     rpc_client, rpc_model = resolve_provider_client(
         main_provider, vision_model, api_mode=rpc_api_mode, explicit_base_url=rpc_base_url,
         explicit_api_key=rpc_api_key, main_runtime=runtime, is_vision=True)

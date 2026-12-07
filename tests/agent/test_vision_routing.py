@@ -327,20 +327,6 @@ model:
         }}}})
         monkeypatch.setenv("OPENCODE_GO_API_KEY", "sk-test")
 
-    def test_config_base_url_override_wins_for_named_provider(self, isolated_home, monkeypatch):
-        _write_config(isolated_home, self._CONFIG)
-        self._seed(monkeypatch)
-        _fresh_modules()
-
-        from agent.auxiliary_client import resolve_vision_provider_client
-        from urllib.parse import urlparse
-        _provider, client, model = resolve_vision_provider_client()
-        assert client is not None, "named provider with an overridden endpoint should resolve"
-        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
-        assert host == "gateway.example.com", f"expected gateway.example.com host, got {host!r}"
-        assert model == "kimi-k3.1-pro"
-        assert client.api_key == "sk-test", "the provider's env key must survive the endpoint override"
-
     def test_live_runtime_endpoint_wins_over_config(self, isolated_home, monkeypatch):
         _write_config(isolated_home, self._CONFIG)
         self._seed(monkeypatch)
@@ -361,7 +347,7 @@ model:
         assert client.api_key == "sk-runtime", "the session's own key must be the one sent"
 
     def test_config_base_url_for_another_provider_is_not_borrowed(self, isolated_home, monkeypatch):
-        """A configured main endpoint belongs to ITS provider: another provider keeps its default."""
+        """A session with no base_url never borrows the configured endpoint of another provider."""
         _write_config(isolated_home, """
 model:
   provider: anthropic

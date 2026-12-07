@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import time
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -167,6 +168,8 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
 
 _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was cancelled has no other owner
 _INVENTORY_CACHE_MAX = 32
+_FRESH_INVENTORY_TTL_S = 30.0  # matches tools.registry._CHECK_FN_TTL_SECONDS for fresh opens / info polls
+_RECONNECT_INVENTORY_TTL_S = 300.0  # bounded reuse window for live same-epoch WS reconnects (#165070)
 
 
 def _policy_inventory_key(policy):
@@ -208,8 +211,8 @@ def _config_file_fingerprint(profile_id):
     if not profile_id:
         return None
     try:
-        from hermes_cli.config_backend import config_version
-        return config_version(Path(str(profile_id)) / 'config.yaml')
+        from hermes_cli.config_backend import config_cache_version
+        return config_cache_version(Path(str(profile_id)) / 'config.yaml')
     except (FileNotFoundError, OSError, ImportError):
         return None
 
@@ -260,8 +263,25 @@ def _consume_unobserved(done: asyncio.Task) -> None:
         done.exception()
 
 
-async def _cached_session_inventory(authority, policy, agent, cwd) -> dict:
-    """Reuse banner/toolset inventory across reconnects and coalesce concurrent cold builds (#165070)."""
+def _fresh_volatile_inventory(cwd) -> dict:
+    """Cheap banner fields that can move without any config/tool/agent mutation."""
+    from gateway.session_local_inventory import _project, _start_update_prefetch
+    from tui_gateway import git_probe
+    fields: dict = {'branch': git_probe.branch(cwd) if cwd else '', 'project': _project(cwd)}
+    with contextlib.suppress(Exception):
+        from hermes_cli.banner import get_update_result
+        from hermes_cli.config import recommended_update_command
+        _start_update_prefetch()
+        fields['update_behind'] = get_update_result(timeout=0.5)
+        fields['update_command'] = recommended_update_command()
+    return fields
+
+
+async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S) -> tuple[dict, bool]:
+    """Reuse banner/toolset inventory within *max_age_s* and coalesce concurrent builds (#165070).
+
+    Returns ``(inventory, from_cache)`` so callers can overlay cheap volatile fields on cache hits.
+    """
     from gateway.session_local_inventory import session_inventory
     cache = getattr(authority, '_inventory_cache', None)
     if cache is None:
@@ -270,10 +290,13 @@ async def _cached_session_inventory(authority, policy, agent, cwd) -> dict:
     if inflight is None:
         inflight = authority._inventory_inflight = {}
     key = _inventory_cache_key(authority, policy, agent, cwd)
-    cached = cache.get(key)
-    if cached is not None:
-        cache.move_to_end(key)
-        return copy.deepcopy(cached)
+    now = time.monotonic()
+    entry = cache.get(key)
+    if entry is not None:
+        cached_at, cached_val = entry
+        if now - cached_at < max_age_s:
+            cache.move_to_end(key)
+            return copy.deepcopy(cached_val), True
     loop = asyncio.get_running_loop()
     task = inflight.get(key)
     if task is not None and (task.get_loop() is not loop or task.done()):
@@ -287,7 +310,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd) -> dict:
                 result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
-                    cache[post_key] = copy.deepcopy(result)
+                    cache[post_key] = (time.monotonic(), copy.deepcopy(result))
                     cache.move_to_end(post_key)
                     while len(cache) > _INVENTORY_CACHE_MAX:
                         cache.popitem(last=False)
@@ -299,10 +322,10 @@ async def _cached_session_inventory(authority, policy, agent, cwd) -> dict:
         task = loop.create_task(_build())
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
-    return copy.deepcopy(await asyncio.shield(task))
+    return copy.deepcopy(await asyncio.shield(task)), False
 
 
-async def _snapshot_info(authority, ref) -> dict:
+async def _snapshot_info(authority, ref, *, live_reconnect: bool = False) -> dict:
     """``local_session_info`` + usage + cached/single-flight ``session_inventory``, all off the loop."""
     from gateway.session_local import local_session_info
     from gateway.session_policy import policy_for_source
@@ -315,7 +338,11 @@ async def _snapshot_info(authority, ref) -> dict:
         return local_session_info(authority, ref), snapshot_usage(authority, ref, agent)
 
     info, usage = await asyncio.to_thread(_read_local_and_usage)
-    inventory = await _cached_session_inventory(authority, policy, agent, info.get('cwd'))
+    cwd = info.get('cwd')
+    max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
+    inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s)
+    if from_cache:
+        inventory.update(await asyncio.to_thread(_fresh_volatile_inventory, cwd))
     if info.get('tool_count') is None:
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
     if usage is not None:
@@ -875,7 +902,7 @@ class AuthorityConnection:
             await asyncio.to_thread(refresh_profile_hooks, policy)
         if opening is not None:
             opening.fire(policy, live.route)
-        return await _snapshot_info(self.authority, ref)
+        return await _snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
 
     async def resume(self, ref, params):
         requested = ref.session_id

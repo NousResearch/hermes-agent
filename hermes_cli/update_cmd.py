@@ -21,7 +21,7 @@ from typing import NoReturn
 from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git_kwargs
 from hermes_cli.config import get_hermes_home
 from hermes_cli import update_handoff as _update_handoff
-from hermes_cli.update_cmd_common import _best_effort, _record_stop
+from hermes_cli.update_cmd_common import _announce_force_venv_noop, _best_effort, _record_stop
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
 from hermes_cli.update_channel import adopt_retired_channel
@@ -1836,6 +1836,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
     print("☤ Updating Hermes Agent...")
     print()
 
+    _announce_force_venv_noop(args)
     _pre_update_plan = _begin_update_receipt_and_plan(args)
 
     # Backup before any git/file mutation; the snapshot id (None if disabled/failed) feeds

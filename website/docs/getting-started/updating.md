@@ -557,10 +557,12 @@ not kill every process named Python or Hermes. Source updates and MSIX package
 replacement have different owners and shutdown requirements.
 
 On Windows, `--force` also lets the update proceed when another `hermes.exe` is
-detected, and `--force-venv` mutates the venv while other processes hold it.
-Neither is a normal update instruction or a guarantee that an OS file lock can be
-bypassed. Inspect `hermes update --plan`, the update log, and `hermes pm status`
-before retrying a failed update.
+detected. `--force-venv` is accepted for compatibility only and currently does
+nothing: updates no longer refuse on processes running from the venv, and PM
+prepares dependency generations instead of mutating a running venv, so there is
+no venv-holder guard left to bypass. Neither flag is a normal update instruction
+or a guarantee that an OS file lock can be bypassed. Inspect `hermes update
+--plan`, the update log, and `hermes pm status` before retrying a failed update.
 
 ### Recommended Post-Update Validation
 

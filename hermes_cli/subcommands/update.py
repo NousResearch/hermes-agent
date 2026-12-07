@@ -72,11 +72,14 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "are stopped (anything still alive after ~12s is killed), then the update runs and the gateways "
             "restart on the new code. Choose it when starting the update; it cannot interrupt another update "
             "that is already waiting. Windows: proceed when another hermes.exe is detected (the Windows "
-            "pause keeps its drain). Does NOT bypass the Windows venv-process guard (see --force-venv).",
+            "pause keeps its drain).",
     )
     update_parser.add_argument(
         "--force-venv", action="store_true", default=False,
-        help="Windows: mutate the venv even while other processes are running from its interpreter (desktop backend, gateway, terminals). Those processes keep native .pyd files locked, so the dependency sync will likely fail partway and strand the install half-updated. Use only if you know the detected holders are false positives.",
+        help="Accepted for Windows compatibility; currently a no-op. The venv-holder refusal it used to "
+            "bypass is retired (updates never refuse on processes running from the venv; PM prepares "
+            "dependency generations instead of mutating a running venv), so there is no guard left to "
+            "bypass. 'hermes update --list-venv-holders' still reports venv holders read-only.",
     )
     update_parser.add_argument(
         "--set-channel",

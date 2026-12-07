@@ -86,10 +86,11 @@ def _cached(session: portal.Session, account_id: str, machine_id: str, rejected:
 
 
 def _mint_into(session: portal.Session, account_id: str, machine_id: str) -> MachinePass:
+    epoch = state.store.mint_epoch(account_id)
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
-        state.store.note_refusal(account_id, exc, session)
+        state.store.note_refusal(account_id, exc, session, epoch=epoch)
         raise
     ttl = minted.get("expires_in")
     fresh = MachinePass(
@@ -97,7 +98,7 @@ def _mint_into(session: portal.Session, account_id: str, machine_id: str) -> Mac
         time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
         str(minted.get("scope") or ""),
     )
-    state.store.store_pass(account_id, machine_id, fresh)
+    state.store.store_pass(account_id, machine_id, fresh, epoch=epoch)
     return fresh
 
 

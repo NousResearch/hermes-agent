@@ -56,31 +56,6 @@ def listing(account_id: str) -> AccountListing:
     return state.store.listing(account_id)
 
 
-def _store(account_id: str, value: AccountListing) -> None:
-    state.store.set_listing(account_id, value)
-
-
-def _next_listing() -> int:
-    return state.store.next_seq()
-
-
-def _land(account_id: str, seq: int) -> bool:
-    """Claim *account_id* for listing *seq*: False when a listing that started later has landed."""
-    return state.store.claim_seq(account_id, seq)
-
-
-def _store_if_newest(
-    account_id: str,
-    seq: int,
-    value: AccountListing,
-    *,
-    clear_listing_scope_refusal: bool = False,
-) -> None:
-    state.store.store_listing_if_newest(
-        account_id, seq, value, clear_listing_scope_refusal=clear_listing_scope_refusal
-    )
-
-
 def _rekeyed(account: Account, org: Optional[dict]) -> Account:
     """The install account once its listing names its team (its token may carry no org claim)."""
     if not org:
@@ -105,9 +80,9 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     # Signed out while this listing was in flight, or a newer listing landed first: its answer
     # saves no row and no listing.
     sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches,
-                   lambda: accounts.is_held(account) and _land(account.id, seq))
+                   lambda: accounts.is_held(account) and state.store.claim_seq(account.id, seq))
     if accounts.is_held(account):
-        _store_if_newest(
+        state.store.store_listing_if_newest(
             account.id,
             seq,
             AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time(), seq=seq),
@@ -119,8 +94,8 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
 def relist(account: Account, session: Session, is_self: SelfIdentity) -> Account:
     """List *account*'s machines now. A failure is recorded on its listing, never raised; a listing
     that a later-started one has overtaken changes nothing."""
-    seq = _next_listing()
-    _store(account.id, replace(listing(account.id), loading=True))
+    seq = state.store.next_seq()
+    state.store.set_listing(account.id, replace(listing(account.id), loading=True))
     try:
         body = portal.discover(session)
         if body.get("needsOrgSelection"):
@@ -131,12 +106,14 @@ def relist(account: Account, session: Session, is_self: SelfIdentity) -> Account
         note_refusal(account.id, exc)
         scope = exc.code == SCOPE_REFUSED
         if accounts.is_held(account):
-            _store_if_newest(account.id, seq, replace(
+            state.store.store_listing_if_newest(account.id, seq, replace(
                 listing(account.id), loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
                 error_code=SCOPE_REQUIRED if scope else exc.code))
         return account
     except (store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
-        _store_if_newest(account.id, seq, replace(listing(account.id), loading=False, error=str(exc), error_code=None))
+        state.store.store_listing_if_newest(
+            account.id, seq, replace(listing(account.id), loading=False, error=str(exc), error_code=None)
+        )
         return account
 
 
@@ -158,15 +135,11 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
             _start_relist(account, session, is_self or own_identity())
 
 
-def _stale(account_id: str, now: float) -> bool:
-    return state.store.is_stale(account_id, now, STALE_AFTER_S)
-
-
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
     """Cached listings; stale ones re-list in the background (this waits for them at most 1 s)."""
     pairs = accounts.sessions()
     now = time.time()
-    futures = [_start_relist(a, s, is_self) for a, s in pairs if _stale(a.id, now)]
+    futures = [_start_relist(a, s, is_self) for a, s in pairs if state.store.is_stale(a.id, now, STALE_AFTER_S)]
     if futures:
         concurrent.futures.wait(futures, timeout=SNAPSHOT_WAIT_S)
     return build(is_self)
@@ -251,7 +224,7 @@ def _apply_reconnect(account: Account, owner_id: str, entry: AccountListing, tar
 
     def _still_fresh() -> bool:
         nonlocal applied
-        applied = accounts.is_held(account) and _land(owner_id, entry.seq)
+        applied = accounts.is_held(account) and state.store.claim_seq(owner_id, entry.seq)
         return applied
 
     sync.reconcile(

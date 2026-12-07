@@ -446,8 +446,10 @@ def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awa
     # The machine fell asleep after a listing that is now older than the snapshot's own re-list age.
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test", isSleeping=True)]})
+    from hermes_cli.cloud_agents import state
+
     entry = machines.listing("user-1:o1")
-    machines._store("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
+    state.store.set_listing("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
     with pytest.raises(PassRefused, match="asleep"):
         reach.resolve_target(row["id"], background=True)
 
@@ -699,31 +701,42 @@ def test_concurrent_refreshes_of_one_account_share_one_portal_listing(gateway, p
 def test_a_refresh_arriving_while_the_relist_thread_starts_joins_it(gateway, portal, monkeypatch):
     """A second concurrent refresh for an account joins the in-flight portal listing instead of
     starting a second listing beside it."""
-    from hermes_cli.cloud_agents import portal as nous
+    from hermes_cli.cloud_agents import portal as nous, state
 
     (http, _home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
     before = len(_listings(server))
-    started, release = threading.Event(), threading.Event()
-    real_discover = nous.discover
+    started, second_joined, release = threading.Event(), threading.Event(), threading.Event()
+    real_discover, real_submit = nous.discover, state.store.submit_relist
+    futures = []
 
     def slow_discover(session):
         started.set()
         assert release.wait(15)
         return real_discover(session)
 
+    def tracking_submit(account_id, fn):
+        future = real_submit(account_id, fn)
+        futures.append(future)
+        if len(futures) >= 2:
+            second_joined.set()
+        return future
+
     monkeypatch.setattr(nous, "discover", slow_discover)
+    monkeypatch.setattr(state.store, "submit_relist", tracking_submit)
     results: list[int] = []
     first = threading.Thread(target=lambda: results.append(_refresh(http).status_code), daemon=True)
     first.start()
     assert started.wait(15)
     second = threading.Thread(target=lambda: results.append(_refresh(http).status_code), daemon=True)
     second.start()
+    assert second_joined.wait(15)
     release.set()
     first.join(15)
     second.join(15)
     assert results == [200, 200]
+    assert len(futures) == 2 and futures[0] is futures[1]
     assert len(_listings(server)) - before == 1
 
 
@@ -913,8 +926,10 @@ def test_a_background_read_is_refused_when_a_stale_listing_cannot_be_re_confirme
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
     row = next(iter(_rows(home).values()))
+    from hermes_cli.cloud_agents import state
+
     entry = machines.listing("user-1:o1")
-    machines._store("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
+    state.store.set_listing("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
     server.listings[INSTALL] = (502, {"error": "bad_gateway"})
     with pytest.raises(MachineAsleep, match="confirmed awake"):
         reach.resolve_target(row["id"], background=True)

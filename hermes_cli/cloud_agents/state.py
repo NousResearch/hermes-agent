@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextvars
+import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
+
+logger = logging.getLogger(__name__)
 
 SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"
@@ -44,7 +47,7 @@ class AccountListing:
 
 @dataclass(frozen=True)
 class MachinePass:
-    token: str
+    token: str = field(repr=False)
     expires_at: float
     scope: str = ""
 
@@ -63,10 +66,16 @@ class ListingScopeRefused:
 
 @dataclass(frozen=True)
 class PassScopeRefused:
-    """``POST /api/oauth/token`` refused *grant* with 403 ``insufficient_scope``."""
+    """``POST /api/oauth/token`` refused *grant* with 403 ``insufficient_scope``.
+
+    *listing_refused* is True when a later ``GET /api/agents`` also answered 403
+    ``insufficient_scope`` (even under a newer grant), so capabilities stay False until a listing
+    succeeds.
+    """
 
     grant: str
     refused_at: float
+    listing_refused: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,7 @@ class CloudAccountStore:
     def __init__(self, *, max_relist_workers: int = 4) -> None:
         self._lock = threading.Lock()
         self._accounts: dict[str, _AccountRecord] = {}
+        self._generations: dict[str, int] = {}
         self._mint_locks: dict[tuple[str, str], threading.Lock] = {}
         self._seq = 0
         self._executor = ThreadPoolExecutor(max_workers=max_relist_workers, thread_name_prefix="cloud-relist")
@@ -102,6 +112,12 @@ class CloudAccountStore:
             record = _AccountRecord()
             self._accounts[account_id] = record
         return record
+
+    def mint_epoch(self, account_id: str) -> int:
+        """Current generation for *account_id*; incremented by :meth:`forget_account` so an
+        in-flight mint that finishes after sign-out cannot write stale passes back."""
+        with self._lock:
+            return self._generations.get(account_id, 0)
 
     def listing(self, account_id: str) -> AccountListing:
         with self._lock:
@@ -140,8 +156,11 @@ class CloudAccountStore:
                 return False
             record.landed_seq = seq
             record.listing = value
-            if clear_listing_scope_refusal and isinstance(record.access, ListingScopeRefused):
-                record.access = AccessReady()
+            if clear_listing_scope_refusal:
+                if isinstance(record.access, ListingScopeRefused):
+                    record.access = AccessReady()
+                elif isinstance(record.access, PassScopeRefused) and record.access.listing_refused:
+                    record.access = replace(record.access, listing_refused=False)
             return True
 
     def note_refusal(
@@ -151,21 +170,33 @@ class CloudAccountStore:
         session: Optional[Session] = None,
         *,
         now: Optional[float] = None,
-    ) -> None:
-        """Record a portal refusal on *account_id*; a refused pass also evicts held passes."""
+        epoch: Optional[int] = None,
+    ) -> bool:
+        """Record a portal refusal on *account_id*; a refused pass also evicts held passes.
+        Returns False when *epoch* predates a :meth:`forget_account` call."""
         ts = time.time() if now is None else now
         with self._lock:
+            if epoch is not None and epoch != self._generations.get(account_id, 0):
+                return False
             record = self._entry(account_id)
             if exc.code == EXCHANGE_UNSUPPORTED:
                 record.access = ExchangeUnsupported()
             elif exc.code == SCOPE_REFUSED:
                 if session is not None:
-                    record.access = PassScopeRefused(grant=session.grant, refused_at=ts)
+                    listing_refused = isinstance(record.access, ListingScopeRefused) or (
+                        isinstance(record.access, PassScopeRefused) and record.access.listing_refused
+                    )
+                    record.access = PassScopeRefused(
+                        grant=session.grant, refused_at=ts, listing_refused=listing_refused
+                    )
                     record.passes.clear()
                 elif isinstance(record.access, PassScopeRefused):
-                    record.access = PassScopeRefused(grant=record.access.grant, refused_at=ts)
+                    record.access = PassScopeRefused(
+                        grant=record.access.grant, refused_at=ts, listing_refused=True
+                    )
                 else:
                     record.access = ListingScopeRefused(refused_at=ts)
+            return True
 
     def access(self, account_id: str) -> AccessState:
         with self._lock:
@@ -184,7 +215,8 @@ class CloudAccountStore:
             return False, False, False
         if isinstance(acc, PassScopeRefused):
             refused = acc.grant == session.grant
-            return (not refused), (not refused), refused
+            allowed = not refused and not acc.listing_refused
+            return allowed, allowed, refused
         if isinstance(acc, ExchangeUnsupported):
             return True, False, False
         return True, True, False
@@ -209,12 +241,23 @@ class CloudAccountStore:
             record = self._accounts.get(account_id)
             return record.passes.get(machine_id) if record is not None else None
 
-    def store_pass(self, account_id: str, machine_id: str, machine_pass: MachinePass) -> None:
+    def store_pass(
+        self,
+        account_id: str,
+        machine_id: str,
+        machine_pass: MachinePass,
+        *,
+        epoch: Optional[int] = None,
+    ) -> bool:
+        """Store *machine_pass* unless *epoch* predates :meth:`forget_account`."""
         with self._lock:
+            if epoch is not None and epoch != self._generations.get(account_id, 0):
+                return False
             record = self._entry(account_id)
             record.passes[machine_id] = machine_pass
             if isinstance(record.access, (ListingScopeRefused, PassScopeRefused)):
                 record.access = AccessReady()
+            return True
 
     def forget_machine(self, account_id: str, machine_id: str) -> None:
         with self._lock:
@@ -223,11 +266,22 @@ class CloudAccountStore:
                 record.passes.pop(machine_id, None)
 
     def forget_account(self, account_id: str) -> None:
-        """Drop every cached listing, refusal, sequence and machine pass for *account_id*."""
+        """Drop every cached listing, refusal, sequence and machine pass for *account_id* and
+        advance its generation so any in-flight mint cannot resurrect forgotten passes."""
         with self._lock:
+            self._generations[account_id] = self._generations.get(account_id, 0) + 1
             self._accounts.pop(account_id, None)
-            for key in [k for k in self._mint_locks if k[0] == account_id]:
-                self._mint_locks.pop(key, None)
+
+    def _run_relist(self, account_id: str, fn: Callable[[], Any]) -> Any:
+        try:
+            return fn()
+        except Exception as exc:
+            logger.error("Cloud re-list failed for %s", account_id, exc_info=exc)
+            with self._lock:
+                record = self._accounts.get(account_id)
+                if record is not None and record.listing.loading:
+                    record.listing = replace(record.listing, loading=False)
+            raise
 
     def submit_relist(self, account_id: str, fn: Callable[[], Any]) -> Future[Any]:
         """Single-flight background re-list for *account_id* with the caller's ContextVars copied."""
@@ -237,7 +291,7 @@ class CloudAccountStore:
             running = record.relist_future
             if running is not None and not running.done():
                 return running
-            future = self._executor.submit(ctx.run, fn)
+            future = self._executor.submit(ctx.run, self._run_relist, account_id, fn)
             record.relist_future = future
             return future
 
@@ -258,6 +312,7 @@ class CloudAccountStore:
         """Reset all in-process Cloud account state (for isolated test runs)."""
         with self._lock:
             self._accounts.clear()
+            self._generations.clear()
             self._mint_locks.clear()
             self._seq = 0
 

@@ -63,3 +63,18 @@ def test_foreground_child_env_keeps_operator_vars_without_a_provider(child_env):
     observed = observe_child(local._make_run_env(source), [*STRIP_KEYS, KEPT_KEY, "HERMES_HOME"])
     assert observed == {**{key: "value-" + key for key in (*STRIP_KEYS, KEPT_KEY)},
                         "HERMES_HOME": str(child_env / "hermes")}
+
+
+def test_a_scoped_passthrough_name_in_another_case_is_still_stripped(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """The routed profile's scope keeps its file's case; a declared strip key matches any case,
+    as it does for names already in the env (Windows env blocks are case-insensitive)."""
+    from agent import secret_scope
+    from terminal_backends import env_passthrough
+
+    lower = STRIP_KEYS[0].lower()
+    env_passthrough.register_env_passthrough([lower])
+    token = secret_scope.set_secret_scope({lower: "scoped-secret"})
+    try:
+        assert observe_child(local._make_run_env({}), [lower]) == {lower: None}
+    finally:
+        secret_scope.reset_secret_scope(token)

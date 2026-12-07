@@ -877,8 +877,14 @@ class PhotonAdapter(BasePlatformAdapter):
             await asyncio.sleep(self._sidecar_health_interval)
             if not self._inbound_running:
                 break
+            client = self._http_client
+            if client is None:
+                # Not connected, or disconnect() already aclosed the shared client:
+                # skip this round rather than build a throwaway client (and re-parse
+                # the OS trust store) on the event loop every interval (#165308).
+                continue
             try:
-                data = await self._sidecar_call("/healthz", {})
+                data = await self._sidecar_post(client, "/healthz", {})
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1659,19 +1665,25 @@ class PhotonAdapter(BasePlatformAdapter):
         label = caption or _attachment_label(kind, name or os.path.basename(safe_path))
         return await self._post_send("/send-attachment", body, structured=True, sent_text=label)
 
-    async def _sidecar_call(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        if self._http_client is None:
-            raise RuntimeError("Photon adapter not connected")
-        # Fresh client per call so this is safe from a worker thread with its own loop
-        # (send_message_tool via run_async); the inbound loop keeps using _http_client.
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
+    async def _sidecar_post(self, client: httpx.AsyncClient, path: str,
+                            body: dict[str, Any]) -> dict[str, Any]:
+        """POST ``body`` to the sidecar and unwrap its ``{ok, ...}`` envelope."""
+        resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
         if resp.status_code != 200:
             raise _sidecar_error_from_response(path, resp.status_code, resp.text)
         data = resp.json() or {}
         if not data.get("ok"):
             raise _sidecar_error_from_response(path, resp.status_code, resp.text, data)
         return data
+
+    async def _sidecar_call(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if self._http_client is None:
+            raise RuntimeError("Photon adapter not connected")
+        # Fresh client per call so this is safe from a worker thread with its own loop
+        # (send_message_tool via run_async); the inbound loop and health poll keep using
+        # the loop-local _http_client (see _monitor_sidecar_health / _probe_once).
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+            return await self._sidecar_post(client, path, body)
 
 
 # -- Inbound media helpers -------------------------------------------------------

@@ -249,11 +249,11 @@ def _read_frontmatter_name(skill_md: Path) -> Optional[str]:
 
 
 def _find_skill(name: str) -> Optional[dict[str, Any]]:
-    """Find a skill (local skills dir, then skills.external_dirs) -> ``{"path": Path}`` | None.
+    """Find a skill (local skills dir, then skills.create_dir / skills.external_dirs) -> ``{"path": Path}`` | None.
 
     Accepts the bare dir name (``axolotl``; matches category-nested skills too) and the
     categorized relative path (``mlops/axolotl``) — the two forms skill_view resolves. The
-    categorized form matches RELATIVE to the local root only (relative_to raises for external dirs).
+    categorized form matches relative to each skills root in ``get_all_skills_dirs()``.
 
     As a last resort the frontmatter ``name:`` is matched too, so the name ``skills list``
     and the dashboard display (frontmatter name wins over the directory name there)
@@ -265,27 +265,34 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     nothing: like skill_view's same-tier collision refusal, refusing to guess beats
     silently mutating the wrong skill; the directory name still resolves."""
     from agent.skill_utils import get_all_skills_dirs
-    local_root = None
-    if "/" in name or "\\" in name:
-        try:
-            local_root = _skills_dir().resolve()
-        except OSError:
-            logger.debug(
-                "skills dir resolve failed; categorized lookups fall back to the unresolved path",
-                exc_info=True)
-            local_root = _skills_dir()
+    categorized_name = name.replace("\\", "/") if ("/" in name or "\\" in name) else None
     display_matches: list[Path] = []
     seen_display: set = set()
     for skills_dir in get_all_skills_dirs():
         if not skills_dir.exists():
             continue
+        skills_root = None
+        if categorized_name is not None:
+            try:
+                skills_root = skills_dir.resolve()
+            except OSError:
+                logger.debug(
+                    "skills dir resolve failed; categorized lookups fall back to the unresolved path",
+                    exc_info=True)
+                skills_root = skills_dir
         for skill_dir in _iter_skill_dirs(skills_dir):
             if skill_dir.name == name:
                 return {"path": skill_dir}
-            if local_root is not None:
-                resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
+            if categorized_name is not None and skills_root is not None:
+                try:
+                    resolved = skill_dir.resolve()
+                except OSError:
+                    resolved = skill_dir
+                if (resolved.is_relative_to(skills_root)
+                        and resolved.relative_to(skills_root).as_posix() == categorized_name):
+                    return {"path": skill_dir}
+                if (skill_dir.is_relative_to(skills_dir)
+                        and skill_dir.relative_to(skills_dir).as_posix() == categorized_name):
                     return {"path": skill_dir}
             if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
                 key = skill_dir / "SKILL.md"

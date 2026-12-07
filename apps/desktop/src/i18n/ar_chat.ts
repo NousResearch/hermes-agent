@@ -467,6 +467,8 @@ export const arChat = {
     openImage: 'فتح الصورة',
     downloadImage: 'تنزيل الصورة',
     savingImage: 'جار حفظ الصورة',
+    previousImage: 'الصورة السابقة',
+    nextImage: 'الصورة التالية',
     zoomIn: 'تكبير',
     zoomOut: 'تصغير',
     resetZoom: 'إعادة تعيين التكبير',

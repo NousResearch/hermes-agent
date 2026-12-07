@@ -565,7 +565,14 @@ export async function downloadGatewayMediaFile(
   }
 
   const conn = $connection.get()
-  const owner = origin.owner ?? { connectionId: conn?.connectionId, profile: origin.profile ?? conn?.profile }
+  // A session id travels with the profile that owns the session: the gateway looks it up there.
+  // A pinned owner or profile is the caller's answer; an unknown owner keeps the window's profile.
+  const session = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
+
+  const owner = origin.owner ?? {
+    connectionId: session?.connectionId || conn?.connectionId,
+    profile: session?.profile ?? origin.profile ?? conn?.profile
+  }
 
   return window.hermesDesktop.saveGatewayFile({
     ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),

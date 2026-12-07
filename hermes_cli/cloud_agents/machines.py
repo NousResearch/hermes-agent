@@ -189,7 +189,9 @@ def _start_relist(account: Account, session: Session, is_self: SelfIdentity) -> 
         thread = threading.Thread(target=contextvars.copy_context().run, args=(relist, account, session, is_self),
                                   name=f"cloud-relist-{account.id}", daemon=True)
         _relisting[account.id] = thread
-    thread.start()
+        # Started under the lock: until start() returns the thread is not alive, and a caller that
+        # saw it registered but not alive would start a second listing beside it.
+        thread.start()
     return thread
 
 

@@ -1,11 +1,14 @@
 import { expect, test } from 'vitest'
 
+import { CLOUD_WAKE_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+
 import { httpStatusError } from './api-transport'
 import { isGatewayAuthRejection } from './connection-config'
 import { NativeAuthChangedError } from './native-access-token'
 import {
   canShowInteractiveOauthLogin,
   mintGatewayWsTicket,
+  mintGatewayWsTicketWithRetries,
   requestWithOauthFallback,
   retryCookie401WithLogin,
   shouldReplayAfterCookie401,
@@ -324,4 +327,24 @@ test('ticket mints force one rotation on bearer 401; ordinary requests never rep
     expect(submissions).toBe(1)
     expect(cookies).toBe(0)
   }
+})
+
+// A user's own open of a scale-to-zero Cloud machine waits out its cold start inside the budget the
+// Webapp's wake uses (CLOUD_WAKE_TIMEOUT_MS), one mint, not three 8 s attempts that give up mid-boot.
+test('a waking ticket mint waits the shared cold-start budget once; others keep their short attempts', async () => {
+  const timeouts: number[] = []
+  const deps = {
+    ensureNativeAccessToken: async () => null,
+    fetchJson: async () => ({}),
+    fetchJsonViaOauthSession: async (_url: string, options: { timeoutMs: number }) => {
+      timeouts.push(options.timeoutMs)
+
+      return { ticket: 't' }
+    }
+  }
+
+  await mintGatewayWsTicketWithRetries('https://gw.test', deps, {}, {}, true)
+  await mintGatewayWsTicketWithRetries('https://gw.test', deps)
+
+  expect(timeouts).toEqual([CLOUD_WAKE_TIMEOUT_MS, 8_000])
 })

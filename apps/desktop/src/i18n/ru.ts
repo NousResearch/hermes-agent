@@ -4851,6 +4851,7 @@ export const ruOverrides = {
       errorUpdateApiKey: 'Обновить API-ключ',
       errorSignInAgain: provider => `Войдите в ${provider} снова`,
       errorSignInFreeTier: 'Войти через аккаунт Nous',
+      errorConnectProvider: 'Выбрать другого провайдера',
       errorOauthExpired: provider =>
         `Срок действия входа в ${provider} истёк или доступ был отозван. Войдите снова, чтобы продолжить разговор.`,
       errorOpenLogs: 'Открыть журналы',
@@ -5243,6 +5244,8 @@ export const ruOverrides = {
     zoomIn: 'Увеличить масштаб',
     zoomOut: 'Уменьшить масштаб',
     resetZoom: 'Сбросить масштаб',
+    previousImage: 'Предыдущее изображение',
+    nextImage: 'Следующее изображение',
     imagePreviewFailed: 'Предпросмотр изображения не удался',
     imageAttach: 'Прикрепление изображения',
     imageWriteFailed: 'Не удалось записать изображение на диск.',

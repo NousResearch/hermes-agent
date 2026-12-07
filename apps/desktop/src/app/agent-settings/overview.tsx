@@ -1,7 +1,7 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
@@ -18,10 +18,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { sessionTitle } from '@/lib/chat-runtime'
-import { Pin } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
-import { formatDateTime } from '@/lib/time'
 import { withTimeout } from '@/lib/with-timeout'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
@@ -39,7 +36,6 @@ import { useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
 import { gatewayLabel } from '../chat/sidebar/gateway-group-model'
 import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
-import { openSession } from '../open-session'
 import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader, PageHeaderSentinel } from '../redesign/page-header'
 import { PageHero } from '../redesign/page-hero'
@@ -61,6 +57,7 @@ import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
 import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
+import { agentConnectionsHref, agentSettingsFullHref } from './settings-routes'
 
 interface AgentOverviewProps {
   onClose: () => void
@@ -70,11 +67,11 @@ interface AgentOverviewProps {
 }
 
 /** Layer 1 (HADESK-380): one scrolling Overview, no tabs and no settings list. The page is the
- *  agent: attention first when something is wrong, then chats, then the four sections that answer
+ *  agent: attention first when something is wrong, then the four sections that answer
  *  who it is, how it thinks, what it can use and how it works on its own. */
 // health: allow CC -- HADESK-380: one Overview gathers five row groups whose bodies are already separate components (rows, sheets, collections); the remaining branches are the section list itself
 export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOverviewProps) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const c = useAgentSettingsCopy()
   const editor = useAgentSettingsEditorCopy()
   const general = editor.generalPage
@@ -94,7 +91,6 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
-  const recent = useQuery(agentOverviewQueries.recent(owner))
 
   const configValue = (path: string) => {
     const value = getNested(config.data ?? {}, path)
@@ -127,28 +123,14 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     copy
   })
 
-  const sessions = useMemo(() => {
-    const unique = new Map(recent.data?.sessions.map(session => [session.id, session]))
-
-    return [...unique.values()]
-      .filter(session => !session.hidden && !session.archived)
-      .sort(
-        (a, b) =>
-          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-          (b.last_active || 0) - (a.last_active || 0)
-      )
-  }, [recent.data])
-
-  const shownChats = sessions.slice(0, 4)
   const connectedPlatforms = (messaging.data?.platforms ?? [])
     .filter(platform => platform.configured && platform.enabled && platformStatusTone(platform) !== 'bad')
     .map(platform => platform.name)
   const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
   const tokenUsage = usage[owner.profile]?.tokens
-  const totalChats = recent.data?.total
 
   const open = (choice: AgentChoiceSheet) =>
-    navigate(agentPageHref(owner, { kind: 'overview', choice, routineSheet: false }))
+    navigate(agentPageHref(owner, { kind: 'overview', choice }))
 
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
   const isDefault = useIsDefaultAgent(owner, profile)
@@ -237,49 +219,6 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           </Section>
         )}
 
-        <Section title={copy.chats}>
-          {recent.isPending ? (
-            <SkeletonRows count={4} twoLine />
-          ) : shownChats.length ? (
-            shownChats.map(session => (
-              <RowButton
-                className="agent-overview-row agent-overview-chat-row portal-row-bleed-hover"
-                data-unread={session.unread && (session.source === 'cron' || session.scheduler_owned) ? '' : undefined}
-                key={session.id}
-                onClick={() => {
-                  onClose()
-                  openSession(session.id, navigate, 'in-place', {
-                    ownerRoute: { connectionId: owner.connectionId, profile: owner.profile },
-                    workspaceMode: 'sessions'
-                  })
-                }}
-              >
-                <span className="agent-overview-chat-body">
-                  {session.unread && (session.source === 'cron' || session.scheduler_owned) && (
-                    <span aria-hidden className="agent-overview-unread-dot" />
-                  )}
-                  <span className="agent-overview-row-title">{sessionTitle(session)}</span>
-                </span>
-                <span className="agent-overview-chat-meta">
-                  {session.pinned && <Pin aria-label={copy.pinned} className="agent-overview-pin" role="img" />}
-                  {session.last_active ? (
-                    <time dateTime={new Date(session.last_active * 1000).toISOString()}>
-                      {formatDateTime(new Date(session.last_active * 1000), locale)}
-                    </time>
-                  ) : null}
-                </span>
-              </RowButton>
-            ))
-          ) : (
-            <p className="agent-overview-empty">{recent.isError ? c.unavailable : c.noSessions}</p>
-          )}
-          <OverviewRow
-            onClick={() => navigate(agentPageHref(owner, { kind: 'chats' }))}
-            title={copy.allChats}
-            value={totalChats === undefined ? undefined : copy.chatCount(totalChats)}
-          />
-        </Section>
-
         <Section title={copy.whoItIs}>
           {row(copy.nameColor, {
             onClick: () => open('name'),
@@ -293,7 +232,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             value: value(prettyValue(configValue('display.personality')) || copy.defaultOption)
           })}
           {row(copy.voice, {
-            onClick: () => open('voice'),
+            onClick: () => navigate(agentSettingsFullHref(owner, 'voice')),
             value: value(prettyValue(configValue('tts.provider')) || '—')
           })}
         </Section>
@@ -321,7 +260,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         <Section title={copy.whatItCanUse}>
           {row(copy.connectedApps, {
             description: copy.connectedAppsDescription,
-            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'apps' })),
+            onClick: () => navigate(agentConnectionsHref(owner)),
             value: connectors.value === undefined ? undefined : String(connectors.value)
           })}
           {row(copy.skills, {
@@ -337,11 +276,11 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'actions' })),
             value: values.tools?.tools === undefined ? undefined : copy.actionsValue(values.tools.tools)
           })}
-          {row(copy.addons, {
-            description: copy.addonsDescription,
-            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'addons' })),
+          {row(copy.plugins, {
+            description: copy.pluginsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'plugins' })),
             value:
-              plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.addonsNone
+              plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.pluginsNone
           })}
           {row(copy.websiteLogins, {
             description: copy.websiteLoginsDescription,
@@ -357,7 +296,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           })}
           {row(copy.routines, {
             description: copy.routinesDescription,
-            onClick: () => navigate(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: true })),
+            onClick: () => navigate(agentPageHref(owner, { kind: 'routines' })),
             value:
               jobs.data === undefined
                 ? undefined
@@ -519,17 +458,6 @@ function OverviewRow({ description, onClick, status, title, trailing, trailingLi
       <Codicon aria-hidden name="chevron-right" />
     </RowButton>
   )
-}
-
-function SkeletonRows({ count, twoLine }: { count: number; twoLine?: boolean }) {
-  return Array.from({ length: count }, (_, index) => (
-    <div aria-hidden className="agent-overview-row agent-overview-setting-row" data-two-line={twoLine ? '' : undefined} key={index}>
-      <span className="agent-overview-row-text">
-        <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
-        {twoLine && <span className="agent-overview-skeleton mt-2" style={{ width: '6rem' }} />}
-      </span>
-    </div>
-  ))
 }
 
 interface AttentionItem {

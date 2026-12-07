@@ -341,6 +341,12 @@ _GIT_CONFIG_OVERRIDES = {
     "core.editor": "true",
     "sequence.editor": "true",
     "diff.external": "",
+    # Hermes parses diff/log text; a repo's `color.ui`/`color.diff = always` wraps every line in ANSI
+    # codes (the review pane then finds no `@@` hunk and shows nothing) and `diff.suppressBlankEmpty`
+    # drops the ' ' marker on blank context lines. Command-scope config outranks the repo's own.
+    "color.ui": "false",
+    "color.diff": "false",
+    "diff.suppressBlankEmpty": "false",
     # ssh itself bypasses stdin=DEVNULL/GIT_TERMINAL_PROMPT and opens /dev/tty directly — an
     # unknown host key (or password auth) prompts there and steals the caller's terminal (#104591).
     # BatchMode makes ssh fail instead of prompting; a working ssh-agent still succeeds. Injected

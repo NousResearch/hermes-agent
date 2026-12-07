@@ -21,6 +21,9 @@ export interface NativeAccessTokenCoordinatorDeps {
   bootstrapTokens?: (baseUrl: string) => Promise<NativeTokenSet | null>
   clearTokens: (baseUrl: string) => void
   isRefreshAuthRejection: (error: unknown) => boolean
+  /** An auth rejection the caller must see as itself rather than as "not signed in" (a Cloud
+   *  machine's refused Nous login names its reason): cleared like any other, then thrown. */
+  isSurfacedRejection?: (error: unknown) => boolean
   loadTokens: (baseUrl: string) => NativeTokenSet | null
   normalizeBaseUrl: (baseUrl: string) => string
   nowSeconds?: () => number
@@ -122,6 +125,10 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
         if (deps.isRefreshAuthRejection(error)) {
           if (clearOnRejection) {
             deps.clearTokens(baseUrl)
+          }
+
+          if (deps.isSurfacedRejection?.(error)) {
+            throw error
           }
 
           return null

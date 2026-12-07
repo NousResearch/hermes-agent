@@ -313,7 +313,10 @@ declare global {
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>
-        onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => () => void
+        // `change` says whether a user chose a new default, or a rename/delete rewrote the saved one.
+        onDefaultChanged: (
+          callback: (route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void
+        ) => () => void
         get: () => Promise<DesktopActiveProfile>
         // Remembers last use without interrupting a live workspace switch or
         // replacing an explicit default route.
@@ -726,6 +729,9 @@ declare global {
         callback: (payload: { kind: string; name: string; params: Record<string, string> }) => void
       ) => () => void
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
+      /** A pop-out's Sign in to Nous: the main window runs it. */
+      requestCloudSignIn?: () => void
+      onCloudSignInRequested?: (callback: () => void) => () => void
       probePluginRepo?: (payload: {
         identifier?: string
         repo?: string
@@ -1291,6 +1297,9 @@ export interface DesktopProfileRoute {
   connectionId: null | string
   profile: string
 }
+
+/** Why the saved default route changed: a user chose it, or a profile rename/delete rewrote it. */
+export type DesktopDefaultProfileChange = 'chosen' | 'removed' | 'renamed'
 
 export interface DesktopActiveProfile {
   // The desktop's stored profile preference, or null when unset (legacy launch

@@ -1,11 +1,9 @@
-import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
-import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
-import { dismissNotification, notify } from '@/store/notifications'
-import { startCloudNousSignIn } from '@/store/onboarding'
+import { cloudSignInAnswered } from '@/lib/cloud-signin'
+import { wakingWhile } from '@/lib/cloud-waking'
+import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 
 /**
  * A user's open of a Hermes Cloud machine from the Webapp, before its socket is dialed: one relayed
@@ -16,33 +14,6 @@ import { startCloudNousSignIn } from '@/store/onboarding'
  * `cloud_signin_required`, `CloudSignInRequiredError`), which a socket refused before its handshake
  * cannot carry.
  */
-
-/** The longest an open waits for a scale-to-zero machine's cold start. */
-export const CLOUD_WAKE_TIMEOUT_MS = 120_000
-/** An answer slower than this is a cold start: the user is told the machine is waking. */
-const WAKING_NOTICE_AFTER_MS = 1_500
-
-const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
-
-/** The sign-in prompt for a refused Nous login (one per machine; a repeat replaces it). Its button
- *  starts the sign-in and retires the prompt; the machine's next good answer retires it too. */
-export function offerNousSignIn(refusal: CloudSignInRequiredError) {
-  const id = cloudSignInNoticeId(refusal.connectionId)
-
-  notify({
-    action: {
-      label: copy().signInNous,
-      onClick: () => {
-        dismissNotification(id)
-        startCloudNousSignIn()
-      }
-    },
-    id,
-    kind: 'warning',
-    message: refusal.message,
-    title: copy().signInAgain
-  })
-}
 
 /** What the open must stop on: a refused Nous login, or this page's own sign-in gate. Anything
  *  else (a timeout, a relay error) is left to the dial, which reports it as it always has. */
@@ -77,22 +48,16 @@ export function reachCloudMachine(relays: BrowserSavedConnections, connectionId:
 }
 
 async function reachOnce(relays: BrowserSavedConnections, connectionId: string, label: string): Promise<void> {
-  const noticeId = `cloud-waking:${connectionId}`
-
-  const notice = setTimeout(
-    () => notify({ durationMs: CLOUD_WAKE_TIMEOUT_MS, id: noticeId, kind: 'info', message: copy().waking(label) }),
-    WAKING_NOTICE_AFTER_MS
-  )
-
   try {
-    await browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
-    dismissNotification(cloudSignInNoticeId(connectionId))
+    await wakingWhile(
+      connectionId,
+      label,
+      browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
+    )
+    cloudSignInAnswered(connectionId)
   } catch (error) {
     if (stopsTheOpen(error)) {
       throw error
     }
-  } finally {
-    clearTimeout(notice)
-    dismissNotification(noticeId)
   }
 }

@@ -171,7 +171,8 @@ def _hand_over_retired_waiter(authority, admission_id, waiter, event, cancellati
     and hand its result to a tracked sender. Move the marker before the cancelled task unwinds."""
     adapter = cancellation.args[0] if cancellation.args else None
     adopters = _marker_adopters(authority)
-    if getattr(adapter, '_retired_by_reconcile', False) is not True or adopters.get(admission_id) is not event:
+    if (adapter is None or getattr(adapter, '_retired_by_reconcile', False) is not True
+            or adopters.get(admission_id) is not event):
         return
     route = adapter._event_session_key(event)
     runner = authority.runner

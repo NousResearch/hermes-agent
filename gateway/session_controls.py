@@ -59,9 +59,11 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
     a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
-    reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning. The shape follows the
-    gateway's own refusal log lines (``gateway/run_notifications.py``): what was refused, for which
-    profile, and why."""
+    reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
+    Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
+    warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
+    follows the gateway's own refusal log lines (``gateway/run_notifications.py``): what was refused, for
+    which profile, and why."""
     line = '%s refused for profile=%s: %s%s%s'
     args = (method, _profile_label(profile), exc.reason,
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
@@ -71,9 +73,10 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
         logger.debug(line, *args)
     elif field == 'request_id' and exc.reason == 'admission_conflict':
         logger.info(line, *args)
-    elif exc.reason == 'storage_unavailable' and _seen_storage_refusal((method, *args[1:])):
-        # A stored receipt refuses the same way on every retry (Desktop reopens a chat dozens of
-        # times): the first line names the check, the repeats stay at debug.
+    elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
+        # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
+        # reopens a chat dozens of times, or a reconnected client retries without session.resume):
+        # the first line names the check at warning, and repeats stay at debug.
         logger.debug(line, *args)
     else:
         logger.warning(line, *args)

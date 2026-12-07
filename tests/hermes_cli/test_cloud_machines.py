@@ -340,6 +340,7 @@ def test_a_login_the_portal_refuses_a_machine_pass_asks_to_sign_in_to_nous_again
         asyncio.run(relay.resolve_target(row["id"]))
     [card] = _refresh(http).json()["accounts"]  # a successful listing is no proof of the scope
     assert card["state"] == "ready" and card["errorCode"] == "cloud_scope_required"
+    assert card["account"]["canConnect"] is False and card["account"]["canCreate"] is False
 
     fresh = _jwt({"sub": "user-1", "email": "me@example.test", "v": 2})
     server.listings[fresh] = server.listings[INSTALL]
@@ -829,6 +830,27 @@ def test_the_token_route_never_calls_a_machine_gone_when_the_portal_cannot_list(
     refused = http.post("/api/cloud/agents/m1/token")
     assert refused.status_code == 502 and refused.json()["detail"]["code"] != "invalid_target"
     assert [s for s in server.seen if s["form"].get("audience")] == []
+
+
+def test_a_cold_gateway_whose_listing_refuses_scope_raises_sign_in_required(gateway, portal):
+    """After a restart (empty listing cache), a portal sign-in refusal on ``/api/agents``
+    still reaches the relay as ``SignInRequired`` (not generic ``Unreachable``), while background
+    reads refuse as ``Asleep``."""
+    from hermes_cli import webapp_relay_target as relay
+    from hermes_cli.cloud_agents import machines
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    row = next(iter(_rows(home).values()))
+
+    for cache in (machines._listings, machines._landed, machines.no_scope, machines.no_pass):
+        cache.clear()
+    server.listings[INSTALL] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    with pytest.raises(relay.SignInRequired):
+        asyncio.run(relay.resolve_target(row["id"]))
+    with pytest.raises(relay.Asleep):
+        asyncio.run(relay.resolve_target(row["id"], background=True))
 
 
 @pytest.mark.parametrize("install_claims", [{}, {"org_id": "o2"}], ids=["no-org-claim", "org-claim"])

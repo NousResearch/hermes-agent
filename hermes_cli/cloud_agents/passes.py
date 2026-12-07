@@ -195,6 +195,11 @@ def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, 
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
     machine = _listed(account, session, machine_id, is_self)
     if machine is None:
+        failed = machines.listing(accounts.listed_id(account))
+        if failed.error:
+            if background:
+                raise MachineAsleep(f'"{entry.get("label")}" could not be confirmed awake; open it to wake it.')
+            raise PassRefused(failed.error, failed.error_code or "portal_error")
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if is_self.matches(machine):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')

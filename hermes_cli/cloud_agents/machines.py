@@ -269,14 +269,15 @@ def _state(entry: AccountListing) -> str:
 
 def _account_snapshot(account: Account, session: Session, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
     entry = listing(account.id)
-    if entry.error_code is None and pass_refused(account.id, session):
+    refused = pass_refused(account.id, session)
+    if entry.error_code is None and refused:
         # Listed fine, but this login cannot open them: the card asks for a new sign-in.
         entry = replace(entry, error_code=SCOPE_REQUIRED)
     machines = [_machine(m, account.id, rows, is_self) for m in entry.machines]
     if entry.listed_at is not None:
         machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
                                                                         (m["id"] for m in entry.machines))]
-    scoped = account.id not in no_scope
+    scoped = account.id not in no_scope and not refused
     return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": scoped,
                         "canConnect": scoped and account.id not in no_exchange},
             "machines": machines, "state": _state(entry), "error": entry.error, "errorCode": entry.error_code,

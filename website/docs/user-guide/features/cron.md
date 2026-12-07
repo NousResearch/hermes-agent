@@ -743,8 +743,8 @@ A failed delivery stays visible after later runs:
 
 - **An incident, and a notice when there is a lane for it.** Each failed send
   opens (or refreshes) one `delivery_failed` incident per job and target, listed
-  by `hermes cron incidents`. If the job sets `failure_deliver`, one "ran, but
-  delivering its result failed: <reason>" notice goes there. The notice follows
+  by `hermes cron incidents`. If the job sets `failure_deliver`, one `ran, but
+  delivering its result failed: <reason>` notice goes there. The notice follows
   the same throttle as failure pings: a target that refuses every run sends one
   notice, then a reminder only after `cron.failure_repeat_alert_hours`. Acking
   the incident silences it. The next clean send resolves it. A notice that

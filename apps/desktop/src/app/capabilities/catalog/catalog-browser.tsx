@@ -223,11 +223,11 @@ const catalogResults = memoArgs(
     kind: CatalogKind,
     sort: CatalogSort
   ) => {
-    // Relevance keeps the caller's order and rankCatalogMatches groups it into search tiers; an
-    // explicit order (Name, Newest, …) wins outright, search or not.
+    // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
+    // chosen order (Relevance = most starred) only orders rows inside each tier.
     const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 
-    return query && sort === 'relevance' ? rankCatalogMatches(ordered, query, isInstalled) : ordered
+    return query ? rankCatalogMatches(ordered, query, isInstalled) : ordered
   }
 )
 

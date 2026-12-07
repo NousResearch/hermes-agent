@@ -158,23 +158,26 @@ describe('search relevance', () => {
     expect(sortCatalog(entries, 'newest', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
     expect(sortCatalog(entries, 'updated', 'plugins').map(row => row.name)).toEqual(['bravo', 'alpha', 'charlie'])
     expect(sortCatalog(entries, 'name', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
-    expect(sortCatalog(entries, 'relevance', 'plugins')).toBe(entries)
+    expect(sortCatalog(entries, 'relevance', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
   })
 
-  it('lets an explicit order override the ranking and Relevance restores it', () => {
+  it('keeps name matches first under any order; the order only sorts inside a tier', () => {
     const entries = parseCatalog('plugins', [
       { name: 'zebra-prose', tier: 'community', stars: 900, description: 'A kanban mention in prose.' },
-      { name: 'kanban-gantt', tier: 'community', stars: 40, description: 'Gantt charts.' },
-      { name: 'alpha-kanban', tier: 'community', stars: 10, description: 'Boards.' }
+      { name: 'kanban-board', tier: 'community', stars: 5, description: 'Boards.' },
+      { name: 'alpha-kanban', tier: 'community', stars: 10, description: 'Boards.' },
+      { name: 'kanban-gantt', tier: 'community', stars: 40, description: 'Gantt charts.' }
     ])
 
-    const ordered = (sort: 'name' | 'relevance') => {
-      const sorted = sortCatalog(filterCatalog(entries, EMPTY_FACETS, 'kanban', () => false, 'plugins'), sort, 'plugins')
+    // Mirrors catalogResults: filter, the chosen order, then the name-first tiers.
+    const ordered = (sort: 'name' | 'relevance') =>
+      rankCatalogMatches(sortCatalog(filterCatalog(entries, EMPTY_FACETS, 'kanban', () => false, 'plugins'), sort, 'plugins'), 'kanban').map(
+        row => row.name
+      )
 
-      return (sort === 'relevance' ? rankCatalogMatches(sorted, 'kanban') : sorted).map(row => row.name)
-    }
-
-    expect(ordered('relevance')).toEqual(['kanban-gantt', 'alpha-kanban', 'zebra-prose'])
-    expect(ordered('name')).toEqual(['alpha-kanban', 'kanban-gantt', 'zebra-prose'])
+    // Relevance: most starred first inside each tier (name prefix, name contains, prose).
+    expect(ordered('relevance')).toEqual(['kanban-gantt', 'kanban-board', 'alpha-kanban', 'zebra-prose'])
+    // Name: A–Z inside each tier, never A–Z across them.
+    expect(ordered('name')).toEqual(['kanban-board', 'kanban-gantt', 'alpha-kanban', 'zebra-prose'])
   })
 })

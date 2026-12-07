@@ -212,13 +212,14 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     expect(tools.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
   })
 
-  it('defaults to Relevance while searching and lets an explicit order win', async () => {
+  it('defaults to Relevance while searching and keeps name matches first under an explicit order', async () => {
     $shellChoice.set(true)
     const rows = parseCatalog(
       kind,
       [
         { name: 'alpha', description: 'A kanban mention in prose.' },
-        { name: 'zulu-kanban', description: 'Boards.' }
+        { name: 'zulu-kanban', description: 'Boards.' },
+        { name: 'kanban-lanes', description: 'Lanes.' }
       ].map(row => ({
         ...row,
         category: 'memory',
@@ -238,12 +239,13 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
       target: { value: 'kanban' }
     })
 
-    // Relevance puts the name match above the prose mention, even though A–Z would not.
-    await waitFor(() => expect(cardNames()).toEqual(['zulu-kanban', 'alpha']))
+    // Relevance puts the name matches above the prose mention, even though A–Z would not.
+    await waitFor(() => expect(cardNames()).toEqual(['kanban-lanes', 'zulu-kanban', 'alpha']))
     fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
     expect((await screen.findByRole('menuitemradio', { name: 'Relevance' })).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Name' }))
-    await waitFor(() => expect(cardNames()).toEqual(['alpha', 'zulu-kanban']))
+    // Name sorts inside each tier: the prose-only `alpha` stays below both name matches.
+    await waitFor(() => expect(cardNames()).toEqual(['kanban-lanes', 'zulu-kanban', 'alpha']))
 
     // Clearing the search returns the control to the kind's browse default and restores its order.
     fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: '' } })

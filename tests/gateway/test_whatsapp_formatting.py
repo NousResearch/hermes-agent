@@ -277,6 +277,30 @@ class TestBridgeEventMetadata:
         assert event.media_text_inlined == [inlined]
 
     @pytest.mark.asyncio
+    async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):
+        """Only the sender's own document is pasted into the message; the quoted message's file
+        keeps its path note (flag False), so its text is never taken for the sender's."""
+        adapter = _make_adapter()
+        own, quoted = tmp_path / "doc_abc_mine.txt", tmp_path / "doc_def_theirs.txt"
+        own.write_text("my text", encoding="utf-8")
+        quoted.write_text("their text", encoding="utf-8")
+        from plugins.platforms.whatsapp import adapter as adapter_module
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+
+        event = await adapter._build_message_event({
+            "messageId": "doc-reply", "chatId": "15551234567@s.whatsapp.net",
+            "senderId": "15551234567@s.whatsapp.net", "senderName": "Ananya", "isGroup": False,
+            "body": "", "hasMedia": True, "mediaUrls": [str(own)], "mediaType": "document",
+            "hasQuotedMessage": True, "quotedMessageId": "orig", "quotedText": "",
+            "quotedMediaUrls": [str(quoted)], "quotedMediaType": "document",
+        })
+
+        assert event is not None
+        assert event.media_urls == [str(own), str(quoted)]
+        assert event.media_text_inlined == [True, False]
+        assert "my text" in event.text and "their text" not in event.text
+
+    @pytest.mark.asyncio
     async def test_quoted_media_path_outside_cache_dir_is_rejected(self, monkeypatch):
         # _is_allowed_bridge_path guards against a compromised/buggy bridge
         # handing back an arbitrary absolute path; quoted-media handling must

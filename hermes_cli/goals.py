@@ -9,12 +9,14 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field, asdict
@@ -402,26 +404,49 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def freeze_digest(path: str, cwd: Optional[str]) -> str:
-    """SHA-256 of a file, or of a directory's sorted ``(relative path, file digest)`` list, so an
-    added, removed or edited file anywhere under it changes the digest. Raises ``FileNotFoundError``
-    for a missing path and ``ValueError`` past ``_FREEZE_MAX_FILES``."""
-    root = Path(cwd or ".") / Path(path).expanduser()
+def _freeze_entries(root: Path, path: str, allow_links: bool):
+    """``(kind, relative path, value)`` for every entry under ``root``, read with ``lstat`` so
+    nothing is followed and only regular files are opened (a FIFO would block the hash pass).
+    A symlink records its target text; at add time one is refused, because what it points to
+    lies outside the snapshot and could be rewritten without changing it."""
+    stack, count = [root], 0
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            rel = Path(entry.path).relative_to(root).as_posix()
+            count += 1
+            if count > _FREEZE_MAX_FILES:
+                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} entries; freeze a narrower path")
+            if entry.is_symlink():
+                if not allow_links:
+                    raise ValueError(f"{path} contains a symlink ({rel}); freeze the path it points to instead")
+                yield "link", rel, os.readlink(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                if entry.name not in _FREEZE_SKIP_DIRS:
+                    yield "dir", rel, ""
+                    stack.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False):
+                if not entry.name.endswith(_FREEZE_SKIP_SUFFIXES):
+                    yield "file", rel, _file_sha256(Path(entry.path))
+            else:
+                yield "special", rel, ""
+
+
+def freeze_digest(path: str, cwd: Optional[str], *, allow_links: bool = True) -> str:
+    """SHA-256 of a file, or of every entry under a directory (names, types, file contents,
+    symlink targets), so an added, removed, retyped or edited entry anywhere changes the digest.
+    Raises ``FileNotFoundError`` for a missing path, ``ValueError`` past ``_FREEZE_MAX_FILES``
+    entries or (``allow_links=False``) for a symlink inside the tree."""
+    root = (Path(cwd or ".") / Path(path).expanduser()).resolve()
     if root.is_file():
         return _file_sha256(root)
     if not root.is_dir():
         raise FileNotFoundError(f"no such file or directory: {path}")
-    h, count = hashlib.sha256(), 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _FREEZE_SKIP_DIRS)
-        for name in sorted(filenames):
-            if name.endswith(_FREEZE_SKIP_SUFFIXES):
-                continue
-            count += 1
-            if count > _FREEZE_MAX_FILES:
-                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} files; freeze a narrower path")
-            file_path = Path(dirpath) / name
-            h.update(f"{file_path.relative_to(root).as_posix()}\0{_file_sha256(file_path)}\n".encode())
+    h = hashlib.sha256()
+    for kind, rel, value in _freeze_entries(root, path, allow_links):
+        h.update(f"{kind}\0{rel}\0{value}\n".encode())
     return h.hexdigest()
 
 
@@ -447,25 +472,41 @@ def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
         return None, None  # deleted launch directory: subprocess reports it per gate
 
 
+@contextlib.contextmanager
+def _gate_env(gate: GoalGate):
+    """``None`` (inherit) for a plain gate. A frozen gate gets a fresh private
+    ``PYTHONPYCACHEPREFIX``: bytecode caches are outside the digest (the check writes them itself),
+    so without it Python and pytest would load a ``__pycache__`` entry the agent planted beside the
+    unchanged source instead of the source."""
+    if not gate.frozen:
+        yield None
+        return
+    from hermes_constants import get_scratch_dir
+
+    with tempfile.TemporaryDirectory(prefix="goal-gate-pycache-", dir=get_scratch_dir(prune=False)) as cache:
+        yield {**os.environ, "PYTHONPYCACHEPREFIX": cache}
+
+
 def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
     """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
     the process and counts as exit code -1."""
-    try:
-        # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding of
-        # one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader thread and
-        # the tail the agent needs arrives empty.
-        proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
-            gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None,
-            check=False,
-        )
-        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
-    except subprocess.TimeoutExpired as exc:
-        out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
-        return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
-    except Exception as exc:
-        return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
+    with _gate_env(gate) as env:
+        try:
+            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding of
+            # one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader thread and
+            # the tail the agent needs arrives empty.
+            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
+                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
+                check=False,
+            )
+            combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+            return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
+        except subprocess.TimeoutExpired as exc:
+            out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
+            return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
+        except Exception as exc:
+            return False, -1, f"[gate could not run: {type(exc).__name__}: {exc}]"
 
 
 # ── Goal state ────────────────────────────────────────────────────────
@@ -1325,7 +1366,7 @@ class GoalManager:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
                 try:
-                    frozen[path] = freeze_digest(path, cwd)
+                    frozen[path] = freeze_digest(path, cwd, allow_links=False)
                 except OSError as exc:
                     raise ValueError(f"cannot freeze {path}: {exc}") from exc
         gate = GoalGate(
@@ -1393,6 +1434,13 @@ class GoalManager:
                     "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
                 passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
+                # Re-check after the run: a file swapped in while the command ran would otherwise
+                # pass on the hash taken before it started.
+                changed = gate.changed_frozen_paths(gate_cwd) if passed else []
+                if changed:
+                    passed, exit_code, tail = False, -1, (
+                        f"[gate result discarded: frozen path(s) changed while it ran: {', '.join(changed)}. "
+                        "Restore them exactly and stop anything that rewrites them.]")
             gate.last_exit_code = exit_code
             gate.last_output_tail = tail
             if passed:

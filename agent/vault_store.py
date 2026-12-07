@@ -30,7 +30,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import urlsplit
 from hermes_dir_acl import make_user_dir
 
@@ -165,6 +165,22 @@ def _serialized_ipv6(host: str) -> str:
     return ":".join(text[:start]) + "::" + ":".join(text[start + length:])
 
 
+def normalize_origins(origins) -> tuple:
+    """Normalize one origin or an iterable of them to a de-duplicated tuple of
+    ``scheme://host[:port]`` values, preserving the caller's order.
+
+    The first entry is the item's primary origin. Matching stays exact per
+    entry: no wildcard, subdomain, or path inference is ever derived here.
+    """
+    values = [origins] if isinstance(origins, str) else list(origins or [])
+    out: list = []
+    for value in values:
+        norm = normalize_origin(str(value or ""))
+        if norm not in out:
+            out.append(norm)
+    return tuple(out)
+
+
 def normalize_origin(url_or_origin: str) -> str:
     """Normalize a URL or origin to ``scheme://host[:port]``.
 
@@ -213,9 +229,11 @@ class VaultItemMeta:
     identifier_type: Optional[str] = None
     identifier: Optional[str] = None
     has_otp: bool = False  # a TOTP seed is stored: 2FA codes can be minted without asking the user
-    # Every origin the password manager bound to this item (manager backends only;
-    # ``origin`` is the first/primary one). Fill matching stays exact-origin against
-    # this list — no wildcard or subdomain inference is ever derived from it.
+    # Every origin this item may be filled on. Local items store the list on
+    # the record; manager backends derive it from the item's saved URIs.
+    # ``origin`` is the first/primary one. Fill matching stays exact-origin
+    # against this list — no wildcard or subdomain inference is ever derived
+    # from it.
     allowed_origins: tuple = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -580,9 +598,12 @@ class VaultStore:
         kind: str,
         label: str,
         secret: dict[str, Any],
-        origin: Optional[str] = None,
+        origin: Optional[str | Sequence[str]] = None,
     ) -> VaultItemMeta:
         """Add an item. ``secret`` is the sensitive payload (encrypted at rest).
+
+        ``origin`` is one origin or a list of them; every entry is matched
+        exactly at fill time (``allowed_origins``), the first is primary.
 
         For ``kind='login'``, ``origin`` is required and the payload must
         contain ``identifier_type``, ``identifier`` and ``password``. The
@@ -597,13 +618,15 @@ class VaultStore:
         if not label:
             raise VaultError("label is required")
         norm_origin: Optional[str] = None
+        norm_origins: tuple = ()
         identifier: Optional[str] = None
         identifier_type: Optional[str] = None
         secret = dict(secret)
         if kind == "login":
             if not origin:
                 raise VaultError("origin is required for login items")
-            norm_origin = normalize_origin(origin)
+            norm_origins = normalize_origins(origin)
+            norm_origin = norm_origins[0]
             id_type = secret.pop("identifier_type", None)
             if id_type not in LOGIN_IDENTIFIER_TYPES:
                 raise VaultError(
@@ -624,7 +647,8 @@ class VaultStore:
             if missing:
                 raise VaultError(f"{kind} items require {', '.join(missing)}")
             if origin:
-                norm_origin = normalize_origin(origin)
+                norm_origins = normalize_origins(origin)
+                norm_origin = norm_origins[0]
 
         item_id = f"vault_{uuid.uuid4().hex[:12]}"
         record = {
@@ -632,6 +656,7 @@ class VaultStore:
             "kind": kind,
             "label": label,
             "origin": norm_origin,
+            "allowed_origins": list(norm_origins),
             "created_at": datetime.now(UTC).isoformat(),
             "identifier_type": identifier_type,
             "identifier": identifier,
@@ -691,6 +716,7 @@ class VaultStore:
             kind=str(rec.get("kind", "")),
             label=str(rec.get("label", "")),
             origin=rec.get("origin"),
+            allowed_origins=tuple(rec.get("allowed_origins") or ([rec["origin"]] if rec.get("origin") else [])),
             created_at=str(rec.get("created_at", "")),
             identifier_type=rec.get("identifier_type") if identifier else None,
             identifier=identifier or None,

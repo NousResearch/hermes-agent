@@ -32,6 +32,7 @@ def _cmd_add(args) -> None:
         VAULT_KINDS,
         VaultError,
         get_vault_store,
+        normalize_origins,
     )
 
     c = _console()
@@ -90,8 +91,13 @@ def _cmd_add(args) -> None:
             fields = PAYMENT_FIELDS if kind == "payment" else ADDRESS_FIELDS
             origin = ""
             while not origin:
-                origin = input("Site origin the item may be filled on (e.g. https://shop.example.com): ").strip()
-            c.print(f"[dim]{kind} fields are filled only on that origin; card values are read hidden.[/]")
+                origin = input(
+                    "Site origin(s) the item may be filled on, comma-separated "
+                    "(e.g. https://shop.example.com, https://other.example): "
+                ).strip()
+            origins = [o.strip() for o in origin.split(",") if o.strip()]
+            norm = normalize_origins(origins)
+            c.print(f"[dim]{kind} fields are filled only on {len(norm)} saved origin(s); card values are read hidden.[/]")
             secret = {}
             for field in fields:
                 required = field in REQUIRED_FIELDS[kind]
@@ -102,7 +108,7 @@ def _cmd_add(args) -> None:
                     value = read(prompt).strip()
                 if value:
                     secret[field] = value
-            meta = get_vault_store().add_item(kind=kind, label=label, secret=secret, origin=origin)
+            meta = get_vault_store().add_item(kind=kind, label=label, secret=secret, origin=list(norm))
     except VaultError as exc:
         c.print(f"[red]Error:[/] {exc}")
         return

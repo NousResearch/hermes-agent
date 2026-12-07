@@ -17822,7 +17822,7 @@
           "detail": {
             "anyOf": [
               {
-                "maxLength": 64000,
+                "maxLength": 1000000,
                 "type": "string"
               },
               {

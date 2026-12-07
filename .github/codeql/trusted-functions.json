@@ -20,6 +20,18 @@
       "sha256": "d43a1bbd8d09b52912eb58badb916063d62e8d996ec011321fecf399ea51f067"
     },
     {
+      "file": "hermes_cli/profiles.py",
+      "name": "_PROFILE_ID_RE",
+      "trusted_for": "The alias get_profile_dir actually matches against; must stay bound to hermes_constants.PROFILE_ID_RE.",
+      "sha256": "bb4b4d17f3b883bb10b7a6a1ce8f741f60fadb1c1358536152cc1a007cc2d1d8"
+    },
+    {
+      "file": "hermes_cli/profiles.py",
+      "name": "_get_profiles_root",
+      "trusted_for": "The fixed root get_profile_dir joins a validated name onto; must not derive from caller input.",
+      "sha256": "ccf3124fdd40a178446ac200c1116fe41287b6e6465abf0a95ba5a9452942756"
+    },
+    {
       "file": "hermes_cli/kanban_db.py",
       "name": "_normalize_board_slug",
       "trusted_for": "Returns None or a value matching _BOARD_SLUG_RE; raises otherwise. hermes/py/path-injection treats its result as a safe path component.",
@@ -66,6 +78,24 @@
       "name": "safe_proxy_url_for_log",
       "trusted_for": "Removes credentials from a proxy URL before it is logged. Trusted by the credential queries.",
       "sha256": "f0f6bcbab0236530074d3e8d2a36142a8e38900c163029cfc9635b14e2fd49b1"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "safe_url_for_log",
+      "trusted_for": "Does the stripping safe_proxy_url_for_log relies on: keeps only a parsed scheme://host[:port] and a media file name, else the placeholder.",
+      "sha256": "85094442511232c380a24aa534b34c6c6ac604713c450c569529ce5fa03e3943"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_authority_for_log",
+      "trusted_for": "Builds the host[:port] safe_url_for_log keeps; must drop userinfo and return None for an authority it cannot parse.",
+      "sha256": "03fb99b0ada2ad7463b276f4f4327fa481a210316b023ea4a81dfae7cac89dbe"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_fit",
+      "trusted_for": "Only truncates the already-safe string safe_url_for_log and safe_proxy_url_for_log return.",
+      "sha256": "ce7614b6b9e9b99c576dcb7ca3f5b4c4ce3d051555c9737a84d19584527e32a5"
     }
   ]
 }

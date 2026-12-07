@@ -4,7 +4,7 @@
 word. As a URL blocklist an over-match refuses a public page: a news slug such as
 ``/sk-hynix-to-build-new-fab`` reads as an ``sk-`` key (#164266). Keys travel in the userinfo,
 query and fragment, so those keep the full prefix check. In the host and path a prefix match blocks
-only when its body looks like key material rather than words.
+unless its body reads as words (lowercase words and numbers only).
 """
 
 import re
@@ -12,16 +12,20 @@ from urllib.parse import unquote, urlsplit
 
 from agent import redact
 
-# A separator-delimited chunk of 8+ chars mixing letters and digits is key material (a UUID-bodied
-# ``sk-lf-…`` Langfuse key has no 16-char run for _is_opaque_prefixed_token); slug words and dates
-# (``hynix``, ``2026``, ``q3``) are not.
-_MIXED_CHUNK_RE = re.compile(r"(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,}")
+# Google OAuth prefixes are distinctive however their base64url body is split (as in
+# ``redact._is_glued_identifier``), so they never take the word exception.
+_STRICT_PREFIXES = ("GOCSPX-", "ya29.", "1//0")
 
 
-def _is_key_material(token: str) -> bool:
-    return redact._is_opaque_prefixed_token(token) or any(
-        _MIXED_CHUNK_RE.fullmatch(chunk) for chunk in re.split(r"[^A-Za-z0-9]+", token)
-    )
+def _reads_as_words(token: str) -> bool:
+    """True when every separator-delimited chunk is a lowercase word or a number (``sk-hynix-
+    earnings-2026-12-04``). Any chunk mixing letters and digits or carrying a capital is key
+    material, so a key with separators inserted every few characters (``sk-proj-Zx9Qm2-Lp7Wv4-…``)
+    or a UUID-bodied Langfuse key (``sk-lf-1b2c3d4e-…``) is still refused."""
+    if token.startswith(_STRICT_PREFIXES):
+        return False
+    return all(chunk.isdigit() or (chunk.isalpha() and chunk.islower())
+               for chunk in re.split(r"[^A-Za-z0-9]+", token) if chunk)
 
 
 def _form_carries_secret(url: str) -> bool:
@@ -33,7 +37,7 @@ def _form_carries_secret(url: str) -> bool:
     userinfo, _, host = parts.netloc.rpartition("@")
     if any(prefix_re.search(p) for p in (userinfo, parts.query, parts.fragment)):
         return True
-    return any(_is_key_material(m.group(1)) for m in prefix_re.finditer(host + parts.path))
+    return any(not _reads_as_words(m.group(1)) for m in prefix_re.finditer(host + parts.path))
 
 
 def url_carries_secret(url: str) -> bool:

@@ -149,6 +149,10 @@ jobs:
           category: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
           # A canary run reports canaries as alerts by design, so it must never upload.
           upload: ${{ inputs.canaries && 'never' || 'always' }}
+          # `upload: never` covers alerts only. On the default branch the action would still
+          # store the run's CodeQL database, replacing the weekly scan's with one that
+          # contains the canaries.
+          upload-database: ${{ !inputs.canaries }}
           output: ${{ runner.temp }}/codeql-sarif
 
       - name: Check the canaries

@@ -6,8 +6,11 @@ jobs still carrying that reason. A job the user paused by itself, one created pa
 pairing revoke or the scheduler paused has a different reason and stays paused. A job that is
 running when ``pause_all`` runs finishes its run: pausing only stops future fires.
 
-The store is the calling profile's (``cron.jobs`` resolves it from the active ``HERMES_HOME`` at
-call time), so neither call reaches another profile's jobs.
+Each call reads and writes inside one ``_jobs_lock`` section (re-entrant, so the per-job
+``pause_job``/``resume_job`` writes nest in it): a pause another window or process records while
+the bulk call runs cannot be overwritten by it. The store is the calling profile's (``cron.jobs``
+resolves it from the active ``HERMES_HOME`` at call time), so neither call reaches another
+profile's jobs.
 """
 from __future__ import annotations
 
@@ -15,6 +18,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cron.jobs import (
+    _is_recoverable_error_job,
+    _jobs_lock,
     is_job_runnable,
     is_terminal_job,
     load_jobs,
@@ -41,36 +46,38 @@ class ResumeAllResult:
     failed: list[tuple[dict[str, Any], str]] = field(default_factory=list)
 
 
-def _is_paused(job: dict[str, Any]) -> bool:
-    return not is_job_runnable(job) and not is_terminal_job(job)
+def _finished(job: dict[str, Any]) -> bool:
+    """No runs left, the test ``pause_job`` applies: a recurring job in ``state=error`` still fires."""
+    return is_terminal_job(job) and not _is_recoverable_error_job(job)
 
 
 def pause_all() -> PauseAllResult:
     """Pause every job that would fire, tagging each with :data:`PAUSE_ALL_REASON`."""
     paused = []
-    for job in load_jobs():
-        if not is_job_runnable(job) or is_terminal_job(job):
-            continue
-        updated = pause_job(job["id"], reason=PAUSE_ALL_REASON)
-        if updated:
-            paused.append(updated)
+    with _jobs_lock():
+        for job in load_jobs():
+            # Never None: the record was just read under the same lock.
+            if is_job_runnable(job) and not _finished(job) and (
+                    updated := pause_job(job["id"], reason=PAUSE_ALL_REASON)) is not None:
+                paused.append(updated)
     return PauseAllResult(paused=paused)
 
 
 def resume_all() -> ResumeAllResult:
     """Resume the jobs ``pause_all`` paused; report the paused jobs it leaves alone."""
     resumed, kept, failed = [], [], []
-    for job in load_jobs():
-        if not _is_paused(job):
-            continue
-        if job.get("paused_reason") != PAUSE_ALL_REASON:
-            kept.append(job)
-            continue
-        try:
-            updated = resume_job(job["id"])
-        except ValueError as exc:
-            failed.append((job, str(exc)))
-            continue
-        if updated:
-            resumed.append(updated)
+    with _jobs_lock():
+        for job in load_jobs():
+            if is_job_runnable(job) or _finished(job):
+                continue
+            if job.get("paused_reason") != PAUSE_ALL_REASON:
+                kept.append(job)
+                continue
+            try:
+                updated = resume_job(job["id"])
+            except ValueError as exc:
+                failed.append((job, str(exc)))
+                continue
+            if updated is not None:
+                resumed.append(updated)
     return ResumeAllResult(resumed=resumed, kept_paused=kept, failed=failed)

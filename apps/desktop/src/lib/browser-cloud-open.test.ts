@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import type { HermesApiRequest } from '@/global'
 import { $notifications } from '@/store/notifications'
+import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 
 import { CloudSignInRequiredError, reachCloudMachine } from './browser-cloud-open'
 import { createBrowserSavedConnections } from './browser-saved-connections'
@@ -55,14 +58,26 @@ it('waits out a sleeping Cloud machine’s cold start past the socket’s 15 s b
   expect(fetchMock.mock.calls.length).toBe(calls)
 })
 
-it('turns the relay’s refused Nous login into a sign-in prompt with a working button', async () => {
+it('turns the relay’s refused Nous login into a sign-in on the serving gateway, whichever connection is shown', async () => {
   const { relays } = relaysAnswering(() =>
     Promise.resolve(new Response(JSON.stringify({ error: 'cloud_signin_required', detail: 'x' }), { status: 409 }))
   )
+
+  const api = vi.fn(async (_request: HermesApiRequest) => ({ providers: [] }))
+  vi.stubGlobal('hermesDesktop', { api })
+  setApiRequestConnection('box')
+  setApiRequestProfile('coder')
 
   await relays.gateways()
   await expect(reachCloudMachine(relays, 'owl')).rejects.toBeInstanceOf(CloudSignInRequiredError)
   const prompt = $notifications.get().find(n => n.id === 'cloud-signin:owl')
   expect(prompt?.title).toBe('Sign in again')
   expect(prompt?.action?.label).toBe('Sign in to Nous')
+
+  prompt?.action?.onClick()
+  await vi.waitFor(() => expect(api).toHaveBeenCalled())
+  // The Nous login is the install's: the sign-in never goes to the remote connection on screen.
+  expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'default' })
+  expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual(api.mock.calls.map(() => 'local'))
+  closeManualOnboarding()
 })

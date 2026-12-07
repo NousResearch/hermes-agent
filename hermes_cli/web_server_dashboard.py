@@ -127,16 +127,14 @@ def _bundle_unavailable(request: Request, message: str, status_code: int) -> Res
     return HTMLResponse(html, status_code=status_code, headers=page_headers(request, html, _NO_STORE))
 
 
-def _should_mount_headless(application: FastAPI, headless: Optional[bool]) -> bool:
+def _should_mount_headless(application: FastAPI) -> bool:
     """Headless mode applies to ``hermes serve``, never to the gateway's Webapp surface (#158262)."""
-    if headless is not None:
-        return bool(headless)
     if getattr(application.state, "ui_surface", None) == "webapp":
         return False
     return os.environ.get("HERMES_SERVE_HEADLESS") == "1"
 
 
-def mount_spa(application: FastAPI, *, headless: Optional[bool] = None):
+def mount_spa(application: FastAPI):
     """Mount the built SPA; unmatched paths fall back to index.html for client-side routing.
 
     Dashboard injects its session token into index.html; Webapp instead receives
@@ -160,7 +158,7 @@ def mount_spa(application: FastAPI, *, headless: Optional[bool] = None):
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
     # dist is lying around, so only the JSON-RPC/WS/API surface is reachable.
-    if _should_mount_headless(application, headless):
+    if _should_mount_headless(application):
 
         @application.get("/{full_path:path}")
         async def no_frontend(full_path: str):

@@ -248,6 +248,52 @@ describe('JsonRpcRequestChannel stall probe', () => {
     }
   })
 
+  it('inbound recovery during the deferred re-probe wait cancels the timer and resets the streak', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { channel, failures, socket } = makeChannel({
+        heartbeatDeadlineMs: 120_000,
+        heartbeatIntervalMs: 15_000,
+        workingSessionCount: () => 1
+      })
+
+      const req = channel.request('prompt.submit', { text: 'hello' }, 120_000)
+      const reqId = (JSON.parse(socket.sent.at(-1)!) as { id: string }).id
+
+      // t = 30 s: Probe #1 fires; t = 35 s: Probe #1 times out and schedules re-probe at t = 38 s.
+      await vi.advanceTimersByTimeAsync(35_000)
+      expect(socket.probes()).toHaveLength(1)
+      expect(failures).toEqual([])
+
+      // t = 36 s: Backend recovers and answers the request.
+      await vi.advanceTimersByTimeAsync(1_000)
+      channel.handleFrame(JSON.stringify({ id: reqId, jsonrpc: '2.0', result: { ok: true } }))
+      await req
+
+      // t = 38 s+: The armed deferred re-probe must NOT fire on the recovered socket.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(socket.probes()).toHaveLength(1)
+      expect(failures).toEqual([])
+
+      // A later single stall during busy work must still get its full 2-probe budget:
+      // from t = 41 s, heartbeat ticks at t = 45 s (ping) and t = 60 s (Probe #2), timing out at t = 65 s.
+      void pendingRequest(channel)
+      await vi.advanceTimersByTimeAsync(24_000)
+      expect(socket.probes()).toHaveLength(2)
+      expect(failures).toEqual([])
+
+      // Only after the deferred re-probe (t = 68 s -> timeout t = 73 s) does the busy socket drop.
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(socket.probes()).toHaveLength(3)
+      expect(failures).toHaveLength(1)
+
+      await settledNothing(channel)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   /** Let pending request rejections settle so an aborted generation is not an unhandled rejection. */
   async function settledNothing(channel: JsonRpcRequestChannel) {
     channel.detach(new Error('test teardown'))

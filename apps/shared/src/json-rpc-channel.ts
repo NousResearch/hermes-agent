@@ -557,10 +557,23 @@ export class JsonRpcRequestChannel {
     }
   }
 
+  /** Record inbound liveness and cancel any armed deferred stall re-probe. */
+  private recordLiveness(): void {
+    this.lastLivenessAt = Date.now()
+
+    if (this.stallProbeTimer !== null) {
+      clearTimeout(this.stallProbeTimer)
+      this.stallProbeTimer = null
+    }
+
+    this.stallProbeFailures = 0
+    this.stallProbeEpisodeProbed = this.stallProbeInFlight
+  }
+
   /** Settle the ping or pending call this response answers; an unknown id is ignored. */
   private settleResponse(id: GatewayRequestId, frame: JsonRpcFrame): void {
     if (typeof id === 'string' && this.outstandingPings.delete(id)) {
-      this.lastLivenessAt = Date.now()
+      this.recordLiveness()
 
       return
     }
@@ -568,7 +581,7 @@ export class JsonRpcRequestChannel {
     const call = this.pending.get(id)
 
     if (!call) { return }
-    this.lastLivenessAt = Date.now()
+    this.recordLiveness()
     this.clearPending(id)
 
     if (frame.error) {
@@ -609,7 +622,7 @@ export class JsonRpcRequestChannel {
     }
 
     if (this.options.heartbeatLiveness === 'any-inbound') {
-      this.lastLivenessAt = Date.now()
+      this.recordLiveness()
     }
 
     if (isServerRequestFrame(frame)) {
@@ -724,7 +737,12 @@ export class JsonRpcRequestChannel {
         graceProbeSent = false
         // Inbound is flowing again: the silence episode is over. A later
         // episode may probe afresh, and its failure streak starts clean.
-        this.stallProbeEpisodeProbed = false
+        if (this.stallProbeTimer !== null) {
+          clearTimeout(this.stallProbeTimer)
+          this.stallProbeTimer = null
+        }
+
+        this.stallProbeEpisodeProbed = this.stallProbeInFlight
         this.stallProbeFailures = 0
       }
 
@@ -858,7 +876,7 @@ export class JsonRpcRequestChannel {
           const timer = setTimeout(() => {
             this.stallProbeTimer = null
 
-            if (this.transport === transport) {
+            if (this.transport === transport && !this.stallProbeInFlight) {
               this.runStallProbe()
             }
           }, LIVENESS_REPROBE_DELAY_MS)

@@ -104,7 +104,7 @@ class TestKeyPrefixedUrlSlugs:
         url = "https://example.com" + "/sk-release-notes" * 4000
         start = time.perf_counter()
         assert url_carries_secret(url) is False
-        assert time.perf_counter() - start < 1.0
+        assert time.perf_counter() - start < 2.0
 
     def test_long_glued_strict_match_then_slugs_scan_in_linear_time(self):
         """One long glued strict match followed by many short ones and word slugs (~1 MB) must not

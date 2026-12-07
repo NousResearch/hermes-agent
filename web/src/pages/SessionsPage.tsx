@@ -198,7 +198,9 @@ interface CompactionSplit {
 function splitCompactionContent(content: string): CompactionSplit | null {
   const head = content.trimStart();
   if (!COMPACTION_PREFIXES.some((p) => head.startsWith(p))) return null;
-  const markerIdx = content.indexOf(COMPACTION_END_MARKER);
+  // The marker is emitted on its own line; a summary quoting it mid-line keeps the quote (#165277).
+  const lineIdx = content.indexOf("\n" + COMPACTION_END_MARKER);
+  const markerIdx = lineIdx < 0 ? -1 : lineIdx + 1;
   if (markerIdx < 0) {
     return { summary: content, remainder: "" };
   }

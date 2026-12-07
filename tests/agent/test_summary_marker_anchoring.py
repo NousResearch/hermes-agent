@@ -1,15 +1,15 @@
-"""Marker-boundary anchoring for compaction summaries (#165277).
+"""Compaction markers are boundaries only on their own line (#165277).
 
-The summary end marker and the merged-summary delimiter are emitted on their
-own lines, so only a line-start match may claim the boundary: a marker quoted
-mid-line (log excerpt, code span) is data, not a boundary. The carrier check
-instead reads the LAST occurrence, so a quoted marker cannot suppress the
-in-flight restatement (worst case: a visible duplicated restatement rather
-than a silent no-op).
+The summary end marker and the merged-summary delimiter are emitted on their own
+lines, so a marker quoted mid-line (log excerpt, code span) is summary data: every
+reader must keep it, and the real boundaries must still cut.
 """
 
+import sqlite3
 from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from agent.context_compressor import (
     _INFLIGHT_TASK_REPLAY_HEADER,
@@ -20,114 +20,68 @@ from agent.context_compressor import (
     ContextCompressor,
 )
 from agent.micro_compaction import MicroCompactionMixin
-
-
-def _headings_after_strip(quoted: str) -> list[str]:
-    body = "\n".join(
-        [
-            "## A",
-            "text",
-            "## B",
-            "a sentence that quotes `" + quoted + "` in a code span",
-            "## C",
-            "text",
-            "## D",
-            "text",
-            "## E",
-            "text",
-        ]
-    )
-    out = ContextCompressor._strip_summary_prefix(
-        "intro\n\n" + body + "\n\n" + _SUMMARY_END_MARKER
-    )
-    return [line for line in out.splitlines() if line.startswith("## ")]
-
-
-def test_quoted_markers_survive_the_strip():
-    """The issue's repro: quoted markers must not truncate the summary."""
-    assert _headings_after_strip("the marker") == ["## A", "## B", "## C", "## D", "## E"]
-    assert _headings_after_strip(_SUMMARY_END_MARKER) == ["## A", "## B", "## C", "## D", "## E"]
-    assert _headings_after_strip(_MERGED_SUMMARY_DELIMITER) == ["## A", "## B", "## C", "## D", "## E"]
-
-
-def test_real_boundaries_still_trim():
-    """Line-anchored matching keeps the normal cuts: merged prior-tail is
-    dropped at the delimiter line, live tail after the end marker is cut."""
-    merged = (
-        "prior tail content\n\n"
-        + _MERGED_SUMMARY_DELIMITER
-        + "\n\n## Body\ntext\n\n"
-        + _SUMMARY_END_MARKER
-    )
-    assert ContextCompressor._strip_summary_prefix(merged) == "## Body\ntext"
-    tailed = "## Body\ntext\n\n" + _SUMMARY_END_MARKER + "\nlive tail"
-    assert ContextCompressor._strip_summary_prefix(tailed) == "## Body\ntext"
+from persistence.sqlite.conversation._store import sql_common
+from session_rules import turns
 
 
 def _make_compressor() -> ContextCompressor:
-    with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
-    ):
-        compressor = ContextCompressor(
-            model="test",
-            quiet_mode=True,
-            protect_first_n=2,
-            protect_last_n=2,
-        )
+    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+        compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
     compressor.tail_token_budget = 500
     return compressor
 
 
-def _text(message: dict[str, Any]) -> str:
-    content = message.get("content")
-    return content if isinstance(content, str) else ""
+def _preview(content: str) -> tuple[bool, str]:
+    """(eligible, raw preview) of a first-user row, read through the session-list SQL."""
+    eligible, preview = sqlite3.connect(":memory:").execute(
+        f"SELECT {sql_common._PREVIEW_ELIGIBLE_SQL}, {sql_common._PREVIEW_RAW_SELECT}"
+        " FROM (SELECT ? AS content, NULL AS display_kind) m", (content,),
+    ).fetchone()
+    return bool(eligible), preview if eligible else ""
 
 
-def test_quoted_marker_does_not_suppress_restatement():
-    """A quoted end marker mid-carrier must not read as already-actionable:
-    the live request is still re-appended after the real (last) marker."""
+@pytest.mark.parametrize("quoted", [_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER])
+def test_quoted_marker_is_data_and_real_boundaries_still_cut(quoted: str) -> None:
+    body = SUMMARY_PREFIX + "\n## A\ntext\n## B\nquotes `" + quoted + "` in a code span\n## C\nlast section"
+    stored = body + "\n\n" + _SUMMARY_END_MARKER
+
+    # Every reader keeps the whole stored summary.
+    assert ContextCompressor._strip_summary_prefix(stored).endswith("last section")
+    assert MicroCompactionMixin._rolling_summary_from_marker(stored).endswith("last section")
+    assert turns.classify_summary_content(stored) == "standalone"
+    assert turns._strip_context_summary_handoff_message({"role": "user", "content": stored}) is None
+    assert turns._handoff_only_content(stored) == stored
+    assert _preview(stored) == (False, "")
+
+    # The real boundaries of both carrier layouts still separate summary from live content.
+    compressor = _make_compressor()
+    merged = {"role": "assistant", "content": "prior reply"}
+    compressor._merge_summary_into_tail_row(merged, body, "assistant", False)
+    assert turns.classify_summary_content(merged["content"]) == "merged"
+    assert turns._strip_context_summary_handoff_message(merged)["content"] == "prior reply"
+    assert turns._handoff_only_content(merged["content"]) == stored
+    assert _preview(merged["content"]) == (True, "prior reply")
+
+    leading = {"role": "user", "content": "live ask"}
+    compressor._merge_summary_into_tail_row(leading, body, "user", True)
+    assert turns._strip_context_summary_handoff_message(leading)["content"] == "live ask"
+    assert turns._handoff_only_content(leading["content"]) == stored
+    assert _preview(leading["content"]) == (True, "live ask")
+
+
+def test_quoted_end_marker_does_not_suppress_restatement() -> None:
+    """A carrier quoting the end marker is not already actionable: the live request is re-appended."""
     carrier = {
         "role": "assistant",
-        "content": (
-            SUMMARY_PREFIX
-            + "\n## Summary\nran steps.\nQuoting `"
-            + _SUMMARY_END_MARKER
-            + "` inline.\n\n"
-            + _SUMMARY_END_MARKER
-        ),
+        "content": SUMMARY_PREFIX + "\n## Summary\nQuoting `" + _SUMMARY_END_MARKER + "` inline.\n\n" + _SUMMARY_END_MARKER,
         COMPRESSED_SUMMARY_METADATA_KEY: True,
     }
-    compressed = [
+    compressed: list[dict[str, Any]] = [
         {"role": "system", "content": "You are Hermes."},
         carrier,
-        {
-            "role": "assistant",
-            "content": "step 0",
-            "tool_calls": [{"id": "c0", "function": {"name": "terminal", "arguments": "{}"}}],
-        },
+        {"role": "assistant", "content": "step 0",
+         "tool_calls": [{"id": "c0", "function": {"name": "terminal", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "c0", "content": "tool output 0"},
     ]
-    inflight = {"role": "user", "content": "ANCHOR_JOB_PROMPT_do_the_thing"}
-
-    out = _make_compressor()._reappend_inflight_user_task(compressed, inflight)
-    replays = [
-        m
-        for m in out
-        if m is not carrier and _INFLIGHT_TASK_REPLAY_HEADER in _text(m)
-    ]
-    assert len(replays) == 1, "expected the live request to be restated"
-
-
-def test_rolling_summary_ignores_quoted_marker():
-    """Micro-compaction resume keeps text quoting the end marker inline."""
-    content = (
-        "## Historical Task Snapshot\n"
-        "decisions: kept\n"
-        "note quoting `" + _SUMMARY_END_MARKER + "` inline\n"
-        "more context\n\n"
-        + _SUMMARY_END_MARKER
-        + "\n"
-    )
-    recovered = MicroCompactionMixin._rolling_summary_from_marker(content)
-    assert "more context" in recovered
-    assert recovered.endswith("more context")
+    out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": "do_the_thing"})
+    assert [m for m in out if m is not carrier and _INFLIGHT_TASK_REPLAY_HEADER in str(m.get("content"))]

@@ -270,20 +270,30 @@ function expectSharedTextEdge(results: SurfaceMeasurement[]) {
   expect(compared, 'every shared-column page was compared at every width').toBe(anchors.length * sharedColumn.length)
 }
 
-/** Every kind of full-width row in a bleeding card paints its hover across the whole card, and the
- *  band it paints is part of the row's click target, as the full-width row was. */
+/** Every kind of full-width row in a bleeding card paints its hover across the whole card.
+ *  Whole-row buttons also include the painted side bands in their click target; composite rows
+ *  (like .agent-chat-row, whose div wraps a main button and an actions menu) paint the same
+ *  edge-to-edge hover band without turning the wrapper into a button. */
 async function expectRowHoversBleed(page: Page) {
   await page.setViewportSize({ height: 900, width: 1440 })
 
-  const hoverRows = [
-    ['#/cron', '.routines-row'],
-    ['#/settings?agentProfile=default', 'button.agent-overview-row'],
-    ['#/settings?agentProfile=default&panel=history', '.agent-chat-row.portal-row-bleed-hover'],
-    ['#/settings', '.global-settings-link-row'],
-    ['#/settings?agentProfile=default&panel=settings&tab=config:model&full=1', '.global-settings-add-row']
-  ] as const
+  const hoverRows: ReadonlyArray<{ hash: string; selector: string; wholeRowButton: boolean }> = [
+    { hash: '#/cron', selector: '.routines-row', wholeRowButton: true },
+    { hash: '#/settings?agentProfile=default', selector: 'button.agent-overview-row', wholeRowButton: true },
+    {
+      hash: '#/settings?agentProfile=default&panel=history',
+      selector: '.agent-chat-row.portal-row-bleed-hover',
+      wholeRowButton: false
+    },
+    { hash: '#/settings', selector: '.global-settings-link-row', wholeRowButton: true },
+    {
+      hash: '#/settings?agentProfile=default&panel=settings&tab=config:model&full=1',
+      selector: '.global-settings-add-row',
+      wholeRowButton: true
+    }
+  ]
 
-  for (const [hash, selector] of hoverRows) {
+  for (const { hash, selector, wholeRowButton } of hoverRows) {
     await page.evaluate(h => {
       window.location.hash = h
     }, hash)
@@ -304,12 +314,24 @@ async function expectRowHoversBleed(page: Page) {
         return Boolean(hit && (hit === el || el.contains(hit)))
       })
 
-      return { background: before.backgroundColor, bandHits, left: before.left, right: before.right }
+      return {
+        background: before.backgroundColor,
+        bandHits,
+        interactive: el.matches('button:not(:disabled), a[href]'),
+        left: before.left,
+        right: before.right
+      }
     })
 
     expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
     expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
-    expect(bleed.bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
+
+    if (wholeRowButton) {
+      expect(bleed.interactive, `${selector} is a full-row interactive control`).toBe(true)
+      expect(bleed.bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
+    } else {
+      expect(bleed.bandHits, `${selector} side bands hit the row for full-bleed hover`).toEqual([true, true])
+    }
   }
 }
 

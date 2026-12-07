@@ -221,6 +221,7 @@ function loadTabsByProfile(): TabsByProfile {
 }
 
 const tabsByProfile = loadTabsByProfile()
+export const $previewTabBuckets = atom<Readonly<TabsByProfile>>({ ...tabsByProfile })
 
 /** Inline bytes are not restorable. Strip them from images, and skip remote
  *  HTML and artifact tabs that cannot render without their in-memory payload. */
@@ -253,6 +254,7 @@ function persistTabs() {
       ? null
       : JSON.stringify(buckets, (key, value) => (key === 'dataUrl' ? undefined : value))
   )
+  $previewTabBuckets.set({ ...tabsByProfile })
 }
 
 // Tabs are scoped to THE CHAT ON SCREEN, not to the window's gateway socket.
@@ -314,6 +316,27 @@ export function setPreviewScope(scope: string) {
 
 export function getPreviewScope(): string {
   return viewKey
+}
+
+/** The renderer may keep an offscreen Browser mounted after its rail has left
+ *  the view. Only its pane looks outside the focused bucket; navigation and
+ *  agent tool routing still read the scoped rail. */
+export function previewTabForPane(tabId: string) {
+  const tab = $previewTabs.get().find(candidate => candidate.id === tabId)
+
+  if (tab) {
+    return { profile: viewKey, tab }
+  }
+
+  if (!isBrowserWindow() && tabId.startsWith('url:')) {
+    for (const [profile, tabs] of Object.entries($previewTabBuckets.get())) {
+      const browser = tabs.find(candidate => candidate.id === tabId && candidate.target.kind === 'url')
+
+      if (browser) {
+        return { profile, tab: browser }
+      }
+    }
+  }
 }
 
 /** Swap the view onto `next`'s bucket (legacy tabs ride along into it). Split
@@ -697,17 +720,17 @@ export function forgetBrowserPage(tabId: string) {
   }
 }
 
-/** Write the page a Browser is showing back onto its persisted tab. The
- *  webview is built from `target.url`, so this is for hand-off (pop-out /
- *  dock-back), not for every in-page hop — that would tear the guest down. */
-export function commitBrowserTabLocation(tabId: string, url: string, title?: string) {
+/** Save the address before hand-off or eviction so a new guest can reopen it.
+ *  An offscreen guest can be evicted while another profile's rail is in view. */
+export function commitBrowserTabLocation(tabId: string, url: string, title?: string, profile = viewKey) {
   const nextUrl = url.trim()
 
   if (!tabId || !nextUrl) {
     return
   }
 
-  const tabs = $previewTabs.get()
+  const inView = profile === viewKey
+  const tabs = inView ? $previewTabs.get() : (tabsByProfile[profile] ?? [])
   const index = tabs.findIndex(tab => tab.id === tabId)
 
   if (index === -1) {
@@ -721,20 +744,25 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     return
   }
 
-  $previewTabs.set(
-    tabs.map((item, i) =>
-      i === index
-        ? {
-            ...item,
-            target: {
-              ...item.target,
-              ...(nextTitle ? { label: nextTitle } : {}),
-              url: nextUrl
-            }
+  const next = tabs.map((item, i) =>
+    i === index
+      ? {
+          ...item,
+          target: {
+            ...item.target,
+            ...(nextTitle ? { label: nextTitle } : {}),
+            url: nextUrl
           }
-        : item
-    )
+        }
+      : item
   )
+
+  if (inView) {
+    $previewTabs.set(next)
+  } else {
+    tabsByProfile[profile] = next
+    persistTabs()
+  }
 }
 
 /** Pull one tab out of shared storage into this renderer's view. Two callers,

@@ -69,6 +69,7 @@ import {
   $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
   $sessions,
   $unlistedSessionOwnerRows,
   $workspaceCwdOwner,
@@ -1688,33 +1689,31 @@ export function knownOwnerForSession(sessionId: null | string | undefined, rows 
 // connection pin through the SAME owner ladder as RPC dispatch (#125372).
 setSessionOwnerResolver(knownOwnerForSession)
 
-/** The profile whose chat is on screen — the rail's scope.
- *
- *  NOT `$activeGatewayProfile`: a focused tab does not swap the gateway socket,
- *  and every bot chat is served by one pooled backend, so the socket stays on
- *  the launch profile while you read another agent's chat. Keying the rail there
- *  showed one agent's previews in every agent's chat. `bot-row.tsx` documents
- *  the same trap for the roster highlight and resolves it the same way. */
-function railScopeForActiveSession(): string {
-  return previewScopeForRuntime($activeSessionId.get() ?? undefined)
+/** Profile of the conversation that issued the tool event. */
+export function previewScopeForRuntime(runtimeId: string | undefined): string {
+  return previewScopeForOwner(knownOwnerForSession(runtimeId))
 }
 
-/** The preview-rail profile a runtime's chat belongs to — the bucket whose
- *  pins its agent may use. Same resolution as the rail's own scope, so the
- *  primary's runtime always lands on the bucket in view. */
-export function previewScopeForRuntime(runtimeId: string | undefined): string {
-  const owner = knownOwnerForSession(runtimeId)
+function previewScopeForOwner(owner: SessionOwnerScope): string {
   const profile = typeof owner === 'string' ? owner : owner?.profile
 
   return normalizeProfileKey(profile || $activeGatewayProfile.get())
 }
 
-/** Keep the rail on the chat in view, so switching agents re-homes it. */
 function syncPreviewScope() {
-  setPreviewScope(railScopeForActiveSession())
+  const focused = $focusedStoredSessionId.get()
+  const runtime = $activeSessionId.get()
+  const bound = runtime && $sessionStates.get()[runtime]?.storedSessionId === focused
+  // The bot chat can be visible before its runtime binds. An outgoing runtime
+  // must not choose where the next chat's Browser gets stored.
+  const owner = knownOwnerForSession(focused) ?? (!focused || bound ? knownOwnerForSession(runtime) : undefined)
+
+  setPreviewScope(previewScopeForOwner(owner))
 }
 
-$activeSessionId.subscribe(syncPreviewScope)
+for (const source of [$focusedStoredSessionId, $activeSessionId, $sessionOwnerHintsVersion]) {
+  source.listen(syncPreviewScope)
+}
 syncPreviewScope()
 
 /** The mode of the backend that serves `owner`: the route's own `mode`, else

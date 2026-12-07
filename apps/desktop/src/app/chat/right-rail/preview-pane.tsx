@@ -41,6 +41,7 @@ import {
   $previewServerRestart,
   commitBrowserTabLocation,
   failPreviewServerRestart,
+  getPreviewScope,
   noteBrowserPage,
   popOutBrowserTab,
   type PreviewRenderMode,
@@ -162,6 +163,7 @@ interface PreviewPaneProps {
    *  (a file that no longer exists) so the way out is not only the strip. */
   onClose?: () => void
   onRestartServer?: (url: string, context?: string) => Promise<string>
+  ownerProfile?: string
   reloadRequest?: number
   /** The session that owns the tab; a file it names resolves in that session's workspace. */
   sessionId?: string
@@ -301,10 +303,37 @@ function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
  *  A session-less DRAFT tab has no row to resolve a profile from, so it falls back to the tab's own
  *  workspace bucket (#150283 F2) — never the shared default jar, which would expose the default
  *  profile's sign-ins to a named profile's draft workspace. */
-function previewPartitionForTab(sessionId: null | string | undefined, tabId?: null | string): string {
+function previewPartitionForTab(sessionId: null | string | undefined, ownerProfile: string): string {
   const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
 
-  return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
+  return previewPartitionForProfile(sessionProfile ?? ownerProfile)
+}
+
+/** Save the live address before handing off or evicting the guest, so a new
+ *  guest restores the last page in the owning profile. */
+function usePersistBrowserLocation(
+  tabId: string | undefined,
+  kind: PreviewTarget['kind'],
+  ownerProfile: string | undefined,
+  liveUrlRef: React.RefObject<string>
+) {
+  useEffect(() => {
+    if (kind !== 'url' || !tabId) {
+      return
+    }
+
+    const persist = () => {
+      const page = $browserPages.get()[tabId]
+      commitBrowserTabLocation(tabId, page?.url || liveUrlRef.current, page?.title, ownerProfile)
+    }
+
+    window.addEventListener('pagehide', persist)
+
+    return () => {
+      window.removeEventListener('pagehide', persist)
+      persist()
+    }
+  }, [kind, liveUrlRef, ownerProfile, tabId])
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -364,6 +393,7 @@ export function PreviewPane({
   embedded = false,
   onClose,
   onRestartServer,
+  ownerProfile: profile,
   reloadRequest = 0,
   sessionId,
   tabId,
@@ -434,26 +464,7 @@ export function PreviewPane({
     }
   }
 
-  // Hand the live address to storage when this guest is about to go away
-  // (pop-out, dock-back, tab close). The other renderer builds from
-  // `target.url`; without this it would reopen the tab's original page.
-  useEffect(() => {
-    if (target.kind !== 'url' || !tabId) {
-      return
-    }
-
-    const persist = () => {
-      const page = $browserPages.get()[tabId]
-      commitBrowserTabLocation(tabId, page?.url || liveUrlRef.current, page?.title)
-    }
-
-    window.addEventListener('pagehide', persist)
-
-    return () => {
-      window.removeEventListener('pagehide', persist)
-      persist()
-    }
-  }, [tabId, target.kind])
+  usePersistBrowserLocation(tabId, target.kind, profile, liveUrlRef)
 
   const isRemoteHtml = isRemoteHtmlTarget && renderMode !== 'source' && Boolean(target.dataUrl)
 
@@ -1015,9 +1026,12 @@ export function PreviewPane({
 
     lastReloadRequestRef.current = reloadRequest
 
-    // An agent's file edit can only change a page a local dev server serves.
-    // Reloading any other site just throws away the user's page state.
-    if (target.kind !== 'url' || !isLoopbackPreviewUrl(currentUrl)) {
+    // A workspace file edit only refreshes loopback pages in that workspace.
+    if (
+      (profile && profile !== getPreviewScope()) ||
+      target.kind !== 'url' ||
+      !isLoopbackPreviewUrl(currentUrl)
+    ) {
       return
     }
 
@@ -1026,7 +1040,7 @@ export function PreviewPane({
       message: copy.workspaceReloading
     })
     reloadPreview()
-  }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, reloadPreview, reloadRequest, target.kind])
+  }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, profile, reloadPreview, reloadRequest, target.kind])
 
   usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloads.autoRefreshPreview)
 
@@ -1077,7 +1091,10 @@ export function PreviewPane({
     // A page with no background of its own shows white, as in a browser and the remote HTML frame below.
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
-    webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
+    webview.setAttribute(
+      'partition',
+      previewPartitionForTab(ownerSessionIdRef.current, profile ?? previewTabOwnerProfile(tabId))
+    )
     webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
@@ -1348,7 +1365,7 @@ export function PreviewPane({
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, copy, isRemoteHtml, isWebPreview, noteGuestReady, profile, tabId, target.kind])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,

@@ -234,6 +234,44 @@ def test_pin_check_ignores_statements_that_do_not_rebind_the_name(not_a_binding:
     assert len(pins._bindings(pins.ast.parse(SOURCE + not_a_binding), "check")) == 1
 
 
+@pytest.mark.parametrize(("path", "text", "flagged"), [
+    ("other.py", "def check(value):\n    return value\n", True),
+    ("pkg/other.py", "class Helper:\n    def check(self, value):\n        return value\n", True),
+    ("other.py", "check = str\n", True),
+    ("other.py", "from os.path import basename as check\n", True),
+    ("other.py", "from mod import check\n\nprint(check('x'))\n", False),
+    ("tests/test_other.py", "def check(value):\n    return value\n", False),
+    (".github/codeql/canaries/python/other.py", "def check(value):\n    return value\n", False),
+    (".venv/lib/other.py", "def check(value):\n    return value\n", False),
+])
+def test_pin_check_flags_a_lookalike_of_a_name_trusted_in_any_module(
+        path: str, text: str, flagged: bool, tmp_path: Path, capsys) -> None:
+    (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
+    pin_file = tmp_path / pins.PIN_FILE
+    pin_file.parent.mkdir(parents=True)
+    entry = {"file": "mod.py", "name": "check", "trusted_for": "x", "trusted_by_name": True, "sha256": ""}
+    pin_file.write_text(json.dumps({"trusted": [entry]}), encoding="utf-8")
+    root = ["--root", str(tmp_path)]
+    assert pins.main([*root, "--update"]) == 0
+
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text(text, encoding="utf-8")
+    assert pins.main(root) == int(flagged)
+    assert (f"also defined at {path}:" in capsys.readouterr().out) is flagged
+    assert pins.main([*root, "--update"]) == int(flagged), "a lookalike must not be re-pinned away"
+
+
+def test_pin_check_ignores_lookalikes_of_names_trusted_only_in_their_module(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
+    (tmp_path / "other.py").write_text("def check(value):\n    return value\n", encoding="utf-8")
+    pin_file = tmp_path / pins.PIN_FILE
+    pin_file.parent.mkdir(parents=True)
+    pin_file.write_text(json.dumps({"trusted": [{"file": "mod.py", "name": "check", "trusted_for": "x", "sha256": ""}]}),
+                        encoding="utf-8")
+    assert pins.main(["--root", str(tmp_path), "--update"]) == 0
+    assert pins.main(["--root", str(tmp_path)]) == 0
+
+
 def test_pin_check_names_an_import_only_binding(tmp_path: Path, capsys) -> None:
     (tmp_path / "mod.py").write_text("from os.path import basename as check\n", encoding="utf-8")
     pin_file = tmp_path / pins.PIN_FILE

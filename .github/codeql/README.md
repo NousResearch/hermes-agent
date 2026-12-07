@@ -16,7 +16,7 @@ honest. The workflow is `.github/workflows/codeql.yml`.
 | Check | Runs | Fails when | What to do |
 |---|---|---|---|
 | Canaries (`codeql-canaries.yml`) | Weekly, and on pull requests that touch the setup | A canary that should alert is clean, or one that should be clean alerts | A query, model, suite or exclusion stopped working. Fix it, or fix the canary if the expectation was wrong. `canaries/README.md` |
-| Trusted functions (step in `repo-guards.yml`) | Every pull request | The code of a pinned function changed, or the function is gone | Confirm it still guarantees what `trusted_for` says, then run `python scripts/ci/check_codeql_trusted_functions.py --update` and commit the pin file |
+| Trusted functions (step in `repo-guards.yml`) | Every pull request | The code of a pinned function changed, or the function is gone, or a same-named function appeared elsewhere for a helper the queries trust by name (`trusted_by_name`) | Confirm it still guarantees what `trusted_for` says, then run `python scripts/ci/check_codeql_trusted_functions.py --update` and commit the pin file; rename a lookalike |
 | Alert-count drift (`drift` job in `codeql.yml`) | After each weekly scan | A query stopped running, or a count moved by 5 alerts and 25% (10 and 15% for a category total) | Find the cause. A large refactor or a deliberate setup change is fine; an exclusion or extractor problem is not |
 | Count comparison (step in the canary run) | With the canaries | Never: advisory | Read the table in the run summary before approving a change to the setup |
 

@@ -15,6 +15,10 @@ point: someone confirms the function still does what the queries assume.
 
 The hash covers the code only. Comments, blank lines and the docstring can change freely.
 
+The credential queries match their masking helpers by bare name in any module. Entries marked
+``"trusted_by_name": true`` therefore also fail when another scanned file defines, assigns or
+renames an import to the same name: that lookalike would be trusted without review.
+
 Exit codes: 0 = all pinned code unchanged, 1 = something changed or is missing, 2 = bad pin file.
 """
 
@@ -25,12 +29,16 @@ import ast
 import hashlib
 import io
 import json
+import os
 import sys
 import tokenize
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PIN_FILE = ".github/codeql/trusted-functions.json"
+# codeql.yml's paths-ignore for Python, plus dependency and cache dirs: a lookalike there is never scanned.
+_UNSCANNED_PATHS = frozenset({"tests", "tests-js", "evals", "contributors", ".github/codeql/canaries"})
+_UNSCANNED_DIRS = frozenset({"__tests__", "node_modules", "__pycache__"})
 
 
 # Module-level statements whose bodies still run at module level: a rebinding inside one counts.
@@ -152,6 +160,64 @@ def code_hash(source: str, name: str) -> str | None:
     return hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()
 
 
+def _scanned_python_files(root: Path):
+    """The Python files the CodeQL scan reads: the tree minus codeql.yml's paths-ignore and tool/VCS dirs."""
+    for directory, subdirs, files in os.walk(root):
+        rel = Path(directory).relative_to(root).as_posix()
+        subdirs[:] = [
+            d for d in subdirs
+            if d not in _UNSCANNED_DIRS and f"{rel}/{d}".removeprefix("./") not in _UNSCANNED_PATHS
+            and not (d.startswith(".") and d != ".github")
+        ]
+        yield from (Path(directory) / f for f in files if f.endswith(".py"))
+
+
+def _lookalike_bindings(tree: ast.Module, name: str) -> list[int]:
+    """Lines that give ``name`` a meaning of their own: a def, an assignment, or an import renamed to it.
+
+    A plain ``from agent.redact import mask_secret`` re-uses the pinned function and is fine.
+    """
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            lines.append(node.lineno)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and _binds(node, name):
+            lines.append(node.lineno)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                alias.asname == name and alias.name.rsplit(".", 1)[-1] != name for alias in node.names):
+            lines.append(node.lineno)
+    return lines
+
+
+def lookalikes(root: Path, entries: list[dict]) -> list[str]:
+    """Same-named definitions outside the pinned file for names the queries trust in any module.
+
+    The credential queries match these helpers by bare name, so a second function with the same
+    name elsewhere is trusted too while the pin still hashes the reviewed one clean.
+    """
+    by_name = {entry["name"]: entry["file"] for entry in entries if entry.get("trusted_by_name") is True}
+    problems: list[str] = []
+    if not by_name:
+        return problems
+    for path in _scanned_python_files(root):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        names = [name for name, pinned in by_name.items() if name in text and rel != pinned]
+        if not names:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue  # CodeQL cannot extract it either
+        for name in names:
+            problems.extend(
+                f"{by_name[name]}::{name}: also defined at {rel}:{line}; the CodeQL queries trust "
+                f"this name in any module, so rename it there"
+                for line in _lookalike_bindings(tree, name)
+            )
+    return problems
+
+
 def check(root: Path, entries: list[dict]) -> list[str]:
     problems: list[str] = []
     for entry in entries:
@@ -173,7 +239,7 @@ def check(root: Path, entries: list[dict]) -> list[str]:
         elif actual != entry.get("sha256"):
             problems.append(f"{label}: code changed")
         entry["_actual"] = actual
-    return problems
+    return problems + lookalikes(root, entries)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
         for entry in entries:
             if not all(isinstance(entry.get(key), str) for key in ("file", "name", "trusted_for")):
                 raise ValueError(f"entry needs file, name and trusted_for: {entry!r}")
+            if not isinstance(entry.get("trusted_by_name", False), bool):
+                raise ValueError(f"trusted_by_name must be true or false: {entry!r}")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"::error::{PIN_FILE}: unreadable or malformed ({exc!r})")
         return 2
@@ -198,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
 
     problems = check(args.root, entries)
     if args.update:
-        missing = [p for p in problems if "not found" in p or "bound " in p]
+        missing = [p for p in problems if "not found" in p or "bound " in p or "also defined" in p]
         if missing:
             for problem in missing:
                 print(f"::error::CodeQL trusted function {problem}")

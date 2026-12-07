@@ -58,12 +58,14 @@
     {
       "file": "agent/redact.py",
       "name": "mask_secret",
+      "trusted_by_name": true,
       "trusted_for": "Always shortens the value to a few leading and trailing characters or a placeholder. The credential queries treat its result as safe to print, log or store.",
       "sha256": "dc288c8ca4f0e00b6e2d1725bf9c0bb2fb4dbd1fe9adead222d0a052af392926"
     },
     {
       "file": "agent/redact.py",
       "name": "_mask_token",
+      "trusted_by_name": true,
       "trusted_for": "Always masks through mask_secret. Trusted by the credential queries.",
       "sha256": "52f2171fc9715d1e1e577bc551e5c2349ad16c12f7d49122c5c5252f2c2936d2"
     },
@@ -76,12 +78,14 @@
     {
       "file": "agent/credential_persistence.py",
       "name": "fingerprint_secret_value",
+      "trusted_by_name": true,
       "trusted_for": "Returns a hash-derived fingerprint, never the value. Trusted by the credential queries.",
       "sha256": "0a544d471ea1654acb6788de9a3dbcd75912469e2e54a733dd3c39020e0791f0"
     },
     {
       "file": "gateway/platforms/base_log_safety.py",
       "name": "safe_proxy_url_for_log",
+      "trusted_by_name": true,
       "trusted_for": "Removes credentials from a proxy URL before it is logged. Trusted by the credential queries.",
       "sha256": "f0f6bcbab0236530074d3e8d2a36142a8e38900c163029cfc9635b14e2fd49b1"
     },

@@ -1623,6 +1623,31 @@ def test_tui_verbose_tool_details_are_capped_before_emit(monkeypatch):
     assert "one" not in capped
 
 
+def test_tui_verbose_tool_details_use_display_caps(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_display_cfg",
+        lambda: {"tool_progress_max_chars": 12, "tool_progress_max_lines": 2},
+    )
+
+    limits = server._tui_verbose_text_limits()
+    capped = server._cap_tui_verbose_text("one\ntwo\nthree\nfour", *limits)
+
+    assert limits == (12, 2)
+    assert capped.endswith("three\nfour")
+    assert "one" not in capped
+
+
+def test_tui_verbose_tool_details_fall_back_independently_for_invalid_display_caps(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_display_cfg",
+        lambda: {"tool_progress_max_chars": True, "tool_progress_max_lines": 4},
+    )
+
+    assert server._tui_verbose_text_limits() == (800, 4)
+
+
 def test_tui_verbose_default_cap_stays_small(monkeypatch):
     # Regression guard for #34095: the verbose tool text shipped to the TUI is
     # rendered into a persisted, expanded-by-default trail block for the whole

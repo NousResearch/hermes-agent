@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
@@ -1113,30 +1114,25 @@ class Searcher:
         if len(paths) < 2:
             return paths
 
+        # One stat per 100 paths: a process per path takes seconds on a tree of a thousand
+        # directories. Not xargs: Git for Windows' one refuses to run in a large environment.
         script = (
-            'while IFS= read -r item || [ -n "$item" ]; do '
-            'mtime="$(stat -c%Y "$item" 2>/dev/null '
-            '|| stat -f%m "$item" 2>/dev/null || true)"; '
-            "printf '%s\\n' \"${mtime:-0}\"; "
-            "done"
+            "(if stat -c %Y / >/dev/null 2>&1; then format=(-c '%Y %n'); "
+            "else format=(-f '%m %N'); fi; batch=(); "  # else: BSD stat (macOS)
+            'while IFS= read -r item || [ -n "$item" ]; do batch+=("$item"); '
+            'if [ ${#batch[@]} -eq 100 ]; then stat "${format[@]}" -- "${batch[@]}" || :; batch=(); fi; done; '
+            'if [ ${#batch[@]} -gt 0 ]; then stat "${format[@]}" -- "${batch[@]}" || :; fi) 2>/dev/null'
         )
         result = self.shell.run(script, cwd=self.shell.lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
 
-        mtimes = []
-        for line in result.stdout.splitlines()[:len(paths)]:
-            try:
-                mtimes.append(float(line))
-            except ValueError:
-                mtimes.append(0.0)
+        mtimes: dict[str, int] = {}
+        for line in result.stdout.split("\n"):
+            mtime, _, item = line.partition(" ")
+            with suppress(ValueError):
+                mtimes[item] = int(mtime)
         # A path can disappear between traversal and stat. Keep such paths at
         # the end, preserving their existing relative order as a stable fallback.
-        mtimes.extend([0.0] * (len(paths) - len(mtimes)))
-        return [
-            item
-            for _, item in sorted(
-                zip(mtimes, paths), key=lambda pair: pair[0], reverse=True
-            )
-        ]
+        return sorted(paths, key=lambda item: mtimes.get(item, 0), reverse=True)
 
     def _search_directories_with_find(
         self, pattern: str, path: str, fetch_limit: int
@@ -1161,24 +1157,17 @@ class Searcher:
         escaped_pattern = self.shell.quote(pattern)
         q_roots = [escaped_path]
         hidden_prune = self._hidden_prune_expr(q_roots)
-        cmd = (
-            f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
-            f"! -name '.*' -name {escaped_pattern} -printf '%T@ %p\\n' "
-            f"2>/dev/null | sort -rn"
-        )
+        walk = (f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
+                f"! -name '.*' -name {escaped_pattern}")
+        # Ask for -printf (BSD and busybox find lack it) before the walk: an empty answer
+        # or exit 1 also means "no match" or "unreadable subdirectory".
+        cmd = (f"if find / -maxdepth 0 -printf '' >/dev/null 2>&1; "
+               f"then {walk} -printf '%T@ %p\\n' 2>/dev/null | sort -rn; "
+               f"else {walk} -print 2>/dev/null; fi")
         result = self.shell.run(cmd, cwd=lookup_cwd, timeout=30)
         if result.cwd_error:  # find never ran: the wrapper's message is not a list of directories
             return [], None
         stdout, limit_reason = _search_stdout_and_limit(result)
-
-        if not stdout.strip() and not limit_reason:
-            # Try without -printf (BSD find compatibility -- macOS)
-            cmd_simple = (
-                f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
-                f"! -name '.*' -name {escaped_pattern} -print 2>/dev/null"
-            )
-            result = self.shell.run(cmd_simple, cwd=lookup_cwd, timeout=30)
-            stdout, limit_reason = _search_stdout_and_limit(result)
 
         dirs = []
         for line in stdout.strip().split('\n'):

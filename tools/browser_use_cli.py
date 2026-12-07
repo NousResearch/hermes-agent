@@ -103,6 +103,8 @@ _STDERR_CAP_CHARS = 4000
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+_IMAGE_TOKEN_RE = re.compile(r"[^\s\"']+")
+_IMAGE_PATH_START_RE = re.compile(r"(?:[A-Za-z]:[\\/]|/)", re.IGNORECASE)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -300,14 +302,25 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
 
 def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
                      workspace: Optional[str] = None, scan_workspace: bool = False) -> Optional[str]:
-    """Find the last fresh screenshot mentioned by output or saved in this task workspace."""
+    """Find the last fresh screenshot without retrying a failed suffix scan at every slash."""
+    paths = []
     for text in (stdout or "", stderr or ""):
-        for path in reversed(_IMAGE_PATH_RE.findall(text)):
-            try:
-                if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                    return path
-            except OSError:
-                continue
+        for token in _IMAGE_TOKEN_RE.finditer(text):
+            cursor = token.start()
+            while (start := _IMAGE_PATH_START_RE.search(text, cursor, token.end())) is not None:
+                match = _IMAGE_PATH_RE.match(text, start.start(), token.end())
+                if match is None:
+                    # A later start cannot rescue the failed match: the intervening
+                    # characters are all accepted by the path regex.
+                    break
+                paths.append(match.group(1))
+                cursor = match.end()
+    for path in reversed(paths):
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
+                return path
+        except OSError:
+            continue
     if workspace and scan_workspace:
         try:
             paths = Path(workspace).rglob("*")

@@ -633,6 +633,62 @@ def test_concurrent_refreshes_of_one_account_share_one_portal_listing(gateway, p
     assert len(_listings(server)) - before == 1
 
 
+def test_a_refresh_arriving_while_the_relist_thread_starts_joins_it(gateway, portal, monkeypatch):
+    """A re-list thread is not alive until its start() returns: a refresh arriving in that window
+    still joins it instead of starting a second portal listing beside it."""
+    import types
+
+    from hermes_cli.cloud_agents import machines
+
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    before = len(_listings(server))
+    arrived, decided, callers, starts = threading.Event(), threading.Event(), [], []
+    real_lock, real_start_relist = machines._lock, machines._start_relist
+
+    def second_caller():
+        return len(callers) > 1 and threading.get_ident() == callers[1][0]
+
+    def start_relist(*args):
+        callers.append((threading.get_ident(), args))
+        thread = real_start_relist(*args)
+        if second_caller():
+            decided.set()
+            arrived.set()
+        return thread
+
+    class _Lock:
+        def __enter__(self):
+            if second_caller() and real_lock.locked():
+                arrived.set()  # it waits for the registry the first caller still holds
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    class _Thread(threading.Thread):
+        def start(self):
+            starts.append(self)
+            if len(starts) == 1:  # a second refresh lands before this thread is alive
+                threading.Thread(target=machines.relist_now, args=callers[0][1], daemon=True).start()
+                assert arrived.wait(15)
+            super().start()
+
+        def run(self):  # the first listing stays in flight until the second refresh has decided
+            if self is starts[0]:
+                assert decided.wait(15)
+            super().run()
+
+    monkeypatch.setattr(machines, "_start_relist", start_relist)
+    monkeypatch.setattr(machines, "_lock", _Lock())
+    monkeypatch.setattr(machines, "threading", types.SimpleNamespace(Thread=_Thread))
+    assert _refresh(http).status_code == 200
+    assert decided.wait(15)
+    assert len(_listings(server)) - before == 1
+    assert len(starts) == 1
+
+
 def test_concurrent_token_requests_for_one_machine_share_one_portal_exchange(gateway, portal):
     """Reconnects arriving together (first use, near expiry, or the same rejected pass) wait for the
     one mint in flight and reuse its pass instead of each exchanging."""

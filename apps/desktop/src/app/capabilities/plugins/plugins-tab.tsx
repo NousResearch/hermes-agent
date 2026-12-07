@@ -85,6 +85,20 @@ import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './
  *  Accepts the agent key, the agent name, or the desktop record id. */
 export const pluginElementId = (target: string) => `plugin-${target}`
 
+/** Join a row's optional controls: none renders nothing, one renders as-is, and several share a
+ *  single inline flex group so a catalog card header never stacks or crowds them. */
+export function pluginControlGroup(controls: (ReactNode | false | null | undefined)[]): ReactNode {
+  const present = controls.filter((control): control is ReactNode => Boolean(control))
+
+  if (present.length === 0) {
+    return null
+  }
+
+  return present.length === 1 ? present[0] : (
+    <span className="inline-flex shrink-0 items-center gap-2">{present}</span>
+  )
+}
+
 /** Derive the bare profile name a `plugins.manage` call should target. */
 function profileParam(scope: ProfileScope): null | string {
   if (!scope) {
@@ -1110,7 +1124,6 @@ export const PluginsTab = memo(function PluginsTab({
   const installedRowActions = useCallback(
     (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
-      const canUpdate = Boolean(agent?.update_available)
       const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
       const desktopRemovable = Boolean(
         installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
@@ -1118,42 +1131,61 @@ export const PluginsTab = memo(function PluginsTab({
       const busy = agent
         ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
         : Boolean(desktop && desktopBusyId === desktop.id)
+      const updateLabel = agent ? p.updateToPin(updateTargetLabel(agent)) : ''
 
-      return (
-        <>
-          {canUpdate && agent && (
-            <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
-              {p.updateToPin(updateTargetLabel(agent))}
-            </Button>
-          )}
-          {canUninstall && agent && (
-            <Button
-              aria-label={`${p.uninstall}: ${pkg.name}`}
-              className="text-destructive hover:text-destructive"
-              disabled={busy}
-              onClick={() => handleAgentRemove(agent, desktop ?? null)}
-              size="xs"
-              variant="text"
-            >
-              {p.uninstall}
-            </Button>
-          )}
-          {desktopRemovable && desktop && (
-            <Button
-              aria-label={`${p.uninstall}: ${pkg.name}`}
-              className="text-destructive hover:text-destructive"
-              disabled={busy}
-              onClick={() => handleDesktopRemove(desktop)}
-              size="xs"
-              variant="text"
-            >
-              {p.uninstall}
-            </Button>
-          )}
-        </>
-      )
+      return pluginControlGroup([
+        agent && agent.update_available ? (
+          <Button
+            aria-label={updateLabel}
+            className={installedOnly ? undefined : 'whitespace-nowrap'}
+            disabled={busy}
+            key="update"
+            onClick={() => handleAgentUpdate(agent)}
+            size="xs"
+            variant="textStrong"
+          >
+            {/* The market's narrow cards get the short label; the agent page spells out the target. */}
+            {installedOnly ? updateLabel : t.common.update}
+          </Button>
+        ) : null,
+        canUninstall && agent ? (
+          <Button
+            aria-label={`${p.uninstall}: ${pkg.name}`}
+            className="text-destructive hover:text-destructive"
+            disabled={busy}
+            key="agent-uninstall"
+            onClick={() => handleAgentRemove(agent, desktop ?? null)}
+            size="xs"
+            variant="text"
+          >
+            {p.uninstall}
+          </Button>
+        ) : null,
+        desktopRemovable && desktop ? (
+          <Button
+            aria-label={`${p.uninstall}: ${pkg.name}`}
+            className="text-destructive hover:text-destructive"
+            disabled={busy}
+            key="desktop-uninstall"
+            onClick={() => handleDesktopRemove(desktop)}
+            size="xs"
+            variant="text"
+          >
+            {p.uninstall}
+          </Button>
+        ) : null
+      ])
     },
-    [busyKey, desktopBusyId, handleAgentRemove, handleAgentUpdate, handleDesktopRemove, installedOnly, p]
+    [
+      busyKey,
+      desktopBusyId,
+      handleAgentRemove,
+      handleAgentUpdate,
+      handleDesktopRemove,
+      installedOnly,
+      p,
+      t.common.update
+    ]
   )
 
   const renderInstalledAction = useCallback(
@@ -1165,12 +1197,9 @@ export const PluginsTab = memo(function PluginsTab({
       }
 
       // The detail's header slot carries only the switch: its PackageRow spells out update/uninstall.
-      return (
-        <>
-          {surface === 'item' ? installedRowActions(pkg) : null}
-          {packageSwitch(pkg)}
-        </>
-      )
+      const rowActions = surface === 'item' ? installedRowActions(pkg) : null
+
+      return pluginControlGroup([rowActions, packageSwitch(pkg)])
     },
     [installedRowActions, packageById, packageSwitch]
   )

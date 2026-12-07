@@ -32,7 +32,7 @@ import { SettingsOwnerContext } from '../../settings/profile-scope'
 import { parseCatalog } from '../catalog/catalog-data'
 import { $catalogCardView } from '../catalog/store'
 
-import { PluginsTab } from './plugins-tab'
+import { pluginControlGroup, PluginsTab } from './plugins-tab'
 
 const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({
   plugins: $agentPlugins.get()
@@ -163,6 +163,31 @@ afterEach(() => {
   $connection.set(null)
   queryClient.clear()
   vi.unstubAllGlobals()
+})
+
+describe('pluginControlGroup', () => {
+  it('renders nothing when no control applies, and one control bare', () => {
+    expect(pluginControlGroup([null, false, undefined])).toBeNull()
+
+    const single = <button type="button">One</button>
+    expect(pluginControlGroup([single, null])).toBe(single)
+  })
+
+  it('groups several controls in one inline flex row', () => {
+    render(
+      <>
+        {pluginControlGroup([
+          <button key="a" type="button">A</button>,
+          <button key="b" type="button">B</button>
+        ])}
+      </>
+    )
+
+    const first = screen.getByRole('button', { name: 'A' })
+    expect(first.parentElement?.className).toContain('inline-flex')
+    expect(first.parentElement?.className).toContain('gap-2')
+    expect(screen.getByRole('button', { name: 'B' }).parentElement).toBe(first.parentElement)
+  })
 })
 
 describe('PluginsTab', () => {
@@ -1467,6 +1492,14 @@ describe('PluginsTab catalog UX', () => {
       .find(article => within(article).queryByRole('switch', { name: 'demo-weather' }))!
 
     const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
+    // Cards stay compact: the short label, a no-wrap button, and one flex group with the switch.
+    expect(update.textContent).toBe(TRANSLATIONS.en.common.update)
+    expect(update.className).toContain('whitespace-nowrap')
+    const controls = update.parentElement!
+    expect(controls.className).toContain('inline-flex')
+    expect(controls.className).toContain('gap-2')
+    expect(within(controls).getByRole('switch', { name: 'demo-weather' })).toBeTruthy()
+
     fireEvent.click(update)
 
     await waitFor(() =>

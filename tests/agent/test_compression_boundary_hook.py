@@ -125,7 +125,10 @@ class TestCompressionBoundaryHook:
                 db.lineage, "publish_compression_child", side_effect=_record_publish
             ):
                 agent._compress_context(
-                    [{"role": "user", "content": "request"}],
+                    [
+                        {"role": "user", "content": "request " * 100},
+                        {"role": "assistant", "content": "long response " * 100},
+                    ],
                     "sys",
                     approx_tokens=100,
                 )

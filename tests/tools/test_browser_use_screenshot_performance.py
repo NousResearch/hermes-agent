@@ -12,6 +12,9 @@ from tools import browser_use_cli as bu_cli
     ("saved /tmp/first.png then '/tmp/last.webp'", "/tmp/last.webp"),
     (r"saved C:\screens\first.PNG and D:\screens\last.JPEG", r"D:\screens\last.JPEG"),
     ("prefix=(/tmp/first.png/nonexistent/last.webp", "/tmp/first.png"),
+    ("/tmp/first.png/tmp/last.webp", "/tmp/last.webp"),
+    ("a/.png", None),
+    ("/.png/a.png", "/.png/a.png"),
     ("saved /tmp/first.png then /nonexistent/missing.jpg", "/tmp/first.png"),
     ("relative.png and no screenshot", None),
     ("", None),
@@ -19,7 +22,7 @@ from tools import browser_use_cli as bu_cli
     ("/" + "a/" * 1100 + "long.png", "/" + "a/" * 1100 + "long.png"),
 ])
 def test_screenshot_discovery_preserves_path_order_and_matching(monkeypatch, stdout, expected):
-    existing = {"/tmp/first.png", "/tmp/last.webp", r"C:\screens\first.PNG", r"D:\screens\last.JPEG", expected}
+    existing = {"/tmp/first.png", "/tmp/last.webp", r"C:\screens\first.PNG", r"D:\screens\last.JPEG", "/.png/a.png", expected}
     monkeypatch.setattr(bu_cli.os.path, "isfile", lambda path: path in existing)
     monkeypatch.setattr(bu_cli.os.path, "getmtime", lambda path: 100)
     assert bu_cli._find_screenshot(stdout, since=100) == expected
@@ -45,3 +48,19 @@ def test_slash_heavy_output_does_not_block_screenshot_discovery(size):
         f"assert _find_screenshot('/' * {size}, time.time()) is None\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
+
+
+def test_screenshot_discovery_prefers_stdout_over_stderr(monkeypatch):
+    stdout_path = "/tmp/stdout.png"
+    stderr_path = "/tmp/stderr.png"
+    existing = {stdout_path, stderr_path}
+    monkeypatch.setattr(bu_cli.os.path, "isfile", lambda path: path in existing)
+    monkeypatch.setattr(bu_cli.os.path, "getmtime", lambda path: 100)
+    assert bu_cli._find_screenshot(stdout_path, since=100, stderr=stderr_path) == stdout_path
+
+
+def test_screenshot_discovery_keeps_stderr_fallback(monkeypatch):
+    stderr_path = "/tmp/stderr.png"
+    monkeypatch.setattr(bu_cli.os.path, "isfile", lambda path: path == stderr_path)
+    monkeypatch.setattr(bu_cli.os.path, "getmtime", lambda path: 100)
+    assert bu_cli._find_screenshot("", since=100, stderr=stderr_path) == stderr_path

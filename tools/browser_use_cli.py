@@ -303,8 +303,8 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
 def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
                      workspace: Optional[str] = None, scan_workspace: bool = False) -> Optional[str]:
     """Find the last fresh screenshot without retrying a failed suffix scan at every slash."""
-    paths = []
     for text in (stdout or "", stderr or ""):
+        paths = []
         for token in _IMAGE_TOKEN_RE.finditer(text):
             cursor = token.start()
             while (start := _IMAGE_PATH_START_RE.search(text, cursor, token.end())) is not None:
@@ -315,12 +315,12 @@ def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
                     break
                 paths.append(match.group(1))
                 cursor = match.end()
-    for path in reversed(paths):
-        try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                return path
-        except OSError:
-            continue
+        for path in reversed(paths):
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
+                    return path
+            except OSError:
+                continue
     if workspace and scan_workspace:
         try:
             paths = Path(workspace).rglob("*")

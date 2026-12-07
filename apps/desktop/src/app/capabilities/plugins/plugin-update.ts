@@ -44,16 +44,19 @@ export function scanFindingLines(findings: AgentPluginScanFinding[], more: (n: n
  *  dangerous verdict is reported and never offered. Resolves with the final outcome. */
 export async function runPluginUpdate(
   request: GatewayRequest,
-  row: Pick<AgentPluginRow, 'catalog_name' | 'name'>,
+  row: Pick<AgentPluginRow, 'catalog_name' | 'key' | 'name'>,
   scope: null | string,
   p: PluginsCopy
 ): Promise<AgentPluginUpdateOutcome> {
   const { name } = row
+  // The canonical key names THIS plugin to the backend (two installs can share a manifest name);
+  // the name is for the user.
+  const id = row.key ?? name
   const gitInstall = !row.catalog_name
   const options: AgentPluginUpdateOptions = {}
 
   for (;;) {
-    const outcome = await updateAgentPlugin(request, name, p.updateFailed(name), scope, options)
+    const outcome = await updateAgentPlugin(request, id, p.updateFailed(name), scope, options)
 
     if (outcome.kind === 'consent' && !options.acceptCapabilities) {
       // The new pin widens the plugin (tools, hooks, deps, capabilities, a Desktop half); the backend

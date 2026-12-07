@@ -77,6 +77,11 @@ describe('agent page routing (HADESK-380)', () => {
     expect(agentPageHref(owner, { kind: 'routines' })).toBe('/cron')
   })
 
+  it('sends the old Connected apps link to the Connections page for that agent', () => {
+    expect(page('panel=settings&tab=agent:apps')).toEqual({ kind: 'connections' })
+    expect(agentPageHref(owner, { kind: 'connections' })).toBe('/connections?agentProfile=default&connection=local')
+  })
+
   it('writes links that resolve back to the page they name', () => {
     const routes: AgentPageRoute[] = [
       { choice: null, kind: 'overview' },

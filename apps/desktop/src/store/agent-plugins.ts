@@ -830,9 +830,12 @@ export async function removeAgentPlugin(
   $agentPluginBusy.set(name)
   const generation = loadGeneration
   const scope = profile ?? null
-  // The row's canonical key, read from the list the user removed it from: by the reply another owner's
+  // `name` is the row's canonical key when the caller has it (two installs can share a manifest name),
+  // else a name. The key is read from the list the user removed it from: by the reply another owner's
   // list may be loaded, and the pending restart is keyed by the canonical key, not the name.
-  const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
+  const removed =
+    $agentPlugins.get().find(row => row.key === name) ?? $agentPlugins.get().find(row => row.name === name)
+  const removedKey = removed?.key ?? name
 
   try {
     const result = await request<{ ok?: boolean }>('plugins.manage', withProfile({ action: 'remove', name }, profile))
@@ -852,7 +855,7 @@ export async function removeAgentPlugin(
       $agentPluginsOwnerKey.get() === request.ownerKey &&
       $agentPluginsProfile.get() === scope
     ) {
-      $agentPlugins.set($agentPlugins.get().filter(row => row.name !== name))
+      $agentPlugins.set($agentPlugins.get().filter(row => (row.key ?? row.name) !== removedKey))
     }
 
     return true

@@ -2,6 +2,7 @@ import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import type { AgentRouteOwner } from './data'
 import {
+  agentConnectionsHref,
   agentSettingsSearch,
   type AgentSettingsSection,
   resolveAgentSettingsSection
@@ -17,6 +18,8 @@ export type AgentPageRoute =
   | { kind: 'overview'; choice: null | AgentChoiceSheet }
   /** The agent's routines live on the Routines page; an old section link redirects there. */
   | { kind: 'routines' }
+  /** An agent's connected apps live on the Connections page; the old Connected apps link redirects there. */
+  | { kind: 'connections' }
   | { kind: 'instructions' }
   | { kind: 'collection'; collection: AgentCollection }
   | { kind: 'legacy'; section: AgentSettingsSection }
@@ -59,6 +62,10 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
   // the plugin in `agent`/`plugin`, so it keeps the editor page rather than the Plugins list.
   if (tab === 'plugins' && (params.get('agent') || params.get('plugin') || params.get('ppage'))) {
     return { kind: 'legacy', section: 'plugins' }
+  }
+
+  if (tab === 'agent:apps') {
+    return { kind: 'connections' }
   }
 
   if (tab === 'agent:name') {
@@ -132,6 +139,8 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
       break
     case 'routines':
       return CRON_ROUTE
+    case 'connections':
+      return agentConnectionsHref(owner)
     case 'instructions':
       set('panel', 'settings')
       set('tab', 'agent:instructions')

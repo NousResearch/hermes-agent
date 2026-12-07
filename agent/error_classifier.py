@@ -1070,6 +1070,13 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # the account's guardrail setting, not the key or a header.
     if any(p in msg for p in _PROMPT_INJECTION_GUARDRAIL_PATTERNS):
         return _V_GUARDRAIL_BLOCKED
+    if status == 429 and c.provider_slug == "openrouter":
+        from agent.openrouter_rate_guard import ALLOWANCE_SCOPE, daily_free_reset_at, is_free_model
+        from utils import base_url_host_matches
+        if is_free_model(c.model) and base_url_host_matches(c.base_url, "openrouter.ai"):
+            reset = daily_free_reset_at(c.body, c.headers)
+            if reset is not None:
+                return {**_V_BILLING, "error_context": {"allowance_scope": ALLOWANCE_SCOPE, "reset_at": reset}}
     # xAI's expired OAuth token: 403 "unauthenticated:bad-credentials", semantically a 401.
     if "bad-credentials" in msg and (status in (403, None) or "unauthenticated" in msg):
         return _V_AUTH_ROTATE

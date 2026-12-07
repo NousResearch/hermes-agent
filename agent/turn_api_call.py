@@ -244,6 +244,33 @@ def nous_rate_limit_guard(
             compression_attempts=compression_attempts, result=result,
         )
 
+    if agent.provider == "openrouter":
+        from agent.openrouter_rate_guard import active_daily_free_limit
+        reset_at = active_daily_free_limit(agent.model, agent.api_key, agent.base_url)
+        if reset_at is not None:
+            # An already-bound key may have cooled in another worker. Prefer an
+            # available credential on the same endpoint before leaving the route.
+            pool = getattr(agent, "_credential_pool", None)
+            if pool is not None and pool.provider == "openrouter":
+                from agent.credential_pool import credential_pool_entry_serves_endpoint
+                entry = pool.select(model=agent.model, endpoint_url=agent.base_url)
+                if (entry is not None and entry.runtime_api_key != agent.api_key
+                        and credential_pool_entry_serves_endpoint(entry, agent.base_url)
+                        and agent._swap_credential(entry) is not False):
+                    return _verdict("fallthrough")
+            message = "OpenRouter's daily free allowance is exhausted."
+            if agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at):
+                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                retry_count = compression_attempts = 0
+                return _verdict("break")
+            agent._flush_status_buffer()
+            agent._persist_session(messages, conversation_history)
+            return _verdict("return", stamp_failure({
+                "final_response": message, "messages": messages,
+                "api_calls": api_call_count, "completed": False, "failed": True,
+                "error": message, "failure_resets_at": reset_at,
+            }, FailoverReason.rate_limit.value, True))
+
     if agent.provider == "nous":
         # A gateway ``x-nous-model-switch`` recorded on the previous response moves this session
         # (and the config default, when it still names the free tier's model) before the next call.

@@ -1986,6 +1986,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 continue
             if model_cooldown_until(entry, model) is not None:
                 continue
+            if self.provider == "openrouter":
+                from agent.openrouter_rate_guard import active_daily_free_limit
+                if active_daily_free_limit(model, entry.runtime_api_key, entry.base_url or "https://openrouter.ai/api/v1"):
+                    continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
                 if exhausted_until is not None and now < exhausted_until:

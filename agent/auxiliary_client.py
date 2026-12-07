@@ -2671,7 +2671,11 @@ def _relay_sync_stream(
     kwargs = prepare_chat_messages(client, kwargs)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
-    create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+    def create(request):
+        from agent.openrouter_rate_guard import check_client
+        check_client(client, request.get("model"))
+        return client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -3487,10 +3491,14 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
 
     def _rotate(fallback_status: int) -> bool:
         from agent.agent_runtime_helpers import extract_api_error_context  # heavy: not on the aux import path
+        # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
+        context = {**extract_api_error_context(exc), "message": str(exc), "status_code": status_code}
+        from agent.openrouter_rate_guard import ALLOWANCE_SCOPE
+        if verdict.error_context.get("allowance_scope") == ALLOWANCE_SCOPE:
+            context.update(verdict.error_context)
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
-            # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
-            error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
+            error_context=context,
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
             api_key_hint=failed_api_key or None, model=verdict.model or None,
         )
@@ -6790,6 +6798,8 @@ def _create_with_progress(
     """Credit-aware :func:`_create_with_progress_once`: a 402 naming an affordable
     budget retries ONCE with that cap (only ever lowering); anything else re-raises (as a ``_ClassifiedAttempt``
     once the 402 was read)."""
+    from agent.openrouter_rate_guard import check_client
+    check_client(client, kwargs.get("model"))
     try:
         return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider)
     except Exception as exc:
@@ -7075,6 +7085,8 @@ async def _acreate_with_progress(
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
+    from agent.openrouter_rate_guard import check_client
+    check_client(client, kwargs.get("model"))
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
@@ -7307,6 +7319,9 @@ def _classify_failure(exc: Exception, provider: Optional[str], client: Any, mode
         return exc.failure
     provider = _classification_provider(client, provider or "", main_runtime)
     verdict = aux_errors.classify_attempt(exc, provider, client, model, base_url)
+    from agent.openrouter_rate_guard import ALLOWANCE_SCOPE, DailyFreeLimitActive, record_daily_free_limit
+    if verdict.error_context.get("allowance_scope") == ALLOWANCE_SCOPE and not isinstance(exc, DailyFreeLimitActive):
+        record_daily_free_limit(getattr(client, "api_key", ""), verdict.error_context["reset_at"])
     failure = aux_errors.Failure(exc, verdict, any(rung[0](exc) for rung in _parameter_rungs(client, 0)), client)
     _note_relay_auxiliary_error(exc, failure)
     return failure

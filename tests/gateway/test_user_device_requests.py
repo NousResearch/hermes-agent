@@ -95,3 +95,26 @@ async def test_this_hosts_sudo_password_never_reaches_the_users_computer(device_
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_session_lets_go_of_its_device_route(device_chat):
+    """A deleted session's route (and the connection it holds) is pruned, with its device environments' bindings."""
+    from gateway import user_device_bridge
+    from gateway.session_authorities import owner_scope
+    from gateway.session_mutations import retire_live_sessions
+    from tools.user_device.binding import device_env_key, env_route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        await asyncio.to_thread(_call, chat, "terminal", {"command": "true", "device": "user"})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        env_task = device_env_key(route, chat.session_id)
+        with owner_scope(chat.authority):
+            assert env_route_for_task(env_task) is route
+            await asyncio.to_thread(retire_live_sessions, chat.authority, [chat.session_id])
+            assert env_route_for_task(env_task) is None
+        assert user_device_bridge.session_route(chat.authority, chat.session_id) is None
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

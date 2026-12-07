@@ -29,7 +29,7 @@ from typing import Any, Callable, Mapping, Optional
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
 from tools.user_device.binding import bind_turn_route, unbind_turn_route
-from tools.user_device.routes import DeviceRequestError, GrantBook
+from tools.user_device.routes import DeviceRequestError, GrantBook, forget_route
 
 
 class SessionDeviceRoute:
@@ -150,6 +150,16 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
             with _lock:
                 return _routes.get(_key(authority, session_id))
     return None
+
+
+def release_session_devices(authority, session_ids) -> None:
+    """Closed or evicted sessions let go of their device routes (and the connections those hold)."""
+    with _lock:
+        released = [_routes.pop(_key(authority, sid), None) for sid in session_ids]
+    for route in released:
+        if route is not None:
+            route.withdraw()  # a device environment still cached for it refuses at once
+            forget_route(route)
 
 
 def _owner(turn):

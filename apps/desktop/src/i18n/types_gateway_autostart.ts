@@ -7,11 +7,9 @@ export interface GatewayAutostartCopy {
   /** The ⓘ tooltip: what keeps working, and what the user must do when it is off. Names routines and
    *  phone connections (never "scheduled tasks"). */
   tooltip: string
-  /** Appended to the tooltip outside Settings, naming where the switch lives in each shell. */
-  changeLater: {
-    portal: string
-    classic: string
-  }
+  /** Appended to the tooltip outside Settings, naming where the switch lives. The redesign overlay
+   *  names its own Settings path. */
+  changeLater: string
   /** Accessible name of the ⓘ button. */
   infoLabel: string
   /** Quiet monospace line in Settings naming the OS supervisor while the service is active. */

@@ -70,8 +70,6 @@ const keep = (reason: string, ...keys: string[]) => Object.fromEntries(keys.map(
 
 /** Redesign keys that keep a classic noun on purpose, grouped by why. */
 const REDESIGN_KEEPS: Record<string, string> = {
-  // The startup tooltip's Settings path for the classic shell only, whose page is named Gateway.
-  'gatewayAutostart.changeLater.classic': 'names the Classic Settings page, shown only in the classic shell',
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',

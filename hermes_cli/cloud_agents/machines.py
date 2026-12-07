@@ -64,7 +64,7 @@ no_exchange: set[str] = set()
 #: login made before the scope existed), with when the portal said so. The account shows
 #: ``errorCode: cloud_scope_required`` (``canConnect``/``canCreate`` false) and re-lists on the normal
 #: schedule, not on every snapshot, until a listing succeeds. The portal adds the scope only at a
-#: consented sign-in, never on refresh: ``hermes auth login nous`` (or the Providers page) clears it.
+#: consented sign-in, never on refresh: ``hermes portal login`` (or the Providers page) clears it.
 no_scope: dict[str, float] = {}
 SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"
@@ -271,18 +271,19 @@ def _state(entry: AccountListing) -> str:
 
 def _account_snapshot(account: Account, session: Session, rows: list[dict],
                       disconnected: set[tuple[str, str]], is_self: SelfIdentity) -> dict[str, Any]:
-    entry = listing(account.id)
-    refused = pass_refused(account.id, session)
+    account_id = accounts.listed_id(account)
+    entry = listing(account_id)
+    refused = pass_refused(account_id, session)
     if entry.error_code is None and refused:
         # Listed fine, but this login cannot open them: the card asks for a new sign-in.
         entry = replace(entry, error_code=SCOPE_REQUIRED)
-    machines = [_machine(m, account.id, rows, disconnected, is_self) for m in entry.machines]
+    machines = [_machine(m, account_id, rows, disconnected, is_self) for m in entry.machines]
     if entry.listed_at is not None:
-        machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
+        machines += [_missing(r, account_id) for r in sync.missing_rows({"connections": rows}, account_id,
                                                                         (m["id"] for m in entry.machines))]
-    scoped = account.id not in no_scope and not refused
+    scoped = account_id not in no_scope and not refused
     return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": scoped,
-                        "canConnect": scoped and account.id not in no_exchange},
+                        "canConnect": scoped and account_id not in no_exchange},
             "machines": machines, "state": _state(entry), "error": entry.error, "errorCode": entry.error_code,
             "listedAt": int(entry.listed_at * 1000) if entry.listed_at else None}
 

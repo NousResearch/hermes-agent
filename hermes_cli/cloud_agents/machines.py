@@ -23,7 +23,6 @@ of the snapshot and every install listing settles it.
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -69,14 +68,11 @@ no_scope: dict[str, float] = {}
 SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"
 _SCOPE_MESSAGE = "Sign in to Nous again to open machines from this account."
-#: Accounts whose machine-pass exchange the portal refused for scope, by a digest of the login it
-#: refused: a listing may still succeed with that login (it is not proof of the scope), and the next
-#: sign-in is a new token, so the mark clears itself without a sign-in hook.
+#: Accounts whose machine-pass exchange the portal refused for scope, by the login grant it refused
+#: (:attr:`Session.grant`): a listing may still succeed with that login (it is not proof of the
+#: scope), a refresh keeps the grant (its new token is refused the same), and a new sign-in is a new
+#: grant, so the mark clears itself without a sign-in hook.
 no_pass: dict[str, str] = {}
-
-
-def _login_digest(session: Session) -> str:
-    return hashlib.sha256(session.token.encode()).hexdigest()
 
 
 def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Session] = None) -> None:
@@ -87,12 +83,12 @@ def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Sessi
     elif exc.code == SCOPE_REFUSED:
         no_scope[account_id] = time.time()
         if session is not None:
-            no_pass[account_id] = _login_digest(session)
+            no_pass[account_id] = session.grant
 
 
 def pass_refused(account_id: str, session: Session) -> bool:
-    """The portal refused a machine pass for this very login (it lacks the Cloud scope)."""
-    return no_pass.get(account_id) == _login_digest(session)
+    """The portal refused a machine pass to this login grant (it lacks the Cloud scope)."""
+    return no_pass.get(account_id) == session.grant
 
 
 def listing(account_id: str) -> AccountListing:

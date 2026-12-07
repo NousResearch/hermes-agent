@@ -227,14 +227,15 @@ def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gat
     assert len([s for s in server.seen if s["form"].get("audience")]) == minted
 
 
-def _install_login(home, token):
-    """The profile's own Nous login becomes *token* (None = ``hermes auth logout nous``)."""
+def _install_login(home, token, **state):
+    """The profile's own Nous login becomes *token* (None = ``hermes auth logout nous``), with
+    *state* (``scope=``...) written beside it as a sign-in or refresh writes it."""
     auth = json.loads((home / "auth.json").read_text())
     nous = auth["providers"].pop("nous", None) or auth.pop("_signed_out")
     if token is None:
         auth["_signed_out"] = nous
     else:
-        auth["providers"]["nous"] = {**nous, "access_token": token, "agent_key": token}
+        auth["providers"]["nous"] = {**nous, "access_token": token, "agent_key": token, **state}
     (home / "auth.json").write_text(json.dumps(auth))
     from hermes_cli import auth as hermes_auth
 
@@ -328,10 +329,12 @@ def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_sig
 def test_a_login_the_portal_refuses_a_machine_pass_asks_to_sign_in_to_nous_again(gateway, portal):
     """A login made before the Cloud consent lists fine but its pass exchange is refused (403, the
     refusal named only in ``WWW-Authenticate``): the relay says sign in again, typed, and the
-    Machines card asks for it, until a new sign-in, whose pass then opens the machine."""
+    Machines card asks for it, through a refresh (same grant, new token), until a new sign-in,
+    whose pass then opens the machine."""
     from hermes_cli import webapp_relay_target as relay
 
     (http, home), (server, _url) = gateway, portal
+    _install_login(home, INSTALL, scope="inference:invoke", grant_obtained_at="2026-01-01T00:00:00+00:00")
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
     row = next(iter(_rows(home).values()))
@@ -342,10 +345,16 @@ def test_a_login_the_portal_refuses_a_machine_pass_asks_to_sign_in_to_nous_again
     assert card["state"] == "ready" and card["errorCode"] == "cloud_scope_required"
     assert card["account"]["canConnect"] is False and card["account"]["canCreate"] is False
 
+    refreshed = _jwt({"sub": "user-1", "email": "me@example.test", "v": 1})
+    server.listings[refreshed] = server.listings[INSTALL]
+    _install_login(home, refreshed, scope="inference:invoke")  # a refresh keeps the grant
+    [card] = _refresh(http).json()["accounts"]
+    assert card["errorCode"] == "cloud_scope_required"
+
     fresh = _jwt({"sub": "user-1", "email": "me@example.test", "v": 2})
     server.listings[fresh] = server.listings[INSTALL]
     server.exchange_refusal = None
-    _install_login(home, fresh)
+    _install_login(home, fresh, grant_obtained_at="2026-06-01T00:00:00+00:00")  # a new device-code approval
     [card] = _refresh(http).json()["accounts"]
     assert card["errorCode"] is None
     assert asyncio.run(relay.resolve_target(row["id"])).bearer.startswith("pass-agent:m1")

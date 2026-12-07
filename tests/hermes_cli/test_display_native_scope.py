@@ -136,3 +136,22 @@ async def test_viewers_per_profile_are_capped(monkeypatch, tmp_path):
     assert closed == [1013]
     gate.set(); await asyncio.gather(*held)
     assert str(tmp_path) not in display_native._live
+
+
+@pytest.mark.asyncio
+async def test_rfb_and_window_viewers_share_one_budget(monkeypatch, tmp_path):
+    from hermes_cli.web_routers import display_native, display_native_rfb
+    monkeypatch.setattr(display_native, 'MAX_VIEWERS', 1)
+    home = str(tmp_path)
+    assert display_native.claim_viewer(home)
+    closed = []
+    class Socket:
+        async def close(self, **kwargs):
+            closed.append(kwargs['code'])
+    def must_not_start(*a, **k):
+        raise AssertionError('over-budget RFB viewer must not start a driver session')
+    monkeypatch.setattr(display_native_rfb, 'RfbConnection', must_not_start)
+    await display_native_rfb.bridge_native_rfb(Socket(), {'hermes_home': home, 'viewer_id': 'v'})
+    assert closed == [1013] and display_native._live[home] == 1
+    display_native.release_viewer(home)
+    assert home not in display_native._live

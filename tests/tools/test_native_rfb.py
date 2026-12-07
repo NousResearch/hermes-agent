@@ -220,3 +220,15 @@ def test_real_pointer_needs_post_event_permission(desktop, monkeypatch):
     mid = (left + width // 2, top + height // 2)
     adapter.pointer(1, *mid); adapter.pointer(0, *mid)
     assert calls and calls[-1]['type'] == 'click'      # falls back to synthetic clicks
+
+
+def test_background_only_disables_the_real_pointer(monkeypatch):
+    """computer_use.background_only forbids touching the physical desktop on every viewer path."""
+    from bots.desktop import native_rfb as module
+    from tools.computer_use import cua_background
+    from hermes_cli import config
+    monkeypatch.setattr(config, 'load_config_readonly', lambda: {'bot_desktop': {}})
+    monkeypatch.setattr(cua_background, 'background_only', lambda: False)
+    assert module.real_pointer_enabled()
+    monkeypatch.setattr(cua_background, 'background_only', lambda: True)
+    assert not module.real_pointer_enabled()

@@ -20,7 +20,11 @@ _KEYS = {0xff08: 'backspace', 0xff09: 'tab', 0xff0d: 'return', 0xff1b: 'escape',
 
 def real_pointer_enabled() -> bool:
     """bot_desktop.native_pointer: 'real' (default) drives the Mac's own pointer while a person holds
-    control; 'events' keeps per-click synthetic delivery."""
+    control; 'events' keeps per-click synthetic delivery. computer_use.background_only forbids
+    touching the physical desktop, so it disables the real pointer on every viewer path."""
+    from tools.computer_use.cua_background import background_only
+    if background_only():
+        return False
     try:
         from hermes_cli.config import load_config_readonly
         value = (load_config_readonly().get('bot_desktop') or {}).get('native_pointer', 'real')

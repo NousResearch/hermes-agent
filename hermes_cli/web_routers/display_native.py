@@ -17,6 +17,20 @@ MAX_VIEWERS = 4
 _live: dict[str, int] = {}
 
 
+def claim_viewer(home: str) -> bool:
+    """Take one of the profile's live-viewer slots (shared by the window and RFB transports)."""
+    if _live.get(home, 0) >= MAX_VIEWERS:
+        return False
+    _live[home] = _live.get(home, 0) + 1
+    return True
+
+
+def release_viewer(home: str) -> None:
+    _live[home] -= 1
+    if not _live[home]:
+        del _live[home]
+
+
 async def bridge_native(ws, info: dict) -> None:
     from bots.desktop.native import NativeViewer
     from tui_gateway.server import _session_profile_runtime_scope
@@ -24,10 +38,9 @@ async def bridge_native(ws, info: dict) -> None:
     from hermes_cli.web_routers.display import _signed_out
 
     home, viewer_id = info["hermes_home"], info["viewer_id"]
-    if _live.get(home, 0) >= MAX_VIEWERS:
+    if not claim_viewer(home):
         await ws.close(code=1013, reason="Too many screen viewers for this bot; close one and retry")
         return
-    _live[home] = _live.get(home, 0) + 1
     viewer = NativeViewer(viewer_id)
     clean_close = False
     last_frame = 0.0
@@ -75,9 +88,7 @@ async def bridge_native(ws, info: dict) -> None:
     except WebSocketDisconnect as exc:
         clean_close = exc.code in (1000, 1001)
     finally:
-        _live[home] -= 1
-        if not _live[home]:
-            del _live[home]
+        release_viewer(home)
         await asyncio.to_thread(scoped, viewer.close)
         if clean_close and lease.viewer_may_send_input(viewer_id, profile_key=home):
             lease.release(viewer_id, profile_key=home)

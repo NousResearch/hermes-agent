@@ -163,6 +163,18 @@ class RfbConnection:
 
 async def bridge_native_rfb(ws, info):
     from bots.desktop import lease
+    from hermes_cli.web_routers.display_native import claim_viewer, release_viewer
+    # Each connection pins a Cua driver session: count it against the same per-profile budget.
+    if not claim_viewer(info['hermes_home']):
+        await ws.close(code=1013, reason='Too many screen viewers for this bot; close one and retry')
+        return
+    try:
+        await _bridge_native_rfb(ws, info, lease)
+    finally:
+        release_viewer(info['hermes_home'])
+
+
+async def _bridge_native_rfb(ws, info, lease):
     connection = RfbConnection(ws, info)
     tasks = [asyncio.create_task(connection.run()), asyncio.create_task(connection.watch_lease())]
     code, reason = 1000, ''

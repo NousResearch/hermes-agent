@@ -145,6 +145,41 @@ async def test_server_admin_runs_its_own_sessions_commands(governed, typed, hand
     assert "⛔" in await runner._handle_message(_event(typed, _source(PEER)))  # an unlisted member
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user", "scope_id", "process_state_cleared"), [
+    (ADMIN, GUILD, False), (OWNER, GUILD, True), (MEMBER, OTHER_GUILD, True),
+], ids=["server-admin", "bot-owner", "ungoverned-server"])
+async def test_a_server_admins_new_starts_only_its_own_session(governed, tmp_path, monkeypatch, user, scope_id,
+                                                              process_state_cleared):
+    """``/new`` also forgets the environment passthrough and credential files skills registered, which
+    every session of the process shares: a server admin's ``/new`` leaves them to the other sessions and
+    still starts its own. Base: a server admin's ``/new`` clears them for every server."""
+    from terminal_backends import credential_files, env_passthrough
+
+    home = tmp_path / ".hermes"
+    (home / "creds").mkdir(parents=True)
+    (home / "creds" / "service.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    runner = _bot(OWNER_EXTRA)  # MEMBER is the group admin of an ungoverned chat
+    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": False}}
+    runner.session_store._entries = {}
+    runner.session_store.reset_session.return_value = runner.session_store.get_or_create_session.return_value
+    env_passthrough.clear_env_passthrough()
+    credential_files.clear_credential_files()
+    try:
+        env_passthrough.register_env_passthrough(["TENOR_API_KEY"])  # another server's turn loaded its skill
+        assert credential_files.register_credential_file("creds/service.json")
+
+        await runner._handle_message(_event("/new", _source(user, scope_id)))
+
+        runner.session_store.reset_session.assert_called_once()
+        assert env_passthrough.is_env_passthrough("TENOR_API_KEY") is not process_state_cleared
+        assert bool(credential_files.get_credential_file_mounts()) is not process_state_cleared
+    finally:
+        env_passthrough.clear_env_passthrough()
+        credential_files.clear_credential_files()
+
+
 def test_only_bot_owners_set_a_goal_gate(governed):
     """``/goal gate add`` runs a shell command on the host: ``authorize_gate`` asks this."""
     runner = _bot(OWNER_EXTRA)

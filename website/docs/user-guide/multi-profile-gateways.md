@@ -1345,8 +1345,7 @@ without a readable `config.yaml` (then nothing is governed; see below).
   checked against the current groups.
 - **Some commands slip past the tiers.** `/status` and `/context` sent while a
   turn runs are answered before slash gating; Discord's native `/thread` admits
-  by group but is not part of the tiers; `/new` (open to server admins) clears
-  the skills' environment passthrough for every session of the gateway process.
+  by group but is not part of the tiers.
 - **`/policy` and other writers.** `/policy` writes take one lock and re-check the
   file before they replace it; a change another program writes to `config.yaml`
   at that moment can be lost. `/policy` builds the table of the file it wrote

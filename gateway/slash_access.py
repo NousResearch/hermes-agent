@@ -284,11 +284,17 @@ def _server_admin_commands() -> frozenset[str]:
                      or getattr(resolve_command(name), "name", None) == name)
 
 
+def acts_on_host(runner: Any, source: Any) -> bool:
+    """Whether *source*'s sender may act on the host as such, on what every session of the process
+    shares: anyone outside a governed server, and there only the bot's owners."""
+    policy = governed_slash_policy(runner, source)
+    return policy is None or policy.is_admin(getattr(source, "user_id", None))
+
+
 def host_command_refusal(runner: Any, source: Any, command: Optional[str]) -> Optional[str]:
     """The refusal of a command that acts on the host as such (a ``type: exec`` quick command) for a
     sender of a governed server who is not one of the bot's owners; ``None`` otherwise."""
-    policy = governed_slash_policy(runner, source)
-    if policy is None or policy.is_admin(getattr(source, "user_id", None)):
+    if acts_on_host(runner, source):
         return None
     from agent.i18n import t
     return t("gateway.unauthorized.admin_only", command=command, suffix="").strip()

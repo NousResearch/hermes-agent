@@ -263,16 +263,10 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
             {gpus.map(gpu => (
               <section
                 aria-label={`GPU ${gpu.index} · ${gpu.name}`}
-                className="grid min-w-0 gap-2"
+                className="grid min-w-0 gap-2 rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary) p-2.5"
                 key={gpu.index}
-                style={{
-                  border: '1px solid var(--ui-border)',
-                  borderRadius: 6,
-                  padding: 10,
-                  background: 'var(--ui-bg-tertiary)'
-                }}
               >
-                <h3 className="min-w-0 font-medium text-foreground" style={{ overflowWrap: 'anywhere' }} title={gpu.name}>
+                <h3 className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]" title={gpu.name}>
                   GPU {gpu.index} · {gpu.name}
                 </h3>
 

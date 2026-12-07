@@ -256,6 +256,8 @@ These variables configure the [Tool Gateway](../user-guide/features/tool-gateway
 | `TERMINAL_TIMEOUT` | Command timeout in seconds |
 | `TERMINAL_LIFETIME_SECONDS` | Max lifetime for terminal sessions in seconds |
 | `TERMINAL_CWD` | Deprecated direct override for gateway/cron terminal sessions. Prefer `terminal.cwd` in `config.yaml`; CLI still uses the launch directory. |
+| `TERMINAL_LOCAL_MEMORY_MAX_MB` | Foreground scope cap in MiB; also tightens the existing background worker cap for values of at least 64 MiB. Prefer `terminal.local_memory_max_mb` in `config.yaml`. |
+| `TERMINAL_LOCAL_MEMORY_SWAP_MAX_MB` | Foreground scope swap cap in MiB; unset inherits swap, 0 disables it. Prefer `terminal.local_memory_swap_max_mb` in `config.yaml`. |
 | `SUDO_PASSWORD` | Enable sudo without interactive prompt. Sent to the backend that runs the command; see [Sudo Support](../user-guide/features/tools.md#sudo-support) |
 
 For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETIME_SECONDS` controls when Hermes cleans up an idle terminal session, and later resumes may recreate the sandbox rather than keep the same live processes running.

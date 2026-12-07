@@ -236,3 +236,17 @@ def test_real_systemd_scope_keeps_the_secret_handoff(real_systemd_gateway):
                        for path in glob.glob(env._snapshot_path[:-3] + "*.sh"))
     assert 'KEEP_ME="ordinary"' in snapshot
     assert "SYNTH" not in snapshot
+
+
+@pytest.mark.parametrize("real_systemd_gateway", [{"init_session": True}], indirect=True)
+def test_real_memory_cap_keeps_secret_handoff(real_systemd_gateway, monkeypatch):
+    env, spawned = real_systemd_gateway
+    monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "128")
+    monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_SWAP_MAX_MB", "0")
+    assert env.execute("export PORT_TEST_SECRET='SYNTH-a b'", timeout=15)["returncode"] == 0
+    result = env.execute('echo "[$PORT_TEST_SECRET]"', timeout=15)
+    assert result["output"].strip() == "[SYNTH-a b]", result
+    assert getattr(spawned[-1], "_hermes_scope_unit", None)
+    snapshot = "".join(Path(path).read_text(encoding="utf-8-sig")
+                       for path in glob.glob(env._snapshot_path[:-3] + "*.sh"))
+    assert "SYNTH" not in snapshot

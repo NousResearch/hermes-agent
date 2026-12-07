@@ -89,7 +89,7 @@ def _gate_add(mgr, arg):
         freeze.extend(p for p in match.group(1).split(",") if p)
         arg = arg[match.end():]
     gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
-    frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if gate.frozen else "")
+    frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if freeze else "")
     return GoalCommandResult(f"⚿ Gate added: $ {gate.command} "
                              f"({gate.max_retries} retries, {gate.timeout_seconds}s timeout). "
                              f"It must pass before the goal can complete.{frozen}")

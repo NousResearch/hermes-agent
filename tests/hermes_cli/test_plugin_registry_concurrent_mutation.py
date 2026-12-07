@@ -1,4 +1,8 @@
-"""``PluginContext.has_plugin`` must survive concurrent ``_plugins`` mutation.
+"""Readers of a manager's ``_plugins`` registry must survive concurrent mutation.
+
+``has_plugin`` is the reader a sibling plugin's worker thread reaches;
+``_clear_plugin_submodules`` (the test-teardown reset) is the reader that
+races a discovery still inserting on a background thread.
 
 ``register()`` bodies run on worker threads (``run_with_load_deadline`` in
 ``hermes_cli/plugins_loader.py``) that insert into the manager's ``_plugins``
@@ -21,11 +25,15 @@ the copy and is harmless.
 
 from __future__ import annotations
 
+import sys
+import types
+
 from hermes_cli.plugins import (
     LoadedPlugin,
     PluginContext,
     PluginManager,
     PluginManifest,
+    _clear_plugin_submodules,
 )
 
 
@@ -73,3 +81,39 @@ def test_has_plugin_survives_dict_mutation_mid_iteration(monkeypatch) -> None:
     assert "test/late-sibling" in manager._plugins
     assert ctx.has_plugin("late-sibling") is True
     assert ctx.has_plugin("never-registered") is False
+
+
+def test_clear_plugin_submodules_survives_dict_mutation_mid_iteration() -> None:
+    """The teardown reset walks ``_plugins`` while a background discovery may still insert.
+
+    The first plugin's ``.module`` read inserts a sibling, the same slice of the race as
+    ``has_plugin`` above: the live ``.values()`` walk raises on the next step, a snapshot
+    does not, and every plugin module seen in the snapshot is still evicted.
+    """
+    manager = types.SimpleNamespace(_plugins={}, scope_key="test-scope")
+    names = ("hermes_plugins._snap_probe_a", "hermes_plugins._snap_probe_b")
+
+    class _InsertOnModuleRead:
+        def __init__(self, module_name: str, insert: bool) -> None:
+            self._module = types.ModuleType(module_name)
+            self._insert = insert
+
+        @property
+        def module(self) -> types.ModuleType:
+            if self._insert:
+                self._insert = False
+                manager._plugins["test/late-sibling"] = _loaded("late-sibling")
+            return self._module
+
+    for i, name in enumerate(names):
+        manager._plugins[f"test/{i}"] = _InsertOnModuleRead(name, insert=i == 0)
+        sys.modules[name] = types.ModuleType(name)
+        sys.modules[f"{name}.sub"] = types.ModuleType(f"{name}.sub")
+    try:
+        _clear_plugin_submodules(manager)  # type: ignore[arg-type]
+        assert "test/late-sibling" in manager._plugins
+        assert not [n for n in list(sys.modules) if n.startswith(names)]
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+            sys.modules.pop(f"{name}.sub", None)

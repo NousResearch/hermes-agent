@@ -64,16 +64,12 @@ import {
 } from '@/store/local-runtime-jobs'
 import { $showModelPricing } from '@/store/model-pricing'
 import {
-  $visibleModels,
   collapseModelFamilies,
   DEFAULT_VISIBLE_PER_PROVIDER,
-  effectiveVisibleKeys,
   familyModelIds,
   type ModelFamily,
   modelVisibilityKey,
-  seedKnownModels,
-  setModelVisibilityOpen,
-  switchedOffProviders
+  setModelVisibilityOpen
 } from '@/store/model-visibility'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $defaultReasoningEffort } from '@/store/session'
@@ -97,6 +93,7 @@ import {
   useFilteredPickerProviders,
   useModelPickerFilterState,
   useModelPickerSearchTelemetry,
+  useModelShortlist,
   usePickerProviders,
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
@@ -299,11 +296,6 @@ export function ModelCatalogMenu({
   const [slugEntry, setSlugEntry] = useState(false)
   const collapsedProviders = useStoreCollapsed()
   const defaultEffort = useDefaultEffort()
-  // Which models the user curated in Edit Models. Read HERE rather than taken
-  // as a prop: it's one global preference, so every surface that shows a
-  // catalog must show the same shortlist. A per-caller opt-in is how the board
-  // and the composer would end up disagreeing about what "my models" means.
-  const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
 
   const modelOptions = useQuery({
@@ -370,17 +362,7 @@ export function ModelCatalogMenu({
   const hasLocalGroup =
     localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
-  // Resolve visibility HERE, against the catalog we actually fetched: an empty
-  // provider list would otherwise resolve to an empty key set that reads as
-  // "user hid everything" and blanks the menu on first open.
-  useEffect(() => seedKnownModels(pickerProviders), [pickerProviders])
-
-  const shownKeys = useMemo(
-    () => effectiveVisibleKeys(visibleModels, pickerProviders),
-    [visibleModels, pickerProviders]
-  )
-
-  const switchedOff = useMemo(() => switchedOffProviders(visibleModels), [visibleModels])
+  const { shownKeys, switchedOff } = useModelShortlist(pickerProviders)
 
   // Favorites paint their own section ABOVE the provider groups — the whole
   // point of starring one. Resolved against the catalog we actually fetched,

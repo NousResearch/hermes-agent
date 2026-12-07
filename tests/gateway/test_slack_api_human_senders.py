@@ -9,7 +9,7 @@ the same user+app_id shape).
 """
 
 import sys
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -91,3 +91,45 @@ def test_bot_markers_win_over_allowlist():
     adapter = _make_adapter({"api_human_users": HUMAN_ID})
     assert adapter._event_declares_bot_sender(_api_post(subtype="bot_message")) is True
     assert adapter._event_declares_bot_sender(_api_post(bot_id="B_stamp")) is True
+
+
+def test_wildcard_admits_any_user_api_post():
+    adapter = _make_adapter({"api_human_users": ["*"]})
+    assert adapter._event_declares_bot_sender(_api_post()) is False
+    assert adapter._event_declares_bot_sender(_api_post(user="U_stranger")) is False
+
+
+@pytest.mark.parametrize("raw", ["*", " * ", "U_other, *", ["U_other", "*"], [" * "]])
+def test_wildcard_forms(raw):
+    adapter = _make_adapter({"api_human_users": raw})
+    assert adapter._event_declares_bot_sender(_api_post()) is False
+
+
+def test_wildcard_from_env(monkeypatch):
+    monkeypatch.setenv("SLACK_API_HUMAN_USERS", "*")
+    assert _make_adapter()._event_declares_bot_sender(_api_post()) is False
+
+
+def test_wildcard_requires_real_user():
+    adapter = _make_adapter({"api_human_users": ["*"]})
+    assert adapter._event_declares_bot_sender({"app_id": "A_frontend", "text": "hi"}) is True
+    assert adapter._event_declares_bot_sender(_api_post(user="")) is True
+
+
+def test_wildcard_never_admits_bot_markers():
+    adapter = _make_adapter({"api_human_users": ["*"]})
+    assert adapter._event_declares_bot_sender(_api_post(subtype="bot_message")) is True
+    assert adapter._event_declares_bot_sender(_api_post(bot_id="B_stamp")) is True
+    assert adapter._event_declares_bot_sender(_api_post(bot_profile={"name": "x"})) is True
+    assert adapter._event_declares_bot_sender(_api_post(user_profile={"is_bot": True})) is True
+
+
+@pytest.mark.asyncio
+async def test_wildcard_bot_user_still_dropped_via_users_info():
+    """A bot *user* posting without bot markers is caught by the users.info probe."""
+    adapter = _make_adapter({"api_human_users": ["*"]})
+    adapter._bot_user_id = "U_self"
+    adapter._resolve_user_is_bot = AsyncMock(return_value=True)
+    assert await adapter._drop_bot_sender(_api_post(user="U_botuser")) is True
+    adapter._resolve_user_is_bot = AsyncMock(return_value=False)
+    assert await adapter._drop_bot_sender(_api_post(user="U_botuser")) is False

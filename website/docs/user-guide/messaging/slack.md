@@ -477,7 +477,7 @@ platforms:
 | `platforms.slack.extra.suggested_prompts` | `[]` | Up to four `{title, message}` prompts for Agent/Assistant DM entry points; accepts either a list or `{title, prompts}`. |
 | `platforms.slack.extra.assistant_thread_titles` | `true` | When `true`, names Agent/Assistant DM threads from the first user message. |
 | `platforms.slack.extra.allow_bots` | `"none"` | Controls messages from other Slack bots: `"none"` ignores them, `"mentions"` accepts a bot message only when **that message itself** @mentions Hermes, and `"all"` accepts all of them. Use `"mentions"` for the safest bot-to-bot collaboration mode. See [Accepting messages from other bots](#accepting-messages-from-other-bots-allow_bots). |
-| `platforms.slack.extra.api_human_users` | `[]` | Slack user IDs whose **Web-API (user-token) posts count as human**. Such posts carry the posting `app_id` and no `client_msg_id`, so by default they are dropped as app traffic; allowlist your own front-end's users here instead of `allow_bots: all`. See [Treating your own app's user-token posts as human](#treating-your-own-apps-user-token-posts-as-human-api_human_users). |
+| `platforms.slack.extra.api_human_users` | `[]` | Slack user IDs whose **Web-API (user-token) posts count as human**. Such posts carry the posting `app_id` and no `client_msg_id`, so by default they are dropped as app traffic; allowlist your own front-end's users here instead of `allow_bots: all`, or use `["*"]` to accept any user. See [Treating your own app's user-token posts as human](#treating-your-own-apps-user-token-posts-as-human-api_human_users). |
 | `platforms.slack.extra.cron_continuable_surface` | `"thread"` | Delivery surface for [continuable cron jobs](../features/cron.md#flat-in-channel-continuation-slack). `"thread"` opens a dedicated thread per delivery (default); `"in_channel"` delivers flat into the channel timeline. Pair `in_channel` with `reply_in_thread: false` (and `require_mention: false`) so a plain channel reply continues the job. |
 
 The equivalent environment variable is `SLACK_ALLOW_BOTS=none|mentions|all`.
@@ -757,13 +757,19 @@ platforms:
 
 The equivalent environment variable is `SLACK_API_HUMAN_USERS` (comma-separated).
 
+If everyone on the team writes to the agent from a client that posts with their
+own token, use the wildcard instead of listing each person: `api_human_users: ["*"]`
+accepts the Web-API posts of any user. Bot markers and the `users.info` check
+still apply, and so do `SLACK_ALLOWED_USERS`, mention gating and `allowed_channels`.
+
 Scope and safety:
 
-- The allowlist is **users only**. There is deliberately no app-ID variant: a
-  modern bot token (`xoxb-`) posts with the same `user` + `app_id` shape, so
-  trusting an app would also admit its own bot posts and defeat the loop guard.
+- The allowlist is **users only** (a user ID, or `"*"` for any user). There is
+  deliberately no app-ID variant: a modern bot token (`xoxb-`) posts with the
+  same `user` + `app_id` shape, so trusting an app would also admit its own bot
+  posts and defeat the loop guard.
 - Events carrying `bot_id` or `subtype: bot_message`, or no `user` at all, are
-  always treated as bot posts regardless of the allowlist.
+  always treated as bot posts regardless of the allowlist, `"*"` included.
 - The rest of the pipeline is unchanged: mention gating, `allowed_channels`,
   and `SLACK_ALLOWED_USERS` still apply to the (now human) sender.
 

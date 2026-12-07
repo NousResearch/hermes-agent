@@ -23,6 +23,16 @@ function wrapThresholdPx(style: CSSStyleDeclaration, lineHeight: number): number
   )
 }
 
+/** The editor's track width with any classic scrollbar added back: a long paste that overflows the
+ *  capped editor shows a scrollbar and narrows `clientWidth` on the same frame it starts to wrap,
+ *  but the track itself did not narrow, so latching that width would keep the row from collapsing. */
+function trackWidth(editor: HTMLElement, style: CSSStyleDeclaration): number {
+  const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)
+  const scrollbar = Math.max(0, editor.offsetWidth - editor.clientWidth - borderX)
+
+  return editor.clientWidth + scrollbar
+}
+
 /** The editor's single-line width for a string, measured with its own type styles. */
 function unwrappedWidth(editor: HTMLElement, text: string): number {
   if (!text) {
@@ -99,20 +109,18 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       const text = editor.textContent ?? ''
 
       if (!grownRef.current) {
-        if (text.trim() && lineHeight > 0 && editor.scrollHeight > wrapThresholdPx(style, lineHeight)) {
-          // Keep the resting single-row width already measured; a large paste can introduce a
-          // classic scrollbar on this frame and narrow clientWidth before the grown row commits.
-          if (singleRowWidthRef.current === 0 && editor.clientWidth > 0) {
-            singleRowWidthRef.current = editor.clientWidth
-          }
+        const width = trackWidth(editor, style)
 
-          applyGrown(true)
+        if (width > 0) {
+          singleRowWidthRef.current = width
+        }
 
+        if (!text.trim()) {
           return
         }
 
-        if (editor.clientWidth > 0) {
-          singleRowWidthRef.current = editor.clientWidth
+        if (lineHeight > 0 && editor.scrollHeight > wrapThresholdPx(style, lineHeight)) {
+          applyGrown(true)
         }
 
         return

@@ -1,7 +1,7 @@
 name: hermes-magnitude
 title: Magnitude
 repo: https://github.com/TamsiBesson/hermes-magnitude
-sha: 8d3d9b990f000e78ac3313d3eda9a8a4bf110ca3
+sha: 538a06a95f7a92090293c1a2b3655f9de2e0374d
 description: >-
   Run local AI models bigger than your RAM, like a 180B model on a 64 GB Mac.
   Magnitude (magnitude.dev, Apache-2.0) keeps the hot experts of MoE models in
@@ -27,9 +27,9 @@ category: models
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/TamsiBesson/hermes-magnitude#readme
 version: "0.5.0"
-image: https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/8d3d9b990f000e78ac3313d3eda9a8a4bf110ca3/docs/banner.png
+image: https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/538a06a95f7a92090293c1a2b3655f9de2e0374d/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/8d3d9b990f000e78ac3313d3eda9a8a4bf110ca3/docs/preview.png
+  - https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/538a06a95f7a92090293c1a2b3655f9de2e0374d/docs/preview.png
 platforms: [linux, macos]
 capabilities:
   provides_tools: []

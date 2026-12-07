@@ -50,9 +50,21 @@ def _walk(value: Any, key: Any, *, hard: bool) -> Any:
         return tuple(_walk(item, None, hard=hard) for item in value)
     if isinstance(value, str):
         return _MASK if hard else _redact_leaf(value, key)
-    if value is None or isinstance(value, (bool, int, float)):
+    if value is None or isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)):
+        return _redact_number(value, key)
     return _MASK if hard else _redact_leaf(str(value), key)
+
+
+def _redact_number(value: float, key: Any) -> Any:
+    # YAML loads an all-digit credential (``api_key: 918273645546372819``) as an int. Mask it when the
+    # text redactor masks its ``"key": n`` form, so numbers follow the string key policy; every other
+    # number keeps its type. Both passes run this, because the hard pass keeps numbers too.
+    if not isinstance(key, str):
+        return value
+    field = json.dumps(key, ensure_ascii=False) + ": " + json.dumps(value)
+    return value if _redact(field) == field else _MASK
 
 
 def _redact_leaf(value: str, key: Any) -> str:

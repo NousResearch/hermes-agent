@@ -1,0 +1,30 @@
+"""A credential typed as a number (YAML loads ``api_key: 918273645546372819`` as int) is masked."""
+from __future__ import annotations
+
+import json
+import re
+
+from agent.redact import redact_sensitive_text
+from agent.redact_structured import redact_structured
+
+SECRET = 918273645546372819
+
+
+def test_structured_masks_numeric_credentials_and_keeps_other_numbers():
+    # The corrupting sibling forces the hard pass, which keeps numbers too.
+    for extra in ({}, {"cmd": "psql; export DB_PASSWORD=pw1longervalue99"}):
+        payload = {"api_key": SECRET, "provider": {"password": 123456, "client_secret": 3.14159},
+                   "max_tokens": 4096, "port": 8080, "ratio": 0.5, "token": True, **extra}
+        out = redact_structured(payload)
+        assert str(SECRET) not in json.dumps(out) and "123456" not in json.dumps(out)
+        assert "3.14159" not in json.dumps(out)
+        assert (out["max_tokens"], out["port"], out["ratio"], out["token"]) == (4096, 8080, 0.5, True)
+
+
+def test_text_masks_bare_numeric_credential_fields_in_json_and_repr():
+    fields = {"api_key": SECRET, "DB_PASSWORD": 123456, "max_tokens": 4096, "token_count": 7}
+    for text in (json.dumps(fields), json.dumps({"output": json.dumps(fields)}), str(fields)):
+        out = redact_sensitive_text(text, force=True)
+        assert str(SECRET) not in out and "123456" not in out, out
+        assert re.search(r"max_tokens\\*[\"']: 4096\b", out) and re.search(r"token_count\\*[\"']: 7\b", out), out
+    assert json.loads(redact_sensitive_text(json.dumps(fields), force=True))["max_tokens"] == 4096

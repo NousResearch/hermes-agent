@@ -109,6 +109,48 @@ says that no credential change can help: rotating a token cannot enable a paid
 endpoint. A 401 is still `auth` and names the login's own credentials; a 403/404
 without the upgrade notice stays `auth` too, but as an access problem — the
 credentials are valid and the login needs a grant.
+
+**This path trusts head content for a workflow that still runs.** On a
+same-repository branch GitHub executes the head version of the workflow file for the
+required context, and branch protection requires the *context*, not the base
+commit's file content — so a rewritten-but-running `ci.yml` is the same evidence on
+the paid path, and both paths agree about what "green" means. A receipt that leaned
+on such a run says so: `modified_workflows` names the files and
+`trusts_head_workflow_content: true` states the trust. The alternative — refusing
+any pull request that edits a required workflow — was rejected because it makes the
+fallback stricter than the rules path and refuses routine CI work: `quotafitness/
+monorepo` #219 (green, merged) edits `ci.yml` and `a11y.yml`, and on a repository
+whose plan serves no rulesets there is no gated PR that could land a workflow fix
+first, so such a repository would be unable to change its own CI at all. *Who may
+write the workflow files* is a repository-governance control (a ruleset requiring
+review, or `CODEOWNERS` on `.github/workflows`), not something a check-run read can
+substitute for; what this path does guarantee is that the required **set** cannot
+shrink, and that no required workflow can contribute nothing.
+
+**The trust anchor is one commit, so the receipt records who wrote it.** Every
+receipt from this path also carries `base_commit`: the base commit's `author` and
+`committer` (`login`, `name`, `date`), its `committed_at`, and
+`after_pull_request_created` — whether that committer date is later than the pull
+request's creation, a signal rather than a proof, since a force-push can carry an
+older commit date. On a repository whose default branch accepts direct pushes — the
+norm where rulesets are unavailable, which is why this path exists — anyone with
+push access can move that tip, including the assignee whose card is being certified.
+The guarantee on this path is therefore **evidential, not adversarial**: it proves
+which checks ran green at this exact head, and it lets an operator audit the tip
+those requirements were read from. Requiring review on the default branch is what
+makes it adversarial; accepting the audit trail is the documented cost of not
+having that.
+
+Workflow files at a required path are read from a tree the pull request author
+writes, so the read is bounded and cannot be crashed: a blob over **256 KiB** is
+refused before it is decoded (real workflow files are a few KiB), and a file that
+cannot be parsed — invalid YAML, a deeply nested document that exhausts the parser's
+recursion, an alias bomb — is a refusal with a receipt, never an exception out of the
+acceptance read. A required path whose head version cannot be read is `missing` with
+reason `unreadable_at_head` and its parser's complaint on the receipt
+(`unreadable_workflows`); a workflow file on the base commit that cannot be read
+fails the whole set closed as `missing` with reason `unreadable_at_base`, because it
+cannot be shown not to gate a pull request.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

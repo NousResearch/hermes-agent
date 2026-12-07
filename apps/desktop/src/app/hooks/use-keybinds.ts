@@ -115,7 +115,7 @@ import {
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openSession } from '../open-session'
+import { openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -445,7 +445,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // macOS the menu accelerator owns ⌘W and routes through the same
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
-    'view.closeTab': () => void closeActiveTab(id => navigate(sessionRoute(id))),
+    'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
     'view.reopenTab': reopenLastClosedTile,
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)

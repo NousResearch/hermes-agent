@@ -354,6 +354,11 @@ _SPECS = [
         _arg("--dry-run", action="store_true", help="Validate the promotion without mutating state"),
         _arg("--json", dest="json", action="store_true", help="Emit machine-readable JSON result"),
     ], help="Manually move one or more todo/blocked tasks to ready (recovery path)"),
+    _cmd("recover-triage", [
+        _TASK_ID,
+        _arg("--assignee", required=True, help="Expected current assignee; mismatch refuses recovery"),
+        _arg("--reason", required=True, help="Coordinator decision recorded in the recovery event"),
+    ], help="Coordinator-only recovery for a task parked by the transient block-loop breaker"),
     _cmd("archive", [
         _arg("task_ids", nargs="*", help="Task ids to archive (default mode)"),
         _arg("--rm", dest="purge_ids", nargs="+",

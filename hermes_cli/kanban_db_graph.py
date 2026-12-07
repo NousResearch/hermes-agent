@@ -1,9 +1,102 @@
 """Task graph initialization and atomic decomposition persistence."""
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from typing import Any, Optional
+
+
+def _recovery_actor() -> str:
+    """Resolve coordinator authority at recovery time, including direct DB callers."""
+    from hermes_cli.kanban_ops import _kanban_config
+    from hermes_cli.profiles import current_profile_name
+
+    if os.environ.get("HERMES_KANBAN_TASK"):
+        raise PermissionError("recover-triage is coordinator-only; workers must hand off")
+    actor = current_profile_name("user") or "user"
+    coordinator = str(_kanban_config().get("orchestrator_profile") or "").strip()
+    if not coordinator or actor != coordinator:
+        raise PermissionError(
+            "recover-triage is coordinator-only; active profile must match explicitly "
+            "configured kanban.orchestrator_profile"
+        )
+    return actor
+
+
+def recover_transient_triage_task(
+    conn: sqlite3.Connection, task_id: str, *, expected_assignee: str, reason: str,
+) -> tuple[bool, Optional[str]]:
+    """Recover one settled transient breaker without rewriting its graph or history."""
+    from hermes_cli.kanban_db import _append_event, _json_dict, unsatisfied_parents, write_txn
+
+    actor = _recovery_actor()
+    expected = expected_assignee.strip()
+    decision = reason.strip()
+    if not expected:
+        return False, "an expected assignee is required"
+    if not decision:
+        return False, "a coordinator reason is required"
+
+    with write_txn(conn):
+        row = conn.execute(
+            "SELECT status, assignee, current_run_id, claim_lock, claim_expires, worker_pid, "
+            "block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        if row is None:
+            return False, f"task {task_id} not found"
+        if row["status"] != "triage":
+            return False, f"task {task_id} is {row['status']!r}; recovery only applies to triage"
+        if any(row[field] is not None for field in (
+            "current_run_id", "claim_lock", "claim_expires", "worker_pid",
+        )):
+            return False, f"task {task_id} has an active run"
+        open_run = conn.execute(
+            "SELECT id FROM task_runs WHERE task_id = ? AND ended_at IS NULL LIMIT 1", (task_id,),
+        ).fetchone()
+        if open_run is not None:
+            return False, f"task {task_id} has an active run"
+        if row["assignee"] != expected:
+            return False, f"task {task_id} assignee does not match expected assignee {expected!r}"
+        if row["block_kind"] != "transient":
+            return False, f"task {task_id} was not escalated by a transient block-loop breaker"
+
+        escalation = conn.execute(
+            "SELECT id, payload FROM task_events WHERE task_id = ? "
+            "AND kind = 'block_loop_detected' ORDER BY id DESC LIMIT 1", (task_id,),
+        ).fetchone()
+        payload = _json_dict(escalation["payload"]) if escalation is not None else {}
+        recurrence = int(row["block_recurrences"] or 0)
+        if (
+            escalation is None
+            or payload.get("kind") != "transient"
+            or int(payload.get("recurrences") or 0) != recurrence
+            or int(payload.get("limit") or 0) <= 0
+            or recurrence < int(payload["limit"])
+        ):
+            return False, f"task {task_id} has no matching transient block-loop escalation"
+
+        parents = unsatisfied_parents(conn, task_id)
+        if parents:
+            return False, "unsatisfied parent dependencies: " + ", ".join(
+                f"{parent_id} ({status})" for parent_id, status in parents
+            )
+        changed = conn.execute(
+            "UPDATE tasks SET status = 'ready' WHERE id = ? AND status = 'triage' "
+            "AND current_run_id IS NULL AND claim_lock IS NULL AND claim_expires IS NULL "
+            "AND worker_pid IS NULL AND assignee = ? AND block_kind = 'transient' "
+            "AND block_recurrences = ?",
+            (task_id, expected, recurrence),
+        ).rowcount
+        if changed != 1:
+            return False, f"task {task_id} changed during recovery"
+        _append_event(conn, task_id, "triage_recovered", {
+            "actor": actor, "reason": decision, "status": "ready",
+            "source_event_id": int(escalation["id"]),
+            "block_kind": "transient", "block_recurrences": recurrence,
+        })
+    return True, None
+
 
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,

@@ -429,6 +429,17 @@ survives each unblock (it resets only on a successful `complete`). To keep an
 unblocked task in the work pool, resolve *why it keeps re-blocking* (unfinished
 parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
+
+If the issue has since been settled, the configured coordinator can make a
+one-task decision with `hermes kanban recover-triage <id> --assignee <expected-profile>
+--reason "why retrying is safe"`. This applies only to a task parked by a recorded
+transient `block_loop_detected` event. The active profile must equal the explicit
+`kanban.orchestrator_profile`; worker processes, mismatched assignees, active runs,
+and tasks with unfinished parents are refused. Recovery records a
+`triage_recovered` event and moves the same task to `ready`. It does not change its
+body, graph, checkpoint, run history, block kind, or recurrence counter, so the
+breaker remains visible and a later recurrence can escalate again. Manual triage
+and non-transient escalations still require the ordinary triage workflow.
 :::
 
 ## Enabling tools for a chat profile
@@ -960,6 +971,8 @@ hermes kanban reassign <id>... <profile>               # bulk re-assign tasks to
 hermes kanban edit <id> [--title ...] [--body ...]     # edit task title / body / priority in place
         [--priority N]
 hermes kanban promote <id>...                          # move todo/blocked tasks to ready (recovery)
+hermes kanban recover-triage <id> --assignee <profile> --reason "..."
+                                                        # one transient breaker escalation; coordinator only
 hermes kanban schedule <id> --at <ISO8601>             # set/clear a task's scheduled_at start time
 hermes kanban diagnostics [--json]                     # board health snapshot (alias: diag)
 hermes kanban link <parent_id> <child_id>

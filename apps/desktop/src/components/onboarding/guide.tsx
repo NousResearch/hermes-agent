@@ -122,8 +122,8 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const sawPreferences = useSawPreferences(step)
   const autostart = useGatewayAutostartOffer(scope.connectionId)
+  const sawPreferences = useSawPreferences(step, autostart.offered)
 
   const check = useCallback(async () => {
     setChecking(true)
@@ -365,14 +365,14 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   )
 }
 
-function useSawPreferences(step: string): boolean {
-  const [seen, setSeen] = useState(step === 'preferences')
+function useSawPreferences(step: string, offered: boolean): boolean {
+  const [seen, setSeen] = useState(step === 'preferences' && offered)
 
   useEffect(() => {
-    if (step === 'preferences') {
+    if (step === 'preferences' && offered) {
       setSeen(true)
     }
-  }, [step])
+  }, [offered, step])
 
   return seen
 }

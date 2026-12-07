@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_sensitive_text, redact_terminal_output
 from agent.redact_structured import redact_structured
 
 SECRET = 918273645546372819
@@ -36,3 +36,10 @@ def test_long_backslash_run_redacts_in_linear_time():
     start = time.perf_counter()
     redact_sensitive_text("\\" * 1_000_000 + ":", force=True)
     assert time.perf_counter() - start < 1.0
+
+
+def test_terminal_diagnostic_lines_mask_numeric_credentials_but_source_lines_stay():
+    for line in ("RuntimeError: {'api_key': 918273645546372819}", 'E       assert {"api_key": 918273645546372819} == {}'):
+        assert str(SECRET) not in redact_terminal_output(line, "python app.py", force=True)
+    kept = "ValueError: {'max_tokens': 4096, 'port': 8080}\nconfig = {'api_key': 918273645546372819}"
+    assert redact_terminal_output(kept, "python app.py", force=True) == kept

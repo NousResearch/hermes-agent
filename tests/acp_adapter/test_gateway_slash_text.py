@@ -23,9 +23,10 @@ async def test_path_and_unknown_slash_text_is_submitted_as_the_prompt(text):
         return {"admission_id": "a"}
 
     agent._gateway.rpc.side_effect = rpc
-    response = await asyncio.wait_for(agent.prompt([acp.text_block(text)], "s"), 5)
+    context = "<context>Conversation metadata</context>"
+    response = await asyncio.wait_for(agent.prompt([acp.text_block(text), acp.text_block(context)], "s"), 5)
     assert response.stop_reason == "end_turn"
-    assert agent._gateway.rpc.await_args.kwargs["text"] == text
+    assert agent._gateway.rpc.await_args.kwargs["text"] == f"{text}\n{context}"
 
 
 @pytest.mark.asyncio

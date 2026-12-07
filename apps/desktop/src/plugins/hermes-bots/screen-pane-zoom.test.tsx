@@ -16,11 +16,21 @@ interface MockRfb {
 
 const rfbs = vi.hoisted(() => [] as MockRfb[])
 const createFallbackCursor = vi.hoisted(() => ({ enabled: false }))
+const zoomCallbacks = vi.hoisted(() => [] as Array<() => void>)
+const zoomUnsubscribes = vi.hoisted(() => [] as Array<ReturnType<typeof vi.fn>>)
+const onBrowserZoomSettledSpy = vi.hoisted(() =>
+  vi.fn((callback: () => void) => {
+    zoomCallbacks.push(callback)
+    const unsubscribe = vi.fn()
+    zoomUnsubscribes.push(unsubscribe)
+
+    return unsubscribe
+  })
+)
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { useStore } = await import('@nanostores/react')
   const { onGatewayEvent } = await import('../../contrib/events')
-  const { onBrowserZoomSettled } = await import('../../lib/browser-zoom')
 
   return {
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
@@ -29,7 +39,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Codicon: () => null,
     EmptyState: () => null,
     GlyphSpinner: () => null,
-    onBrowserZoomSettled,
+    onBrowserZoomSettled: onBrowserZoomSettledSpy,
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,
     host: {
       onEvent: onGatewayEvent,
@@ -125,7 +135,6 @@ import { BotScreenPane } from './screen-pane'
 import { $screenState } from './screen-state'
 
 const bot: RosterRow = { name: 'default' }
-const originalDesktop = window.hermesDesktop
 
 const status: DisplayStatus = {
   display: ':20',
@@ -145,7 +154,11 @@ const status: DisplayStatus = {
 beforeEach(() => {
   $screenState.set({})
   rfbs.length = 0
+  zoomCallbacks.length = 0
+  zoomUnsubscribes.length = 0
+  onBrowserZoomSettledSpy.mockClear()
   createFallbackCursor.enabled = false
+  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.mocked(displayRequest)
     .mockReset()
     .mockResolvedValue({ ...status, ticket: 'test-ticket', viewer_id: 'this-viewer' })
@@ -159,12 +172,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  window.hermesDesktop = originalDesktop
+  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-it('tags noVNC fallback cursor canvases on document.body without tagging unrelated canvases', async () => {
+it('tags noVNC fallback cursor canvases on document.body under browser host without tagging unrelated canvases', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
   const unrelated = window.document.createElement('canvas')
   unrelated.style.position = 'fixed'
   unrelated.style.zIndex = '65535'
@@ -186,74 +201,40 @@ it('tags noVNC fallback cursor canvases on document.body without tagging unrelat
   }
 })
 
-it('re-applies scaleViewport across two animation frames on live UI zoom changes and cleans up on disconnect', async () => {
-  const zoomListeners = new Set<(state: { level: number; percent: number }) => void>()
-  let nextFrameId = 1
-  const pendingFrames = new Map<number, FrameRequestCallback>()
-
-  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
-    const id = nextFrameId++
-    pendingFrames.set(id, callback)
-
-    return id
-  })
-  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
-    pendingFrames.delete(id)
-  })
-
-  window.hermesDesktop = {
-    ...originalDesktop,
-    zoom: {
-      factor: () => 1.25,
-      get: async () => ({ level: 1, percent: 125 }),
-      onChanged: callback => {
-        zoomListeners.add(callback)
-
-        return () => {
-          zoomListeners.delete(callback)
-        }
-      },
-      setPercent: () => {}
-    }
-  } as typeof window.hermesDesktop
-
-  const flushOneFrame = () => {
-    const batch = Array.from(pendingFrames.entries())
-    pendingFrames.clear()
-
-    for (const [, callback] of batch) {
-      callback(performance.now())
-    }
-  }
+it('writes scaleViewport=true on browser zoom settle and unsubscribes on disconnect', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
 
   const view = render(<BotScreenPane bot={bot} />)
   await waitFor(() => expect(rfbs).toHaveLength(1))
-  expect(zoomListeners.size).toBe(1)
 
-  const initialWrites = rfbs[0].scaleWrites.length
-  act(() => {
-    for (const listener of zoomListeners) {
-      listener({ level: 1, percent: 125 })
-    }
-  })
-  expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 1)
+  expect(onBrowserZoomSettledSpy).toHaveBeenCalledTimes(1)
+  expect(zoomCallbacks).toHaveLength(1)
+  expect(rfbs[0].scaleWrites).toEqual([true])
 
-  act(() => flushOneFrame())
-  expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 2)
-
-  act(() => flushOneFrame())
-  expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 3)
-  expect(pendingFrames.size).toBe(0)
+  act(() => zoomCallbacks[0]())
+  expect(rfbs[0].scaleWrites).toEqual([true, true])
 
   act(() => {
-    for (const listener of zoomListeners) {
-      listener({ level: 2, percent: 150 })
-    }
     rfbs[0].emit('disconnect', { clean: false, reason: 'closed' })
   })
 
-  expect(zoomListeners.size).toBe(0)
-  expect(pendingFrames.size).toBe(0)
+  expect(zoomUnsubscribes[0]).toHaveBeenCalledTimes(1)
+
+  act(() => zoomCallbacks[0]())
+  expect(rfbs[0].scaleWrites).toEqual([true, true])
+
+  view.unmount()
+})
+
+it('skips browser zoom subscription and cursor tagging on native Electron host', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'electron'
+  createFallbackCursor.enabled = true
+
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(rfbs).toHaveLength(1))
+
+  expect(onBrowserZoomSettledSpy).not.toHaveBeenCalled()
+  expect(rfbs[0].cursorCanvas?.hasAttribute('data-remote-screen-cursor')).toBe(false)
 
   view.unmount()
 })

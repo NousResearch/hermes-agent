@@ -105,11 +105,13 @@ function markFallbackCursorCanvas(priorBodyChildren: ReadonlySet<Element>): void
 function bindClientDomHooks(
   client: RfbLike,
   pasteTarget: HTMLElement,
-  priorBodyChildren: ReadonlySet<Element>,
+  priorBodyChildren: ReadonlySet<Element> | null,
   isCurrent: () => boolean
 ): () => void {
-  // noVNC appends its touch fallback cursor straight to document.body, outside [data-remote-screen].
-  markFallbackCursorCanvas(priorBodyChildren)
+  if (priorBodyChildren) {
+    // noVNC appends its touch fallback cursor straight to document.body, outside [data-remote-screen].
+    markFallbackCursorCanvas(priorBodyChildren)
+  }
 
   const handlePaste = (event: ClipboardEvent) => {
     if (client.viewOnly) {
@@ -125,15 +127,17 @@ function bindClientDomHooks(
   }
 
   pasteTarget.addEventListener('paste', handlePaste)
-  const offZoom = onBrowserZoomSettled(() => {
-    if (isCurrent()) {
-      client.scaleViewport = true
-    }
-  })
+  const offZoom = priorBodyChildren
+    ? onBrowserZoomSettled(() => {
+        if (isCurrent()) {
+          client.scaleViewport = true
+        }
+      })
+    : null
 
   return () => {
     pasteTarget.removeEventListener('paste', handlePaste)
-    offZoom()
+    offZoom?.()
   }
 }
 
@@ -340,7 +344,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ws.addEventListener('close', event => {
           closeCode = event.code
         })
-        const priorBodyChildren = new Set(document.body.children)
+        const priorBodyChildren =
+          document.documentElement.dataset.hermesDesktopHost === 'browser' ? new Set(document.body.children) : null
         const client = new Rfb(canvasHost.current, ws, { shared: true })
         client.scaleViewport = true
         client.resizeSession = false

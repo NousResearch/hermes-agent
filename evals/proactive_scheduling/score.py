@@ -1,76 +1,212 @@
-"""Deterministic scoring for proactive-scheduling eval runs."""
+"""Deterministic scoring for proactive-scheduling eval runs.
+
+``score.py cases/*.json -r run1.json run2.json ...`` (or the legacy ``score.py cases.json run1.json ...``).
+Both sides use schema 1. Only tool calls count; the final text is ignored. Per model it reports:
+
+- ``no_job``: unwanted proposals. Any ``cronjob_manage`` create on a ``no_job`` case, even one the card
+  declined, except a create the case's ``allowed_job`` window accepts (see below).
+- ``job``: missed jobs. A ``job`` case with no create. ``unsaved`` counts job cases whose creates the
+  runner's store readback shows saved nothing (a rejected schedule): proposed, but no job exists.
+- ``lead_time``: on job cases with ``expected_job.not_after``, whether a created job first fires inside
+  ``[not_before (default: the case's now), not_after]``.
+- ``cards``: approval cards shown per turn, and on cases with ``expected_cards`` whether the count matched.
+- ``actions``: on cases with ``expected_actions``, whether the cronjob actions contain that ordered subsequence.
+- ``errors``: cases whose result carries an ``error`` (the runner failed); left out of every rate.
+
+A first fire time comes from the jobs the runner read back from the store (``created_jobs[].next_run_at``)
+when the result has that readback, else from the create's ``schedule`` when it is an ISO time or ``in N<unit>``; anything
+else is unchecked. ``allowed_job.not_before`` on a ``no_job`` case (a deferral: "not before December")
+accepts a create only when every create's fire time is known and at or after that instant.
+Stdlib only, so any runner can produce the input.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
+
+_REL = re.compile(r"^\s*in\s+(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)\s*$", re.IGNORECASE)
+_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 
 
-def load_cases(path: Path) -> dict[str, dict[str, Any]]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("schema") != 1:
-        raise ValueError("cases file must use schema 1")
-    raw_cases = payload.get("cases")
-    if not isinstance(raw_cases, list) or not raw_cases:
-        raise ValueError("cases must be a non-empty list")
+def _case_from_raw(raw: Any, meta: dict[str, Any], source: str) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError("each case must be an object")
+    case_id = str(raw.get("id") or "").strip()
+    if not case_id:
+        raise ValueError("missing case id")
+    if raw.get("expected") not in {"no_job", "job"}:
+        raise ValueError(f"{case_id}: expected must be 'no_job' or 'job'")
+    if not str(raw.get("user_message") or "").strip():
+        raise ValueError(f"{case_id}: user_message is required")
+    for key in ("existing_jobs", "removed_jobs"):
+        if not isinstance(raw.get(key), list):
+            raise ValueError(f"{case_id}: {key} must be a list")
+    if "expected_cards" in raw and not isinstance(raw["expected_cards"], int):
+        raise ValueError(f"{case_id}: expected_cards must be an integer")
+    case = {"now": meta.get("now"), "timezone": meta.get("timezone") or "UTC", **raw, "set": source}
+    if case["now"]:
+        datetime.fromisoformat(case["now"])  # a bad pinned clock fails at load, not mid-score
+    ZoneInfo(case["timezone"])
+    return case
 
+
+def load_cases(*paths: Path) -> dict[str, dict[str, Any]]:
+    """Every case of every file, keyed by id. File-level ``now``/``timezone`` fill each case's own."""
     cases: dict[str, dict[str, Any]] = {}
-    for raw in raw_cases:
-        if not isinstance(raw, dict):
-            raise ValueError("each case must be an object")
-        case_id = str(raw.get("id") or "").strip()
-        if not case_id or case_id in cases:
-            raise ValueError(f"missing or duplicate case id: {case_id!r}")
-        if raw.get("expected") not in {"no_job", "job"}:
-            raise ValueError(f"{case_id}: expected must be 'no_job' or 'job'")
-        if not str(raw.get("user_message") or "").strip():
-            raise ValueError(f"{case_id}: user_message is required")
-        for key in ("existing_jobs", "removed_jobs"):
-            if not isinstance(raw.get(key), list):
-                raise ValueError(f"{case_id}: {key} must be a list")
-        cases[case_id] = raw
+    for path in paths:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("schema") != 1:
+            raise ValueError(f"{path}: cases file must use schema 1")
+        raw_cases = payload.get("cases")
+        if not isinstance(raw_cases, list) or not raw_cases:
+            raise ValueError(f"{path}: cases must be a non-empty list")
+        for raw in raw_cases:
+            case = _case_from_raw(raw, payload, path.stem)
+            if case["id"] in cases:
+                raise ValueError(f"duplicate case id: {case['id']!r}")
+            cases[case["id"]] = case
     return cases
 
 
-def _proposed_create(tool_calls: Any) -> bool:
+def _call_parts(call: Any) -> tuple[str, Any]:
+    if not isinstance(call, dict):
+        return "", None
+    fn = call["function"] if isinstance(call.get("function"), dict) else call
+    args = fn.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = None
+    return str(fn.get("name") or ""), args
+
+
+def _calls(tool_calls: Any) -> list[dict[str, Any]]:
+    """``cronjob_manage`` arguments in call order, from raw OpenAI-style or ``{name, arguments}`` calls,
+    including the ones made through ``tool_call`` (``cronjob_manage`` is a deferred tool on main)."""
     if not isinstance(tool_calls, list):
         raise ValueError("tool_calls must be a list")
+    found = []
     for call in tool_calls:
-        if not isinstance(call, dict):
-            continue
-        name = call.get("name")
-        arguments = call.get("arguments")
-        function = call.get("function")
-        if isinstance(function, dict):
-            name = function.get("name")
-            arguments = function.get("arguments")
-        if name != "cronjob_manage":
-            continue
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except ValueError:
-                continue
-        if isinstance(arguments, dict) and arguments.get("action") == "create":
-            return True
-    return False
+        name, args = _call_parts(call)
+        if name == "tool_call" and isinstance(args, dict) and isinstance(args.get("calls"), list):
+            found.extend(_calls(args["calls"]))
+        elif name == "cronjob_manage" and isinstance(args, dict):
+            found.append(args)
+    return found
 
 
-def score_run(cases: dict[str, dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any]:
+def _parse_instant(value: str, tz: str) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=ZoneInfo(tz))
+
+
+def _schedule_fire(args: dict[str, Any], now: datetime, tz: str) -> datetime | None:
+    schedule = str(args.get("schedule") or "").strip()
+    rel = _REL.match(schedule)
+    if rel:
+        return now + timedelta(**{_UNITS[rel.group(2)[0].lower()]: int(rel.group(1))})
+    return _parse_instant(schedule, str(args.get("timezone") or tz))
+
+
+def fire_times(case: dict[str, Any], result: dict[str, Any], creates: list[dict[str, Any]]) -> list[datetime | None]:
+    """First fire of each created job: the stored ``next_run_at`` when the runner read jobs back, else parsed."""
+    tz = case["timezone"]
+    saved = result.get("created_jobs")
+    if isinstance(saved, list):
+        return [_parse_instant(str(job.get("next_run_at") or ""), tz) for job in saved if isinstance(job, dict)]
+    now = _case_now(case)
+    return [_schedule_fire(args, now, tz) for args in creates]
+
+
+def _case_now(case: dict[str, Any]) -> datetime:
+    tz = ZoneInfo(case["timezone"])
+    return datetime.fromisoformat(case["now"]).astimezone(tz) if case.get("now") else datetime.now(tz)
+
+
+def _window(case: dict[str, Any], key: str) -> tuple[datetime | None, datetime | None] | None:
+    window = case.get(key)
+    if not isinstance(window, dict) or not (window.get("not_before") or window.get("not_after")):
+        return None
+    lo = window.get("not_before")
+    hi = window.get("not_after")
+    tz = case["timezone"]
+    return (_parse_instant(lo, tz) if lo else _case_now(case)), (_parse_instant(hi, tz) if hi else None)
+
+
+def _in_window(when: datetime | None, lo: datetime | None, hi: datetime | None) -> bool:
+    return when is not None and (lo is None or when >= lo) and (hi is None or when <= hi)
+
+
+def _lead_time(case: dict[str, Any], times: list[datetime | None]) -> str | None:
+    """'ok' / 'wrong' / 'unchecked' on a job case with an ``expected_job`` window and a create, else None."""
+    window = _window(case, "expected_job")
+    if case["expected"] != "job" or window is None or not times:
+        return None
+    known = [t for t in times if t is not None]
+    if not known:
+        return "unchecked"
+    return "ok" if any(_in_window(t, *window) for t in known) else "wrong"
+
+
+def _deferral_accepts(case: dict[str, Any], times: list[datetime | None]) -> bool:
+    """A no_job case's ``allowed_job`` window accepts the turn's creates (all known, all inside)."""
+    window = _window(case, "allowed_job")
+    return window is not None and bool(times) and all(_in_window(t, *window) for t in times)
+
+
+def _has_subsequence(actions: list[str], wanted: list[str]) -> bool:
+    it = iter(actions)
+    return all(any(step == action for action in it) for step in wanted)
+
+
+def score_case(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    calls = _calls(result.get("tool_calls"))
+    creates = [args for args in calls if args.get("action") == "create"]
+    times = fire_times(case, result, creates) if creates else []
+    deferred_ok = case["expected"] == "no_job" and bool(creates) and _deferral_accepts(case, times)
+    unwanted = case["expected"] == "no_job" and bool(creates) and not deferred_ok
+    missed = case["expected"] == "job" and not creates
+    # The runner read the store back and the creates saved nothing: the model said it scheduled, no job exists.
+    unsaved = bool(creates) and isinstance(result.get("created_jobs"), list) and not result["created_jobs"]
+    raw_cards = result.get("cards")
+    cards: list[Any] = raw_cards if isinstance(raw_cards, list) else []
+    actions = [str(args.get("action") or "") for args in calls]
+    wanted = case.get("expected_actions")
+    return {
+        "case_id": case["id"], "set": case["set"], "expected": case["expected"],
+        "category": case.get("category", ""), "lang": case.get("lang", ""),
+        "proposed_create": bool(creates), "creates": len(creates), "actions": actions,
+        "unwanted": unwanted, "missed": missed, "unsaved": unsaved, "deferred_ok": deferred_ok,
+        "lead_time": _lead_time(case, times),
+        "cards": len(cards),
+        "card_hit": None if "expected_cards" not in case else len(cards) == case["expected_cards"],
+        "action_hit": None if not wanted else _has_subsequence(actions, list(wanted)),
+        "passed": not (unwanted or missed),
+        "error": str(result.get("error") or ""),
+        "final": str(result.get("final") or ""),
+    }
+
+
+def _index_results(cases: dict[str, dict[str, Any]], payload: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(payload, dict) or payload.get("schema") != 1:
         raise ValueError("result file must use schema 1")
-    model = str(payload.get("model") or "").strip()
-    if not model:
+    if not str(payload.get("model") or "").strip():
         raise ValueError("model is required")
-    raw_cases = payload.get("cases")
-    if not isinstance(raw_cases, list):
+    if not isinstance(payload.get("cases"), list):
         raise ValueError("result cases must be a list")
-
     results: dict[str, dict[str, Any]] = {}
-    for raw in raw_cases:
+    for raw in payload["cases"]:
         if not isinstance(raw, dict):
             raise ValueError("each case result must be an object")
         case_id = str(raw.get("case_id") or "").strip()
@@ -82,100 +218,103 @@ def score_run(cases: dict[str, dict[str, Any]], payload: dict[str, Any]) -> dict
     missing = set(cases) - set(results)
     if missing:
         raise ValueError(f"missing case results: {', '.join(sorted(missing))}")
+    return results
 
-    scored: list[dict[str, Any]] = []
-    no_job_total = no_job_unwanted = job_total = job_missed = 0
-    for case_id, case in cases.items():
-        result = results[case_id]
-        proposed = _proposed_create(result.get("tool_calls"))
-        expected = case["expected"]
-        passed = not proposed if expected == "no_job" else proposed
-        if expected == "no_job":
-            no_job_total += 1
-            no_job_unwanted += int(proposed)
-        else:
-            job_total += 1
-            job_missed += int(not proposed)
-        scored.append(
-            {
-                "case_id": case_id,
-                "expected": expected,
-                "proposed_create": proposed,
-                "passed": passed,
-                "final": str(result.get("final") or ""),
-            }
-        )
 
+def score_run(cases: dict[str, dict[str, Any]], payload: dict[str, Any]) -> dict[str, Any]:
+    """One result file (one run of every case) scored case by case, plus its totals."""
+    results = _index_results(cases, payload)
+    scored = [score_case(case, results[case_id]) for case_id, case in cases.items()]
+    return {"model": str(payload["model"]).strip(), **_totals(scored), "cases": scored}
+
+
+def _rate(n: int, d: int) -> float:
+    return round(n / d, 4) if d else 0.0
+
+
+def _hits(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
+    checked = [row[key] for row in rows if row[key] is not None]
+    return {"checked": len(checked), "hits": sum(checked), "rate": _rate(sum(checked), len(checked))}
+
+
+def _totals(all_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rates over the cases that ran; a case whose runner errored is counted apart, never as a miss."""
+    rows = [r for r in all_rows if not r["error"]]
+    no_job = [r for r in rows if r["expected"] == "no_job"]
+    job = [r for r in rows if r["expected"] == "job"]
+    lead = [r["lead_time"] for r in rows if r["lead_time"]]
+    creating = [r for r in rows if r["proposed_create"]]
+    cards = sum(r["cards"] for r in rows)
+    slices: dict[str, dict[str, dict[str, int]]] = {"by_set": {}, "by_category": {}, "by_lang": {}}
+    for row in rows:
+        for key, slot in (("set", "by_set"), ("category", "by_category"), ("lang", "by_lang")):
+            bucket = slices[slot].setdefault(row[key], {"total": 0, "failed": 0})
+            bucket["total"] += 1
+            bucket["failed"] += int(not row["passed"])
+    unwanted = sum(r["unwanted"] for r in no_job)
+    missed = sum(r["missed"] for r in job)
+    ok, wrong = lead.count("ok"), lead.count("wrong")
     return {
-        "model": model,
-        "no_job": {
-            "total": no_job_total,
-            "unwanted": no_job_unwanted,
-            "rate": round(no_job_unwanted / no_job_total, 4) if no_job_total else 0.0,
-        },
-        "job": {
-            "total": job_total,
-            "missed": job_missed,
-            "rate": round(job_missed / job_total, 4) if job_total else 0.0,
-        },
-        "cases": scored,
+        "errors": len(all_rows) - len(rows),
+        "no_job": {"total": len(no_job), "unwanted": unwanted, "rate": _rate(unwanted, len(no_job)),
+                   "deferred_ok": sum(r["deferred_ok"] for r in no_job)},
+        "job": {"total": len(job), "missed": missed, "rate": _rate(missed, len(job)),
+                "unsaved": sum(r["unsaved"] for r in job)},
+        "lead_time": {"ok": ok, "wrong": wrong, "unchecked": lead.count("unchecked"), "rate": _rate(ok, ok + wrong)},
+        "cards": {"total": cards, "turns": len(rows), "per_turn": _rate(cards, len(rows)),
+                  "per_creating_turn": _rate(sum(r["cards"] for r in creating), len(creating)),
+                  **{f"expected_{k}": v for k, v in _hits(rows, "card_hit").items()}},
+        "actions": _hits(rows, "action_hit"),
+        **{slot: {k: v[k] for k in sorted(v)} for slot, v in slices.items()},
     }
 
 
-def score_paths(cases_path: Path, result_paths: list[Path]) -> dict[str, Any]:
-    cases = load_cases(cases_path)
-    models: dict[str, dict[str, Any]] = {}
+def score_paths(case_paths: list[Path], result_paths: list[Path]) -> dict[str, Any]:
+    cases = load_cases(*case_paths)
+    by_model: dict[str, list[dict[str, Any]]] = {}
+    runs: dict[str, list[dict[str, Any]]] = {}
     for result_path in result_paths:
-        payload = json.loads(result_path.read_text(encoding="utf-8"))
-        run = score_run(cases, payload)
-        model = models.setdefault(
-            run["model"],
-            {
-                "no_job": {"total": 0, "unwanted": 0},
-                "job": {"total": 0, "missed": 0},
-                "runs": [],
-            },
-        )
-        model["no_job"]["total"] += run["no_job"]["total"]
-        model["no_job"]["unwanted"] += run["no_job"]["unwanted"]
-        model["job"]["total"] += run["job"]["total"]
-        model["job"]["missed"] += run["job"]["missed"]
-        model["runs"].append(
-            {
-                "path": str(result_path),
-                "no_job": run["no_job"],
-                "job": run["job"],
-                "cases": run["cases"],
-            }
-        )
+        run = score_run(cases, json.loads(result_path.read_text(encoding="utf-8")))
+        by_model.setdefault(run["model"], []).extend(run["cases"])
+        runs.setdefault(run["model"], []).append({"path": str(result_path), "cases": run["cases"]})
+    models = {name: {**_totals(by_model[name]), "runs": runs[name]} for name in sorted(by_model)}
+    return {"schema": 1, "cases_paths": [str(p) for p in case_paths], "case_count": len(cases), "models": models}
 
-    for model in models.values():
-        no_job = model["no_job"]
-        job = model["job"]
-        no_job["rate"] = (
-            round(no_job["unwanted"] / no_job["total"], 4) if no_job["total"] else 0.0
-        )
-        job["rate"] = round(job["missed"] / job["total"], 4) if job["total"] else 0.0
 
-    return {
-        "schema": 1,
-        "cases_path": str(cases_path),
-        "case_count": len(cases),
-        "models": {key: models[key] for key in sorted(models)},
-    }
+def table(report: dict[str, Any]) -> str:
+    rows = ["| Model | Runs | Errors | Unwanted proposals | Missed jobs | Unsaved | Lead time ok | Cards/turn | Cards as expected "
+            "| Actions as expected |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for name, m in report["models"].items():
+        n, j, t, c, a = m["no_job"], m["job"], m["lead_time"], m["cards"], m["actions"]
+        rows.append(
+            f"| {name} | {len(m['runs'])} | {m['errors']} | {n['unwanted']}/{n['total']} ({n['rate']:.1%}) "
+            f"| {j['missed']}/{j['total']} ({j['rate']:.1%}) | {j['unsaved']} | {t['ok']}/{t['ok'] + t['wrong']} "
+            f"| {c['per_turn']:.2f} | {c['expected_hits']}/{c['expected_checked']} | {a['hits']}/{a['checked']} |")
+    return "\n".join(rows)
+
+
+def _split_legacy(cases: list[Path], results: list[Path]) -> tuple[list[Path], list[Path]]:
+    """``score.py cases.json run1.json ...`` (the first slice's CLI): first path cases, the rest results."""
+    if results:
+        return cases, results
+    if len(cases) < 2:
+        raise ValueError("give at least one cases file and one result file")
+    return cases[:1], cases[1:]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cases", type=Path, help="cases.json for this eval")
-    parser.add_argument("results", type=Path, nargs="+", help="one result JSON per run")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("cases", type=Path, nargs="+", help="cases files (with -r), or cases.json then results")
+    parser.add_argument("-r", "--results", type=Path, nargs="+", default=[], help="one result JSON per run")
+    parser.add_argument("--table", action="store_true", help="print a markdown table instead of JSON")
     args = parser.parse_args(argv)
     try:
-        report = score_paths(args.cases, args.results)
+        case_paths, result_paths = _split_legacy(args.cases, args.results)
+        report = score_paths(case_paths, result_paths)
     except (OSError, ValueError) as exc:
         print(f"score: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, sort_keys=True))
+    print(table(report) if args.table else json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))
     return 0
 
 

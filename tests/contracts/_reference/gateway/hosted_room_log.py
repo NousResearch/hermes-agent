@@ -16,12 +16,15 @@ from persistence.gateway.hosted_rooms import (
     HostedPlacement,
     HostedRoomError,
     RoomHeldGrantsPendingError,
+    RoomMembershipBusyError,
+    RoomMembershipConflictError,
     RoomNotFoundError,
 )
 from session_rules.hosted_rooms import (
     _CONTEXT_ACTOR,
     _EMPTY_CONTEXT,
     CONTEXT_EVENT_KIND,
+    check_member_edit,
     context_from_payload,
     retry_fields,
     validate_context,
@@ -138,6 +141,35 @@ class HostedRoomLogMixin:
         with write_tables(self._store, placement) as tables:
             return _append_locked(tables, room_id=room_id, event_id=event_id, kind=kind, actor=dict(actor), actor_json=actor_json, payload_json=payload_json, authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch, expected_latest_seq=expected_latest_seq, control_reserve=control_reserve, timestamp=timestamp)
 
+    def replace_members(self, *, placement: HostedPlacement, room_id: str, event_id: str, members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int, authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
+        timestamp = rules.clock(None)
+        members, members_json = rules.validate_members(members)
+        kind, actor = "room.members_changed", {"kind": "system", "id": "room-control"}
+        with write_tables(self._store, placement) as tables:
+            room = room_row(tables, room_id, include_disbanded=False)
+            require_authority(room, authority_gateway_id, authority_epoch, "stale hosted room authority")
+            existing = find_event(tables, room_id, event_id)
+            if existing is not None:
+                payload = json.loads(existing["payload_json"])
+                if existing["kind"] != kind or payload.get("members") != members or payload.get("expected_revision") != expected_revision:
+                    raise EventConflictError("event_id already exists with different immutable content")
+                return room_from_row(room, idempotent=True)
+            if int(room["revision"]) != expected_revision or int(room["next_seq"]) - 1 != expected_latest_seq:
+                raise RoomMembershipConflictError("This Group Chat changed. Reopen Manage members and try again.")
+            previous = json.loads(room["members_json"])
+            if previous == members:
+                return room_from_row(room)
+            if not ready:
+                raise RoomMembershipBusyError("Finish the current Group Chat work before editing members.")
+            events = room_events(tables, room_id)
+            settings = [row for row in events if row["kind"] == CONTEXT_EVENT_KIND]
+            check_member_edit(members, previous,
+                              (json.loads(row["payload_json"])["previous_members"] for row in reversed(events) if row["kind"] == kind),
+                              context_from_payload(json.loads(settings[-1]["payload_json"]) if settings else None))
+            _append_locked(tables, room_id=room_id, event_id=event_id, kind=kind, actor=actor, actor_json=rules.actor_json(actor), payload_json=rules.payload_json({"previous_members": previous, "members": members, "expected_revision": expected_revision}), authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch, expected_latest_seq=expected_latest_seq, control_reserve=False, timestamp=timestamp)
+            room.update(members_json=members_json, revision=int(room["revision"]) + 1)
+            return room_from_row(room)
+
     def save_room_settings(self, *, placement: HostedPlacement, room_id: str, event_id: str, purpose: str, notes: str, routing: str | None, lead_member_id: str | None, seated_member_ids: Collection[str], authority_gateway_id: str, authority_epoch: int, now: float | None = None) -> Mapping[str, JsonValue]:
         timestamp = rules.clock(now)
         actor = dict(_CONTEXT_ACTOR)
@@ -148,8 +180,10 @@ class HostedRoomLogMixin:
             settings = [row for row in room_events(tables, room_id) if row["kind"] == CONTEXT_EVENT_KIND]
             current = {**_EMPTY_CONTEXT, **original} if original is not None else context_from_payload(json.loads(settings[-1]["payload_json"]) if settings else None)
             context = validate_context(purpose, notes, current["routing"] if routing is None else routing, current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            if first is None and context["routing"] == "lead" and context["lead_member_id"] not in set(seated_member_ids):
-                raise HostedRoomError("the lead must be a member of this Group Chat")
+            if first is None and context["routing"] == "lead":
+                active = {member["member_id"] for member in json.loads(room_row(tables, room_id, include_disbanded=False)["members_json"])}
+                if context["lead_member_id"] not in set(seated_member_ids) & active:
+                    raise HostedRoomError("the lead must be a member of this Group Chat")
             payload = context if original is None else retry_fields(context, original)
             event = _append_locked(tables, room_id=room_id, event_id=event_id, kind=CONTEXT_EVENT_KIND, actor=actor, actor_json=actor_json, payload_json=rules.payload_json(payload), authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch, expected_latest_seq=None, control_reserve=False, timestamp=timestamp)
         return {"context": context, "event": event}

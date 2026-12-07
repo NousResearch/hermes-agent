@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from typing import Any
 
 
 class CronExecutionUnknown(RuntimeError):
@@ -66,7 +67,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
               'extra_prompt': extra_prompt}
     root = get_hermes_home() / 'cron' / 'admissions'
     journal = journal_path(params['job_id'], params['request_id'])
-    record = {'params': params, 'receipt': None}
+    record: dict[str, Any] = {'params': params, 'receipt': None}
     if journal.exists():
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
         if record['params'] != params:

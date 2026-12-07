@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // French wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const frRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Quand une routine se termine, son résultat arrive ici.',
+    emptyDesc:
+      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -319,10 +320,6 @@ export const frRedesign: RedesignOverlay = {
       remoteTitle: 'Machine distante',
       remoteAuthHint:
         'Les machines hébergées utilisent OAuth ou un nom d’utilisateur et un mot de passe ; les machines auto-hébergées peuvent utiliser un jeton de session.',
-      cloudSavedTitle: 'Machines Cloud enregistrées',
-      cloudSavedDesc:
-        'Utilisez une machine enregistrée sans modifier celle par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser la machine',
       probing: 'Vérification de la méthode d’authentification de cette machine…',
       probeError:
         "Impossible d'atteindre cet ordinateur pour le moment. Vérifiez l'URL — la méthode d'authentification apparaîtra une fois qu'il répondra.",
@@ -488,7 +485,7 @@ export const frRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'État de la machine, journaux, redémarrage/mise à jour'
+        detail: 'État de la machine, journaux et diagnostics'
       },
       sessions: {
         title: 'Panneau des discussions',
@@ -775,7 +772,8 @@ export const frRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'Cette entrée d’arrière-plan a été abandonnée car sa discussion n’a pas pu être reprise après plusieurs tentatives. Le reste de la file d’attente est inchangé.',
-    browseAllSessions: 'Parcourir toutes les discussions…'
+    browseAllSessions: 'Parcourir toutes les discussions…',
+    sessionControls: 'Commandes de discussion'
   },
   statusStack: {
     coding: {

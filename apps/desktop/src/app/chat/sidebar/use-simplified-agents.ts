@@ -19,6 +19,7 @@ import {
   machineOrderKey
 } from '@/store/portal-agent-order'
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { gatewayLabel } from './gateway-group-model'
 
@@ -83,13 +84,29 @@ export function sessionAgentKey(row: SessionInfo, owner: string | null): string 
   return agentSidebarKey({ connectionId: row.connection_id || owner, profile: row.profile || 'default' })
 }
 
+/** A pinned chat's profile label with its agent's machine, the `name · machine` form the agent
+ *  menus and the New chat picker use, once the agents span several machines: the same profile on
+ *  two machines otherwise reads the same. Null (the plain profile label) on one machine, or for a
+ *  chat whose agent the roster does not list. */
+export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: string | null) {
+  const byKey = new Map(agents.map(agent => [agentKey(agent), agent]))
+  const machines = new Set(agents.map(agent => agent.gateway)).size
+
+  return (row: SessionInfo): null | string => {
+    const agent = machines > 1 ? byKey.get(sessionAgentKey(row, owner)) : undefined
+
+    return agent ? `${defaultAgentDisplayName(row.profile || 'default')} · ${agent.gateway}` : null
+  }
+}
+
 export function useSimplifiedOwner() {
   const registry = useStore($connectionsRegistry)
   const roster = useStore($fleetRoster)
   const activeConnection = useStore($activeConnectionId)
   const apiScope = useStore($apiRequestScope)
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
+  return pinnedConnectionId ?? apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
 }
 
 /** One display label per machine for every consumer (sidebar, picker, conversation header): the
@@ -140,10 +157,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
   // search re-renders the sidebar without re-bucketing every session into every agent.
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
+
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
 
     for (const agent of roster?.agents ?? []) {
+      if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
+        continue
+      }
+
       const id = JSON.stringify([agent.connectionId, agent.profile])
       agents.set(id, {
         id,
@@ -222,6 +245,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     machineOrder,
     metaAll,
     owner,
+    pinnedConnectionId,
     profiles,
     registry,
     roster,

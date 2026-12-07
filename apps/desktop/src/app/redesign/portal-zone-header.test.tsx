@@ -12,11 +12,14 @@ import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { $widthClass } from './breakpoints'
@@ -43,6 +46,7 @@ const panes = () => {
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   $widthClass.set('wide')
   $narrowViewport.set(false)
   $workspaceIsPage.set(false)
@@ -163,11 +167,11 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   try {
     renderZone()
     act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
     act(() => setInterfaceMode('advanced'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
   } finally {
     dispose()
   }
@@ -515,5 +519,134 @@ it('a lone Simple-mode Overview body menu offers no strip toggle or dead close r
     expect(rows.filter(row => row.hasAttribute('data-disabled')).map(row => row.textContent?.trim())).toEqual([])
   } finally {
     act(() => dispose())
+  }
+})
+
+it('does not append a duplicate WCO flex spacer beside Engineer controls on Windows/Linux (HADESK-401)', () => {
+  const dispose = panes()
+  const disposeOverview = registry.register({
+    area: 'panes',
+    data: { uncloseable: true },
+    id: OVERVIEW_PANE_ID,
+    render: () => <div>Overview</div>,
+    title: 'Overview'
+  })
+
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+  $connection.set({
+    isFullscreen: false,
+    nativeChrome: { end: 138, start: 0, top: 60 },
+    nativeOverlayWidth: 138,
+    windowButtonPosition: null
+  } as HermesConnection)
+
+  stubMenuDomApis()
+  stubResizeObserver()
+
+  try {
+    // Right panel closed: workspace touches window top + end, relying solely on CSS --window-controls-right padding.
+    const { container, rerender } = render(
+      <MemoryRouter>
+        <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="row" rightEdge topEdge />
+      </MemoryRouter>
+    )
+    const zone = container.querySelector<HTMLElement>('[data-tree-group="main"]')!
+    const bar = header(container)!
+    const tools = bar.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]')!
+
+    expect(zone.dataset.windowTop).toBe('true')
+    expect(zone.dataset.windowEnd).toBe('true')
+    expect(bar.lastElementChild).toBe(tools)
+    expect(bar.querySelector('div[aria-hidden="true"]')).toBeNull()
+
+    // Right panel open: workspace drops data-window-end; tools remain last child of header.
+    rerender(
+      <MemoryRouter>
+        <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="row" rightEdge={false} topEdge />
+      </MemoryRouter>
+    )
+    expect(zone.dataset.windowEnd).toBeUndefined()
+    expect(bar.lastElementChild).toBe(tools)
+
+    // Open side panel touches window end and must not double-offset its header either.
+    rerender(
+      <MemoryRouter>
+        <TreeGroup node={group([OVERVIEW_PANE_ID, 'test-tool'], { active: OVERVIEW_PANE_ID, id: 'side' })} parentAxis="row" rightEdge topEdge />
+      </MemoryRouter>
+    )
+    const sideZone = container.querySelector<HTMLElement>('[data-tree-group="side"]')!
+    const sideBar = header(container)!
+
+    expect(sideZone.dataset.windowTop).toBe('true')
+    expect(sideZone.dataset.windowEnd).toBe('true')
+    expect(sideBar.querySelector(':scope > div[aria-hidden="true"]')).toBeNull()
+  } finally {
+    act(() => disposeOverview())
+    dispose()
+  }
+})
+
+it('marks Simple mode chat zone with data-window-end only when it touches the right edge (HADESK-401)', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  stubMenuDomApis()
+  stubResizeObserver()
+
+  try {
+    const { container, rerender } = render(
+      <MemoryRouter>
+        <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="row" rightEdge topEdge />
+      </MemoryRouter>
+    )
+    const zone = container.querySelector<HTMLElement>('[data-tree-group="main"]')!
+    const wrap = container.querySelector<HTMLElement>('[data-slot="portal-simple-panel-toggle"]')!
+
+    expect(zone.dataset.windowTop).toBe('true')
+    expect(zone.dataset.windowEnd).toBe('true')
+    expect(wrap.parentElement).toBe(zone)
+
+    rerender(
+      <MemoryRouter>
+        <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="row" rightEdge={false} topEdge />
+      </MemoryRouter>
+    )
+    expect(zone.dataset.windowTop).toBe('true')
+    expect(zone.dataset.windowEnd).toBeUndefined()
+    expect(wrap.parentElement).toBe(zone)
+  } finally {
+    dispose()
+  }
+})
+
+it('updates a mounted non-fixed zone strip live when tabStripDefault changes', () => {
+  const dispose = panes()
+  const disposeSecond = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'test-tool-2',
+    render: () => null,
+    title: 'Tool 2'
+  })
+  const originalDefault = $tabStripDefault.get()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    act(() => setTabStripDefault('auto'))
+    const { container } = renderZone(group(['test-tool', 'test-tool-2'], { active: 'test-tool', id: 'dock' }))
+
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+    act(() => setTabStripDefault('never'))
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+    act(() => setTabStripDefault('always'))
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    act(() => setTabStripDefault(originalDefault))
+    act(() => disposeSecond())
+    dispose()
   }
 })

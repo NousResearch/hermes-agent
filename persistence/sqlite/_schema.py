@@ -759,10 +759,10 @@ def _recover_stale_fts_locked(holder: StoreHolder, cursor: sqlite3.Cursor, *, le
         cursor.executescript(recovery_sql)
     except sqlite3.DatabaseError as exc:
         with contextlib.suppress(sqlite3.Error):
-            holder._conn.rollback()
+            cursor.connection.rollback()
         # Stale indexes must stay detached even on builds whose DDL transaction behavior differs.
         _drop_all_fts_triggers(holder, cursor)
-        holder._conn.commit()
+        cursor.connection.commit()
         logger.error(
             "Automatic rebuild of stale FTS indexes failed (%s); "
             "canonical writes remain enabled with FTS detached.", exc,
@@ -1077,7 +1077,10 @@ def _init_schema(holder: StoreHolder):
     from persistence.sqlite.conversation._store.legacy_refusal import (
         LEGACY_REFUSAL_REPAIR_DONE, advance_legacy_refusal_repair,
     )
-    cursor = holder._conn.cursor()
+    conn = holder._conn
+    if conn is None:
+        raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+    cursor = conn.cursor()
     cursor.executescript(SCHEMA_SQL)
     # Before the table rebuilds below: renaming a table re-parses every trigger, and the retired
     # index's triggers name a tokenizer this process cannot load.
@@ -1159,9 +1162,9 @@ def _init_schema(holder: StoreHolder):
     if fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
-    holder._conn.commit()
+    conn.commit()
     # After the commit: the repair takes its own write transaction, and only once per store.
-    advance_legacy_refusal_repair(holder, holder._conn)
+    advance_legacy_refusal_repair(holder, conn)
 
 
 def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
@@ -1709,19 +1712,18 @@ def _enter_fts_fail_open(
         try:
             with holder._lock:
                 holder._raise_if_db_replaced()
-                if holder._conn is None:
-                    holder._reopen_after_close_locked(context="write")
-                holder._conn.execute("BEGIN IMMEDIATE")
+                conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
+                conn.execute("BEGIN IMMEDIATE")
                 try:
-                    holder._conn.execute(
+                    conn.execute(
                         "INSERT INTO state_meta (key, value) VALUES (?, '1') "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (FTS_STALE_KEY,),
                     )
-                    _drop_all_fts_triggers(holder, holder._conn.cursor())
-                    holder._conn.commit()
+                    _drop_all_fts_triggers(holder, conn.cursor())
+                    conn.commit()
                 except BaseException:
-                    holder._conn.rollback()
+                    conn.rollback()
                     raise
             break
         except sqlite3.Error as detach_exc:
@@ -1859,8 +1861,11 @@ def _fts_external_index_empty_with_messages(holder: StoreHolder, conn) -> bool:
 def _fts_table_exists(holder: StoreHolder, name: str) -> bool:
     """True if an FTS5 virtual table is queryable ("no such table" and "vtable
     constructor failed" — missing tokenizer / mid-teardown — both count as not)."""
+    conn = holder._conn
+    if conn is None:
+        return False
     try:
-        holder._conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
+        conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
         return True
     except sqlite3.DatabaseError:
         return False
@@ -1888,14 +1893,17 @@ def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_command
     _positive_int("max_commands", max_commands)
     executed = 0
     with holder._lock:
+        conn = holder._conn
+        if conn is None:
+            return 0
         for tbl in _present_fts_tables(holder):
             if not holder._fts_usermerge_floor_applied:
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
             for _ in range(max_commands):
-                before = holder._conn.total_changes
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
+                before = conn.total_changes
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
                 executed += 1
-                if holder._conn.total_changes - before < 2:
+                if conn.total_changes - before < 2:
                     break
         holder._fts_usermerge_floor_applied = True
     return executed

@@ -62,13 +62,17 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 function classifyFetchError(error: unknown, request: BrowserFetchRequest, timedOut: boolean): unknown {
-  if (request.signal?.aborted) {return error}
+  if (request.signal?.aborted) {
+    return error
+  }
 
   if (timedOut && request.timeoutMs !== undefined) {
     return new BrowserTimeoutError(request.path, request.timeoutMs, { cause: error })
   }
 
-  if (isAbortError(error)) {return error}
+  if (isAbortError(error)) {
+    return error
+  }
 
   return new BrowserNetworkError(request.path, { cause: error })
 }
@@ -100,7 +104,9 @@ function startRequestAbort(request: BrowserFetchRequest): {
 
   return {
     cleanup: () => {
-      if (timeout !== null) {window.clearTimeout(timeout)}
+      if (timeout !== null) {
+        window.clearTimeout(timeout)
+      }
       request.signal?.removeEventListener('abort', onCallerAbort)
     },
     didTimeout: () => timedOut,
@@ -120,7 +126,9 @@ export class BrowserReauthRequiredError extends Error {
 }
 
 export function browserBootstrap(): BrowserBootstrap | null {
-  if (!hasBrowserHostBootstrap()) {return null}
+  if (!hasBrowserHostBootstrap()) {
+    return null
+  }
 
   const win = window as Window & BrowserHostGlobals
   const authRequired = win.__HERMES_AUTH_REQUIRED__ === true
@@ -145,11 +153,7 @@ export function endpointUrl(path: string, basePath: string, profile?: null | str
     throw new Error('Hermes API paths must remain on the Webapp origin')
   }
 
-  if (
-    normalizedBase &&
-    url.pathname !== normalizedBase &&
-    !url.pathname.startsWith(`${normalizedBase}/`)
-  ) {
+  if (normalizedBase && url.pathname !== normalizedBase && !url.pathname.startsWith(`${normalizedBase}/`)) {
     throw new Error('Hermes API paths must remain inside the configured base path')
   }
 
@@ -175,12 +179,10 @@ export function websocketUrl(
   })
 }
 
-function reauthError(
-  bootstrap: BrowserBootstrap,
-  response: Response,
-  text: string
-): BrowserReauthRequiredError | null {
-  if (!bootstrap.authRequired || response.status !== 401) {return null}
+function reauthError(bootstrap: BrowserBootstrap, response: Response, text: string): BrowserReauthRequiredError | null {
+  if (!bootstrap.authRequired || response.status !== 401) {
+    return null
+  }
 
   let payload: { detail?: unknown; error?: unknown; login_url?: unknown } = {}
 
@@ -205,7 +207,9 @@ function reauthError(
     return null
   }
 
-  if (target.origin !== window.location.origin) {return null}
+  if (target.origin !== window.location.origin) {
+    return null
+  }
 
   return new BrowserReauthRequiredError(
     `${String(payload.error)}: ${String(payload.detail || 'Unauthorized')}`,
@@ -219,7 +223,9 @@ export function navigateToBrowserLogin(error: BrowserReauthRequiredError): void 
     detail: { loginUrl: error.loginUrl }
   })
 
-  if (window.dispatchEvent(event)) {window.location.assign(error.loginUrl)}
+  if (window.dispatchEvent(event)) {
+    window.location.assign(error.loginUrl)
+  }
 }
 
 interface BrowserFetchRequest {
@@ -232,50 +238,80 @@ interface BrowserFetchRequest {
   timeoutMs?: number
 }
 
-export async function browserFetch(
+function enforceResponseAuth(bootstrap: BrowserBootstrap, response: Response, text: string): void {
+  if (!bootstrap.authRequired && response.status === 401) {
+    throw webappSignInRequired()
+  }
+
+  const authError = reauthError(bootstrap, response, text)
+
+  if (authError) {
+    navigateToBrowserLogin(authError)
+    throw authError
+  }
+}
+
+async function performAuthenticatedFetch(
   bootstrap: BrowserBootstrap,
   request: BrowserFetchRequest
-): Promise<{ response: Response; text: string }> {
-  if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
+): Promise<{
+  abort: ReturnType<typeof startRequestAbort>
+  response: Response
+}> {
+  if (!bootstrap.authRequired && !bootstrap.token) {
+    throw webappSignInRequired()
+  }
 
   const url = endpointUrl(request.path, bootstrap.basePath, request.profile)
 
-  if (request.signal?.aborted) {throw abortReason(request.signal)}
+  if (request.signal?.aborted) {
+    throw abortReason(request.signal)
+  }
 
   const abort = startRequestAbort(request)
   const headers = new Headers(request.headers)
 
-  if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
+  if (bootstrap.token) {
+    headers.set(SESSION_HEADER, bootstrap.token)
+  }
 
   try {
-    let response: Response
+    const response = await fetch(url, {
+      body: request.body,
+      credentials: 'same-origin',
+      headers,
+      method: request.method || 'GET',
+      signal: abort.signal
+    })
+
+    return { abort, response }
+  } catch (error) {
+    abort.cleanup()
+    throw classifyFetchError(error, request, abort.didTimeout())
+  }
+}
+
+export async function browserFetch(
+  bootstrap: BrowserBootstrap,
+  request: BrowserFetchRequest
+): Promise<{ response: Response; text: string }> {
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
+
+  try {
     let text: string
 
     try {
-      response = await fetch(url, {
-        body: request.body,
-        credentials: 'same-origin',
-        headers,
-        method: request.method || 'GET',
-        signal: abort.signal
-      })
-
       text = await response.text()
     } catch (error) {
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
-    if (request.signal?.aborted) {throw abortReason(request.signal)}
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
 
     if (!response.ok) {
-      if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
-
-      const authError = reauthError(bootstrap, response, text)
-
-      if (authError) {
-        navigateToBrowserLogin(authError)
-        throw authError
-      }
+      enforceResponseAuth(bootstrap, response, text)
     }
 
     return { response, text }
@@ -284,31 +320,71 @@ export async function browserFetch(
   }
 }
 
-/** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
-export async function browserFetchBlob(
+/** A gateway route's ok response and Blob body, sharing browserFetch's auth/reauth policy. */
+export async function browserFetchBlobResponse(
   bootstrap: BrowserBootstrap,
-  request: { path: string; profile?: null | string }
-): Promise<Blob> {
-  if (!bootstrap.authRequired && !bootstrap.token) {
-    throw webappSignInRequired()
+  request: BrowserFetchRequest,
+  options?: { validateResponse?: (response: Response) => void }
+): Promise<{ blob: Blob; response: Response }> {
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
+
+  try {
+    if (!response.ok) {
+      let text: string
+
+      try {
+        text = await response.text()
+      } catch (error) {
+        throw classifyFetchError(error, request, abort.didTimeout())
+      }
+
+      if (request.signal?.aborted) {
+        throw abortReason(request.signal)
+      }
+
+      enforceResponseAuth(bootstrap, response, text)
+      throw new BrowserApiError(response.status, text, response.statusText)
+    }
+
+    options?.validateResponse?.(response)
+
+    let blob: Blob
+
+    try {
+      blob = await response.blob()
+    } catch (error) {
+      throw classifyFetchError(error, request, abort.didTimeout())
+    }
+
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
+
+    return { blob, response }
+  } finally {
+    abort.cleanup()
+  }
+}
+
+/** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
+export async function browserFetchBlob(bootstrap: BrowserBootstrap, request: BrowserFetchRequest): Promise<Blob> {
+  return (await browserFetchBlobResponse(bootstrap, request)).blob
+}
+
+/** Marks a background read; the relay answers `machine_asleep` instead of waking a sleeping machine. */
+export const BACKGROUND_HEADER = 'X-Hermes-Background'
+
+/** The relay's answer to a background read of a sleeping Hermes Cloud machine (nothing was sent). */
+export function isMachineAsleep(error: unknown): boolean {
+  if (!(error instanceof BrowserApiError) || error.status !== 409) {
+    return false
   }
 
-  const headers = new Headers()
-
-  if (bootstrap.token) {
-    headers.set(SESSION_HEADER, bootstrap.token)
+  try {
+    return (JSON.parse(error.body) as { error?: unknown } | null)?.error === 'machine_asleep'
+  } catch {
+    return false
   }
-
-  const response = await fetch(endpointUrl(request.path, bootstrap.basePath, request.profile), {
-    credentials: 'same-origin',
-    headers
-  })
-
-  if (!response.ok) {
-    throw new BrowserApiError(response.status, await response.text(), response.statusText)
-  }
-
-  return response.blob()
 }
 
 export async function browserApi<T>(
@@ -333,6 +409,12 @@ export async function browserApi<T>(
     body = JSON.stringify(request.body)
   }
 
+  // A background read (no user asked for it): the serving gateway's relay does not wake a sleeping
+  // Hermes Cloud machine for it (`webapp_relay_proxy.BACKGROUND_HEADER`).
+  if (request.passive) {
+    headers.set(BACKGROUND_HEADER, '1')
+  }
+
   const { response, text } = await browserFetch(bootstrap, {
     body,
     headers,
@@ -347,7 +429,9 @@ export async function browserApi<T>(
     throw new BrowserApiError(response.status, text, response.statusText)
   }
 
-  if (!text) {return null as T}
+  if (!text) {
+    return null as T
+  }
 
   if (/^\s*<(?:!doctype|html)/i.test(text)) {
     throw new Error(`Hermes API returned HTML for ${request.path}`)
@@ -395,7 +479,9 @@ export async function fileEndpointUrl(
 
     const ticket = String(result?.ticket || '')
 
-    if (!ticket) {throw new Error('Hermes did not return a file ticket')}
+    if (!ticket) {
+      throw new Error('Hermes did not return a file ticket')
+    }
     url.searchParams.set('ticket', ticket)
   }
 
@@ -449,9 +535,13 @@ export async function ticketedWebsocketUrl(
 
   const ticket = String(result?.ticket || '').trim()
 
-  if (!ticket) {throw new Error(`Hermes did not return a ticket for ${path}`)}
+  if (!ticket) {
+    throw new Error(`Hermes did not return a ticket for ${path}`)
+  }
 
-  if (!gateway) {return websocketUrl(bootstrap.basePath, path, { ticket }, profile)}
+  if (!gateway) {
+    return websocketUrl(bootstrap.basePath, path, { ticket }, profile)
+  }
 
   const url = new URL(gatewaySocketUrl(bootstrap, profile))
   url.searchParams.set('ticket', ticket)

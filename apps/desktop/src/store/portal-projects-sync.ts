@@ -1,4 +1,4 @@
-import { isDefinitiveSessionMutationRejection } from '@hermes/shared'
+import { isDefinitiveSessionMutationRejection, randomUuid } from '@hermes/shared'
 
 import {
   getSessionMutationSnapshot,
@@ -9,15 +9,27 @@ import {
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
-import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import {
+  deltaSessionExclusionKey,
+  nextDeltaFenceTick,
+  recordDeltaRefreshCommit
+} from '@/store/delta-refresh-watermarks'
+import {
+  activeGatewayConnectionId,
+  gatewayRouteState,
+  requestGatewayForAgent
+} from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
+import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
+  appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
+  capturePortalSyncEpoch,
   clearLegacyPortalSessionProjectEntries,
   clearPortalOptimisticSessionProject,
   createPortalProject,
@@ -25,6 +37,8 @@ import {
   deletePortalProject,
   DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
+  isPortalOwnerRegistered,
+  isPortalSyncCurrent,
   markPortalProjectSessionsStale,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
@@ -36,14 +50,17 @@ import {
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
+  type PortalSyncEpoch,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
   renamePortalProject,
+  setPortalNonExplicitShelfSessions,
   setPortalOptimisticSessionProject,
   setPortalProjectExpanded,
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded,
   setPortalProjectSessionsLoading,
+  setPortalProjectSessionsLoadingMore,
   upsertPortalProject
 } from '@/store/portal-projects'
 import {
@@ -55,13 +72,25 @@ import {
   reconcilePortalCarriedSessions
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
-import { refreshProjects, refreshProjectTree } from '@/store/projects'
+import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  tombstoneRowIds
+} from '@/store/session-removal'
+
+interface InFlightPortalJob {
+  epoch: PortalSyncEpoch
+  promise: Promise<void>
+}
 
 const SYNC_TIMEOUT_MS = 8_000
 const TREE_SYNC_TIMEOUT_MS = 15_000
-const inFlightSync = new Map<string, Promise<void>>()
-const inFlightProjectSessions = new Map<string, Promise<void>>()
+const inFlightSync = new Map<string, InFlightPortalJob>()
+const inFlightProjectSessions = new Map<string, InFlightPortalJob>()
+const inFlightProjectSessionsMore = new Map<string, InFlightPortalJob>()
 // Membership writes to one chat can overlap (different targets are different mutation keys) and
 // their replies can land out of order. A reply patches the row only when its revision is newer
 // than the last one applied, or equal and from a newer write (identical in-flight writes share one
@@ -79,6 +108,80 @@ interface MembershipWrites {
   pending: Set<number>
 }
 const membershipWrites = new Map<string, MembershipWrites>()
+// A sidebar page read before a membership write landed can be merged after it and still carry the
+// old `project_id`. Each confirmed write takes the next epoch; a page whose read began at an older
+// epoch keeps the written value for that chat instead of reverting it.
+let membershipWriteEpoch = 0
+const landedMemberships = new Map<
+  string,
+  { epoch: number; owner: AgentSidebarOwner; projectId: string | null; sessionId: string }
+>()
+
+type MembershipWriteIdentity = NonNullable<Parameters<typeof setSessionProjectMembershipRemote>[3]>['identity']
+
+type RowIdentityShape = {
+  _lineage_ids?: null | string[]
+  _lineage_root_id?: null | string
+  id: string
+}
+
+function carriedPortalProjectSessionKeys(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): string[] {
+  const committed = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]?.sessions
+
+  if (!committed?.length) {
+    return []
+  }
+
+  const freshIds = new Set<string>()
+
+  for (const row of [...freshRows, ...freshShelfRows]) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshIds.add(id)
+      }
+    }
+  }
+
+  const excluded = new Set<string>()
+
+  for (const row of committed) {
+    const ids = tombstoneRowIds(row).filter(Boolean)
+
+    if (ids.length === 0 || ids.some(id => freshIds.has(id))) {
+      continue
+    }
+
+    for (const id of ids) {
+      excluded.add(deltaSessionExclusionKey(owner, id))
+    }
+  }
+
+  return [...excluded]
+}
+
+function recordPortalProjectHeadCommit(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  startedAt: number,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): void {
+  recordDeltaRefreshCommit({
+    connectionId: owner.connectionId,
+    excludedSessionKeys: carriedPortalProjectSessionKeys(owner, projectId, freshRows, freshShelfRows),
+    kind: 'owner',
+    profile: owner.profile,
+    projectId,
+    startedAt,
+    target: 'portalProjects'
+  })
+}
+
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
   const activeProfile = ($activeGatewayProfile.get() || 'default').trim().toLowerCase()
@@ -138,6 +241,13 @@ export function patchLoadedSessionProjectId(
   projectId: string | null,
   source?: PortalCarrySource
 ): void {
+  landedMemberships.set(portalOptimisticKey(owner, sessionId), {
+    epoch: ++membershipWriteEpoch,
+    owner,
+    projectId,
+    sessionId
+  })
+
   const current = $sessions.get()
   let changed = false
   let loaded = false
@@ -173,6 +283,52 @@ export function patchLoadedSessionProjectId(
       tombstones: source?.tombstones
     })
   }
+}
+
+/** Taken before a sidebar page is requested; pass it to {@link keepLandedPortalMemberships}. */
+export function captureMembershipWriteEpoch(): number {
+  return membershipWriteEpoch
+}
+
+/** Give back every chat whose membership write landed after `readEpoch` the value that write
+ *  confirmed: the page was read before the write and its `project_id` is the past. */
+export function keepLandedPortalMemberships(rows: SessionInfo[], readEpoch: number): SessionInfo[] {
+  if (readEpoch >= membershipWriteEpoch) {
+    return rows
+  }
+
+  const newer = [...landedMemberships.values()].filter(write => write.epoch > readEpoch)
+
+  if (newer.length === 0) {
+    return rows
+  }
+
+  let changed = false
+
+  const next = rows.map(row => {
+    // A compressed chat's row matches writes under its root and its tip id: the newest one wins.
+    let write: (typeof newer)[number] | undefined
+
+    for (const item of newer) {
+      if (
+        (!write || item.epoch > write.epoch) &&
+        sessionMatchesStoredId(row, item.sessionId) &&
+        sessionRowMatchesPortalOwner(row, item.owner)
+      ) {
+        write = item
+      }
+    }
+
+    if (!write || (Object.hasOwn(row, 'project_id') && row.project_id === write.projectId)) {
+      return row
+    }
+
+    changed = true
+
+    return { ...row, project_id: write.projectId }
+  })
+
+  return changed ? next : rows
 }
 
 /** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat
@@ -237,9 +393,12 @@ export function portalSessionRowFor(
   const prefix = portalProjectCacheKey(owner, '')
 
   for (const [key, entry] of Object.entries(hydrated)) {
-    const row = key.startsWith(prefix)
-      ? entry.sessions?.find(item => item.id === sessionId || sessionMatchesStoredId(item, sessionId))
-      : undefined
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    const match = (item: SessionInfo) => item.id === sessionId || sessionMatchesStoredId(item, sessionId)
+    const row = entry.sessions?.find(match) ?? entry.shelfSessions?.find(match)
 
     if (row) {
       return row
@@ -371,9 +530,10 @@ export async function persistPortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
-  localProjectId?: string
+  localProjectId?: string,
+  identity?: MembershipWriteIdentity
 ): Promise<boolean> {
-  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId)) === 'landed'
+  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId, identity)) === 'landed'
 }
 
 /** `refused`: the backend definitively rejected the write. `unknown`: it failed in a way (timeout,
@@ -384,7 +544,8 @@ async function writePortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
-  localProjectId?: string
+  localProjectId?: string,
+  identity?: MembershipWriteIdentity
 ): Promise<MembershipWriteOutcome> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
@@ -402,7 +563,12 @@ async function writePortalSessionMembership(
   const carrySource = capturePortalMembershipSource(owner, sessionId)
 
   try {
-    const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
+    const res = await setSessionProjectMembershipRemote(
+      sessionId,
+      membership,
+      scopeForPortalOwner(owner),
+      ...(identity ? [{ identity }] : [])
+    )
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
     const { applied } = writes
@@ -506,18 +672,45 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
   )
 }
 
-/** Fetch the complete session list for one backend project from its owning `(connectionId, profile)`.
- *  Never reads the active gateway's unscoped `$projectTree`. */
+async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
+  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
+
+  if (!gateway) {
+    return false
+  }
+
+  await gateway.waitForCapabilities?.()
+
+  return gateway.projectSessionsPaging === true
+}
+
+function dropTombstonedPortalRows(
+  rows: SessionInfo[],
+  removalSnapshot: ReturnType<typeof captureSessionTombstoneGenerations>
+): SessionInfo[] {
+  const tombstones = $removedSessionIds.get()
+
+  return rows.filter(
+    row => !tombstoneRowIds(row).some(id => tombstones.has(id) || sessionRemovalIntersected(removalSnapshot, id))
+  )
+}
+
+/** Fetch the session list (or first 25-row page on S4 gateways) for one backend project from its
+ *  owning `(connectionId, profile)`. Never reads the active gateway's unscoped `$projectTree`. */
 export function fetchPortalProjectSessions(
   owner: AgentSidebarOwner,
   projectId: string,
   options: { force?: boolean } = {}
 ): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlightProjectSessions.get(key)
 
-  if (existing) {
-    return existing
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
   }
 
   const cached = $portalProjectSessions.get()[key]
@@ -528,35 +721,158 @@ export function fetchPortalProjectSessions(
 
   setPortalProjectSessionsLoading(owner, projectId, true)
   const requestedAt = portalCarryClock()
+  const removalSnapshot = captureSessionTombstoneGenerations()
+  const syncEpoch = capturePortalSyncEpoch(owner)
+
+  const job = (async () => {
+    const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
+    const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
+    const params = paged
+      ? {
+          limit: PROJECT_SESSIONS_PAGE_SIZE,
+          profile: owner.profile,
+          project_id: projectId,
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+        }
+      : { profile: owner.profile, project_id: projectId }
+    const fetchStartedAt = nextDeltaFenceTick()
+
+    const payload = await requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
+      owner.connectionId,
+      owner.profile,
+      'projects.project_sessions',
+      params,
+      TREE_SYNC_TIMEOUT_MS
+    )
+
+    if (!isPortalSyncCurrent(owner, syncEpoch)) {
+      return
+    }
+
+    const node = payload?.project ?? null
+    const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
+    const shelfRows = dropTombstonedPortalRows(
+      (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner)),
+      removalSnapshot
+    )
+    const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
+    const sessionCount =
+      typeof node?.sessionCount === 'number' && Number.isFinite(node.sessionCount)
+        ? Math.max(rows.length, node.sessionCount)
+        : rows.length
+    const isPagedNode = typeof node?.hasMore === 'boolean'
+
+    observePortalBackendSessionsSupport(owner, [...rows, ...shelfRows])
+    setPortalProjectSessionsLoaded(
+      owner,
+      projectId,
+      rows,
+      sessionIds,
+      sessionCount,
+      isPagedNode
+        ? {
+            hasMore: Boolean(node?.hasMore),
+            nextCursor: node?.nextCursor ?? null,
+            removalSnapshot,
+            shelfSessions: shelfRows
+          }
+        : undefined
+    )
+    recordPortalProjectHeadCommit(owner, projectId, fetchStartedAt, rows, shelfRows)
+    reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
+  })()
+    .catch(() => {
+      if (isPortalSyncCurrent(owner, syncEpoch)) {
+        setPortalProjectSessionsFailed(owner, projectId)
+      }
+    })
+    .finally(() => {
+      if (inFlightProjectSessions.get(key)?.promise === job) {
+        inFlightProjectSessions.delete(key)
+      }
+    })
+
+  inFlightProjectSessions.set(key, { epoch: syncEpoch, promise: job })
+
+  return job
+}
+
+/** Fetch the next 25 older chats for a paged backend project and append without duplicates. */
+export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
+  const key = portalProjectCacheKey(owner, projectId)
+  const existing = inFlightProjectSessionsMore.get(key)
+
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
+  }
+
+  const cached = $portalProjectSessions.get()[key]
+
+  if (!cached?.hasMore || !cached.nextCursor) {
+    return Promise.resolve()
+  }
+
+  const cursor = cached.nextCursor
+  setPortalProjectSessionsLoadingMore(owner, projectId, true)
+  const requestedAt = portalCarryClock()
+  const removalSnapshot = captureSessionTombstoneGenerations()
+  const syncEpoch = capturePortalSyncEpoch(owner)
 
   const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
     owner.profile,
     'projects.project_sessions',
-    { profile: owner.profile, project_id: projectId },
+    {
+      cursor,
+      limit: PROJECT_SESSIONS_PAGE_SIZE,
+      profile: owner.profile,
+      project_id: projectId
+    },
     TREE_SYNC_TIMEOUT_MS
   )
     .then(payload => {
+      if (!isPortalSyncCurrent(owner, syncEpoch)) {
+        return
+      }
+
       const node = payload?.project ?? null
-      const rows = node ? flattenProjectTreeSessions(node, owner) : []
-      const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
+      const pageRows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
+      const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : pageRows.map(row => row.id)
       const sessionCount =
         typeof node?.sessionCount === 'number' && Number.isFinite(node.sessionCount)
-          ? Math.max(rows.length, node.sessionCount)
-          : rows.length
+          ? node.sessionCount
+          : cached.sessionCount
 
-      observePortalBackendSessionsSupport(owner, rows)
-      setPortalProjectSessionsLoaded(owner, projectId, rows, sessionIds, sessionCount)
-      reconcilePortalCarriedSessions(owner, rows, requestedAt)
+      observePortalBackendSessionsSupport(owner, pageRows)
+      const applied = appendPortalProjectSessionsPage(owner, projectId, pageRows, {
+        expectedCursor: cursor,
+        hasMore: Boolean(node?.hasMore),
+        nextCursor: node?.nextCursor ?? null,
+        removalSnapshot,
+        sessionCount,
+        sessionIds
+      })
+
+      if (applied) {
+        reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
+      }
     })
     .catch(() => {
-      setPortalProjectSessionsFailed(owner, projectId)
+      if (isPortalSyncCurrent(owner, syncEpoch)) {
+        setPortalProjectSessionsLoadingMore(owner, projectId, false)
+      }
     })
     .finally(() => {
-      inFlightProjectSessions.delete(key)
+      if (inFlightProjectSessionsMore.get(key)?.promise === job) {
+        inFlightProjectSessionsMore.delete(key)
+      }
     })
 
-  inFlightProjectSessions.set(key, job)
+  inFlightProjectSessionsMore.set(key, { epoch: syncEpoch, promise: job })
 
   return job
 }
@@ -564,56 +880,104 @@ export function fetchPortalProjectSessions(
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
  *  Deduplicates concurrent requests per agent and degrades quietly when offline or on older backends. */
 export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = agentSidebarKey(owner)
   const existing = inFlightSync.get(key)
 
-  if (existing) {
-    return existing
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
   }
 
-  const job = Promise.allSettled([
-    requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
-      owner.connectionId,
-      owner.profile,
-      'projects.list',
-      { profile: owner.profile },
-      SYNC_TIMEOUT_MS
-    ),
-    requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
-      owner.connectionId,
-      owner.profile,
-      'projects.tree',
-      { preview_limit: 3, profile: owner.profile },
-      TREE_SYNC_TIMEOUT_MS
-    )
-  ])
-    .then(([listResult, treeResult]) => {
-      if (listResult.status === 'fulfilled') {
-        mergeBackendPortalProjects(owner, listResult.value?.projects ?? [])
-      }
+  const syncEpoch = capturePortalSyncEpoch(owner)
+  const job = (async () => {
+    const removalSnapshot = captureSessionTombstoneGenerations()
+    const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
+    const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
+    const treeParams = paged
+      ? {
+          per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+          profile: owner.profile,
+          ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+        }
+      : { preview_limit: 3, profile: owner.profile }
+    const treeFetchStartedAt = nextDeltaFenceTick()
 
-      if (treeResult.status === 'fulfilled') {
-        const allNodes = treeResult.value?.projects ?? []
-        const previewRows = allNodes.flatMap(node => node.previewSessions ?? [])
-        observePortalBackendSessionsSupport(owner, previewRows)
-        const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
-        const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit)
-        const expanded = $portalProjectExpanded.get()
+    const [listResult, treeResult] = await Promise.allSettled([
+      requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
+        owner.connectionId,
+        owner.profile,
+        'projects.list',
+        { profile: owner.profile },
+        SYNC_TIMEOUT_MS
+      ),
+      requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
+        owner.connectionId,
+        owner.profile,
+        'projects.tree',
+        treeParams,
+        TREE_SYNC_TIMEOUT_MS
+      )
+    ])
 
-        for (const projectId of changedHydratedIds) {
-          if (expanded[projectId]) {
-            void fetchPortalProjectSessions(owner, projectId, { force: true })
-          } else {
-            markPortalProjectSessionsStale(owner, projectId)
-          }
+    if (!isPortalSyncCurrent(owner, syncEpoch)) {
+      return
+    }
+
+    if (listResult.status === 'fulfilled') {
+      mergeBackendPortalProjects(owner, listResult.value?.projects ?? [])
+    }
+
+    if (treeResult.status === 'fulfilled') {
+      const allNodes = treeResult.value?.projects ?? []
+      const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
+      observePortalBackendSessionsSupport(owner, previewRows)
+      const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
+      const nonExplicitShelf = dropTombstonedPortalRows(
+        allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
+        removalSnapshot
+      )
+      setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
+      recordDeltaRefreshCommit({
+        connectionId: owner.connectionId,
+        kind: 'owner',
+        profile: owner.profile,
+        projectId: '__no_project__',
+        startedAt: treeFetchStartedAt,
+        target: 'portalProjects'
+      })
+      const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
+
+      for (const node of explicit) {
+        if (node.id && typeof node.hasMore === 'boolean') {
+          recordPortalProjectHeadCommit(
+            owner,
+            node.id,
+            treeFetchStartedAt,
+            node.previewSessions ?? [],
+            node.shelfSessions ?? []
+          )
         }
       }
-    })
-    .finally(() => {
-      inFlightSync.delete(key)
-    })
+      const expanded = $portalProjectExpanded.get()
 
-  inFlightSync.set(key, job)
+      for (const projectId of changedHydratedIds) {
+        if (expanded[projectId]) {
+          void fetchPortalProjectSessions(owner, projectId, { force: true })
+        } else {
+          markPortalProjectSessionsStale(owner, projectId)
+        }
+      }
+    }
+  })().finally(() => {
+    if (inFlightSync.get(key)?.promise === job) {
+      inFlightSync.delete(key)
+    }
+  })
+
+  inFlightSync.set(key, { epoch: syncEpoch, promise: job })
 
   return job
 }
@@ -942,10 +1306,11 @@ async function moveSessionToLocalPortalProject(
   owner: AgentSidebarOwner,
   sessionId: string,
   project: Pick<PortalProject, 'id'>,
-  backendCapable: boolean
+  backendCapable: boolean,
+  identity?: MembershipWriteIdentity
 ): Promise<boolean> {
   if (backendCapable) {
-    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id)
+    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity)
   }
 
   moveSessionToPortalProject(owner, sessionId, project.id)
@@ -957,19 +1322,92 @@ export interface PortalMembershipUndoTarget {
   backendSupported: boolean
   storedProjectId: string | null | undefined
   fallbackProject: Pick<PortalProject, 'backend' | 'id' | 'path'> | null
+  /** Where the move being undone left the chat: its stored `project_id` and, for a local-only
+   *  project, its local filing. Undo restores only while the chat is still there. */
+  movedTo?: { localProjectId?: string; storedProjectId: string | null }
+}
+
+/** Whether a move of this window newer than the chat's newest landed one is still in flight: the
+ *  stored membership and local filing an Undo fence reads do not show it yet. An older write still
+ *  in flight cannot repaint the landed move (its reply is ordered by revision), so it does not count.
+ *  Without a landed revision to order by, any write in flight counts. */
+function membershipWritePending(owner: AgentSidebarOwner, sessionId: string): boolean {
+  const writes = membershipWrites.get(portalOptimisticKey(owner, sessionId))
+
+  if (!writes?.pending.size) {
+    return false
+  }
+
+  const landed = writes.applied?.generation
+
+  return landed === undefined || [...writes.pending].some(generation => generation > landed)
+}
+
+/** The fence an Undo write is sent on, read when Undo runs: `null` when the chat has moved on since
+ *  the move being undone, a newer move of this window is still in flight, or its stored membership
+ *  can't be read, so the restore must not be sent; `undefined` when there is nothing to check. */
+async function undoFence(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  movedTo: PortalMembershipUndoTarget['movedTo']
+): Promise<MembershipWriteIdentity | null | undefined> {
+  if (!movedTo) {
+    return undefined
+  }
+
+  if (membershipWritePending(owner, sessionId)) {
+    return null
+  }
+
+  let snapshot
+
+  try {
+    snapshot = await getSessionMutationSnapshot(sessionId, scopeForPortalOwner(owner))
+  } catch {
+    return null
+  }
+
+  // A move started while the snapshot was read is not in it either.
+  if (membershipWritePending(owner, sessionId)) {
+    return null
+  }
+
+  if (!snapshot || !Object.hasOwn(snapshot, 'project_id')) {
+    return undefined
+  }
+
+  const localMoved =
+    movedTo.localProjectId !== undefined && portalLocalFilingFor(owner, sessionId) !== movedTo.localProjectId
+
+  if (!snapshot.exists || (snapshot.project_id ?? null) !== movedTo.storedProjectId || localMoved) {
+    return null
+  }
+
+  return {
+    expected_revision: snapshot.runtime_revision,
+    ...(typeof snapshot.runtime_generation === 'number' ? { expected_generation: snapshot.runtime_generation } : {}),
+    request_id: randomUuid()
+  }
 }
 
 /** Exact Undo restore: on capable backends, restores the exact prior `sessions.project_id` tri-state
- *  (`assigned`, `detached`, or `auto` / `NULL`); on older backends, uses the legacy local/cwd Undo. */
+ *  (`assigned`, `detached`, or `auto` / `NULL`); on older backends, uses the legacy local/cwd Undo.
+ *  A chat moved again after the move being undone (here or on another device) stays where it is. */
 export async function restorePortalSessionMembershipSynced(
   owner: AgentSidebarOwner,
   sessionId: string,
   prior: PortalMembershipUndoTarget
 ): Promise<boolean> {
   if (prior.backendSupported || ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
+    const identity = await undoFence(owner, sessionId, prior.movedTo)
+
+    if (identity === null) {
+      return false
+    }
+
     // A chat filed in a local-only project had an `auto` backend membership plus its local filing.
     if ((prior.storedProjectId ?? null) === null && prior.fallbackProject && !prior.fallbackProject.backend) {
-      return moveSessionToLocalPortalProject(owner, sessionId, prior.fallbackProject, true)
+      return moveSessionToLocalPortalProject(owner, sessionId, prior.fallbackProject, true, identity)
     }
 
     const membership: ProjectMembershipEdit =
@@ -979,7 +1417,7 @@ export async function restorePortalSessionMembershipSynced(
           ? { project_id: prior.storedProjectId, state: 'assigned' }
           : { state: 'auto' }
 
-    return persistPortalSessionMembership(owner, sessionId, membership)
+    return persistPortalSessionMembership(owner, sessionId, membership, undefined, identity)
   }
 
   return moveSessionToPortalProjectSynced(owner, sessionId, prior.fallbackProject, {

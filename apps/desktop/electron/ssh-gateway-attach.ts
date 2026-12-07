@@ -1,4 +1,7 @@
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+import type { SshGatewayAttachErrorKind } from '../../shared/src/ssh-gateway-attach-errors'
+
+export { sshGatewayAttachErrorKind, withSshGatewayAttachKind } from '../../shared/src/ssh-gateway-attach-errors'
 
 import { GATEWAY_TICKET_PURPOSES, type GatewayEndpoint, type GatewayTicketPurpose } from './local-gateway'
 /**
@@ -134,7 +137,7 @@ function profileArgs(profile: string): string {
 
   // Leaving `--profile` off would also follow the saved active_profile: refuse a name that is not one.
   if (!pinned) {
-    throw attachError(`The remote Hermes profile '${String(profile).trim()}' is not a valid profile name. Select an existing remote profile.`, 'gateway-attach-refused')
+    throw attachError(`The remote Hermes profile '${String(profile).trim()}' is not a valid profile name. Select an existing remote profile.`, 'gateway-attach-refused', {}, { optOut: false })
   }
 
   // backendProfileArg only passes a profile slug, so it needs no quoting.
@@ -261,8 +264,18 @@ export function ticketsServeCommand(hermes: RemoteHermesCommand, profile: string
   return `${hermes}${profileArgs(profile)} gateway tickets --serve --json`
 }
 
-function attachError(message: string, kind: string, extra: Record<string, unknown> = {}): Error {
-  return Object.assign(new Error(message), { kind, ...extra })
+/** The way out of an attach failure on a host the private `serve --isolated` path would serve. */
+export const SSH_GATEWAY_ATTACH_OPT_OUT = 'To connect without the host gateway, launch Desktop with --no-ssh-gateway-attach.'
+
+// Every attach failure but a Windows service session (never attached) and a refused profile name
+// (refused on either path) ends with the opt-out: the private serve path still serves that host.
+function attachError(
+  message: string,
+  kind: SshGatewayAttachErrorKind,
+  extra: Record<string, unknown> = {},
+  { optOut = kind !== 'gateway-not-running' }: { optOut?: boolean } = {}
+): Error {
+  return Object.assign(new Error(optOut ? `${message}\n${SSH_GATEWAY_ATTACH_OPT_OUT}` : message), { kind, ...extra })
 }
 
 /** Loopback-only, bare-origin, session-authority endpoint (the same rule as a local one). */

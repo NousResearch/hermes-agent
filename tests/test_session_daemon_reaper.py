@@ -45,3 +45,21 @@ def test_session_teardown_terminates_daemons_under_the_session_basetemp_only(tmp
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=5)
+
+
+@pytest.mark.platforms("posix")
+def test_a_process_whose_environment_raises_systemerror_is_skipped_not_fatal(tmp_path, monkeypatch):
+    # psutil's macOS C extension can surface a failed sysctl(KERN_PROCARGS2) as SystemError;
+    # the reaper runs from pytest_unconfigure, so an escape there fails a file that passed.
+    import psutil
+
+    def _proc(pid, environ):
+        return SimpleNamespace(pid=pid, environ=environ)
+
+    def _unreadable():
+        raise SystemError("<built-in function proc_environ> returned a result with an exception set")
+
+    home = tmp_path / "hermes"
+    procs = [_proc(101, _unreadable), _proc(102, lambda: {"HERMES_HOME": str(home)})]
+    monkeypatch.setattr(psutil, "process_iter", lambda: procs)
+    assert suite_conftest._processes_with_hermes_home_under([tmp_path]) == [102]

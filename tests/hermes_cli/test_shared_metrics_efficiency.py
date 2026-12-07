@@ -170,7 +170,7 @@ def test_several_known_causes_before_one_cold_read_are_one_break(direct_runtime,
     eff.record_cache_break(agent, "compression")
     eff.record_cache_break(agent, "model_switch")
     _turn("s1", "t2", {"completed": True}, calls=[_usage(9_000, cache_read=0)])
-    assert _rows(tmp_path, "hermes.cache_break.count") == [(_dims(**ROUTE, cause="compression"), 1)]
+    assert _rows(tmp_path, "hermes.cache_break.count") == [(_dims(**ROUTE, cause="compression", prefix_diverged_at="not_measured"), 1)]
 
 
 def test_cache_breaks_count_known_causes_once_and_unannounced_cold_reads_as_misses(direct_runtime, tmp_path,
@@ -196,8 +196,38 @@ def test_cache_breaks_count_known_causes_once_and_unannounced_cold_reads_as_miss
     eff.record_cache_break(SimpleNamespace(**vars(_agent()), _persist_disabled=True), "compression")
 
     assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
-        (_dims(**ROUTE, cause="compression"), 1), (_dims(**ROUTE, cause="provider_reported_miss"), 1),
-        (_dims(**ROUTE, cause="cache_expired"), 1), (_dims(**ROUTE, cause="toolset_change"), 1)])
+        (_dims(**ROUTE, cause="compression", prefix_diverged_at="not_measured"), 1),
+        (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="unknown"), 1),
+        (_dims(**ROUTE, cause="cache_expired", prefix_diverged_at="unknown"), 1),
+        (_dims(**ROUTE, cause="toolset_change", prefix_diverged_at="not_measured"), 1)])
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(tmp_path):
+    """Each miss names the first piece of the previous answered request that differs: none when the
+    prompt only grew (the provider dropped it), else the piece's kind. No content leaves."""
+    agent = _agent()
+    system = {"role": "system", "content": "secret-system-text"}
+    user = {"role": "user", "content": "secret-user-text"}
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    requests = [
+        ([system, user], 8_000),
+        ([system, user, {"role": "assistant", "content": "a"}, user], 0),  # only grew: provider's miss
+        ([system, user, {"role": "assistant", "content": "a"}, user], 8_000),
+        ([{"role": "system", "content": "rebuilt"}, user], 0),  # Hermes rewrote the system prompt
+    ]
+    for i, (messages, cache_read) in enumerate(requests):
+        eff.observe_request_prefix(agent, {"model": "model-a", "tools": agent.tools, "messages": messages})
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request, usage=_usage(9_000, cache_read=cache_read))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == sorted([
+        (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="none"), 1),
+        (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="system"), 1)])
+    assert "secret" not in json.dumps(_stored_values(tmp_path, "hermes.cache_break.count"))
 
 
 def test_prompt_rebuild_names_a_model_switch_apart_from_other_rebuilds(monkeypatch):
@@ -220,6 +250,7 @@ def test_nothing_is_recorded_while_disabled(direct_runtime, tmp_path, monkeypatc
     assert not getattr(agent, "_shared_metrics_tool_outputs", None)
     eff.record_cache_break(agent, "compression")
     eff.observe_request_tools(agent, agent.tools)
+    eff.observe_request_prefix(agent, {"model": "model-a", "messages": [{"role": "user", "content": "x"}]})
     assert not (tmp_path / "hermes-home" / "telemetry").exists()
 
 

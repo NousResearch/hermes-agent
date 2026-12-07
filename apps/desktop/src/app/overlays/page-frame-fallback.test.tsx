@@ -38,11 +38,11 @@ describe('a routed page while its code loads', () => {
     expect(header.querySelector('h1')).toBeTruthy()
   })
 
-  it('frames the Settings route as an agent page with eyebrow when it names an agent', () => {
+  it('frames the Settings route as an agent page with its breadcrumb when it names an agent', () => {
     const { container } = renderPending(<SettingsFrameFallback onClose={vi.fn()} />, '/settings?agentProfile=work')
 
     expect(screen.queryByRole('complementary')).toBeNull()
-    expect(container.querySelector('.page-frame-eyebrow')).toBeTruthy()
+    expect(container.querySelector('.page-frame-breadcrumb')).toBeTruthy()
   })
 
   it('gives a workspace page its known title in the page column', () => {

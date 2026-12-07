@@ -105,7 +105,8 @@ def test_the_webapp_owns_its_port_before_mounting_the_dashboard(tmp_path):
     report = _run(tmp_path, spec)
     assert report["start_error"] is None, report.get("start_traceback")
     assert report["rival_listen"] == "EADDRINUSE"
-    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None}
+    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None,
+                                "bind_host": "127.0.0.1"}
 
 
 def test_the_webapp_port_accepts_connections_before_the_dashboard_mounts(tmp_path):

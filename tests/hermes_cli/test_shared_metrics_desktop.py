@@ -331,6 +331,31 @@ def test_first_time_counters_keep_their_codes_and_collapse_anything_else(marks):
     assert "Lisbon" not in json.dumps(rows) and "teal" not in json.dumps(rows) and "hate" not in json.dumps(rows)
 
 
+def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
+    """Sign in, first result, sticking and update counters report closed codes only: a failure
+    reason, a skill name or an email the client invented is ``other``, never its own row or text."""
+    params = {
+        "day": "2026-09-26",
+        "actions": [
+            {"action": "ia.sign_in.shown", "via": "state", "count": 1},
+            {"action": "ia.sign_in.failed_timed_out", "via": "state", "count": 1},
+            {"action": "ia.first_result.proactive", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill", "via": "state", "count": 1},
+            {"action": "ia.update.started", "via": "state", "count": 2},
+            {"action": "ia.update.web_refresh", "via": "click", "count": 1},
+            {"action": "ia.sign_in.failed_private@example.com", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill_my-secret-skill", "via": "state", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.sign_in.shown", "ia.sign_in.failed_timed_out", "ia.first_result.proactive", "ia.sticking.first_skill",
+        "ia.update.started", "ia.update.web_refresh", "other",
+    }
+    assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
+
+
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},
@@ -349,3 +374,51 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
     _rpc("shared_metrics.desktop_long_frames", day="2026-09-26", visible_ms=10 * 60_000)
     assert _stored(contract.DESKTOP_LONG_FRAMES_METRIC) == [
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
+
+
+def test_hadesk_378_voice_areas_actions_toggles_keep_closed_codes(marks):
+    """The simplified composer's voice loop: adoption areas, button presses, and the two toggles.
+
+    Every id it sends must land as itself (or as ``other`` when unknown), never invent a dimension:
+    the client and the backend share the same closed tables, and a replay latches once."""
+    for area in (
+        "voice_wake_word_on", "voice_wake_word_fired", "voice_read_aloud_on",
+        "voice_read_aloud_played", "voice_dictation", "voice_conversation",
+        "voice_made_up_area",
+    ):
+        assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("other", 1), ("voice_conversation", 1), ("voice_dictation", 1),
+        ("voice_read_aloud_on", 1), ("voice_read_aloud_played", 1),
+        ("voice_wake_word_fired", 1), ("voice_wake_word_on", 1)]
+
+    actions = [
+        ("composer.voice_options", "click"), ("composer.dictate", "click"),
+        ("voice.wake_word.on", "menu"), ("voice.wake_word.off", "menu"),
+        ("voice.read_aloud.on", "menu"), ("voice.read_aloud.off", "menu"),
+        ("composer.voice", "click"), ("composer.attach", "click"),
+        ("composer.send", "click"), ("composer.cancel", "click"),
+        ("composer.made_up_action", "click"),
+    ]
+    assert _rpc(
+        "shared_metrics.desktop_daily", day=TODAY,
+        actions=[{"action": action, "via": via, "count": 1} for action, via in actions],
+    )["result"] == {"recorded": True}
+
+    stored = {(dims["action"], dims["via"]) for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)}
+    assert ("composer.voice_options", "click") in stored
+    assert ("composer.dictate", "click") in stored
+    assert ("voice.wake_word.on", "menu") in stored
+    assert ("voice.read_aloud.off", "menu") in stored
+    assert ("other", "click") in stored
+    assert ("composer.made_up_action", "click") not in stored
+
+    # Flipping either quick toggle off reports a feature_disabled dislike with its closed target.
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="wake_word")
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="read_aloud")
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="made_up_toggle")
+
+    assert [(d["signal"], d["target"]) for _, d in marks.rows][-3:] == [
+        ("feature_disabled", "wake_word"), ("feature_disabled", "read_aloud"), ("feature_disabled", "other")]
+    _assert_valid(marks.rows)

@@ -189,8 +189,9 @@ def _legacy_artifacts(package, version: str, target: str, assets: dict) -> list[
     The pre-PM installer fetched only llama.cpp's own release assets. On Linux PM also pins the
     libgomp .deb, so an adopted engine there records fewer archives than the lock and counts as
     outdated: usable now (its manifest proves it ran against the host's libgomp), update offered."""
-    shas = [assets.get(name) for name in package._asset_names(version, target)]
-    if not shas or not all(isinstance(sha, str) and _SHA256.fullmatch(sha) for sha in shas):
+    raw_shas = [assets.get(name) for name in package._asset_names(version, target)]
+    shas = [sha for sha in raw_shas if isinstance(sha, str) and _SHA256.fullmatch(sha)]
+    if not shas or len(shas) != len(raw_shas):
         return None
     return shas
 

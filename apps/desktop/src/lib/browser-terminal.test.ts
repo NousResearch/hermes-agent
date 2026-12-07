@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'

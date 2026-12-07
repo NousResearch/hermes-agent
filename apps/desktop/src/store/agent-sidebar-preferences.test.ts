@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import './session-states'
 
 import { beforeEach, expect, it, vi } from 'vitest'

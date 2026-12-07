@@ -46,7 +46,7 @@ from hermes_cli.web_server_profiles import (
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, SessionId, StorageState
-from persistence.conversation.sessions import SessionCountQuery
+from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
@@ -475,17 +475,62 @@ def _fold_case(text: str) -> str:
     return text.casefold().replace("\u0307", "").replace("\u0131", "i")
 
 
-def _pinned_conversation(store, row: dict[str, Any], owner) -> bool:
-    """A pinned row, or one whose delete removes a pinned record: the writer's own target walk (every segment of
-    the conversation, a sibling continuation, a delegate subtree), so no unlisted record escapes the check. A
-    walk the store refuses counts as pinned: a clean-up must not offer what it cannot vouch for."""
-    if row.get("pinned"):
-        return True
-    try:
-        targets = store.runtime.delete_footprint(SessionId(row["id"]), owner=owner).targets
-    except AuthorityRefusal:
-        return True
-    return any((record := store.sessions.get(SessionId(sid))) is not None and record.pinned for sid in targets)
+class _PinnedReach:
+    """Whether a listed row's delete would remove a pinned record, by the writer's own target walk
+    (``delete_footprint``: every segment of the conversation, a sibling continuation, a delegate subtree),
+    so no unlisted record escapes the check. A walk the store refuses counts as pinned: a clean-up must not
+    offer what it cannot vouch for.
+
+    The walk scans the store, so it runs only for rows that share a family with a pinned record. Every edge
+    the walk follows (a continuation, a reset segment, a delegate child) is a parent link or a
+    ``_delegate_from`` marker, so one read of those links per profile tells which rows can reach a pin."""
+
+    def __init__(self, store, owner) -> None:
+        self._store, self._owner = store, owner
+        self._hot: Optional[set[str]] = None
+
+    def _families_with_a_pin(self) -> set[str]:
+        entries = self._store.sessions.list_sessions(
+            SessionQuery(include_children=True, include_subagents=True, include_archived=True, include_hidden=True,
+                         include_pinned=True, project_compression_tips=False),
+            SessionWindow(limit=None), compact_rows=True, include_preview=False)
+        link: dict[str, str] = {}  # union-find over parent links and delegate markers
+
+        def root(sid: str) -> str:
+            while (up := link.get(sid, sid)) != sid:
+                link[sid] = link.get(up, up)
+                sid = up
+            return sid
+
+        def join(child: str, parent: Optional[str]) -> None:
+            if parent:
+                link[root(child)] = root(parent)
+
+        pinned = []
+        for entry in entries:
+            record = entry.session
+            join(record.session_id, record.parent_session_id)
+            if record.pinned:
+                pinned.append(record.session_id)
+        for sid in self._store.sessions.session_ids_with_model_config_key("_delegate_from") if pinned else ():
+            record = self._store.sessions.get(sid)
+            marker = None if record is None else record.model_config.get("_delegate_from")
+            join(sid, marker if isinstance(marker, str) else None)
+        hot = {root(sid) for sid in pinned}
+        return {entry.session.session_id for entry in entries if root(entry.session.session_id) in hot}
+
+    def __call__(self, row: dict[str, Any]) -> bool:
+        if row.get("pinned"):
+            return True
+        if self._hot is None:
+            self._hot = self._families_with_a_pin()
+        if row["id"] not in self._hot:
+            return False
+        try:
+            targets = self._store.runtime.delete_footprint(SessionId(row["id"]), owner=self._owner).targets
+        except AuthorityRefusal:
+            return True
+        return any((record := self._store.sessions.get(SessionId(sid))) is not None and record.pinned for sid in targets)
 
 
 @dataclass(frozen=True)
@@ -510,7 +555,8 @@ class _ListRowFilter:
         return (bool(self.search) or self.active_before is not None or self.max_messages is not None
                 or self.exclude_pinned)
 
-    def matches(self, store, row: dict[str, Any]) -> bool:
+    def matches(self, row: dict[str, Any], pinned: Optional[Callable[[dict[str, Any]], bool]]) -> bool:
+        """``pinned``: the profile's :class:`_PinnedReach` while ``exclude_pinned`` is set."""
         if self.archived != "include" and bool(row.get("archived")) != (self.archived == "only"):
             return False
         haystack = _fold_case(f"{row.get('title') or ''}\n{row.get('preview') or ''}\n{row.get('id') or ''}")
@@ -518,7 +564,7 @@ class _ListRowFilter:
         return ((not self.search or self.search in haystack)
                 and (self.active_before is None or 0 < last_active < self.active_before)
                 and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages)
-                and not (self.exclude_pinned and _pinned_conversation(store, row, self.owner)))
+                and not (pinned is not None and pinned(row)))
 
 
 @sessions_router.get("/api/profiles/sessions")
@@ -581,7 +627,8 @@ def get_profiles_sessions(
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
             if row_filter.active:
-                rows = [row for row in rows if row_filter.matches(store, row)]
+                pinned = _PinnedReach(store, row_filter.owner) if row_filter.exclude_pinned else None
+                rows = [row for row in rows if row_filter.matches(row, pinned)]
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return

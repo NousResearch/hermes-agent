@@ -9,7 +9,6 @@ import json
 import pytest
 import pytest_asyncio
 
-from hermes_state_runtime import list_session_admissions
 from tests.gateway.test_bot_receipt_refusal import _refuse, _rpc_connection
 
 pytest_plugins = ['tests.gateway.test_session_bot_retry']
@@ -21,7 +20,7 @@ async def wired(bot, monkeypatch):
     from cron import jobs, scheduler_delivery
     from gateway import config
     from hermes_cli.gateway_client import rpc_error
-    from tools import bot_live_delivery as mailbox
+    from bots import live_delivery as mailbox
 
     loop = asyncio.get_running_loop()
     connection = _rpc_connection(bot)
@@ -44,6 +43,10 @@ async def wired(bot, monkeypatch):
     return bot
 
 
+def _admissions(bot):
+    return bot.authority.persistence.admissions.list(session_id=bot.chat, pending_only=False)
+
+
 def _pending(bot):
     return [json.loads(path.read_text()) for path in (bot.home / 'cron' / 'bot_chat_pending').glob('*.json')]
 
@@ -62,7 +65,7 @@ async def test_a_report_refused_for_owner_state_is_parked_then_admitted_once(wir
     assert receipt['status'] == 'queued', job
     [record] = _pending(bot)
     assert (record['id'], record['status']) == (receipt['delivery_id'], 'queued'), record
-    assert list_session_admissions(bot.authority.db, session_id=bot.chat, pending_only=False) == []
+    assert _admissions(bot) == []
 
     await asyncio.to_thread(drain_legacy_pending)  # still refusing: stays parked, nothing admitted
     assert [r['status'] for r in _pending(bot)] == ['queued']
@@ -71,9 +74,9 @@ async def test_a_report_refused_for_owner_state_is_parked_then_admitted_once(wir
     await asyncio.to_thread(drain_legacy_pending)
     [record] = _pending(bot)
     assert record['status'] == 'transferred' and record['receipt_status'] != 'failed', record
-    rows = list_session_admissions(bot.authority.db, session_id=bot.chat, pending_only=False)
-    assert [row['request_id'] for row in rows] == ['bot:' + receipt['delivery_id']]
-    assert 'Reminder: the tea is ready' in json.dumps(rows[0]['payload'])
+    rows = _admissions(bot)
+    assert [row.request_id for row in rows] == ['bot:' + receipt['delivery_id']]
+    assert 'Reminder: the tea is ready' in json.dumps(dict(rows[0].payload))
 
 
 @pytest.mark.asyncio
@@ -87,4 +90,4 @@ async def test_a_final_refusal_is_still_a_failed_delivery(wired, monkeypatch):
     error = await asyncio.to_thread(_deliver_result, job, 'Reminder: the tea is ready')
     assert error and 'permission_denied' in error, error
     assert _pending(bot) == []
-    assert list_session_admissions(bot.authority.db, session_id=bot.chat, pending_only=False) == []
+    assert _admissions(bot) == []

@@ -163,7 +163,7 @@ def test_busy_owner_refusal_defers_instead_of_failing(tmp_path, monkeypatch):
     import json
 
     from hermes_cli.gateway_client import GatewayRPCError
-    from tools import bot_live_delivery as mailbox
+    from bots import live_delivery as mailbox
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
@@ -187,7 +187,7 @@ def test_terminal_refusal_stays_unverified_and_defers_nothing(tmp_path, monkeypa
     """Every other RPC refusal (permission_denied, admission_conflict, ...) is final for the
     delivery: today's unverified outcome, never a parked record."""
     from hermes_cli.gateway_client import GatewayRPCError
-    from tools import bot_live_delivery as mailbox
+    from bots import live_delivery as mailbox
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
@@ -206,7 +206,7 @@ def test_dial_failure_before_the_send_is_parked_but_a_later_one_is_not(tmp_path,
     no-send: parked like an absent authority. A transport failure after the RPC went out may have
     been admitted, so it keeps the unverified outcome and parks nothing."""
     from hermes_cli.gateway_client import GatewayClientError
-    from tools import bot_live_delivery as mailbox
+    from bots import live_delivery as mailbox
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})

@@ -555,8 +555,14 @@ interface ZoneMenuHit {
 }
 
 /** What a right-click in a zone landed on. A touch/pen hold opens the menu
- *  from a pointer timer with no contextmenu, so its press resolves it too. */
-function zoneMenuHit(target: HTMLElement): ZoneMenuHit {
+ *  from a pointer timer with no contextmenu, so its press resolves it too.
+ *  Presses inside the zone's PORTALED menu bubble through React as well and
+ *  must not retarget it (a tap on Close would close the active tab): null. */
+function zoneMenuHit(target: EventTarget, zone: HTMLElement | null): ZoneMenuHit | null {
+  if (!(target instanceof HTMLElement) || !zone?.contains(target)) {
+    return null
+  }
+
   const chip = target.closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined
 
   return { chip, stripGap: chip === undefined && Boolean(target.closest('[data-zone-tabstrip]')) }
@@ -853,8 +859,8 @@ export function TreeGroup({
       // every one of them — otherwise a right-click off the strip reused the
       // PREVIOUS target, and landing on the uncloseable workspace dropped
       // Close from the menu for a pane that closes fine.
-      onContextMenu={e => setMenuHit(zoneMenuHit(e.target as HTMLElement))}
-      onPointerDownCapture={e => e.pointerType !== 'mouse' && setMenuHit(zoneMenuHit(e.target as HTMLElement))}
+      onContextMenu={e => setMenuHit(zoneMenuHit(e.target, ref.current) ?? menuHit)}
+      onPointerDownCapture={e => e.pointerType !== 'mouse' && setMenuHit(zoneMenuHit(e.target, ref.current) ?? menuHit)}
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >

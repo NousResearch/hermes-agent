@@ -639,6 +639,17 @@ describe('TreeGroup', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     hold(screen.getByText('tool-b', { selector: '[data-zone-body] div' }))
     expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A tap INSIDE the (portaled) menu is not a new target: Close on the
+    // inactive tab's menu closes that tab, not the active one.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-a"]')!, { button: 2 })
+
+    const close = screen.getByRole('menuitem', { name: /^close$/i })
+
+    fireEvent.pointerDown(close, { button: 0, pointerType: 'touch' })
+    fireEvent.click(close)
+    expect(($layoutTree.get() as GroupNode).panes).toEqual(['tool-b'])
     $layoutTree.set(null)
   })
 

@@ -9,7 +9,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { en } from '@/i18n/en'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
@@ -20,6 +19,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
 import { MESSAGE_PARTS_COMPONENTS } from './message-parts'
+import { __resetReasoningDisclosureMemoryForTests } from './reasoning-disclosure-memory'
 
 import { Thread } from '.'
 
@@ -440,7 +440,7 @@ describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
     // A block watched running in an earlier case keeps its live preview open on remount.
-    __resetElapsedTimerRegistryForTests()
+    __resetReasoningDisclosureMemoryForTests()
     $reasoningCollapsedByDefault.set(false)
     setShowReasoningFromConfig(undefined)
     $activeSessionId.set(null)

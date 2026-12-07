@@ -28,7 +28,7 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         "--deliver-chat-id", default="", help="Target chat ID for cross-platform delivery")
     wh_sub.add_argument("--secret", default="", help="HMAC secret (auto-generated if omitted)")
     wh_sub.add_argument(
-        "--signature", choices=("generic", "github", "gitlab", "linear"), default=None,
+        "--signature", choices=("generic", "github", "gitlab", "gitcode", "linear"), default=None,
         help="Signature scheme this route accepts; every other header family is rejected. generic "
         "(default for new routes) = X-Webhook-Signature-V2 + X-Webhook-Timestamp or Standard Webhooks/Svix; "
         "github = X-Hub-Signature-256; gitlab = X-Gitlab-Token or a GitLab signing token; "

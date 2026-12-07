@@ -438,6 +438,9 @@ def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
         return {"Linear-Signature": body_mac}
     if scheme == "gitlab":
         return {"X-Gitlab-Token": secret, "X-Gitlab-Event": "test"}
+    if scheme == "gitcode":
+        return {"X-GitCode-Signature-256": "sha256=" + body_mac, "X-GitCode-Token": secret,
+                "X-GitCode-Event": "test"}
     timestamp = str(int(time.time()))
     v2 = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     return {"X-Webhook-Signature-V2": v2, "X-Webhook-Timestamp": timestamp}

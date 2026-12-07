@@ -1,6 +1,6 @@
 """Generic webhook platform adapter: aiohttp server that validates HMAC-signed POSTs (GitHub, GitLab,
-Svix, Linear, generic), renders payloads into agent prompts, and routes responses back (github_comment
-or any gateway platform). Routes live under platforms.webhook.extra.routes: events (header filter),
+GitCode, Svix, Linear, generic), renders payloads into agent prompts, and routes responses back
+(github_comment, gitcode_comment or any gateway platform). Routes live under platforms.webhook.extra.routes: events (header filter),
 secret (REQUIRED; "INSECURE_NO_AUTH" skips validation, loopback only), prompt template, skills,
 deliver/deliver_extra, deliver_only (rendered prompt IS the message), cron_job (fire an existing cron
 job per event; the rendered prompt is transient per-run context; exclusive with deliver_only), mirror_to_session
@@ -27,6 +27,7 @@ from collections import deque
 from datetime import datetime, timezone, UTC
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from typing import Any, Deque, Dict, List, Optional
 
 try:
@@ -73,6 +74,7 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "gitcode": frozenset({"gitcode"}),
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -83,8 +85,8 @@ _GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 def _header_delivery_id(headers) -> str:
     """The provider's delivery id (GitHub, Svix, Standard Webhooks, generic), else a fresh one."""
-    return headers.get("X-GitHub-Delivery", headers.get("svix-id", headers.get(
-        "webhook-id", headers.get("X-Request-ID", uuid.uuid4().hex))))
+    return headers.get("X-GitHub-Delivery", headers.get("X-GitCode-Delivery", headers.get(
+        "svix-id", headers.get("webhook-id", headers.get("X-Request-ID", uuid.uuid4().hex)))))
 
 
 @dataclass(frozen=True)
@@ -342,6 +344,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return SendResult(success=True)
         if deliver_type == "github_comment":
             return await self._deliver_github_comment(content, delivery)
+        if deliver_type == "gitcode_comment":
+            return await self._deliver_gitcode_comment(content, delivery)
         if self.gateway_runner and _is_known_platform(deliver_type):
             return await self._deliver_cross_platform(deliver_type, content, delivery)
         logger.warning("[webhook] Unknown deliver type: %s", deliver_type)
@@ -707,7 +711,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return mcp_control
         delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+                      or payload.get("event_type", "") or payload.get("type", "")
+                      or headers.get("X-GitCode-Event", "") or "unknown")
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -903,6 +908,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # captured mixed V1+V2 request with its timestamp stripped cannot downgrade to body-only V1.
         present = {"standard": any(svix), "linear": _header("linear-signature"),
                    "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
+                   "gitcode": headers.get("X-GitCode-Signature-256", "") or headers.get("X-GitCode-Token", ""),
                    "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
         family = next((name for name, value in present.items() if value), None)
         route_name = request.match_info.get("route_name", "")
@@ -933,6 +939,14 @@ class WebhookAdapter(BasePlatformAdapter):
             return secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body))
         if family == "gitlab":
             return secrets_match(present["gitlab"], secret)
+        if family == "gitcode":
+            # GitCode webhooks: a signing key sends "sha256=<hex HMAC of the body>"
+            # (X-GitCode-Signature-256); a plain password sends the secret itself
+            # (X-GitCode-Token). Verify the signature when both are present.
+            signature = _header("X-GitCode-Signature-256")
+            if signature:
+                return secrets_match(signature, "sha256=" + _hex_hmac(secret, body))
+            return secrets_match(_header("X-GitCode-Token"), secret)
         # Generic V2: hex HMAC-SHA256 of "<timestamp>.<body>", X-Webhook-Timestamp required. Presence of
         # the V2 header COMMITS to V2 — no fallback to V1 on a missing/bad timestamp.
         v2_timestamp = headers.get("X-Webhook-Timestamp", "")
@@ -985,6 +999,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return SendResult(success=True)
         if deliver_type == "github_comment":
             return await self._deliver_github_comment(content, delivery)
+        if deliver_type == "gitcode_comment":
+            return await self._deliver_gitcode_comment(content, delivery)
         return await self._deliver_cross_platform(deliver_type, content, delivery)
 
     async def _deliver_github_comment(self, content: str, delivery: dict) -> SendResult:
@@ -1040,6 +1056,106 @@ class WebhookAdapter(BasePlatformAdapter):
                 if value := get_secret(name):
                     env[name] = value
         return env
+
+    # GitCode REST API: https://api.gitcode.com/api/v5. Auth via ``PRIVATE-TOKEN`` (also accepts
+    # ``Authorization: Bearer``; a query-param token is avoided so it never lands in request logs).
+    _GITCODE_API_BASE = "https://api.gitcode.com/api/v5"
+    _GITCODE_TOKEN_VARS = ("GITCODE_TOKEN", "GITCODE_ACCESS_TOKEN")
+    _GITCODE_DEFAULT_HOSTS = frozenset({"api.gitcode.com"})
+    _GITCODE_TARGET_KINDS = {
+        "merge_request": "merge_requests", "merge_requests": "merge_requests", "mr": "merge_requests",
+        "pr": "merge_requests", "pull_request": "merge_requests",
+        "issue": "issues", "issues": "issues",
+    }
+
+    def _gitcode_api_base(self, extra: dict) -> tuple[Optional[str], Optional[str]]:
+        """Validated GitCode API base, or ``(None, why)``.
+
+        ``deliver_extra`` values are payload-rendered, so a route that templates ``api_base`` lets the
+        payload pick the host that receives the ``PRIVATE-TOKEN`` header. Every other payload-reachable
+        field is validated here (repo pattern, positive iid, fixed kind map); the base needs the same:
+        https only (loopback http for local tests), no userinfo/query/fragment, and a host pinned to
+        ``api.gitcode.com`` or named in ``GITCODE_API_HOSTS`` for a self-hosted instance.
+        """
+        raw = str(extra.get("api_base") or os.environ.get("GITCODE_API_BASE")
+                  or self._GITCODE_API_BASE).strip()
+        if not raw:
+            return None, "Empty GitCode API base"
+        try:
+            parts = urlsplit(raw)
+            host = (parts.hostname or "").lower()
+        except ValueError:
+            return None, "Invalid GitCode API base"
+        if parts.username or parts.password or parts.query or parts.fragment:
+            return None, "Invalid GitCode API base"
+        if parts.scheme.lower() != "https" and not (
+                parts.scheme.lower() == "http" and host in _LOOPBACK_HOSTS):
+            return None, "GitCode API base must use https"
+        allowed = set(self._GITCODE_DEFAULT_HOSTS) | set(_LOOPBACK_HOSTS)
+        allowed.update(h.strip().lower() for h in os.environ.get("GITCODE_API_HOSTS", "").split(",") if h.strip())
+        if host not in allowed:
+            return None, f"GitCode API host not allowed: {host}"
+        return raw.rstrip("/"), None
+
+    def _gitcode_token(self, profile: Optional[str]) -> str:
+        """GitCode personal access token for a delivery, read through the routed profile's secret scope."""
+        from agent.secret_scope import get_secret
+        ctx = self._profile_scope(profile) if profile and profile != "default" else nullcontext()
+        with ctx:
+            for name in self._GITCODE_TOKEN_VARS:
+                if value := get_secret(name):
+                    return str(value).strip()
+        return ""
+
+    async def _deliver_gitcode_comment(self, content: str, delivery: dict) -> SendResult:
+        """Post the agent response as a GitCode merge-request/issue comment via the REST API.
+
+        ``deliver_extra`` carries ``repo`` (``owner/name``), ``number`` (MR/issue iid) and an optional
+        ``kind`` (``merge_request`` default, or ``issue``). ``api_base`` overrides the endpoint for a
+        self-hosted instance; the token comes from ``GITCODE_TOKEN`` / ``GITCODE_ACCESS_TOKEN``.
+        """
+        extra = delivery.get("deliver_extra", {}) or {}
+        repo = str(extra.get("repo", "") or "")
+        number = str(extra.get("number", extra.get("mr_number", extra.get("pr_number", ""))) or "")
+        kind = str(extra.get("kind", "merge_request") or "merge_request").strip().lower()
+        if not repo or not number:
+            logger.error("[webhook] gitcode_comment delivery missing repo or number")
+            return SendResult(success=False, error="Missing repo or number")
+        if not _REPO_RE.fullmatch(repo):
+            logger.error("[webhook] invalid GitCode repo format: %r", repo)
+            return SendResult(success=False, error="Invalid repo format")
+        try:  # input validation (the iid goes into the URL path)
+            iid = int(number)
+            if iid <= 0:
+                raise ValueError("non-positive")
+        except (ValueError, TypeError):
+            logger.error("[webhook] invalid GitCode number: %r", number)
+            return SendResult(success=False, error="Invalid number")
+        kind_path = self._GITCODE_TARGET_KINDS.get(kind)
+        if not kind_path:
+            logger.error("[webhook] unsupported GitCode target kind: %r", kind)
+            return SendResult(success=False, error=f"Unsupported GitCode target kind: {kind}")
+        token = self._gitcode_token(delivery.get("profile"))
+        if not token:
+            logger.error("[webhook] GITCODE_TOKEN is not configured for gitcode_comment delivery")
+            return SendResult(success=False, error="GITCODE_TOKEN not configured")
+        base, base_error = self._gitcode_api_base(extra)
+        if base_error:
+            logger.error("[webhook] gitcode_comment refused: %s", base_error)
+            return SendResult(success=False, error=base_error)
+        url = f"{base}/repos/{repo}/{kind_path}/{iid}/notes"
+        try:
+            from gateway.platforms.helpers import platform_http_client
+            async with platform_http_client(headers={"PRIVATE-TOKEN": token}) as client:
+                response = await client.post(url, json={"body": content})
+                if response.status_code >= 400:
+                    logger.error("[webhook] gitcode_comment failed: HTTP %s", response.status_code)
+                    return SendResult(success=False, error=f"GitCode API HTTP {response.status_code}")
+        except Exception as e:  # deliberate catch-all boundary: report the failure, never the token
+            logger.exception("[webhook] gitcode_comment delivery error")
+            return SendResult(success=False, error=str(e))
+        logger.info("[webhook] Posted GitCode comment on %s#%s", repo, iid)
+        return SendResult(success=True)
 
     def _find_adapter(self, target_platform: Platform, profile: Optional[str]):
         """The routed profile's own adapter, fail-closed. A ``/p/<profile>/`` route must never post as

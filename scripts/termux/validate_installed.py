@@ -211,8 +211,9 @@ def _find_home_processes(roots: tuple[Path, ...], prefixes: tuple[str, ...]) -> 
 def stop_home_processes(homes: Path | str | Iterable[Path | str], *, timeout: float = 10.0) -> None:
     from agent.deadline import kill_process_tree
 
-    roots = _normalize_roots(homes)
-    prefixes = _root_prefixes(homes)
+    items = (homes,) if isinstance(homes, (Path, str)) else tuple(homes)
+    roots = _normalize_roots(items)
+    prefixes = _root_prefixes(items)
     if not roots or not prefixes:
         return
     deadline = time.monotonic() + timeout

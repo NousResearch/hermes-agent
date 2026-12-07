@@ -268,6 +268,35 @@ def test_stop_home_processes_reaps_open_log_writer_and_leaves_unrelated_sibling_
 
 @pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass
+def test_stop_home_processes_accepts_single_use_generator(tmp_path):
+    proof_home = tmp_path / "proof-home"
+    proof_home.mkdir()
+    scripts_dir = tmp_path / "bin"
+    scripts_dir.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(proof_home),
+        "HERMES_HOME": str(proof_home / "state"),
+        "PYTHONPYCACHEPREFIX": str(proof_home / "pycache"),
+    }
+    record = _spawn_reparented_writer(
+        scripts_dir,
+        logs_dir=proof_home / "state" / "logs",
+        ready_file=tmp_path / "gen-writer.json",
+        env=env,
+        cwd=proof_home,
+    )
+    try:
+        validate_installed.stop_home_processes(path for path in (proof_home,))
+        assert not _pid_alive(record["pid"], record["create_time"]), (
+            f"generator input left writer PID {record['pid']} alive"
+        )
+    finally:
+        _kill_if_alive(record["pid"], record["create_time"])
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass
 def test_stop_home_processes_reaps_gateway_pid_record_fallback(tmp_path, monkeypatch):
     proof_home = tmp_path / "proof-home"
     state_dir = proof_home / "state"

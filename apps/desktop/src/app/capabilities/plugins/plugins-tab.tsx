@@ -15,16 +15,13 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import { $pluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
-import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -33,7 +30,6 @@ import {
   isAgentPluginRestartRequired,
   pendingRestartKeysInScope
 } from '@/store/agent-plugin-restart'
-import { removeDesktopPluginHalf } from '@/store/agent-plugins'
 import {
   $agentPluginBusy,
   $agentPlugins,
@@ -44,14 +40,10 @@ import {
   type AgentPluginRow,
   type AgentPluginServerState,
   type AgentPluginToggleResult,
-  type GatewayRequest,
-  isCurrentAgentPluginRequest,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
-  removeAgentPlugin,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
@@ -81,7 +73,13 @@ import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
-import { runPluginUpdate } from './plugin-update'
+import {
+  removableAgentPlugin,
+  rescanAll,
+  runAgentPluginUninstall,
+  runDesktopPluginUninstall
+} from './plugin-uninstall'
+import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { PluginUpdateAllActions } from './plugin-update-all'
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
@@ -121,24 +119,6 @@ async function revealPluginsDir() {
   } catch (err) {
     notifyError(err, 'Could not resolve the plugins folder')
   }
-}
-
-/** Copy any changed unified desktop halves into the app root FIRST, then
- *  rescan the root — a concurrent scan would read the pre-copy state. */
-async function rescanAll(requestGateway: GatewayRequest, scope: null | string) {
-  if (!isCurrentAgentPluginRequest(requestGateway)) {
-    return
-  }
-
-  if (requestGateway.ownerKey) {
-    await loadAgentPlugins(requestGateway, scope)
-
-    return
-  }
-
-  await window.hermesDesktop?.reconcileDesktopPlugins?.().catch(() => undefined)
-  await discoverRuntimePlugins()
-  await loadAgentPlugins(requestGateway, scope)
 }
 
 /** Open the dual-target install modal pre-filled to install ONLY the agent
@@ -182,14 +162,6 @@ const SERVER_TONE = {
   missing_app: 'destructive',
   unsupported_gpu: 'destructive'
 } as const satisfies Record<AgentPluginServerState, 'destructive' | 'success' | 'warn'>
-
-/** What the Update button moves to: the catalog's version label or short pin, else a git install's target. */
-const updateTargetLabel = (agent: AgentPluginRow) =>
-  agent.catalog_version ?? agent.catalog_sha?.slice(0, 8) ?? shortTarget(agent.update_target)
-
-/** A full commit shortens to 8 characters; a feed version stays as it is. */
-const shortTarget = (target?: string) =>
-  target && /^[0-9a-f]{40}$/i.test(target) ? target.slice(0, 8) : (target ?? '')
 
 function KindBadge({ kind }: { kind: PackageKind }) {
   const { t } = useI18n()
@@ -266,11 +238,6 @@ function Dash() {
     </span>
   )
 }
-
-// Only what lives under the profile's plugins dir ("user", or "git" when it was cloned there) can
-// be uninstalled: bundled plugins are refused by the backend and entrypoint (pip-installed) ones go
-// with their package.
-const removableAgentPlugin = (agent: AgentPluginRow) => agent.source === 'user' || agent.source === 'git'
 
 function UninstallRow({
   name,
@@ -1026,62 +993,13 @@ export const PluginsTab = memo(function PluginsTab({
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
   const handleAgentRemove = useCallback(
-    (row: AgentPluginRow, desktop: null | PluginRecord) => {
-      void confirm({
-        confirmLabel: p.uninstall,
-        description: p.uninstallConfirmBody(row.name, label),
-        destructive: true,
-        title: p.uninstallConfirmTitle(row.name)
-      }).then(async ok => {
-        if (!ok) {
-          return
-        }
-
-        if (
-          (await removeAgentPlugin(requestGateway, row.name, p.uninstallFailed(row.name), scope)) &&
-          isCurrentAgentPluginRequest(requestGateway)
-        ) {
-          notify({ kind: 'success', message: p.uninstalled(row.name) })
-
-          // Prunes the app-level desktop half whose source package just went
-          // away; its folder grants go with it, and only then (another profile
-          // may still install the package).
-          void rescanAll(requestGateway, scope)
-            .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
-            .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
-        }
-      })
-    },
+    (row: AgentPluginRow, desktop: null | PluginRecord) =>
+      void runAgentPluginUninstall(requestGateway, row, desktop, scope, label, p),
     [label, p, requestGateway, scope]
   )
 
   const handleDesktopRemove = useCallback(
-    (record: PluginRecord) => {
-      void confirm({
-        confirmLabel: p.uninstall,
-        description: p.uninstallDesktopConfirmBody(record.name),
-        destructive: true,
-        title: p.uninstallConfirmTitle(record.name)
-      }).then(async ok => {
-        if (!ok) {
-          return
-        }
-
-        // A browser-hosted tab has no Electron to delete the folder: the host that serves it does.
-        const result = await uninstallDiskPlugin(
-          record.id,
-          isBrowserHostedDesktop()
-            ? ({ name }) => removeDesktopPluginHalf(requestGateway, { name, profile: scope })
-            : undefined
-        )
-
-        if (result.ok) {
-          notify({ kind: 'success', message: p.uninstalledDesktop(record.name) })
-        } else {
-          notifyError(result.error, p.uninstallFailed(record.name))
-        }
-      })
-    },
+    (record: PluginRecord) => void runDesktopPluginUninstall(requestGateway, record, scope, p),
     [p, requestGateway, scope]
   )
 

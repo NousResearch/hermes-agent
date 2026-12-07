@@ -741,53 +741,6 @@
   color: var(--ui-text-quaternary);
 }
 
-.agent-overview-chat-row {
-  align-items: center;
-}
-
-.agent-overview-chat-body {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-}
-
-.agent-overview-chat-body .agent-overview-row-title {
-  flex: 1;
-}
-
-.agent-overview-chat-row[data-unread] .agent-overview-row-title {
-  color: var(--portal-text-primary);
-  font-weight: var(--portal-weight-semibold);
-}
-
-.agent-overview-unread-dot {
-  width: 8px;
-  height: 8px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--portal-text-brand);
-}
-
-.agent-overview-chat-meta {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-  color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-meta-size);
-  font-weight: var(--portal-weight-medium);
-  line-height: 1.34;
-}
-
-.agent-overview-pin {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  color: var(--ui-text-tertiary);
-}
-
 .agent-overview-skeleton {
   display: block;
   height: 10px;
@@ -1087,88 +1040,6 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
-.agent-routine-notice {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 12px;
-  align-items: start;
-  padding: 14px 24px;
-  border-radius: var(--portal-radius-frame);
-  background: color-mix(in srgb, var(--portal-text-primary) 5%, transparent);
-  color: var(--portal-text-primary);
-  font-size: var(--portal-type-body-size);
-  line-height: 1.4;
-}
-
-.agent-routine-notice p {
-  margin: 0;
-}
-
-.agent-routine-notice-icon {
-  display: grid;
-  width: 16px;
-  height: 20px;
-  place-items: center;
-  color: var(--portal-text-secondary);
-}
-
-.agent-sheet-link {
-  grid-column: 2;
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--portal-text-brand);
-  cursor: pointer;
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-medium);
-}
-
-.agent-sheet-link:hover {
-  text-decoration: underline;
-}
-
-.agent-sheet-link:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-inset);
-}
-
-.agent-routine-row {
-  display: flex;
-  width: 100%;
-  min-height: 62px;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 24px;
-  text-align: start;
-}
-
-.agent-routine-row + .agent-routine-row {
-  border-top: 1px solid var(--portal-stroke-divider);
-}
-
-.agent-routine-row:not([aria-hidden='true']):hover {
-  background: var(--portal-surface-row-hover);
-}
-
-.agent-routine-row:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: calc(-1 * var(--portal-focus-ring-width));
-}
-
-.agent-routine-view {
-  flex-shrink: 0;
-  color: var(--portal-text-brand);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-medium);
-}
-
-.agent-sheet-empty {
-  padding: 16px 24px;
-  color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-ui-size);
-}
-
 /* ── HADESK-380 · collection pages ───────────────────────────────────────────────────────── */
 .agent-collection {
   display: flex;
@@ -1309,22 +1180,4 @@
   .agent-sheet-banner {
     margin-inline: 0;
   }
-}
-
-.agent-app-row {
-  width: 100%;
-  border: 0;
-  background: none;
-  cursor: pointer;
-  text-align: start;
-}
-
-.agent-app-row > .codicon {
-  flex-shrink: 0;
-  color: var(--ui-text-quaternary);
-}
-
-.agent-app-row:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-inset);
 }

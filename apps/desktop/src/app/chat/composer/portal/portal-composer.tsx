@@ -127,6 +127,7 @@ export function PortalComposer(props: PortalComposerProps) {
   const queued = queuedPrompts[0]
   const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
+    agent,
     scopeKey,
     stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
   })

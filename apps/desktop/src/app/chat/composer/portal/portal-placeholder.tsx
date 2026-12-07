@@ -48,6 +48,8 @@ interface CyclingPlaceholderOptions {
   scopeKey: string
   /** The composer has been touched: settle on the first line, stop all motion. */
   stopped: boolean
+  /** This chat's agent display name, substituted into each starter line. */
+  agent: string
 }
 
 export interface CyclingPlaceholderState {
@@ -67,14 +69,15 @@ const EXIT_MS = 300
  * crossfade never shows an empty composer. Any interaction pins the first phrase forever. While the
  * composer types a waiting question's "Other" answer, it holds still and asks for that answer.
  */
-export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
   const runtimeId = useStore(useSessionView().$runtimeId)
   const $clarifyOther = useMemo(() => sessionClarifyOther(runtimeId), [runtimeId])
   const answeringOther = Boolean(useStore($clarifyOther))
   const redesign = usePortalShell()
   const motionDisabled = useAnimationsDisabled()
-  const phrases = t.composer.portalPlaceholders
+  const starters = t.composer.portalPlaceholders
+  const phrases = useMemo(() => starters.map(placeholder => placeholder(agent)), [agent, starters])
   const [index, setIndex] = useState(0)
   const [leaving, setLeaving] = useState<null | string>(null)
   // Enter animations belong to an actual cycle, never the first static paint.
@@ -82,14 +85,14 @@ export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderO
   const indexRef = useRef(0)
   const exitTimer = useRef<number | undefined>(undefined)
 
-  // A fresh draft starts at the first line again.
+  // A fresh draft starts at the first line again; another agent's chat re-rolls with its own name.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
   useEffect(() => {
     indexRef.current = 0
     setIndex(0)
     setLeaving(null)
     setCycled(false)
-  }, [scopeKey])
+  }, [agent, scopeKey])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
   useEffect(() => {

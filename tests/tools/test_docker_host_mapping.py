@@ -242,8 +242,8 @@ class TestMountBuilderIntegration:
 
     @staticmethod
     def _ro_args(monkeypatch, mapping, cache_mounts):
-        import tools.credential_files as cf
-        import tools.environments.docker as docker_env
+        import terminal_backends.credential_files as cf
+        import terminal_backends.docker as docker_env
         monkeypatch.setattr(dhm, "resolve_host_mapping", lambda: dict(mapping))
         monkeypatch.setattr(cf, "get_cache_directory_mounts", lambda: list(cache_mounts))
         monkeypatch.setattr(cf, "get_skills_directory_mount", list)
@@ -274,7 +274,7 @@ class TestMountBuilderIntegration:
         assert self._ro_args(monkeypatch, {str(tmp_path): "/host"}, mounts) == []
 
     def test_sandbox_dirs_mapped_gateway_view_kept(self, tmp_path, monkeypatch):
-        import tools.environments.docker as docker_env
+        import terminal_backends.docker as docker_env
         monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path / "sandboxes"))
         monkeypatch.setattr(dhm, "resolve_host_mapping",
                             lambda: {str(tmp_path / "sandboxes"): "/host/hermes/data/sandboxes"})
@@ -293,7 +293,7 @@ class TestMountBuilderIntegration:
         ]
 
     def test_host_cwd_bind_translated(self, tmp_path, monkeypatch):
-        import tools.environments.docker as docker_env
+        import terminal_backends.docker as docker_env
         repo = tmp_path / "opt-data" / "repo"
         repo.mkdir(parents=True)
         monkeypatch.setattr(dhm, "resolve_host_mapping", lambda: {str(tmp_path / "opt-data"): "/host/data"})
@@ -305,7 +305,7 @@ class TestMountBuilderIntegration:
         assert env.host_cwd == str(repo)  # tools still see the gateway view
 
     def test_user_volumes_never_rewritten(self, tmp_path, monkeypatch):
-        import tools.environments.docker as docker_env
+        import terminal_backends.docker as docker_env
         monkeypatch.setattr(dhm, "resolve_host_mapping", lambda: {"/opt/data": "/host/data"})
         env = object.__new__(docker_env.DockerEnvironment)
         env._persistent = False
@@ -431,7 +431,7 @@ class TestRealWorldEndToEnd:
         _stub_subprocess(monkeypatch, lambda argv: _FakeProcResult(0, mounts_payload)
                          if len(argv) > 1 and argv[1] == "inspect" else None)
 
-        import tools.environments.docker as docker_env
+        import terminal_backends.docker as docker_env
         args = docker_env._readonly_skill_mount_args()
         volumes = TestMountBuilderIntegration._volumes(args)
 

@@ -147,7 +147,7 @@ def _is_volatile_mount_spec(spec: str) -> bool:
     source = parsed[0] if parsed is not None else spec.split(":", 1)[0]
     if _is_windows_drive_path(source):
         return False  # drive-letter hosts can never be a POSIX staging dir
-    from tools import credential_files as _cf  # constant only, lazy like the mount getters
+    from terminal_backends import credential_files as _cf  # constant only, lazy like the mount getters
     if os.path.basename(source).startswith(_cf.SAFE_SKILLS_PREFIX):
         return True
     try:

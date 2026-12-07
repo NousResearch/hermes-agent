@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-import tools.credential_files as cf
-import tools.environments.docker as docker_env
+import terminal_backends.credential_files as cf
+import terminal_backends.docker as docker_env
 
 
 def _make_symlink(link, target) -> None:

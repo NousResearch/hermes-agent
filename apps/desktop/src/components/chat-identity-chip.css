@@ -104,6 +104,82 @@
   white-space: nowrap;
 }
 
+/* Bot-mode agent chat tab (HADESK-500): the chip's face moves into the tab so
+   Advanced mode names the agent once. It is a button — clicking opens the
+   agent page — and keeps the 32px tab's vertical rhythm at an 18px orb. */
+:root[data-shell='portal'] .chat-agent-tab-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background-color: transparent;
+  color: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+:root[data-shell='portal'] .chat-agent-tab-avatar:hover {
+  background-color: var(--portal-surface-chrome-hover);
+}
+
+:root[data-shell='portal'] .chat-agent-tab-avatar:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+/* Every contributed face carries its own inline size (the header's 16px badge
+   among them); the tab draws them all at one legible 18px size. */
+:root[data-shell='portal'] .chat-agent-tab-avatar > * {
+  inline-size: 1.125rem !important;
+  block-size: 1.125rem !important;
+}
+
+/* Hide agent name leaves the tab's face and drops the label, the merged form
+   of the chip's compact state. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  [data-slot='pane-tab-label'] {
+  display: none;
+}
+
+/* Compact tab: the face alone, so the 160→100px chat-tab track and the lead's
+   own margins would leave a dead shelf around it. Both the chat track and the
+   generic strip are matched so the fixed-width rule cannot win. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact]),
+:root[data-shell='portal']
+  [data-tree-group][data-zone-pane='workspace']
+  > [data-panel-header]
+  [role='tab']:has(.chat-agent-tab-avatar[data-compact]) {
+  flex: 0 0 auto;
+  min-inline-size: auto;
+  max-inline-size: none;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content
+  > span:first-child {
+  margin-inline: 0;
+}
+
+/* The hover close lane must never paint over the face (and the hover fade mask
+   would erode it): reserve the close width and keep the face unmasked. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content {
+  mask-image: none;
+}
+
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab'][data-closeable]:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content {
+  padding-inline-end: var(--pane-tab-close-width, 1.5rem);
+}
+
 :root[data-shell='portal'] .chat-agent-chip-menu {
   padding: var(--portal-space-tight);
 }

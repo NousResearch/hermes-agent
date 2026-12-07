@@ -18,6 +18,7 @@ import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
@@ -27,6 +28,7 @@ import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
+import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
@@ -35,6 +37,7 @@ import {
   workspaceOwnerTitle,
   workspaceSessionRenameable
 } from '@/components/pane-shell/workspace-scope'
+import { type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
@@ -910,6 +913,8 @@ interface SessionTabMenuTarget {
   onClose?: () => void
   /** Hide the zone's tab bar (main tab only — the sticky bar's off switch). */
   onHideTabBar?: () => void
+  /** Domain rows a bot-mode agent chat's tab keeps from the floating chip. */
+  extraItems?: (kit: MenuKit) => ReactNode
   storedSessionId: string
   /** Layout-tree pane id — powers the Close-others/right/all verbs. */
   tabPaneId: string
@@ -944,23 +949,55 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
  *  window, branch, rename, archive, delete) — the SAME menu a sidebar row
  *  gets. The wrapper stops the contextmenu from also opening the zone strip's
  *  menu. Shared by tile tabs AND the main tab. */
-export function SessionTabMenu({ children, ...target }: SessionTabMenuTarget & { children: React.ReactElement }) {
+export function SessionTabMenu({ children, extraItems, ...target }: SessionTabMenuTarget & { children: React.ReactElement }) {
   const actions = useSessionTabActions(target)
 
+  // Radix opens its context menu from a real `contextmenu` event. The keyboard
+  // gesture has no coordinates of its own, so translate Shift+F10 / the
+  // ContextMenu key into one anchored on the focused tab, exactly as a mouse
+  // press would. This keeps Hide/Show agent name reachable without a pointer.
+  const openContextMenuFromKeyboard = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
+    if (event.defaultPrevented || !(event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) {
+      return
+    }
+
+    const target = event.target instanceof HTMLElement ? event.target : event.currentTarget
+    const rect = target.getBoundingClientRect()
+
+    event.preventDefault()
+    target.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        button: 2,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2
+      })
+    )
+  }
+
   return (
-    <span className="contents" onContextMenu={event => event.stopPropagation()}>
-      <SessionContextMenu {...actions}>{children}</SessionContextMenu>
+    <span className="contents" onContextMenu={event => event.stopPropagation()} onKeyDown={openContextMenuFromKeyboard}>
+      <SessionContextMenu {...actions} extraItems={extraItems}>
+        {children}
+      </SessionContextMenu>
     </span>
   )
 }
 
 /** The same tab menu opened from a button — the phone tab picker, where no
  *  strip exists to right-click (#145774). */
-function SessionTabActionsMenu({ onOpenChange, open, trigger, ...target }: SessionTabMenuTarget & TabActionsMenuProps) {
+function SessionTabActionsMenu({
+  extraItems,
+  onOpenChange,
+  open,
+  trigger,
+  ...target
+}: SessionTabMenuTarget & TabActionsMenuProps) {
   const actions = useSessionTabActions(target)
 
   return (
-    <SessionActionsMenu {...actions} align="start" onOpenChange={onOpenChange} open={open}>
+    <SessionActionsMenu {...actions} align="start" extraItems={extraItems} onOpenChange={onOpenChange} open={open}>
       {trigger}
     </SessionActionsMenu>
   )
@@ -976,6 +1013,7 @@ const hideWorkspaceTabBar = () => {
 }
 
 const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+  extraItems: kit => botChatTabMenuItems(kit, storedSessionId),
   onClose: () => closeTreePane('workspace'),
   onHideTabBar: hideWorkspaceTabBar,
   storedSessionId,
@@ -1006,14 +1044,18 @@ export const workspaceTabActions = (): TabActionsMenu | undefined => {
 }
 
 const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+  extraItems: kit => botChatTabMenuItems(kit, storedSessionId),
   onClose: () => requestCloseSessionTile(storedSessionId),
   storedSessionId,
   tabPaneId: `session-tile:${storedSessionId}`
 })
 
 function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
-  if (usePortalShell()) {
-    return null
+  const portal = usePortalShell()
+  const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+
+  if (portal) {
+    return canonicalBotChat ? <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} /> : null
   }
 
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />

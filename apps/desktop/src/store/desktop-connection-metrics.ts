@@ -416,33 +416,46 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
   const today = utcDay(now)
 
   for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
-    const pinned = read()
-    const scopes = pinned.days[day]
+    const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
 
-    // A day already sent elsewhere is retried only there: a second backend would count it again.
-    if (!scopes || (pinned.sent[day] ?? through) !== through) {
+    // Claim and acknowledge under the write lock; the request runs outside it, so no window's
+    // counts, purges or renames wait on the network.
+    await serialize(() => {
+      const record = read()
+      const scopes = record.days[day]
+
+      // A day already sent elsewhere is retried only there: a second backend would count it again.
+      if (!scopes || (record.sent[day] ?? through) !== through) {
+        return
+      }
+
+      record.sent[day] = through
+      write(record, now)
+      claim.params = { day, inventory: connectionInventory(registry), ...mergeDay(scopes) }
+    })
+
+    if (!claim.params) {
       continue
     }
 
-    pinned.sent[day] = through
-    write(pinned, now)
-    const params: SharedMetricsDesktopConnectionsParams = { day, inventory: connectionInventory(registry), ...mergeDay(scopes) }
-    const result = await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...params })
+    const result = await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...claim.params })
 
     if (result?.recorded !== true) {
       return
     }
 
-    const record = read()
+    await serialize(() => {
+      const record = read()
 
-    delete record.days[day]
-    delete record.sent[day]
-    write(record, now)
+      delete record.days[day]
+      delete record.sent[day]
+      write(record, now)
+    })
   }
 }
 
 /** Send every finished day through `request`, the opted-in backend of scope `through`. One window
- *  at a time. */
+ *  sends at a time. */
 export async function flushConnectionDays(
   request: SharedMetricsRequester,
   through: string,
@@ -455,8 +468,17 @@ export async function flushConnectionDays(
   flushing = true
 
   try {
-    // Under the record lock: no other window edits or sends while a day is out.
-    await serialize(() => sendFinishedDays(request, through, now))
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+
+    if (locks) {
+      await locks.request(`${CONNECTION_METRICS_KEY}.flush`, { ifAvailable: true }, async lock => {
+        if (lock) {
+          await sendFinishedDays(request, through, now)
+        }
+      })
+    } else {
+      await sendFinishedDays(request, through, now)
+    }
   } catch {
     // An older backend (no such method) or a flap: the day waits for the next attach.
   } finally {

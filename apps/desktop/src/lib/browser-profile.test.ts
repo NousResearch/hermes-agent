@@ -60,7 +60,11 @@ it('persists the default separately from the active chat and synchronizes only t
   window.localStorage.setItem(key, JSON.stringify(updated))
 
   const storageEvent = () =>
-    Object.assign(new Event('storage'), { key, newValue: window.localStorage.getItem(key), storageArea: window.localStorage })
+    Object.assign(new Event('storage'), {
+      key,
+      newValue: window.localStorage.getItem(key),
+      storageArea: window.localStorage
+    })
 
   window.dispatchEvent(storageEvent())
   expect(changed).toHaveBeenLastCalledWith(updated, 'chosen')

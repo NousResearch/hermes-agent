@@ -414,7 +414,7 @@ interface CatalogControlRowsProps {
   filters: ReturnType<typeof useCatalogFilters>
   headerActions?: ReactNode
   kind: CatalogKind
-  onCategory: (value: string | null) => void
+  onCategory: (value: string | readonly string[] | null) => void
   onClear: () => void
   onQueryChange?: (value: string) => void
   query?: string
@@ -1220,7 +1220,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const toggleCategoryFilter = useCallback(
-    (value: string | null) => {
+    (value: string | readonly string[] | null) => {
       reset()
       toggleCategory(value)
     },

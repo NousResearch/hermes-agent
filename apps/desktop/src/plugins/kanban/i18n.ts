@@ -202,6 +202,8 @@ type KanbanMessages = {
   slug: (slug: string) => string
   project: string
   noProject: string
+  projectListEmpty: string
+  projectLoadFailed: string
   projectHintPre: string
   projectHintCmd: string
   createBoard: string
@@ -435,6 +437,8 @@ export const en: KanbanMessages = {
   slug: slug => `slug: ${slug}`,
   project: 'Project',
   noProject: 'No project (scratch sandboxes)',
+  projectListEmpty: 'No Hermes projects found.',
+  projectLoadFailed: 'Could not load projects.',
   projectHintPre:
     'New tasks run in the project’s repo (a worktree per task); each task can still override its workspace at creation. Manage projects with ',
   projectHintCmd: 'hermes project',
@@ -666,6 +670,8 @@ const ja: KanbanMessages = {
   slug: slug => `slug: ${slug}`,
   project: 'プロジェクト',
   noProject: 'プロジェクトなし（スクラッチのサンドボックス）',
+  projectListEmpty: 'Hermes のプロジェクトが見つかりません。',
+  projectLoadFailed: 'プロジェクトを読み込めませんでした。',
   projectHintPre:
     '新しいタスクはプロジェクトのリポジトリで実行されます（タスクごとに worktree）。各タスクは作成時にワークスペースを上書きできます。プロジェクトの管理は ',
   projectHintCmd: 'hermes project',
@@ -895,6 +901,8 @@ const zh: KanbanMessages = {
   slug: slug => `slug: ${slug}`,
   project: '项目',
   noProject: '无项目（临时沙箱）',
+  projectListEmpty: '未找到 Hermes 项目。',
+  projectLoadFailed: '无法加载项目。',
   projectHintPre:
     '新任务将在项目的仓库中运行（每个任务一个 worktree）；每个任务在创建时仍可覆盖其工作区。管理项目请使用 ',
   projectHintCmd: 'hermes project',
@@ -1123,6 +1131,8 @@ const zhHant: KanbanMessages = {
   slug: slug => `slug: ${slug}`,
   project: '專案',
   noProject: '無專案（暫存沙箱）',
+  projectListEmpty: '找不到 Hermes 專案。',
+  projectLoadFailed: '無法載入專案。',
   projectHintPre:
     '新任務將在專案的儲存庫中執行（每個任務一個 worktree）；每個任務在建立時仍可覆寫其工作區。管理專案請使用 ',
   projectHintCmd: 'hermes project',

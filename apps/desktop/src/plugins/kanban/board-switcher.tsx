@@ -64,31 +64,58 @@ const DEFAULT_BOARD = 'default'
  *  deterministic branch. "No project" falls back to scratch sandboxes. */
 function ProjectPicker({ onChange, value }: { onChange: (id: string) => void; value: string }) {
   const k = useKanban()
+  const { t } = useI18n()
   const scope = useKanbanScope()
-  const { data } = useQuery({ queryKey: projectsKey(scope), queryFn: fetchProjects, staleTime: 30_000 })
+  const { data, isError, isFetching, refetch } = useQuery({
+    queryKey: projectsKey(scope),
+    queryFn: fetchProjects,
+    staleTime: 30_000
+  })
   const projects = data?.projects ?? []
 
   return (
-    <label className="flex flex-col gap-1">
-      <span className={FIELD_LABEL}>{k.project}</span>
-      <Select onValueChange={id => onChange(id === NO_PROJECT ? '' : id)} value={value || NO_PROJECT}>
-        <SelectTrigger>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={NO_PROJECT}>{k.noProject}</SelectItem>
-          {projects.map(project => (
-            <SelectItem key={project.id} value={project.id}>
-              {project.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+    <div className="flex flex-col gap-1">
+      <label className="flex flex-col gap-1">
+        <span className={FIELD_LABEL}>{k.project}</span>
+        <Select onValueChange={id => onChange(id === NO_PROJECT ? '' : id)} value={value || NO_PROJECT}>
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_PROJECT}>{k.noProject}</SelectItem>
+            {projects.map(project => (
+              <SelectItem key={project.id} value={project.id}>
+                {project.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </label>
+      {!data && isError && (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-destructive" role="alert">
+            {k.projectLoadFailed}
+          </span>
+          <Button disabled={isFetching} onClick={() => void refetch()} size="inline" type="button" variant="text">
+            {t.common.retry}
+          </Button>
+        </div>
+      )}
+      {!data && !isError && isFetching && (
+        <span className="text-xs text-(--ui-text-tertiary)" role="status">
+          {t.common.loading}
+        </span>
+      )}
+      {data && !projects.length && (
+        <span className="text-xs text-(--ui-text-tertiary)" role="status">
+          {k.projectListEmpty}
+        </span>
+      )}
       <span className="text-[0.6875rem] leading-relaxed text-(--ui-text-quaternary)">
         {k.projectHintPre}
         <span className="font-mono">{k.projectHintCmd}</span>.
       </span>
-    </label>
+    </div>
   )
 }
 

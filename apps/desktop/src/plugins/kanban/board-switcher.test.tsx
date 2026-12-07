@@ -10,12 +10,13 @@ import { registerPluginLocales } from '@/i18n/plugin-i18n'
 import { setConnection } from '@/store/session'
 
 import type * as KanbanApi from './api'
-import { $boardSlug, bindApi } from './api'
+import { $boardSlug, bindApi, fetchProjects } from './api'
 import { BoardSwitcher } from './board-switcher'
 import { KANBAN_LOCALES } from './i18n'
 
 vi.mock('./api', async importOriginal => ({
   ...(await importOriginal<typeof KanbanApi>()),
+  fetchProjects: vi.fn(async () => ({ projects: [] })),
   fetchBoards: vi.fn(async () => ({
     boards: [
       { name: 'Shipping', project_id: null, slug: 'shipping', total: 3 },
@@ -25,10 +26,14 @@ vi.mock('./api', async importOriginal => ({
   }))
 }))
 
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+
 let disposeLocales: () => void = () => undefined
 let disposeApi: () => void = () => undefined
 
 beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  vi.mocked(fetchProjects).mockReset().mockResolvedValue({ projects: [] })
   localStorage.clear()
   setConnection(null)
   disposeLocales = registerPluginLocales('kanban', KANBAN_LOCALES)
@@ -36,6 +41,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  if (originalScrollIntoView) {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView)
+  } else {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  }
   disposeApi()
   disposeApi = () => undefined
   disposeLocales()
@@ -83,6 +93,35 @@ describe('board switcher', () => {
     mount()
 
     expect(await screen.findByText('Shipping')).toBeTruthy()
+  })
+
+  it('distinguishes a failed project lookup from an empty list and retries in the same dialog', async () => {
+    vi.mocked(fetchProjects)
+      .mockRejectedValueOnce(new Error('request failed'))
+      .mockResolvedValueOnce({
+        projects: [{ id: 'release-id', name: 'Release project', primary_path: '', slug: 'release' }]
+      })
+    mount()
+
+    await chooseFromMenu('New board…')
+    const dialog = within(await screen.findByRole('dialog', { name: 'New board' }))
+    expect((await dialog.findByRole('alert')).textContent).toBe('Could not load projects.')
+    expect(dialog.queryByText('No Hermes projects found.')).toBeNull()
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Retry' }))
+    fireEvent.keyDown(dialog.getByRole('combobox'), { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Release project' })).toBeTruthy()
+    expect(dialog.queryByRole('alert')).toBeNull()
+  })
+
+  it('leaves scratch sandboxes available when the project lookup succeeds with no projects', async () => {
+    mount()
+
+    await chooseFromMenu('New board…')
+    const dialog = within(await screen.findByRole('dialog', { name: 'New board' }))
+    expect(await dialog.findByText('No Hermes projects found.')).toBeTruthy()
+    expect(dialog.queryByRole('alert')).toBeNull()
+    expect(dialog.getByRole('combobox').textContent).toContain('No project (scratch sandboxes)')
   })
 
   it('pins boards as tabs that switch, reorder without switching, and survive a reload', async () => {

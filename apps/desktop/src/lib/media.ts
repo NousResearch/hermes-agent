@@ -111,6 +111,7 @@ export function mediaMarkdownHref(path: string): string {
 }
 
 const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
+const MEDIA_IMAGE_FILESYSTEM_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
 
 export function mediaImageMarkdownHref(path: string): string {
   // Escape `~` and parentheses so home-relative paths (`~/...`) and filenames
@@ -409,7 +410,12 @@ export function mediaImagePathFromMarkdownHref(href?: string): string | null {
   }
 
   try {
-    return decodeURIComponent(href.slice(MEDIA_IMAGE_HREF_PREFIX.length))
+    const decoded = decodeURIComponent(href.slice(MEDIA_IMAGE_HREF_PREFIX.length))
+
+    // Only accept filesystem destinations that `rewriteFilesystemImages` emits;
+    // reject hand-authored remote/protocol-relative/data URLs so they cannot
+    // bypass Streamdown's image-source hardening.
+    return MEDIA_IMAGE_FILESYSTEM_TARGET_RE.test(decoded) ? decoded : null
   } catch {
     return null
   }

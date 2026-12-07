@@ -6,49 +6,12 @@ import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { machineState, type MachineState } from '@/store/machine-status'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import type { useSimplifiedAgents } from '../use-simplified-agents'
-
-export type MachineState = 'open' | 'connecting' | 'idle' | 'closed' | 'error'
-
-interface RosterSourceReach {
-  connectionId: null | string
-  error?: string
-  kind?: string
-  needsSignIn?: boolean
-  reachable?: boolean
-}
-
-/** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
- *  reach for another. A sleeping Hermes Cloud machine is available like any reachable one: the
- *  roster only stops BACKGROUND contact with it (it is not asked, so it is not woken), and opening
- *  it or sending to it wakes it. Auto-saved and adopted rows read alike (the roster publishes both by
- *  the machine link, `rosterSourceKind`). */
-export function machineState(
-  connectionId: null | string,
-  selected: boolean,
-  gatewayState: MachineState,
-  roster: null | { sources: readonly RosterSourceReach[] },
-  cloud = false
-): MachineState {
-  const machineKey = machineOrderKey(connectionId)
-  const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
-
-  // The window's Cloud machine (*cloud*: its saved row carries the machine link) that is not dialing
-  // is asleep or parked on its Sign in again prompt: waiting on the user, not down or loading. It
-  // reads available from the saved row at once, before any roster (whose machine-linked refusal also
-  // reads reachable, `rosterSourceStatus`), and the user's click or Reconnect retries.
-  const waitingCloud = cloud || Boolean(source?.needsSignIn && source.reachable)
-
-  if (selected && waitingCloud && gatewayState !== 'open' && gatewayState !== 'connecting') {
-    return 'open'
-  }
-
-  return selected ? gatewayState : source ? (source.reachable ? 'open' : 'closed') : 'idle'
-}
 
 export function useMachineStatusText(): Record<MachineState, string> {
   const { t } = useI18n()

@@ -57,6 +57,8 @@ declare global {
         payload: {
           connectionId?: null | string
           profile?: null | string
+          /** The user's own reconnect: its ticket may re-ask a refused Cloud sign-in. */
+          wake?: boolean
         },
         options?: { signal?: AbortSignal }
       ) => Promise<GatewayWsUrlResult>
@@ -93,7 +95,10 @@ declare global {
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
       revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
-      getGatewayWsUrl: (profile?: null | string, options?: { signal?: AbortSignal }) => Promise<GatewayWsUrlResult>
+      getGatewayWsUrl: (
+        profile?: null | string,
+        options?: { signal?: AbortSignal; wake?: boolean }
+      ) => Promise<GatewayWsUrlResult>
       // Browser host only: before a pick routes `profile`, re-read the served
       // set when its cached answer does not serve that profile. Bounded, and
       // never rejects: on a timeout or failure the cached set stands.

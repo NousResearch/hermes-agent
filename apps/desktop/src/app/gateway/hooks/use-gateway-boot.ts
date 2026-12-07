@@ -641,7 +641,7 @@ export function useGatewayBoot({
         // this reconnect loop. For local/token gateways the URL carries a
         // long-lived token and the re-mint is a cheap no-op.
         const wsUrl = await withTimeout(
-          resolveDesktopGatewayWsUrl(desktop, conn),
+          resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source)),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           'Timed out re-minting the gateway WebSocket URL'
         )

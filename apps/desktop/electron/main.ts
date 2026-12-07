@@ -7504,7 +7504,7 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 // gateway saved for its Nous accounts mint through that gateway, which is never spawned
 // just to list (null); a Cloud row's own dial starts it (startLocalGateway), even on a remote primary.
 const localGatewayCall = async (requestPath, request) =>
-  fetchJsonForBackend(await ensureRegistryBackend(LOCAL_CONNECTION_ID, null), requestPath, request)
+  fetchJsonForBackend(await ensureRegistryBackend(LOCAL_CONNECTION_ID, 'default', '', { authHost: true }), requestPath, request)
 const hermesCloud = createHermesCloudRuntime({
   userDataDir: () => app.getPath('userData'),
   portalBaseUrl: resolvePortalBaseUrl,
@@ -9948,7 +9948,7 @@ async function ensureRegistryBackend(
   connectionId,
   profile,
   managedUpdateCorrelation = '',
-  opts: { passive?: boolean } = {}
+  opts: { authHost?: boolean; passive?: boolean } = {}
 ) {
   const passive = Boolean(opts.passive)
   const registry = readDesktopConnectionsRegistry()
@@ -10047,7 +10047,7 @@ async function ensureRegistryBackend(
     // Pass the raw profile, not profileKey: profileKey collapses null to
     // 'default' and would refuse an unprofiled enumeration as a concrete dial.
     const localRoute = resolveRegistryLocalRoute(rawProfile || null, {
-      globalRemote: globalRemoteActive(),
+      authHost: opts.authHost, globalRemote: globalRemoteActive(),
       profileRemoteOverride: Boolean(profileHasRemoteOverride(profileKey)),
       ...(rawProfile ? { localProfileExists } : {})
     })
@@ -13516,8 +13516,8 @@ function revalidateSuspectPoolAfterResume() {
   )
 }
 
-ipcMain.handle('hermes:gateway:ws-url', async (_event, profile) => {
-  return gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender.id))
+ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
+  return asUserWake(opts?.wake === true, () => gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender.id)))
 })
 ipcMain.handle('hermes:window:openSession', async (_event, sessionId, opts) => {
   if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -14356,7 +14356,7 @@ const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
 })
 
 ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
-  return gatewayWsUrlIpcResult(async () => {
+  return asUserWake(payload?.wake === true, () => gatewayWsUrlIpcResult(async () => {
     const connection = await ensureRegistryBackend(payload?.connectionId, payload?.profile)
 
     if (connection.gatewayEndpoint) {
@@ -14366,7 +14366,7 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
     }
 
     return registryGatewayWsUrlHandler(payload)
-  })
+  }))
 })
 
 const pluginWsUrl = createPluginWsUrlHandler({ ensureBackend, ensureRegistryBackend, forgetLocalGatewayDescriptor,

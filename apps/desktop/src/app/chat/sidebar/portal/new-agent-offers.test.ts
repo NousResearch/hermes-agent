@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { machineState } from './new-agent-offers'
+import { machineState } from '@/store/machine-status'
 
 it('reads a sleeping (deferred) Hermes Cloud machine as available, like any reachable source, and leaves other sources as the roster found them', () => {
   const roster = {

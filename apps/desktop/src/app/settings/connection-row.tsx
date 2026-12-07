@@ -153,7 +153,12 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   const activeConnectionId = useStore($activeConnectionId)
   const { conn, isPrimary } = actions
   const Icon = KIND_ICONS[conn.kind]
-  const status = connectionStatus(conn.id, { activeConnectionId, gatewayState, roster })
+  const status = connectionStatus(conn.id, {
+    activeConnectionId,
+    cloud: Boolean(conn.cloudMachineId),
+    gatewayState,
+    roster
+  })
   const agents = connectionAgentCount(conn.id, roster)
 
   // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.

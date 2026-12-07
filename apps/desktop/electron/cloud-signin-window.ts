@@ -35,7 +35,15 @@ export function routeCloudSignInToMainWindow(
     window.webContents.send(CLOUD_SIGNIN_START)
   })
 
-  ipc.handle(CLOUD_SIGNIN_TAKE, () => {
+  // Only the real main window takes it: every renderer mounts the listener, and a helper window
+  // (quick entry, wake, overlay) loading first would otherwise swallow the request.
+  ipc.handle(CLOUD_SIGNIN_TAKE, event => {
+    const main = deps.mainWindow()
+
+    if (!main || main.isDestroyed() || event.sender !== main.webContents) {
+      return false
+    }
+
     const taken = pending
     pending = false
 

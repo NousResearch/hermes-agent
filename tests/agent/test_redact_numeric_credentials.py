@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from agent.redact import redact_sensitive_text
 from agent.redact_structured import redact_structured
@@ -28,3 +29,10 @@ def test_text_masks_bare_numeric_credential_fields_in_json_and_repr():
         assert str(SECRET) not in out and "123456" not in out, out
         assert re.search(r"max_tokens\\*[\"']: 4096\b", out) and re.search(r"token_count\\*[\"']: 7\b", out), out
     assert json.loads(redact_sensitive_text(json.dumps(fields), force=True))["max_tokens"] == 4096
+
+
+def test_long_backslash_run_redacts_in_linear_time():
+    # Untrusted tool output: a match starting inside a backslash run rescanned the run (quadratic).
+    start = time.perf_counter()
+    redact_sensitive_text("\\" * 1_000_000 + ":", force=True)
+    assert time.perf_counter() - start < 1.0

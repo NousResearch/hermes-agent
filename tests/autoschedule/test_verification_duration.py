@@ -19,16 +19,18 @@ at all.
 This file pins the measurement contract with real code paths - the fake clock is
 patched only where the engine reads it, and the check under test really runs.
 
-Two ADJACENT defects are documented here but deliberately NOT fixed, because
-fixing either would change a contract this file does not own:
+One ADJACENT defect was documented here as deliberately NOT fixed; that first
+one is RESOLVED in this file's second pass, on the stamp != measurement rule:
 
-  - `report.total_duration_seconds` (verify_job) is derived by SUBTRACTING two
-    `datetime.now()` stamps. That is the same negative-duration exposure, but
-    `started_at` / `completed_at` are declared `datetime` timestamps a consumer
-    may display, so switching them to monotonic would change their meaning.
-  - `VerificationResult.duration_seconds` defaults to 0.0, so a check that never
-    reaches line 205 (the not-implemented branch constructs its own result) also
-    reports 0.0 - indistinguishable from a rounded measurement.
+  - RESOLVED: `report.total_duration_seconds` (verify_job) was derived by
+    SUBTRACTING two `datetime.now()` stamps - the same negative-duration
+    exposure. The fix kept `started_at` / `completed_at` as wall-clock display
+    fields and added a monotonic pair for the MEASUREMENT; the old 1e-6
+    cross-check pin was re-scoped because it pinned the defect, not a contract.
+  - STILL OPEN: `VerificationResult.duration_seconds` defaults to 0.0, so a
+    check that never reaches the assignment (the not-implemented branch
+    constructs its own result) also reports 0.0 - indistinguishable from a
+    rounded measurement.
 
 Follows test_verification_checkers.py conventions: real projects on tmp_path,
 `subprocess.run` patched, the engine constructed per call.
@@ -37,6 +39,7 @@ Follows test_verification_checkers.py conventions: real projects on tmp_path,
 from __future__ import annotations
 
 import time as time_mod
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from autoschedule.models import ExecutionPlan, Project, ScheduledJob
@@ -214,17 +217,35 @@ def test_a_failing_check_still_reports_a_duration(tmp_path, monkeypatch):
 # --- the report-level duration stays consistent with its own stamps -------------------------
 
 
-def test_the_reports_total_duration_is_derived_from_its_own_stamps(
+def test_the_stamps_stay_wall_clock_display_fields(tmp_path, monkeypatch):
+    """MEASURED: the stamps are the half of the fix that did NOT change.
+    `started_at` / `completed_at` stay wall-clock `datetime` stamps because a
+    consumer may display them; only the MEASUREMENT moved to a monotonic clock.
+    Order is deliberately not asserted: under a backwards NTP step the stamps
+    can invert - that is exactly why the measurement is a separate source
+    rather than their difference."""
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run",
+        _dispatch(0, "All checks passed\n"),
+    )
+
+    report = VerificationEngine().verify_job(_job(), _project(tmp_path))
+
+    assert isinstance(report.started_at, datetime)
+    assert isinstance(report.completed_at, datetime)
+
+
+def test_the_stamps_and_the_total_describe_the_same_real_interval(
     tmp_path, monkeypatch
 ):
-    """MEASURED, REPORTED — the adjacent defect, deliberately NOT fixed.
-    `verify_job` computes `total_duration_seconds` by subtracting two
-    `datetime.now()` stamps, which carries the same negative-duration exposure as
-    the per-check fix. It is left alone because `started_at` and `completed_at`
-    are declared `datetime` timestamps that a consumer may display: switching
-    them to monotonic would change their meaning, and picking one source over the
-    other would break the invariant that a caller can cross-check the reported
-    total against the two stamps. Pinned here so the trade-off is visible."""
+    """MEASURED, REPORTED — the re-scoped cross-check. The old pin asserted the
+    total equals the stamp difference to 1e-6, which pinned the DEFECT (a
+    wall-clock subtraction), not a contract worth keeping. The honest
+    replacement: the two sources measure the same real interval, so they agree
+    within a coarse tolerance - near-instant dispatch here, so one second is
+    generous and still fails if the measurement comes from a different clock
+    entirely (a fake monotonic span of 37.5s is caught by the exact test)."""
     (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
     monkeypatch.setattr(
         "autoschedule.verification.verification_engine.subprocess.run",
@@ -234,14 +255,83 @@ def test_the_reports_total_duration_is_derived_from_its_own_stamps(
     report = VerificationEngine().verify_job(_job(), _project(tmp_path))
 
     assert report.total_duration_seconds >= 0.0
-    assert report.completed_at >= report.started_at
-    # a caller can cross-check the reported total against the stamps
     assert (
         abs(
             report.total_duration_seconds
             - (report.completed_at - report.started_at).total_seconds()
         )
-        < 1e-6
+        < 1.0
+    )
+
+
+def test_a_total_duration_survives_a_backwards_wall_clock(tmp_path, monkeypatch):
+    """MEASURED, REPORTED — the defect at report level, and the reason this fix
+    exists. `verify_job` computed `total_duration_seconds` by subtracting two
+    `datetime.now()` stamps; with the wall clock stepped BACK two seconds
+    between the first and the last stamp, the shipped code returned a NEGATIVE
+    total. The measurement now comes from `time.monotonic()`, which takes no
+    wall-clock input. The fake clock returns the pre-step value ONCE and the
+    stepped value thereafter - returning the stepped value on the first call
+    too would make every interval identical and the defect invisible (that was
+    the bug in the per-check test's first revision)."""
+    import autoschedule.verification.verification_engine as engine_mod
+
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run",
+        _dispatch(0, "All checks passed\n"),
+    )
+
+    state = {"calls": 0}
+
+    def _stepped_now():
+        state["calls"] += 1
+        step = 0 if state["calls"] == 1 else -2
+        return datetime(2026, 12, 7, 12, 0, 0) + timedelta(seconds=step)
+
+    class _FakeDatetime:
+        @staticmethod
+        def now():
+            return _stepped_now()
+
+    monkeypatch.setattr(engine_mod, "datetime", _FakeDatetime)
+
+    report = VerificationEngine().verify_job(_job(), _project(tmp_path))
+
+    assert report.total_duration_seconds >= 0.0, (
+        f"the report total went negative: {report.total_duration_seconds}"
+    )
+
+
+def test_the_total_duration_comes_from_the_monotonic_source(tmp_path, monkeypatch):
+    """MEASURED, REPORTED — the positive half of the fix, asserted exactly. With
+    `time.monotonic()` patched to a controlled 500.0 -> 537.5 pair, the report
+    total IS 37.5: it reads the monotonic source the per-check duration already
+    uses, not the wall-clock stamps. Under the shipped code this fails (the
+    total was the stamps' difference, ~0.0, not 37.5). The per-check duration
+    also reads the same fake, which is harmless here."""
+    import autoschedule.verification.verification_engine as engine_mod
+
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='p'\n")
+    monkeypatch.setattr(
+        "autoschedule.verification.verification_engine.subprocess.run",
+        _dispatch(0, "All checks passed\n"),
+    )
+
+    state = {"calls": 0}
+
+    def _stepped_monotonic():
+        state["calls"] += 1
+        return 500.0 if state["calls"] <= 1 else 537.5
+
+    monkeypatch.setattr(engine_mod.time, "monotonic", _stepped_monotonic)
+
+    report = VerificationEngine().verify_job(_job(), _project(tmp_path))
+    monkeypatch.setattr(engine_mod.time, "monotonic", time_mod.monotonic)
+
+    assert report.total_duration_seconds == 37.5, (
+        f"the report total did not come from the monotonic source: "
+        f"{report.total_duration_seconds}"
     )
 
 

@@ -65,6 +65,12 @@ class VerificationEngine:
     def verify_job(self, job: ScheduledJob, project: Project) -> VerificationReport:
         """Run all verification checks for a job."""
         started_at = datetime.now()
+        # The stamps above and below stay wall-clock datetimes: a consumer may
+        # display them. The TOTAL below is a measurement, and subtracting two
+        # wall-clock stamps went negative under an NTP correction (same defect
+        # shape as the per-check duration, resolved there first). stamp !=
+        # measurement: the measurement reads the monotonic source.
+        _measured_from = time.monotonic()
         results = []
 
         # Run each verification type
@@ -93,7 +99,10 @@ class VerificationEngine:
                 "the plan's checks are all disabled by config"
             )
         overall_success = bool(results) and all(r.success for r in results)
-        total_duration = (completed_at - started_at).total_seconds()
+        # MEASURED, REPORTED: the total is a MEASUREMENT, so it comes from the
+        # monotonic pair opened above - NOT from subtracting the two display
+        # stamps, which went negative under a backwards wall-clock step.
+        total_duration = time.monotonic() - _measured_from
 
         report = VerificationReport(
             job_id=job.job_id,

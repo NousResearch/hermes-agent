@@ -25,6 +25,8 @@ export interface ActionStatus {
   undo_archive?: null | string
   /** The messaging platforms a transfer's restore switched off (`hermes import --messaging-off`). */
   messaging_off?: string[]
+  /** How many scheduled jobs a transfer's restore brought over paused (`hermes import --routines-paused`). */
+  routines_paused?: number
   /** Set when the restore finished but the agent's gateway did not start again. */
   gateway_down?: string
 }
@@ -43,6 +45,8 @@ export interface TransferResult {
   undoArchive: string
   /** The messaging bots that came over switched off on the cloud agent (their names). */
   messagingOff: string[]
+  /** How many scheduled jobs came over paused on the cloud agent. */
+  routinesPaused: number
   /** The files arrived but the cloud agent's gateway did not start again: it needs a restart. */
   gatewayDown: boolean
 }
@@ -370,10 +374,17 @@ export async function transferAgent(
   { onUndoArchive, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
-  const status = await request<null | { import_keep_host?: number }>(target, { path: '/api/status' })
+  const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
+    path: '/api/status'
+  })
 
   if (!status?.import_keep_host) {
     throw new Error('This cloud agent needs a Hermes update before it can receive a transfer.')
+  }
+
+  // Its restore writes config.yaml; a cloud agent on remote configuration has none and refuses it.
+  if (status.config_file_tooling === false) {
+    throw new Error('This cloud agent keeps its settings in remote configuration, so it cannot receive a transfer.')
   }
 
   onProgress({ phase: 'backup' })
@@ -426,7 +437,12 @@ export async function transferAgent(
     throw new TransferRestoreError('The cloud agent did not report its undo point.', null)
   }
 
-  return { gatewayDown: Boolean(finished.gateway_down), messagingOff: finished.messaging_off ?? [], undoArchive }
+  return {
+    gatewayDown: Boolean(finished.gateway_down),
+    messagingOff: finished.messaging_off ?? [],
+    routinesPaused: finished.routines_paused ?? 0,
+    undoArchive
+  }
 }
 
 export interface UndoPoint {

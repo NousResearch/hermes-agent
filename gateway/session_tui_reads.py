@@ -52,7 +52,8 @@ def _model_history(store, tip) -> list:
 
 def _status(authority, ref, live, policy, agent, arg) -> str:
     """``tui_gateway/methods_session.py`` ``session.status`` on main, for the owner's session."""
-    from hermes_cli.status_report import build_status_fields, status_lines
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
     from tui_gateway import server
     stored = _stored_id(authority, ref)
     row = {}
@@ -66,16 +67,17 @@ def _status(authority, ref, live, policy, agent, arg) -> str:
         tokens=getattr(agent, 'session_total_tokens', 0) if agent is not None else None,
         agent_running=running, home=authority.profile_id)
     if fields['provider'] == 'custom':  # the adapter's billing class: show the entry the session runs on
-        from gateway.run import _profile_runtime_scope
         from hermes_cli.runtime_provider_custom import session_provider_identity
         with _profile_runtime_scope(Path(authority.profile_id)):
             fields['provider'] = session_provider_identity('custom', getattr(agent, 'requested_provider', None),
                 getattr(agent, 'base_url', None) or policy.base_url, fields['model'])
     project = server._project_info_for_cwd(policy.cwd)
+    with _profile_runtime_scope(Path(authority.profile_id)):  # /egress's section reads the owner's profile
+        egress = egress_status_lines()
     return '\n'.join([
         'Hermes TUI Status', '', *status_lines(fields, 'session_id', 'path'),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running')])
+        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *egress])
 
 
 def _context(authority, ref, live, policy, agent, arg) -> str:
@@ -181,7 +183,14 @@ async def context_breakdown(connection, ref, params) -> dict:
                 payload['context_files'] = context_file_sources_for_agent(agent)
             live.context_breakdown = (key, payload)
             return dict(payload)
-    return await asyncio.to_thread(build)
+
+    def gauge(payload):
+        # Outside the cache: the window follows the profile's config, which no cache key covers.
+        with owner_scope(authority):
+            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
+            return {**payload, **_idle_gauge(payload, _idle_window(authority, live, row))}
+    payload = await asyncio.to_thread(build)
+    return await asyncio.to_thread(gauge, payload) if agent is None else payload
 
 
 def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
@@ -190,18 +199,111 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
     from agent.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
-    from tools.mcp_tool_agent import pinned_tool_defs
+    from agent.tool_snapshot import pinned_tool_defs
+    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, anchored_reading
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
         breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
+    # The last provider reading while it still prices this transcript (what a resident agent would show).
+    used, source = anchored_reading(conversation, (row.model_config if row is not None else {}).get(
+        USAGE_ANCHOR_MODEL_CONFIG_KEY)) or (int(usage.get('context_used') or 0), usage.get('context_source'))
     return {**breakdown, 'context_max': int(usage.get('context_max') or 0),
-            'context_percent': int(usage.get('context_percent') or 0), 'context_used': int(usage.get('context_used') or 0),
-            'context_estimated': bool(usage.get('context_estimated', False)),
-            'context_source': str(usage.get('context_source') or 'provider_usage'), 'model': str(usage.get('model') or ''),
+            'context_percent': int(usage.get('context_percent') or 0), 'context_used': used,
+            'context_estimated': bool(usage.get('context_estimated', False)) or source == 'provider_usage_plus_estimate',
+            'context_source': str(source or 'provider_usage'), 'model': str(usage.get('model') or ''),
             'prompt_cache': stored_cache_window(row.prompt_cache_clock if row is not None else None, session_id=tip,
                                                 generation=current_generation(store.usage, tip),
                                                 saved_route=_saved_route(row))}
+
+
+def _idle_gauge(payload: dict, window: int) -> dict:
+    """The meter fields for a session no agent holds. Stored usage keeps cumulative counters, never the
+    window, so the meter had no capacity to draw against and showed a bare token total until a turn rebuilt
+    the agent. With a locally known *window* it draws the stored reading against it: the last provider
+    reading while it still prices the transcript, else the breakdown's estimate."""
+    measured = bool(payload.get('context_used')) and payload.get('context_source') in (
+        'provider_usage', 'provider_usage_plus_estimate')
+    used = int(payload['context_used']) if measured else int(payload.get('estimated_total') or 0)
+    if payload.get('context_max') or not used or not window:
+        return {}
+    used = min(used, window)
+    return {'context_max': window, 'context_percent': max(0, min(100, round(used / window * 100))),
+            'context_used': used, 'context_estimated': not measured or payload['context_source'] != 'provider_usage',
+            'context_source': payload['context_source'] if measured else 'local_estimate'}
+
+
+def _idle_window(authority, live, row) -> int:
+    """The window the session's next turn would get (:func:`_idle_lookup`), from its policy read as the
+    turn reads it (a hosted room member reads its owning profile only in turn scope)."""
+    from gateway.session_policy import policy_for_source, profile_read_scope
+    try:
+        policy = policy_for_source(authority.runner, live.source)
+        if policy is None:
+            return 0
+        with profile_read_scope(policy, authority, for_turn=True):
+            config, model = policy.effective(authority, secrets=False)
+        return _idle_lookup(config, model, row)
+    except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
+        return 0
+
+
+def _idle_lookup(config: dict, model, row=None) -> int:
+    """The turn's own resolver for the session's *config* and *model*, on the endpoint its last call ran
+    on (*row*'s persisted route, while its model and provider still hold), with the network, credentials
+    and cache writes off and *config* (not the ambient profile's) read for overrides. The status bar reads
+    this on every open, so it never asks a provider (Bedrock's probe is a model call) and never refreshes
+    a credential. 0 (the token total) where that answer is the resolver's guess."""
+    from agent.context_default_record import last_defaulted_context_length
+    from agent.model_metadata import get_model_context_length
+    from agent.model_metadata_http import offline
+    from gateway.session_mutation_compress import _configured_context_length
+    from hermes_cli.config import get_compatible_custom_providers
+    model = str(model or '')
+    if not model:
+        return 0
+    provider, base_url = _idle_route(config, model, row)
+    custom = get_compatible_custom_providers(config)
+    pinned = _configured_context_length(config, model, provider, base_url, custom)
+    with offline(config):
+        window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
+                                          config_context_length=pinned)
+        guessed = last_defaulted_context_length() is not None
+    return 0 if guessed else int(window or 0)
+
+
+def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
+    """``(provider, base_url)`` the next turn calls: the endpoint the session's last API call ran on (the
+    runtime resolver chose it, mirrors and env included) while the session's model and provider are still
+    the ones it ran, else the route *config* names (a switch not sent on yet)."""
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
+    provider = str(model_cfg.get('provider') or '')
+    ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    # The endpoint the call actually used wins over any reading of config: the runtime resolver ranks env
+    # (CUSTOM_BASE_URL, OPENROUTER_BASE_URL) above config, so config cannot say which one it picked. An
+    # endpoint edit with the model unchanged therefore shows on the next turn, never a persistently wrong one.
+    if ran.get('base_url') and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
+        return provider or str(ran.get('provider') or ''), str(ran['base_url'])
+    return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+
+
+def _provider_url(provider: str, config: dict) -> str:
+    """The endpoint *provider* routes to, from config and the provider tables (no credential read): a
+    session switched to a named endpoint persists only the provider name. OpenRouter is the one built-in
+    the registry leaves out."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    from hermes_constants import OPENROUTER_BASE_URL
+    if not provider:
+        return ''
+    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
+    if entry:
+        return str(_entry_url(entry) or '').rstrip('/')
+    name = provider.strip().lower()
+    if name == 'openrouter':
+        return OPENROUTER_BASE_URL
+    return str(getattr(PROVIDER_REGISTRY.get(name), 'inference_base_url', '') or '').rstrip('/')
 
 
 def _saved_route(row) -> tuple:

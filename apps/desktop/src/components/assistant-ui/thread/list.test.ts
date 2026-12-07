@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { THREAD_JUMP_SMOOTH_SCROLL, threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
@@ -154,8 +156,8 @@ describe('buildGroups', () => {
     )
 
     expect(groups).toEqual([
-      { id: 'u1', indices: [0, 1, 2], kind: 'turn', weight: 7 },
-      { id: 'u2', indices: [3, 4], kind: 'turn', weight: 4 }
+      { id: 'u1', ids: ['u1', 'a1', 'a2'], indices: [0, 1, 2], kind: 'turn', weight: 7 },
+      { id: 'u2', ids: ['u2', 'a3'], indices: [3, 4], kind: 'turn', weight: 4 }
     ])
   })
 
@@ -172,7 +174,7 @@ describe('buildGroups', () => {
     expect(groups).toEqual([
       { id: 's1', index: 0, kind: 'standalone', weight: 1 },
       { id: 'a0', index: 1, kind: 'standalone', weight: 2 },
-      { id: 'u1', indices: [2, 3], kind: 'turn', weight: 6 }
+      { id: 'u1', ids: ['u1', 'a1'], indices: [2, 3], kind: 'turn', weight: 6 }
     ])
   })
 
@@ -488,6 +490,52 @@ describe('resolveThreadScrollTarget while selecting', () => {
     window.getSelection()?.removeAllRanges()
 
     expect(resolveThreadScrollTarget(999, contextFor())).toBe(999)
+  })
+})
+
+describe('threadJumpAnimation', () => {
+  const pausedAttribute = 'data-renderer-animations-paused'
+
+  afterEach(() => {
+    document.documentElement.removeAttribute(pausedAttribute)
+  })
+
+  it('uses the tuned spring when motion is allowed', () => {
+    expect(threadJumpAnimation()).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+  })
+
+  it('falls back to an instant jump while renderer animations are paused', () => {
+    document.documentElement.setAttribute(pausedAttribute, 'true')
+
+    expect(threadJumpAnimation()).toBe('instant')
+  })
+
+  it('falls back to an instant jump under prefers-reduced-motion', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        addEventListener() {},
+        addListener() {},
+        dispatchEvent: () => false,
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        removeEventListener() {},
+        removeListener() {}
+      })
+    })
+
+    try {
+      expect(threadJumpAnimation()).toBe('instant')
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(window, 'matchMedia', descriptor)
+      } else {
+        Reflect.deleteProperty(window, 'matchMedia')
+      }
+    }
   })
 })
 

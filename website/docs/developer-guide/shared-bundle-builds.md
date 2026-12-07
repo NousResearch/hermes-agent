@@ -252,10 +252,12 @@ Native payloads contain `hermes-agent`, `tools`, `venv`, `pm-runtime`, `bin`,
 desktop bundles also carry the Webapp at `hermes-agent/apps/desktop/dist-webapp/`,
 which `hermes webapp` serves as shipped and never rebuilds.
 The TUI asset directory contains `entry.js` and module-mode package metadata.
-The `tools` store ships a user install's pinned PM tools, except Chromium on
-macOS: the browser tool installs it into the writable store on first use. It is left out
-because Squirrel.Mac before Electron 44.7 cannot download an update ZIP of 1 GiB
-or more, and v0.22.0 ships Electron 40.
+The `tools` store ships a user install's pinned PM tools, except Chromium:
+desktop bundles on macOS, Windows, and Linux leave Chromium out so the browser
+tool installs it into the writable store on first use. Omitting it trims every
+desktop payload by ~200 MiB per architecture (~420 MiB on the Windows universal
+`.msixbundle`) and keeps the macOS update ZIP below Squirrel.Mac's pre-Electron
+44.7 1 GiB limit (v0.22.0 ships Electron 40).
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI
@@ -419,7 +421,13 @@ The macOS dmgbuild acquisition owner is part of packaging preparation, not the
 strict build. Native DMG creation, detach diagnostics, signing and notarization
 must be exercised after tool-provider changes. Windows x64/ARM64 and
 macOS x64/ARM64 cold/warm and signed-artifact acceptance remain separate from
-Linux helper tests. Linux desktop release lanes remain disabled.
+Linux helper tests. Linux desktop AppImages build on canary tags and opt-in
+`--with linux` stable claims as diagnostic artifacts with a non-gating
+install-and-chat smoke; canary feeds publish via `publish-linux-updater` only
+when both arches pass smoke, and opt-in stable claims persist
+`linux-evidence.json` under the same condition for post-publication feed
+reconciliation in
+`scripts/releases/sequencer.py`.
 
 Focused helper tests cannot establish all of these requirements:
 

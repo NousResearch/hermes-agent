@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 from datetime import UTC
 
 from hermes_cli import gateway_service_owner
+from hermes_cli.gateway_launcher_viability import definition_launcher_failure
 
 from agent.deadline import poll_until
 
@@ -294,23 +295,20 @@ def _spawn_detached_gateway() -> bool:
     gateway.log, stderr is timestamped into gateway.error.log, and the PID is tracked via the gateway.pid
     file that `run_gateway` writes, so stop/status/restart keep working.
     """
-    from hermes_cli._subprocess_compat import windows_detach_popen_kwargs
+    from hermes_cli._subprocess_compat import popen_detached
     from hermes_constants import get_hermes_home
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import gateway_child_env
     log_dir = _gw().get_hermes_home() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    child_env = served_profile_child_env(
-        target_home=get_hermes_home(), inherit_credentials=True,
-    )
+    child_env = gateway_child_env(get_hermes_home())
     child_env.pop("_HERMES_GATEWAY", None)
     try:
         with open(log_dir / "gateway.log", "ab") as out:
-            subprocess.Popen(
+            # detached-spawn: ok — foreground-less gateway launch, a service meant to outlive the CLI
+            popen_detached(
                 _timestamped_stderr_gateway_command(log_dir / "gateway.error.log"),
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
                 env=child_env,
-                # detached-spawn: ok — foreground-less gateway launch, a service meant to outlive the CLI
-                **windows_detach_popen_kwargs(),
             )
     except OSError:
         return False
@@ -624,7 +622,7 @@ def _rewrite_stale_launchd_plist() -> bool:
         return False
 
     new_plist = _gw().generate_launchd_plist()
-    if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
+    if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
         return False
 
     _gw()._prepare_service_launcher()
@@ -731,8 +729,8 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
 
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     new_plist = _gw().generate_launchd_plist()
-    if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
-        return
+    if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
+        sys.exit(1)
     print(f"Installing launchd service to: {plist_path}")
     _gw()._prepare_service_launcher()
     plist_path.write_text(new_plist, encoding="utf-8")
@@ -803,7 +801,7 @@ def launchd_start():
     # Self-heal if the plist is missing entirely (e.g., manual cleanup, failed upgrade)
     if not plist_path.exists():
         new_plist = _gw().generate_launchd_plist()
-        if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
+        if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
             sys.exit(1)
         print("↻ launchd plist missing; regenerating service definition")
         plist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -935,7 +933,9 @@ def launchd_restart() -> int | None:
                 if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
                     return pid  # the budget bounds the wait, never the work: KeepAlive relaunches it once idle
                 print(f"⚠ Gateway drain timed out after {wait_budget:.0f}s — forcing launchd restart")
-        if not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current():
+        # A refresh that refused an unbootable definition kept a registered job: the kickstart below runs it.
+        if (not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current()
+                and definition_launcher_failure(_gw().generate_launchd_plist()) is None):
             # The refresh attempted a reload and launchd never re-registered
             # the (rewritten) job: kickstart would hang on the same wall. The
             # bootout already happened inside the refresh — bootstrap is the

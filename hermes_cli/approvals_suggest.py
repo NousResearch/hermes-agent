@@ -1,15 +1,16 @@
 """``hermes approvals suggest`` — mine approval history into allowlist proposals.
 
 Hermes has no dedicated approval-decision ledger: ``always`` answers land in ``command_allowlist``
-(config.yaml) via :func:`tools.approval.save_permanent_allowlist`, while ``once``/``session``
+(config.yaml) via :func:`approval.gate.save_permanent_allowlist`, while ``once``/``session``
 approvals are in-memory only. So this module mines *implied approvals*: a command that matches a
-dangerous-command class (the same :func:`tools.approval.detect_dangerous_command` classifier that
+dangerous-command class (the same :func:`approval.gate.detect_dangerous_command` classifier that
 triggers the prompt) AND whose tool result is not a block/denial marker must have been approved by
 the user (once, session, always, smart-approve, or yolo) before it ran.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import time
@@ -23,7 +24,7 @@ from typing import Iterable, Iterator, Optional
 # ---------------------------------------------------------------------------
 
 # Dangerous-class descriptions matching ANY of these are never proposed, regardless of approval
-# frequency (matched case-insensitively against tools.approval's DANGEROUS_PATTERNS / execution-flag
+# frequency (matched case-insensitively against approval.gate's DANGEROUS_PATTERNS / execution-flag
 # descriptions). Deliberately conservative: a benign class accidentally excluded costs the user
 # one manual config edit; a destructive class accidentally proposed costs them data.
 _UNSAFE_CLASS_PATTERNS = [
@@ -57,7 +58,7 @@ _UNSAFE_ROOT_BINARIES = {
 _UNSAFE_ROOT_PREFIXES = ("mkfs",)
 
 # Substrings in a role='tool' result that mean the command did NOT execute with user consent
-# (blocked, denied, timed out, or still pending). Kept in sync with tools/approval.py templates.
+# (blocked, denied, timed out, or still pending). Kept in sync with approval/gate.py templates.
 _BLOCK_MARKERS = (
     "BLOCKED (hardline)", "BLOCKED: User denied", "BLOCKED: Action ",
     "BLOCKED: Command flagged as dangerous", "BLOCKED: approval required",
@@ -146,7 +147,7 @@ def scan_approval_history(db_path: Optional[Path] = None, days: int = 90) -> lis
     that actually executed (i.e. carried an implied user approval).
     """
     from persistence_assembly import open_persistence_reader
-    from tools.approval_detection import detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete
+    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete
     path = _store_target(db_path)
     if path is None:
         return []
@@ -176,7 +177,7 @@ def scan_approval_history(db_path: Optional[Path] = None, days: int = 90) -> lis
 
 def normalize_command(command: str) -> str:
     """Fold user/hermes home prefixes and collapse whitespace."""
-    from tools.approval_detection import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+    from approval.detection.patterns import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
     return " ".join(_rewrite_resolved_user_home(_rewrite_resolved_hermes_home(command)).split())
 
 
@@ -196,7 +197,7 @@ def derive_glob(normalized: str) -> Optional[str]:
     Returns None for compound commands (shell operators — the runtime allowlist matcher refuses
     those anyway) and for commands anchored on an unsafe root binary.
     """
-    from tools.approval_floors import _has_allowlist_shell_operator
+    from approval.floors import _has_allowlist_shell_operator
     tokens = normalized.split()
     if _has_allowlist_shell_operator(normalized) or not tokens or _unsafe_root_binary(tokens[0]):
         return None
@@ -206,6 +207,19 @@ def derive_glob(normalized: str) -> Optional[str]:
     if second.startswith("-") or any(ch in second for ch in "*?[$"):
         return f"{tokens[0]} *"
     return f"{tokens[0]} {second} *"
+
+
+def _glob_matches_source(glob: str, command: str) -> bool:
+    """True when the runtime allowlist check would let *glob* approve *command* as written.
+    The glob comes from the home-folded command (``~/bin/docker restart *``), which the source
+    ``/home/me/bin/docker restart web`` never matches; nor does a multi-line source, which the
+    runtime refuses before comparing (``derive_glob`` only saw it with newlines folded)."""
+    from approval.floors import _has_allowlist_shell_operator
+
+    command = command.strip()
+    if _has_allowlist_shell_operator(command):
+        return False
+    return command == glob or fnmatch.fnmatchcase(command, glob)
 
 
 def build_proposals(
@@ -236,6 +250,8 @@ def build_proposals(
         raw = normalize_command(command)
         normalized = redact_sensitive_text(raw, force=True)
         glob = derive_glob(raw)
+        if glob is not None and not _glob_matches_source(glob, command):
+            continue  # the runtime matches the command as written; the class key would widen it
         if glob is not None and derive_glob(normalized) != glob:
             glob = None
         pattern, kind = (glob, "glob") if glob is not None else (description, "class")
@@ -276,7 +292,7 @@ def parse_apply_indices(spec: str, total: int) -> list[int]:
 
 def apply_proposals(proposals: list[Proposal], indices: list[int]) -> set:
     """Merge chosen proposal patterns into command_allowlist and persist."""
-    import tools.approval as approval_module
+    import approval.gate as approval_module
     merged = set(approval_module.load_permanent_allowlist()) | {proposals[idx].pattern for idx in indices}
     approval_module.save_permanent_allowlist(merged)
     # Keep the in-process allowlist consistent so a long-lived process sees the new entries
@@ -318,7 +334,7 @@ def suggest_command(args) -> int:
         print(f"Session database not found: {shown}")
         return 1
 
-    import tools.approval as approval_module
+    import approval.gate as approval_module
     existing = set(approval_module.load_permanent_allowlist())
     proposals = build_proposals(
         scan_approval_history(db_path, days=days), existing=existing,

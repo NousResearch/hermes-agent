@@ -13,4 +13,5 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - name
+  - MINECRAFT_ENABLED
+  - MINECRAFT_SERVER

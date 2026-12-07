@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 _METADATA = frozenset({'rename', 'archive', 'sidebar'})
 # Prepared off the commit like model, then published as a new frozen policy.
 _POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'})
+# Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
+_CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
 # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
 _OWNER_AUTHORIZED = _METADATA | {'delete'}
 _FIELDS = frozenset({'session_id', 'request_id', 'expected_revision', 'operation', 'payload'})
@@ -165,6 +167,16 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         cold_history = _authorize_control(authority, actor, ref, params, owner)
     if operation == 'branch' and 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
+    if operation == 'sidebar' and 'project_membership' in payload:
+        store = authority_persistence(authority)
+        if not store.runtime.has_mutation_receipt(actor.subject, ref.session_id, params['request_id']):
+            from persistence.authority.runtime import parse_project_membership
+            membership = parse_project_membership(payload['project_membership'])
+            if membership.state == 'assigned':
+                from hermes_cli.projects_db import is_active_project_id
+                if not is_active_project_id(store.scope.profile_dir, membership.project_id):
+                    raise AuthorityRefusal('invalid_project', field='project_id',
+                                           detail=f'unknown or archived project: {membership.project_id}')
     authority._require_admission_open()
     live = authority.sessions.get((owner or ref).session_id)
     if is_chat_pick(live, operation):
@@ -369,12 +381,14 @@ def _project_committed(authority, ref, operation, result):
         # command still waiting for a turn boundary.
         authority.runner._set_session_reasoning_override(authority.sessions[ref.session_id].route, None)
         authority.sessions[ref.session_id].pending_reasoning = None
+    if operation == 'workspace':
+        # The committed folder is newer than a project tool move still waiting for the turn boundary.
+        authority.sessions[ref.session_id].pending_workspace = None
     if operation in {'model', 'reasoning', 'workspace', 'edit_policy'}:
         # Every viewer repaints its model, reasoning pill or workspace from the published policy,
         # as main's _emit_session_info did after the live change.
-        from gateway.session_local import local_session_info
-        authority.sessions[ref.session_id].event_stream.publish(
-            ref.session_id, local_session_info(authority, ref), event_type='session.info')
+        from gateway.session_local import publish_local_session_info
+        publish_local_session_info(authority, ref)
     if operation == 'branch':
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, result['branched_session_id'])
@@ -396,6 +410,9 @@ def _project_committed(authority, ref, operation, result):
         # Repeat local retirement on an exact retry too: publication may have
         # failed after the transaction committed. Never repeat the event.
         retire_live_sessions(authority, result['deleted_ids'], require_fence=True)
+    if operation in _CACHE_REWRITES and (live := authority.sessions.get(ref.session_id)) is not None:
+        from gateway.session_usage import publish_cold_cache
+        publish_cold_cache(live, ref.session_id)
 
 
 def retire_live_sessions(authority, session_ids, *, require_fence=False):
@@ -439,7 +456,7 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     from gateway.session_policy import release_launch_secrets, release_session_workspaces
     release_launch_secrets(authority, session_ids)
     release_session_workspaces(authority, session_ids)
-    from tools.async_delegation import allow_for_session
+    from agent.subagents.background import allow_for_session
     from gateway.session_vault_prompt import release_unlocks
     for sid in session_ids:
         # A closed session's refusal of new delegations (session_viewer_close) goes with its live state.

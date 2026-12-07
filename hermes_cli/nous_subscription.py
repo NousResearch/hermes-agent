@@ -159,7 +159,7 @@ def _provider_is_nous(config: dict[str, object]) -> bool:
 
 def _toolset_enabled(config: dict[str, object], toolset_key: str) -> bool:
     """True when some platform's configured toolsets cover every tool of ``toolset_key``."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     platform_toolsets = config.get("platform_toolsets")
     if not isinstance(platform_toolsets, dict) or not platform_toolsets:
@@ -231,7 +231,7 @@ def _local_stt_backend_available() -> bool:
     if get_env_value("HERMES_LOCAL_STT_COMMAND"):
         return True
     try:
-        from tools.transcription_tools import _HAS_FASTER_WHISPER
+        from speech.transcription.transcriber import _HAS_FASTER_WHISPER
 
         return bool(_HAS_FASTER_WHISPER)
     except Exception:

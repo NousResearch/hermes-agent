@@ -132,6 +132,7 @@ fields; callers may initialize a provider without an agent or a session database
 | `resumed` | `True` when an earlier turn of this session id ran (the agent continues a stored transcript: `--resume`, a gateway chat after a restart, a reopened Desktop/TUI session). `False` for a new session id: a subagent, a cron run, a fresh chat. A `/branch` child seeded with copied history is `True`. A mid-process `/resume` arrives through `on_session_switch()` instead. |
 | `message_count` | Messages already stored for this session id. On TUI/Desktop it can include the prompt being submitted, so a fresh chat may report `1` with `resumed` `False`. |
 | `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, else `primary` — skip automatic writes for the non-primary values. |
+| `notice_callback` | Call once with an `AgentNotice` (`agent.credits_tracker.AgentNotice`) when the provider pauses or degrades for the session — out of credits, rejected credential. Passed by every `AIAgent` build (read with `kwargs.get` and guard for `None`: older Hermes omits it, and a direct `MemoryManager.initialize_all()` call may too). It resolves against the active driver's notice sink at call time; emissions are not buffered, so a notice fired while no sink is attached is dropped. Gateway surfaces wire the sink per turn after the build — mid-session degradations are delivered, an emit during `initialize()` itself is not. Under `plugins.isolation: host` the callback crosses as a callable reference and behaves the same; a callback whose receiver is gone (a superseded turn) no-ops. |
 
 Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer ones (`resumed`,
 `message_count`).
@@ -210,7 +211,8 @@ The two profile hooks run on an uninitialized instance with that profile's home 
 secrets bound: its `.env` plus its configured secret sources (1Password and the like). A key it
 lacks reads as unset: the caller's environment is never used. An exception (`SystemExit` included) is logged and never fails the create or rename. They run inside the
 create/rename request on every surface, so do network work on a background thread. Under
-`plugins.isolation: host`, a plugin host started only for the hook is stopped when it returns.
+`plugins.isolation: host` they run in a plugin host of their own, separate from the profile's shared host
+and stopped when they return, so module-level state from the shared host's import isn't visible to them.
 
 For native `replace` and `remove`, `metadata["previous_content"]` contains the full
 entry selected under the native-store lock. Notifications are emitted only after
@@ -336,8 +338,10 @@ contract (success without a save) or kills the fork at its first compaction.
 
 What your provider receives depends on its declared API version. Version 1
 providers (the implicit default — every pre-existing provider) keep the
-historical contract: the raw message list, exactly as before. Version 2
-checkpoint providers receive normalized direct evidence instead:
+historical raw-message contract, after Hermes removes host-only display data
+such as a withheld prompt and a plugin card's text/directive. Version 2
+checkpoint providers receive normalized direct evidence instead, with the
+same host-only display data removed:
 user/assistant text rows only — tool results, system messages, the
 `tool_calls` payload of assistant messages (their prose is kept), and prior
 compaction summaries are filtered host-side. Prior summaries are recognized
@@ -408,7 +412,9 @@ Every field in `get_config_schema()` is prompted during `hermes memory setup`. P
 
 ### Provider-owned storage
 
-`config_schema.py` defaults to `storage=STORAGE_FLAT_JSON`: core reads and writes
+`config_schema.py` imports its types (`ProviderConfigSchema`, `ProviderField`, the `KIND_*` and
+`STORAGE_*` constants) from `plugins.memory.config_schema`, the one Hermes module it may import.
+It defaults to `storage=STORAGE_FLAT_JSON`: core reads and writes
 `$HERMES_HOME/<name>/config.json` for the panel. A provider whose config has its own layout
 (several profiles in one file, OAuth tokens beside settings) declares `storage=STORAGE_PROVIDER`
 and implements two methods; core never opens the file:

@@ -709,10 +709,46 @@ function linkBareUrls(text: string): string {
 }
 
 function autoLinkRawUrls(text: string): string {
-  return text
-    .split(MARKDOWN_LINK_SPLIT_RE)
-    .map((part, index) => (index % 2 === 1 ? part : linkBareUrls(part)))
+  if (!/https?:\/\//.test(text)) {
+    return text
+  }
+
+  // Mask literals only for finding links. Keep offsets into the original text
+  // and give code priority over math, like normalizeVisibleProse does.
+  const protectedSpans: { start: number; end: number }[] = []
+  let offset = 0
+  const masked = text
+    .split(INLINE_CODE_SPLIT_RE)
+    .map((part, index) => {
+      const spans = index % 2 === 1 ? ['', part] : part.split(MATH_SPAN_SPLIT_RE)
+      return spans
+        .map((span, spanIndex) => {
+          const start = offset
+          offset += span.length
+          if (spanIndex % 2 === 0) {
+            return span
+          }
+          protectedSpans.push({ start, end: offset })
+          return span.replace(/[^\n]/g, ' ')
+        })
+        .join('')
+    })
     .join('')
+
+  for (const match of masked.matchAll(MARKDOWN_LINK_SPLIT_RE)) {
+    protectedSpans.push({ start: match.index, end: match.index + match[0].length })
+  }
+  protectedSpans.sort((a, b) => a.start - b.start)
+  let end = 0
+  let result = ''
+  for (const span of protectedSpans) {
+    if (span.start > end) {
+      result += linkBareUrls(text.slice(end, span.start))
+    }
+    result += text.slice(Math.max(end, span.start), span.end)
+    end = Math.max(end, span.end)
+  }
+  return result + linkBareUrls(text.slice(end))
 }
 
 function escapeLoneTildes(text: string): string {
@@ -818,21 +854,18 @@ function collectSourceListIds(text: string): Set<string> {
 function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
   return linkifySessionRefs(
     escapeLoneTildes(
-      autoLinkRawUrls(
-        routeFileLinksToPreview(
-          escapeUnknownHtmlLikeTags(
-            segment
-              .replace(/`{3,}/g, '')
-              .replace(CITATION_TRANSPORT_MARKER_RE, '')
-              .replace(CITATION_MARKER_RE, marker => {
-                const ids = marker
-                  .slice(1, -1)
-                  .split(',')
-                  .map(id => id.trim())
-
-                return ids.every(id => sourceListIds.has(id)) ? marker : ''
-              })
-          )
+      routeFileLinksToPreview(
+        escapeUnknownHtmlLikeTags(
+          segment
+            .replace(/`{3,}/g, '')
+            .replace(CITATION_TRANSPORT_MARKER_RE, '')
+            .replace(CITATION_MARKER_RE, marker => {
+              const ids = marker
+                .slice(1, -1)
+                .split(',')
+                .map(id => id.trim())
+              return ids.every(id => sourceListIds.has(id)) ? marker : ''
+            })
         )
       )
     )
@@ -1398,9 +1431,10 @@ export function preprocessMarkdown(text: string): string {
       // Directives sit out the rewrites entirely (see liftDirectives).
       const { text: prose, restore } = liftDirectives(part)
 
-      return restore(
-        clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds))
-      )
+      const normalized = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds)
+      // Recognize complete links before treating inline code as a boundary:
+      // a code span can be part of a link's label.
+      return restore(clampHtmlNestingDepth(autoLinkRawUrls(normalized)))
     })
     .join('')
 }

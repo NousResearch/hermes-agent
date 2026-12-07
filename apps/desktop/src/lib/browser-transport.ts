@@ -483,6 +483,18 @@ export async function browserFetchBlob(bootstrap: BrowserBootstrap, request: Bro
   return (await browserFetchBlobResponse(bootstrap, request)).blob
 }
 
+/** An automatic dial refused because its Hermes Cloud machine sleeps: nothing was sent, so it was
+ *  not woken. The dial parks until the user's own open, which wakes it. */
+export class CloudMachineAsleepError extends Error {
+  constructor(
+    readonly connectionId: string,
+    label: string
+  ) {
+    super(`The Hermes Cloud machine "${label}" is asleep; open it to wake it.`)
+    this.name = 'CloudMachineAsleepError'
+  }
+}
+
 /** Marks a background read; the relay answers `machine_asleep` instead of waking a sleeping machine. */
 export const BACKGROUND_HEADER = 'X-Hermes-Background'
 

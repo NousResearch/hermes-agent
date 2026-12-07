@@ -15,7 +15,6 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { UnservedProfileError } from '@/lib/browser-served-profiles'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
@@ -56,6 +55,7 @@ import {
   joinedDialOpened,
   mintSecondaryWsUrl,
   normKey,
+  parksUntilOpen,
   parksUntilSignIn,
   routeOpened,
   type Secondary,
@@ -616,7 +616,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       entry.connectionId && desktop.getGatewayWsUrlFor
         ? {
             getGatewayWsUrl: () =>
-              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile, wake })
           }
         : entry.connectionId
           ? {}
@@ -674,7 +674,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     }
 
     // Parked here, where every dial lands, so not even the first scheduled redial runs.
-    if (error instanceof UnservedProfileError) {
+    if (parksUntilOpen(error)) {
       entry.wantOpen = false
       clearTimer(entry)
     }

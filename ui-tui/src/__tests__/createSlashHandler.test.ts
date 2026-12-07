@@ -1508,6 +1508,56 @@ describe('createSlashHandler', () => {
     // /clear is Ink's own; /handoff is the classic CLI's and the owner refuses it.
     expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual(['/status', '/clear', '/my-skill'])
   })
+
+  it('drops the images a non-sending command was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) =>
+            method === 'slash.exec' ? Promise.resolve({ type: 'exec', output: 'done' }) : Promise.resolve({})
+          )
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    createSlashHandler(ctx)('/zzz', {
+      attachments: [{ mime: 'image/png', path: '/a.png' }],
+      expand: (text: string) => text
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'sess' })
+    })
+  })
+
+  it('keeps the images a sending command carries into the turn', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) =>
+            method === 'slash.exec' ? Promise.resolve({ type: 'send', message: 'hi' }) : Promise.resolve({})
+          )
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    createSlashHandler(ctx)('/a-skill', {
+      attachments: [{ mime: 'image/png', path: '/a.png' }],
+      expand: (text: string) => text
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.send).toHaveBeenCalled()
+    })
+
+    expect(gatewayWork(ctx).filter(([method]) => method === 'image.detach')).toEqual([])
+  })
 })
 
 const buildCatalog = (overrides: Partial<SlashCatalog>): SlashCatalog => ({

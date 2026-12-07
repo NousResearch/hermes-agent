@@ -373,3 +373,20 @@ it('lists an empty queue from a bare /queue and does not enqueue the word list',
     )
   } finally { h.close() }
 })
+
+it('runs a command typed after an image chip instead of sending it as a message', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit('[[ Image 1 ]] /images')
+
+    await vi.waitFor(() => expect(h.sys).toHaveBeenCalledWith('attached images (1):'))
+    expect(h.request.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+    expect(h.sys).toHaveBeenCalledWith('1. /owned.png')
+  } finally { h.close() }
+})

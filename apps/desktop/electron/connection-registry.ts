@@ -91,6 +91,10 @@ export interface RegistryConnection {
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
+  /** The dashboard principal that saved this row through the gateway's Webapp
+   *  (hermes_cli/gateway_connections.py): other signed-in people there never see it. Only that
+   *  store sets it; Desktop keeps it as stored. Absent = everyone's. */
+  savedBy?: string
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -104,6 +108,11 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   const entries = Object.entries(value).filter(([id, envelope]) => SSH_OWNERSHIP_ID_RE.test(id) && envelope != null)
 
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+/** The row's owner as stored (`savedBy`), kept when it is a non-empty string. */
+export function savedByField(entry: { savedBy?: unknown }): Pick<RegistryConnection, 'savedBy'> {
+  return typeof entry.savedBy === 'string' && entry.savedBy ? { savedBy: entry.savedBy } : {}
 }
 
 function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
@@ -1465,7 +1474,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
           clean.org = org
         }
 
-        Object.assign(clean, cloudMachineFields(entry))
+        Object.assign(clean, cloudMachineFields(entry), savedByField(entry))
       } else if (kind === 'ssh') {
         const ssh = normalizeSshConfig({ ...entry, mode: 'ssh' })
 
@@ -1480,7 +1489,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         // persistSshConnectionToken() adopted must be carried explicitly (as the
         // remote/cloud branch does). Losing them on a cold read fails the
         // remote-lifecycle reuse gate and reaps a healthy backend (#103795).
-        Object.assign(clean, sshFields, sshStoredTokens(entry))
+        Object.assign(clean, sshFields, sshStoredTokens(entry), savedByField(entry))
       }
 
       connections.push(clean)

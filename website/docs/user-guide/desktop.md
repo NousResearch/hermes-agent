@@ -228,6 +228,12 @@ shows in the Webapp, and the other way round, without a restart. The first time 
 after this change it copies its existing connections in, with the same ids, so nothing needs to be
 set up again.
 
+When the Webapp has a sign-in (a Hermes Cloud machine or any shared Webapp several people sign in
+to), a connection someone saves there is theirs alone: other signed-in people do not see it in the
+list and cannot open, relay to, edit or remove it, and its credential is only ever used for its owner.
+Connections saved without a sign-in, from the native app, or by the machine's own Hermes Cloud sync
+stay visible to everyone, as before.
+
 Each saved gateway joins the Webapp's gateway switcher and the sidebar's gateway groups. The
 browser still talks only to the gateway serving the page. That gateway sends each request and socket
 on to the saved one, with the credential saved for it, exactly as the native app would: the session

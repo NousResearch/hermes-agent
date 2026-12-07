@@ -195,6 +195,7 @@ import {
   reuseMatchingPrimaryRemoteBackend,
   reuseMatchingPrimarySshBackend,
   rosterSourceKind,
+  savedByField,
   setConnectionLaunchMode,
   setLastUsedConnection,
   setPrimaryConnection,
@@ -8226,6 +8227,11 @@ async function saveRegistryConnection(input: any = {}) {
   // The gateway's machine-sync ids ride an edit that keeps the machine's address.
   if (existing && existing.url === entry.url) {
     Object.assign(entry, cloudMachineFields(existing))
+  }
+
+  // Whose row it is on the gateway's Webapp rides every edit (only that store sets it).
+  if (existing) {
+    Object.assign(entry, savedByField(existing))
   }
 
   // Token-auth remotes must actually have a token to be dialable. OAuth and

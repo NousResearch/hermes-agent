@@ -286,6 +286,54 @@
           "autoDiscovered": true
         }
       ]
+    },
+    "saved-by": {
+      "version": 2,
+      "primary": "mine",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "mine",
+          "kind": "remote",
+          "label": "Mine",
+          "url": "https://mine.example",
+          "authMode": "token",
+          "token": {
+            "encoding": "plain",
+            "value": "tok-mine-123456"
+          },
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.example",
+          "user": "me",
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "shared",
+          "kind": "remote",
+          "label": "Shared",
+          "url": "https://shared.example",
+          "authMode": "oauth",
+          "savedBy": ""
+        },
+        {
+          "id": "odd",
+          "kind": "cloud",
+          "label": "Odd",
+          "url": "https://odd.example",
+          "savedBy": 7
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -797,6 +845,53 @@
           "kind": "cloud",
           "label": "Half link",
           "url": "https://a3.agents.nousresearch.com",
+          "authMode": "oauth"
+        }
+      ]
+    },
+    "saved-by": {
+      "version": 2,
+      "primary": "mine",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "mine",
+          "kind": "remote",
+          "label": "Mine",
+          "url": "https://mine.example",
+          "authMode": "token",
+          "token": {
+            "encoding": "plain",
+            "value": "tok-mine-123456"
+          },
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.example",
+          "user": "me",
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "shared",
+          "kind": "remote",
+          "label": "Shared",
+          "url": "https://shared.example",
+          "authMode": "oauth"
+        },
+        {
+          "id": "odd",
+          "kind": "cloud",
+          "label": "Odd",
+          "url": "https://odd.example",
           "authMode": "oauth"
         }
       ]

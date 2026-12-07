@@ -294,7 +294,7 @@ def _kept_local_history(own_profile, row, rule, subject=None):
         return False
     user_id = row.get('user_id')
     owner = rule.host_subject
-    if (user_id and not legacy_account_label(row) and not same_owner(user_id, owner, rule)
+    if (user_id and not legacy_account_label(row, rule) and not same_owner(user_id, owner, rule)
             and not (subject and same_owner(user_id, subject, rule))
             and parse_authenticated_subject(user_id) is None):
         # A label neither adopter owns: Desktop keeps it (#140183); elsewhere no open adopts it.

@@ -1,8 +1,11 @@
 import {
   type ConnectionState,
+  decideLivenessForceClose,
   type GatewayEvent,
   isGatewayReauthRequired,
   isStableOpen,
+  LIVENESS_REPROBE_DELAY_MS,
+  probeGatewayLiveness,
   reconnectBackoffDelayMs,
   registryBackendScopeKey,
   resolveGatewayWsUrl,
@@ -15,11 +18,6 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
-import {
-  decideLivenessForceClose,
-  LIVENESS_REPROBE_DELAY_MS,
-  probeGatewayLiveness
-} from '@/lib/gateway-liveness-policy'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
@@ -839,7 +837,8 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 }
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
-  const gateway = new HermesGateway()
+  // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
+  const gateway = new HermesGateway({ workingSessionCount: () => secondaryWorkCount(entry) })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {
@@ -1859,6 +1858,15 @@ export async function ensureActiveGatewayOpen({
 // (#94769 prune ↔ redial race). Exported for the tests that age a socket past it.
 export const SECONDARY_MIN_LIFETIME_MS = 30_000
 
+// Scope-local in-flight work for both the forced-wake and stall probes. prompt.submit returns before
+// the turn ends (activeRequests 0 mid tool call), so the registry's live-scope hook supplies the turn.
+function secondaryWorkCount(entry: Secondary): number {
+  const live = g.config?.liveScopes?.()
+  const turnInFlight = live && (live.has(entry.scope) || (!entry.connectionId && live.has(entry.profile))) ? 1 : 0
+
+  return entry.activeRequests + turnInFlight
+}
+
 // Probe a live-in-use secondary instead of blind-closing it on a forced wake,
 // and close it only when the probe proves it not alive. A half-open TCP
 // connection (sleep/wake, silent network drop) reports connectionState
@@ -1899,16 +1907,8 @@ function probeSecondaryLiveness(entry: Secondary): void {
       // exhausted — or immediately when nothing is in flight to protect.
       entry.livenessProbeFailures += 1
 
-      // Counted RPCs alone under-report in-flight work: prompt.submit returns
-      // before the turn ends, so a foreground turn mid tool call shows
-      // activeRequests 0. The registry's live-scope hook supplies the turn.
-      const liveScopes = g.config?.liveScopes?.()
-
-      const turnInFlight =
-        liveScopes && (liveScopes.has(entry.scope) || (!entry.connectionId && liveScopes.has(entry.profile))) ? 1 : 0
-
       const decision = decideLivenessForceClose({
-        workingSessionCount: entry.activeRequests + turnInFlight,
+        workingSessionCount: secondaryWorkCount(entry),
         consecutiveFailures: entry.livenessProbeFailures
       })
 

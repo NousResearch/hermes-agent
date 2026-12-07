@@ -5,6 +5,7 @@ import {
   isStableOpen,
   JSON_RPC_METHOD_NOT_FOUND,
   LOCAL_CONNECTION_ID,
+  probeGatewayLiveness,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
 import { useEffect, useRef, useState } from 'react'
@@ -18,7 +19,6 @@ import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
-import { probeGatewayLiveness } from '@/lib/gateway-liveness-policy'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
@@ -1196,7 +1196,11 @@ export function useGatewayBoot({
       }
     }
 
-    const gateway = adoptedFromHmr ? survivor!.gateway : new HermesGateway()
+    // The stall probe's in-flight-work signal is the same one the primary's
+    // window-lifecycle probe reads, so a busy turn keeps #95327's deferral.
+    const gateway = adoptedFromHmr
+      ? survivor!.gateway
+      : new HermesGateway({ workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store

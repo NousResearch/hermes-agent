@@ -19,6 +19,15 @@ def raw_holder(store):
     return _sqlite_store(store).holder()
 
 
+def omit_session_list_revision(conn):
+    """Make a test store predate the derived list revision before simulating old schema."""
+    from persistence.sqlite._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
+
+    for trigger in SESSIONS_LIST_REVISION_TRIGGERS:
+        conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+    conn.execute("DELETE FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,))
+
+
 def holder_type():
     """The SQLite backend's holder class, for a test that wraps every holder's writes."""
     from persistence.sqlite._holder import StoreHolder
@@ -188,6 +197,14 @@ def read_busy_timeout_seam():
     opens its connection with, for a test that shortens it where the holder looks it up."""
     from persistence.sqlite import _holder
     return _holder, "_READ_BUSY_TIMEOUT_S"
+
+
+def drift_probe_seam():
+    """``(module, name)``: the backend's holder module and the name of the declared-schema probe a browse's read-only
+    open runs on its connection (``name(conn, home)``: the missing table or column, or None), for a stub patched
+    where the holder looks it up."""
+    from persistence.sqlite import _holder
+    return _holder, "declared_schema_drift"
 
 
 def store_copy_seam():

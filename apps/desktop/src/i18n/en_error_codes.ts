@@ -152,7 +152,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   free_tier_rate_limited: {
     title: 'Free allowance used up',
-    body: "It refreshes shortly. Sign in with a Nous account for a bigger allowance, it's free."
+    body: 'Sign in or sign up for Nous Portal to keep going, or connect a different provider.'
   },
   free_tier_at_capacity: {
     title: 'Free tier is busy',
@@ -176,6 +176,6 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   usage_window: {
     title: 'Included usage used up',
-    body: "Your plan's included usage is used up until it resets. Add credits in /topup to keep going."
+    body: "Your plan's included usage is used up until it resets. Add credits in /billing topup to keep going."
   }
 }

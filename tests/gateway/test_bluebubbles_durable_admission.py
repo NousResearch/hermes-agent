@@ -1,6 +1,7 @@
 """Late media must reach the durable FIFO while retaining the provider reply anchor."""
 from pathlib import Path
 
+import httpx
 import pytest
 
 from gateway.config import GatewayConfig, Platform
@@ -9,7 +10,8 @@ from gateway.session_authority import SessionAuthority, initialize_session_autho
 from gateway.session_ingress_context import native_callback
 from gateway.session_envelope import restore_native
 from hermes_constants import get_hermes_home
-from tests.gateway.bluebubbles_test_support import Request, adapter
+from persistence import AuthorityRefusal
+from tests.gateway.bluebubbles_test_support import Request, _FakeBlueBubblesRequest, adapter
 
 
 @pytest.mark.asyncio
@@ -57,3 +59,67 @@ async def test_same_message_late_media_has_distinct_durable_admissions(tmp_path,
             "synthetic attachment first-file", "synthetic attachment second-file"]
     finally:
         authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_read_receipt_and_content_replay_after_gateway_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("BLUEBUBBLES_ALLOWED_USERS", "sender@example.test")
+    monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    dispatches = []
+
+    async def start(instance_id, persistence=None):
+        instance = adapter()
+        instance.gateway_runner = runner
+        runner.adapters[Platform.BLUEBUBBLES] = instance
+        authority = await initialize_session_authority(
+            runner, profile_id="default", instance_id=instance_id, persistence=persistence)
+        runner._wire_adapter_handlers(instance)
+
+        async def admit(event):
+            dispatches.append(event)
+            with native_callback(runner, event, get_hermes_home()):
+                await authority.admit_native(event)
+
+        monkeypatch.setattr(instance, "handle_message", admit)
+        return instance, authority
+
+    original, authority = await start("original")
+    persistence = authority.persistence
+    try:
+        assert (await original._handle_webhook(Request())).status == 200
+        session_id, = authority.sessions
+        assert len(dispatches) == 1
+        await original.disconnect()
+
+        restarted, replacement = await start("restarted", persistence)
+        assert replacement.epoch > authority.epoch
+        metadata = {"guid": "same-message", "chatIdentifier": "sender@example.test",
+                    "handle": {"address": "sender@example.test"}, "dateRead": 1730000001000}
+        lookups = []
+
+        def hydrate(request):
+            lookups.append(request.url.path)
+            return httpx.Response(200, json={"data": {"chats": [{
+                "guid": "any;-;sender@example.test", "style": 45,
+            }]}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(hydrate)) as client:
+            restarted.client = client
+            receipt = _FakeBlueBubblesRequest({"type": "updated-message", "data": metadata},
+                                             password="synthetic-secret")
+            assert (await restarted._handle_webhook(receipt)).status == 200
+            assert len(dispatches) == 1
+            assert lookups == []
+
+            replay = _FakeBlueBubblesRequest({"type": "updated-message",
+                                             "data": {**metadata, "text": "caption"}},
+                                            password="synthetic-secret")
+            with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+                await restarted._handle_webhook(replay)
+            assert lookups == ["/api/v1/message/same-message"]
+        # The fresh adapter forwards the content-bearing replay. Durable admission refuses a conflicting replay without creating another row.
+        assert len(dispatches) == 2
+        assert len(persistence.admissions.list(session_id=session_id, pending_only=False)) == 1
+    finally:
+        persistence.close()

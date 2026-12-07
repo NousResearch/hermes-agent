@@ -101,10 +101,10 @@ if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
 
-from model_tools import get_toolset_for_tool
-from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
-from tools.interrupt import set_interrupt as _set_interrupt
-from tools.browser_session_lifecycle import cleanup_browser
+from tools.schemas import get_toolset_for_tool
+from terminal_backends.lifecycle import cleanup_vm, get_active_env
+from tools.context import set_interrupt as _set_interrupt
+from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -135,7 +135,8 @@ from agent.codex_responses_adapter import (
     _split_responses_tool_id as _codex_split_responses_tool_id,
     _summarize_user_message_for_log,
 )
-from agent.tool_guardrails import ToolGuardrailDecision, append_toolguard_guidance, toolguard_synthetic_result
+from agent.tool_guardrails import (
+    ToolGuardrailDecision, append_tool_result_note, append_toolguard_guidance, toolguard_synthetic_result)
 from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision, record_guardrail_warnings
 from utils import base_url_host_matches, base_url_hostname, env_float
 
@@ -289,6 +290,8 @@ class AIAgent(
             warnings.warn("tool_delay is deprecated and ignored; sequential tool calls "
                           "no longer sleep between executions.", DeprecationWarning, stacklevel=2)
         from agent.agent_init import init_agent
+        from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+        require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
         init_agent(self, **init_kwargs)
 
     def _get_session_db_for_recall(self):
@@ -297,7 +300,7 @@ class AIAgent(
         as both the store and its interface."""
         # Persistence-isolated forks (background review) must not lazily open the canonical state DB —
         # that would re-arm the flush to write the fork's harness turn into the user's real session.
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if getattr(self, "_persist_disabled", False) or not host_feature_enabled("session_recall"):
             return None  # hosted: the profile's state.db is not the agent's recall store
         if self._session_db is not None:
@@ -315,7 +318,7 @@ class AIAgent(
     def _session_row_model_config(self) -> Any:
         """``model_config`` for the lazily created session row: the init config plus a live /yolo toggled
         before the first turn (``hermes --resume`` restores it)."""
-        from tools.approval_yolo import with_session_yolo
+        from approval.yolo import with_session_yolo
         return with_session_yolo(self._session_init_model_config, self.session_id)
 
     def _ensure_db_session(self) -> None:
@@ -406,13 +409,20 @@ class AIAgent(
         With ``previous_messages`` / ``old_session_id`` / ``carry_over_context`` the context engine gets the
         full transition lifecycle instead of a bare reset.
         """
-        for counter in (
-            "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
-            "session_completion_tokens", "session_cache_read_tokens", "session_cache_write_tokens",
-            "session_reasoning_tokens", "session_api_calls",
-        ):
-            setattr(self, counter, 0)
-        self.session_estimated_cost_usd = 0.0
+        from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+
+        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+            reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
+            for counter in (
+                "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
+                "session_completion_tokens", "session_cache_read_tokens", "session_cache_write_tokens",
+                "session_reasoning_tokens", "session_api_calls", "session_cache_warm_calls",
+            ):
+                setattr(self, counter, 0)
+            # Monotonic, unlike the counters it accompanies: a reply to a request sent before this
+            # reset (a cache keep-alive in flight) compares it to tell the old session from the new.
+            self._session_reset_epoch = getattr(self, "_session_reset_epoch", 0) + 1
+            self.session_estimated_cost_usd = 0.0
         self.session_cost_status = "unknown"
         self.session_cost_source = "none"
 
@@ -592,7 +602,7 @@ class AIAgent(
             return implicit
 
         from agent.chat_completion_helpers import _high_effort_silence_floor, cap_to_run_budget, estimate_request_context_tokens
-        from agent.gemini_long_decode import long_decode_stale_multiplier
+        from agent.output_budget_timeout import output_budget_stale_multiplier
         est_tokens = estimate_request_context_tokens(api_payload)
         explicit = self._stale_timeout_is_explicit()
         # The context tiers raise only an implicit base: an explicit value can shorten patience (#115024).
@@ -603,7 +613,7 @@ class AIAgent(
         if self.api_mode == "codex_responses" and not explicit:
             timeout = max(timeout, _high_effort_silence_floor(self))
         if not explicit:
-            timeout *= long_decode_stale_multiplier(api_payload)
+            timeout *= output_budget_stale_multiplier(api_payload)
         # Run-budget cap: an implicit stale timeout is capped at half the remaining budget (>= 60s) so one
         # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
         if not explicit:
@@ -634,9 +644,9 @@ class AIAgent(
             "on chatgpt.com/backend-api/codex (no stream events, no error). "
             "This is a known backend-side pattern that has affected ChatGPT "
             "Plus accounts intermittently. "
-            "Workaround: try `gpt-5.4` on the same OAuth profile, "
-            "or switch to a different model/provider in your fallback chain. "
-            "Some ChatGPT Codex accounts do not support `gpt-5.4-codex`. "
+            "gpt-5.5 is also retired from Codex with ChatGPT sign-in: switch to `gpt-6.1-sol` "
+            "(`gpt-6-luna` on Free/Go plans) with `hermes model`, "
+            "or to a different model/provider in your fallback chain. "
             "See hermes-agent#21444 for symptom history."
         )
 
@@ -703,9 +713,12 @@ class AIAgent(
         """Extract the outgoing response token cap from a prepared request."""
         if not isinstance(api_kwargs, dict):
             return None
-        for key in ("max_output_tokens", "max_completion_tokens", "max_tokens"):
+        inference = api_kwargs.get("inferenceConfig")  # Bedrock Converse keeps the cap one level down
+        candidates = [api_kwargs.get(key) for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")]
+        candidates.append(inference.get("maxTokens") if isinstance(inference, dict) else None)
+        for raw in candidates:
             try:
-                value = int(api_kwargs.get(key))
+                value = int(raw)
             except (TypeError, ValueError):
                 continue
             if value > 0:
@@ -786,7 +799,7 @@ class AIAgent(
         (/refine, with or without focus) is user-initiated: it bypasses the automatic-only delegate,
         ``enabled`` and idle-defer gates (#87250: ``enabled: false`` stops only automatic forks).
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("background_review"):
             return  # hosted: the review fork writes the profile's memory and skills on this host
         # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
@@ -828,7 +841,7 @@ class AIAgent(
         from agent.background_review import (
             finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
         )
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
 
         review_run = prepare_background_review_run(self)
         if review_run is None:
@@ -954,6 +967,8 @@ class AIAgent(
         cache eviction: the session may resume on the same task_id, so processes, sandbox, browser and computer-use
         are kept). Idempotent; distinct from ``close()``."""
         self._close_active_children(soft=True)
+        from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
+        _quietly(cancel_prompt_cache_warming, self, "release_clients")
         # Retire (don't hard-close) the shared client: eviction runs on the gateway memory-manager thread,
         # and a cross-thread close can release TLS FDs under a still-unwinding worker.
         _quietly(self._drop_shared_client, lambda c: self._retire_shared_openai_client(c, reason="cache_evict"))
@@ -971,6 +986,8 @@ class AIAgent(
         blocks the rest."""
         session_messages = getattr(self, "_session_messages", None)
         _quietly(self.shutdown_memory_provider, session_messages if isinstance(session_messages, list) else None)
+        from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
+        _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
         from agent.prepared_compaction import release_for_agent
@@ -1224,7 +1241,7 @@ class AIAgent(
     def _cap_delegate_task_calls(tool_calls: list) -> list:
         """Cap delegate_task calls in one turn at max_concurrent_children (non-delegate calls all kept);
         returns the original list when nothing was truncated."""
-        from tools.delegate_tool import _get_max_concurrent_children
+        from agent.subagents.spawn import _get_max_concurrent_children
         max_children = _get_max_concurrent_children()
         delegate_count = sum(1 for tc in tool_calls if tc.function.name == "delegate_task")
         if delegate_count <= max_children:
@@ -1289,10 +1306,11 @@ class AIAgent(
     _build_api_kwargs = _forward("agent.chat_completion_helpers", "build_api_kwargs")
 
     def _set_tool_guardrail_halt(self, decision: ToolGuardrailDecision) -> None:
-        """Record the first guardrail decision that should stop this turn."""
+        """Record the first guardrail decision that should stop this turn; a steer is metered
+        but never stops it."""
         if decision.should_halt and self._tool_guardrail_halt_decision is None:
             self._tool_guardrail_halt_decision = decision
-        if decision.should_halt:
+        if decision.should_halt or decision.action == "steer":
             record_guardrail_decision(self, decision.action, decision.code)
 
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
@@ -1309,7 +1327,7 @@ class AIAgent(
         decision = self._tool_guardrails.after_call(tool_name, function_args, function_result, failed=failed)
         # Identical-call stall guards observe the RAW result (before the per-call loop suffix) and are applied
         # at result construction so tool results stay append-only / cache-safe.
-        stall_notice = result_stub = stall_kind = None
+        stall_notice = result_stub = stall_kind = stall_steer = None
         if self._stall_guards_enabled():
             try:
                 observation = self._tool_guardrails.observe_call(
@@ -1317,6 +1335,7 @@ class AIAgent(
                     tool_call_id=tool_call_id, failed=failed,
                 )
                 stall_notice, result_stub, stall_kind = observation.notice, observation.stub, observation.kind
+                stall_steer = observation.steer
             except Exception as exc:
                 logger.debug("stall-guard identical-call observation failed: %s", exc)
         # Result-reference stubbing: a 2nd+ identical call with a byte-identical FRESH result enters
@@ -1325,17 +1344,14 @@ class AIAgent(
             function_result = result_stub
         if decision.action in {"warn", "halt"}:
             function_result = append_toolguard_guidance(function_result, decision)
-        record_guardrail_warnings(self, decision, stall_kind if stall_notice else None)
-        if decision.should_halt:
-            self._set_tool_guardrail_halt(decision)
-        else:
-            # observe_call may have raised the identical-call streak or batch-cycle halt (hard_stop_enabled, tool-agnostic).
-            streak_halt = self._tool_guardrails.halt_decision
-            if streak_halt is not None and streak_halt.code in ("identical_call_streak_halt", "identical_cycle_halt"):
-                function_result = append_toolguard_guidance(function_result, streak_halt)
-                self._set_tool_guardrail_halt(streak_halt)
+        record_guardrail_warnings(self, decision, stall_kind if stall_notice and stall_steer is None else None)
+        self._set_tool_guardrail_halt(decision)
+        if stall_steer is not None:
+            # Identical-call streak / batch-cycle steer: its note IS stall_notice, riding the result
+            # of the call that reached it; the turn goes on.
+            self._set_tool_guardrail_halt(stall_steer)
         if stall_notice:
-            function_result = (function_result or "") + "\n\n" + stall_notice
+            function_result = append_tool_result_note(function_result, stall_notice)
         return function_result
 
     def _stall_guards_enabled(self) -> bool:
@@ -1384,7 +1400,8 @@ class AIAgent(
 
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
-        from tools.delegate_tool import _strip_model_hidden_task_fields, delegate_task as _delegate_task
+        from tools.delegate_task_tool import _strip_model_hidden_task_fields
+        from agent.subagents.spawn import delegate_task as _delegate_task
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway
@@ -1463,8 +1480,8 @@ _LIST_TOOLS_USAGE = """
 
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
-    from model_tools import get_all_tool_names, get_available_toolsets
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.schemas import get_all_tool_names, get_available_toolsets
+    from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")
     print("-" * 50)

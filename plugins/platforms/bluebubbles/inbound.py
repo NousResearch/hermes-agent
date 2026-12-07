@@ -7,17 +7,19 @@ import logging
 import os
 import re
 import time
+from collections import OrderedDict
 from copy import deepcopy
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import parse_qs, quote
 
 import httpx
 
 from gateway.platforms._shared import secrets_match
+from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import spoken_mention_clips, voice_mention_gate_enabled
+from gateway.platforms.helpers import MessageDeduplicator, spoken_mention_clips, voice_mention_gate_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,25 @@ def _is_voice_attachment(att: dict[str, Any]) -> bool:
     return (att.get("mimeType") or "").lower().startswith("audio/") or (att.get("uti") or "").endswith("caf")
 
 
-class BlueBubblesInboundMixin:
+class BlueBubblesInboundMixin(BasePlatformAdapter):
+    if TYPE_CHECKING:
+        client: Optional[httpx.AsyncClient]
+        password: str
+        require_mention: bool
+        send_read_receipts: bool
+        _mention_patterns: list[re.Pattern]
+        _inbound_messages: OrderedDict[str, _InboundMessage]
+        _inbound_routing_lock: asyncio.Lock
+        _inbound_chat_tails: dict[str, asyncio.Future]
+        _dedup: MessageDeduplicator
+
+        async def _api_get(self, path: str) -> dict[str, Any]: ...
+        async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]: ...
+        def _remember_chat_guid(self, address: str, guid: str) -> None: ...
+        def _message_matches_mention_patterns(self, text: str) -> bool: ...
+        def _clean_mention_text(self, text: str) -> str: ...
+        async def mark_read(self, chat_id: str) -> bool: ...
+
     @staticmethod
     async def _wait_for_attachment_retry(delay):
         await asyncio.sleep(delay)

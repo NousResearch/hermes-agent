@@ -11,9 +11,12 @@ async def dispatch_inline_reply(adapter, event, *, log_cmd=None) -> None:
     from gateway.platforms.base import (
         _thread_metadata_for_event, _reply_anchor_for_event, _mark_notify_metadata,
     )
+    handler = adapter._message_handler
+    if handler is None:
+        raise RuntimeError("Message handler unavailable")
     thread_meta = _thread_metadata_for_event(event)
     event._gateway_accepted = True
-    response = await adapter._message_handler(event)
+    response = await handler(event)
     text, eph_ttl = adapter._unwrap_ephemeral(response)
     if not text:
         return

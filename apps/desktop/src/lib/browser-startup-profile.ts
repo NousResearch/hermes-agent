@@ -1,3 +1,5 @@
+import { PROFILE_ID_ARG_RE } from '@hermes/shared/profile-id'
+
 import type { DesktopProfileRoute } from '@/global'
 
 import { requireBrowserConnection } from './browser-connection'
@@ -17,7 +19,7 @@ export function requireProfileRoute(value: unknown): DesktopProfileRoute {
 
   const { connectionId, profile } = value as Record<string, unknown>
 
-  if (typeof profile !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile)) {
+  if (typeof profile !== 'string' || !PROFILE_ID_ARG_RE.test(profile)) {
     throw new Error('Invalid profile name.')
   }
 
@@ -55,7 +57,8 @@ export function migrateBrowserStartupProfile(basePath: string, from: string, to:
     return false
   }
 
-  writeJson(browserStartupProfileKey(basePath), { ...route, profile: to.trim() })
+  // `change` tells other tabs this is the same preference renamed, not a new choice.
+  writeJson(browserStartupProfileKey(basePath), { ...route, change: 'renamed', profile: to.trim() })
 
   return true
 }

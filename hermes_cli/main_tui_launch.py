@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from hermes_platform.resolver.git import resolve_usable_git
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.main")
 
@@ -77,7 +79,7 @@ def _restore_tui_workspace(tui_dir: Path) -> bool:
     than raising) when git is unavailable, this isn't a checkout, or the restore leaves the directory still
     missing — the caller then prints the manual-recovery message.
     """
-    git = shutil.which("git")
+    git = resolve_usable_git()
     if not git or not (tui_dir.parent / ".git").exists():
         return False
     try:
@@ -206,12 +208,16 @@ def _make_tui_argv(tui_dir: Path, tui_dev: bool, notices: Optional[list] = None)
         # tsx imports @hermes/ink's built exports; the production bundle instead
         # compiles its source directly through scripts/build/tui.mjs.
         pnpm = shutil.which("pnpm", path=env["PATH"])
+        if pnpm is None:
+            raise RuntimeError("pnpm not found on PATH")
         subprocess.run([pnpm, "run", "build"], cwd=tui_dir / "packages/hermes-ink", env=env, check=True, timeout=600)
         tsx = tui_dir / "node_modules/.bin/tsx"
         return ([str(tsx), "src/entry.tsx"] if tsx.exists() else [pnpm, "start"]), tui_dir
 
     build_source_tui(project_root, env=env)
     node = shutil.which("node", path=env["PATH"])
+    if node is None:
+        raise RuntimeError("node not found on PATH")
     return [node, "--expose-gc", str(tui_dir / "dist/entry.js")], tui_dir
 
 
@@ -413,7 +419,7 @@ def _launch_tui(
     import tempfile
     # TUI child is a hermes process: propagate the profile-home contract via
     # the single factory; keep secrets (the TUI/agent needs provider creds).
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
     _require_bypass_model(env, model, resume_session_id)
     # The directory this launch was invoked from is the source of truth. An inherited
@@ -502,8 +508,24 @@ def _launch_tui(
     # `hermes --tui` try to resume a non-existent session; only forward the id
     # argparse resolved for this invocation.
     env.pop("HERMES_TUI_RESUME", None)
+    env.pop("HERMES_TUI_OWNER_PID", None)
+    env.pop("HERMES_TUI_RESUME_ARGV", None)
+    env.pop("HERMES_TUI_RESUME_SESSION_ONLY", None)
     if resume_session_id:
         env["HERMES_TUI_RESUME"] = resume_session_id
+
+    from hermes_cli.program_resume import bypass_flags, resume_argv_prefix
+    from hermes_cli.terminal_notify import osc7577_token
+    tui_flags = (*(("--tui-native",) if native_mode else ()), *(("--dev",) if tui_dev else ()))
+    # The Node TUI is the one child that reports for the pane, and only with a command to report.
+    token = osc7577_token()
+    env.pop("OSC7577_TOKEN", None)
+    if token and (resume_prefix := resume_argv_prefix("tui", *tui_flags)) is not None:
+        env["OSC7577_TOKEN"] = token
+        env["HERMES_TUI_OWNER_PID"] = str(os.getpid())
+        env["HERMES_TUI_RESUME_ARGV"] = json.dumps(list(resume_prefix))
+        if bypass_flags():  # program_resume.resume_argv: a bypass launch has no bare form
+            env["HERMES_TUI_RESUME_SESSION_ONLY"] = "1"
 
     notices: list[str] = []
     argv, cwd = _make_tui_argv(tui_dir, tui_dev, notices)

@@ -12,9 +12,12 @@ import type { code as streamdownCode } from '@streamdown/code'
 import {
   Children,
   type ComponentProps,
+  createContext,
   isValidElement,
   memo,
   type ReactNode,
+  useContext,
+  useDeferredValue,
   useEffect,
   useMemo,
   useState
@@ -34,15 +37,19 @@ import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
+import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
+import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
+  isBlockedRemoteFileMediaPath,
   isFileMediaPath,
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
+  mediaImagePathFromMarkdownHref,
   mediaKind,
   mediaName,
   mediaPathFromMarkdownHref,
@@ -50,6 +57,7 @@ import {
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
+import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
 import { remarkTranscriptDirectives } from '@/lib/transcript-directives'
@@ -59,6 +67,8 @@ import { useForcedTextDirection } from '@/store/text-direction'
 import { ArtifactCard } from './artifact-card'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
+import { GithubPrLink } from './github-pr-link'
+import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
@@ -112,7 +122,12 @@ function useCodePlugin(): CodePlugin | null {
   return plugin
 }
 
-const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTranscriptDirectives, remarkSoftBreaks]
+const REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkTranscriptDirectives,
+  remarkSoftBreaks,
+  remarkWrittenListNumbers
+]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -139,7 +154,9 @@ function useOpenMediaFile(path: string) {
         setOpenFailed(true)
       )
     } else {
-      openExternalLink(mediaExternalUrl(path))
+      // Bare UNC paths (`\\server\share\...`) must reach Electron's local-path
+      // opener verbatim; prepending `file://` produces an invalid empty-host URL.
+      openExternalLink(path.startsWith('\\\\') ? path : mediaExternalUrl(path))
     }
   }
 
@@ -171,7 +188,34 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
+function OpenMediaAttachmentLink({ path }: { path: string }) {
+  const { open, openFailed } = useOpenMediaFile(path)
+  const name = mediaName(path)
+
+  return (
+    <span className="wrap-anywhere">
+      <a
+        className="ref wrap-anywhere"
+        href="#"
+        onClick={event => {
+          event.preventDefault()
+          open()
+        }}
+      >
+        Open {name}
+      </a>
+      {openFailed && <OpenMediaFailedNote name={name} />}
+    </span>
+  )
+}
+
 function MediaAttachment({ path }: { path: string }) {
+  // Never auto-read UNC or remote-host file:// media on render (triggers
+  // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
+  if (isBlockedRemoteFileMediaPath(path)) {
+    return <OpenMediaAttachmentLink path={path} />
+  }
+
   return mediaKind(path) === 'image' ? (
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
@@ -303,7 +347,48 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
   return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
 }
 
-function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+interface TrackedLinkInput {
+  children: ReactNode
+  className?: string
+  props: Omit<ComponentProps<'a'>, 'children' | 'className' | 'href'>
+  target: string
+  text: string
+}
+
+/** A GitHub pull request or Linear issue link: a short label led by its live state glyph, with a
+ *  hover card. A bare URL (or a label that only restates the reference) is shortened; any other
+ *  authored label is kept as written. `null` for every other link. */
+function trackedLinkPreview({ children, className, props, target, text }: TrackedLinkInput) {
+  const prRef = parseGithubPrUrl(target)
+
+  if (prRef) {
+    return (
+      <GithubPrLink className={className} href={target} label={text} prRef={prRef} {...props}>
+        {children}
+      </GithubPrLink>
+    )
+  }
+
+  const issueRef = parseLinearIssueUrl(target)
+
+  if (issueRef) {
+    return (
+      <LinearIssueLink className={className} href={target} issueRef={issueRef} label={text} {...props}>
+        {children}
+      </LinearIssueLink>
+    )
+  }
+
+  return null
+}
+
+function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const mediaImagePath = mediaImagePathFromMarkdownHref(href)
+
+  if (mediaImagePath) {
+    return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+  }
+
   const mediaPath = mediaPathFromMarkdownHref(href)
 
   if (mediaPath) {
@@ -337,8 +422,14 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  if (sessionRef) {
-    return <SessionRefLink value={sessionRef} />
+  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+  const internalLink = renderInternalMarkdownLink(href, children)
+
+  if (internalLink) {
+    return internalLink
   }
 
   const target = href ? normalizeExternalUrl(href) : href
@@ -392,6 +483,12 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     }
   }
 
+  const tracked = trackedLinkPreview({ children, className, props, target, text })
+
+  if (tracked) {
+    return tracked
+  }
+
   // Always pass the link's own text as the fallback label so a bare URL stays
   // fully visible (#121007): previously this was `undefined` when the child
   // text matched the target URL (the bare-autolink case), so PrettyLink fell
@@ -419,6 +516,13 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 // would still fire an image resolve for media we never render as an image.
 export function MarkdownImage(props: ComponentProps<'img'>) {
   const rawSrc = typeof props.src === 'string' ? props.src : ''
+
+  // Never auto-fetch UNC or remote-host file:// targets from markdown: on
+  // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
+  if (isBlockedRemoteFileMediaPath(rawSrc)) {
+    return null
+  }
+
   const kind = rawSrc ? mediaKind(rawSrc) : 'file'
 
   if (kind === 'video' || kind === 'audio') {
@@ -520,7 +624,6 @@ function MarkdownImageContent({
 interface MarkdownTextSurfaceProps {
   containerClassName?: string
   containerProps?: ComponentProps<'div'>
-  defer?: boolean
   /** This text is the model's private scratchpad (reasoning), so nothing in it
    *  may be promoted into app chrome: no artifact cards from fenced blocks (a
    *  draft must not register artifact versions), and no transcript directives
@@ -595,6 +698,14 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
   )
 }
 
+// Whether the surface's message is still streaming. Read through context, not
+// closed over by the `components` table: a table that changes identity when
+// the stream ends fails every Block's memo, so the whole message re-parses
+// once and every code subtree remounts. Only the consumers below re-render.
+const MarkdownStreamingContext = createContext(false)
+
+const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
+
 /**
  * Paragraph override. Almost always a plain `<p>` — but a paragraph that is
  * exactly one `::name{...}` directive claimed by a plugin renders as that
@@ -606,9 +717,9 @@ function MarkdownParagraph({
   children,
   className,
   scratchpad,
-  streaming,
   ...props
-}: ComponentProps<'p'> & { scratchpad?: boolean; streaming?: boolean }) {
+}: ComponentProps<'p'> & { scratchpad?: boolean }) {
+  const streaming = useContext(MarkdownStreamingContext)
   const plain = paragraphPlainText(children)
   const resolved = useResolvedParagraph(scratchpad ? null : plain)
   // A plugin's tool media renderer draws block content (a card, a viewer), which
@@ -669,17 +780,55 @@ function holdsMediaLink(children: ReactNode): boolean {
   })
 }
 
+interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
+  /** Fenced blocks may promote to artifact cards (assistant answers only). */
+  artifacts: boolean
+  previewOnly?: boolean
+}
+
+// ```mermaid / ```svg fences route to their lazy renderers; substantial
+// html/svg/code fences promote to an artifact card that opens in the right
+// rail; every other language falls back to the Shiki-highlighted code block,
+// which stays plain while streaming and highlights once the stream ends.
+function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
+  const streaming = useContext(MarkdownStreamingContext)
+  const artifact = artifacts ? detectArtifact(props.language, props.code) : null
+
+  if (artifact) {
+    return <ArtifactCard code={props.code} detection={artifact} streaming={streaming} />
+  }
+
+  // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
+  if (previewOnly) {
+    return <SyntaxHighlighter {...props} defer={streaming} />
+  }
+
+  return (
+    <RichCodeBlock
+      code={props.code}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      language={props.language}
+      streaming={streaming}
+    />
+  )
+}
+
 function MarkdownTextSurface({
   containerClassName,
   containerProps,
   decorateText,
-  defer,
   disableArtifacts,
   previewOnly,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
-  const { status, text } = useMessagePartText()
+  // The whole surface renders the DEFERRED part. StreamdownTextPrimitive runs
+  // `preprocess` (full-text regex passes + the remend boundary scan, O(N)) on
+  // its context part before its own `defer`, i.e. at urgent priority on every
+  // flush. Deferring the part here and republishing it below means the urgent
+  // render sees an unchanged part and bails out; all text work (preprocess,
+  // split, parse) runs only in the interruptible deferred render.
+  const { status, text } = useDeferredValue(useMessagePartText())
   // List/quote boxes resolve from content under Auto (see the ul/ol/blockquote
   // notes below); an explicit choice replaces that vote rather than nesting it.
   const boxDir = textDirection ?? 'auto'
@@ -693,8 +842,8 @@ function MarkdownTextSurface({
 
   // Keep code parsing enabled while streaming so incomplete fenced blocks still
   // render as code cards. The expensive Shiki pass is deferred by
-  // `SyntaxHighlighter` below when `isStreaming` is true, and the code plugin
-  // itself arrives async (useCodePlugin) so shiki never blocks cold start.
+  // `MarkdownCodeBlock` while the stream runs, and the code plugin itself
+  // arrives async (useCodePlugin) so shiki never blocks cold start.
   const code = useCodePlugin()
   const plugins = useMemo(() => (code ? { math: mathPlugin, code } : { math: mathPlugin }), [code])
 
@@ -717,7 +866,7 @@ function MarkdownTextSurface({
           previewOnly ? (
             <p {...props}>{decorateText ? decorateText(children) : children}</p>
           ) : (
-            <MarkdownParagraph {...props} scratchpad={scratchpad} streaming={isStreaming}>
+            <MarkdownParagraph {...props} scratchpad={scratchpad}>
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
@@ -791,34 +940,15 @@ function MarkdownTextSurface({
           </td>
         ),
         img: previewOnly ? ({ alt }: ComponentProps<'img'>) => <span>{alt}</span> : MarkdownImage,
-        // ```mermaid / ```svg fences route to their lazy renderers; substantial
-        // html/svg/code fences promote to an artifact card that opens in the
-        // right rail; every other language falls back to the Shiki-highlighted
-        // code block.
-        SyntaxHighlighter: (props: SyntaxHighlighterProps) => {
-          const artifact =
-            disableArtifacts || previewOnly || scratchpad ? null : detectArtifact(props.language, props.code)
-
-          if (artifact) {
-            return <ArtifactCard code={props.code} detection={artifact} streaming={isStreaming} />
-          }
-
-          // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
-          if (previewOnly) {
-            return <SyntaxHighlighter {...props} defer={isStreaming} />
-          }
-
-          return (
-            <RichCodeBlock
-              code={props.code}
-              fallback={<SyntaxHighlighter {...props} defer={isStreaming} />}
-              language={props.language}
-              streaming={isStreaming}
-            />
-          )
-        }
+        SyntaxHighlighter: (props: SyntaxHighlighterProps) => (
+          <MarkdownCodeBlock
+            {...props}
+            artifacts={!(disableArtifacts || previewOnly || scratchpad)}
+            previewOnly={previewOnly}
+          />
+        )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, isStreaming, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -848,24 +978,29 @@ function MarkdownTextSurface({
       fallback={() => <HugeTextFallback containerClassName={containerClassName} text={text} />}
       label="markdown-render"
     >
-      <StreamdownTextPrimitive
-        components={components}
-        containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
-        containerProps={surfaceContainerProps}
-        defer={defer}
-        lineNumbers={false}
-        mode="streaming"
-        // Incomplete-markdown repair runs in preprocessWithTailRepair on the
-        // full accumulated text; the built-in tail-bounded remend is disabled
-        // because a custom parseMarkdownIntoBlocksFn is supplied, and
-        // parseIncompleteMarkdown stays false to avoid a second full-text
-        // remend pass.
-        parseIncompleteMarkdown={false}
-        parseMarkdownIntoBlocksFn={parseMarkdownIntoBlocksCached}
-        plugins={plugins}
-        preprocess={preprocessWithTailRepair}
-        remarkPlugins={REMARK_PLUGINS}
-      />
+      <MarkdownStreamingContext value={isStreaming}>
+        <TextMessagePartProvider isRunning={isStreaming} text={text}>
+          <StreamdownTextPrimitive
+            components={components}
+            containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
+            containerProps={surfaceContainerProps}
+            lineNumbers={false}
+            mode="streaming"
+            // Incomplete-markdown repair runs in preprocessWithTailRepair on the
+            // full accumulated text; the built-in tail-bounded remend is disabled
+            // because a custom parseMarkdownIntoBlocksFn is supplied, and
+            // parseIncompleteMarkdown stays false to avoid a second full-text
+            // remend pass.
+            parseIncompleteMarkdown={false}
+            parseMarkdownIntoBlocksFn={
+              isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
+            }
+            plugins={plugins}
+            preprocess={preprocessWithTailRepair}
+            remarkPlugins={REMARK_PLUGINS}
+          />
+        </TextMessagePartProvider>
+      </MarkdownStreamingContext>
     </ErrorBoundary>
   )
 }
@@ -914,7 +1049,7 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
   // coarse summary updates too rarely to notice. Plain append matches the answer.
   return (
     <TextMessagePartProvider isRunning={isRunning} text={text}>
-      <MarkdownTextSurface defer {...surfaceProps} />
+      <MarkdownTextSurface {...surfaceProps} />
     </TextMessagePartProvider>
   )
 }
@@ -922,7 +1057,7 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
 const MarkdownTextImpl = () => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface defer textDirection={textDirection} />
+  return <MarkdownTextSurface textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

@@ -24,18 +24,17 @@ OUT = ROOT / "website" / "docs" / "developer-guide" / "gateway-command-parity.md
 # Per-session settings: slash.exec runs their messaging handler, which applies a setting to the local
 # session it came from (gateway/session_setting_commands.py; tests/gateway/test_session_setting_commands.py).
 TOGGLES = frozenset({"fast", "reasoning", "yolo", "footer", "personality", "busy", "voice", "approvals",
-                     "verbose", "codex-runtime"})
+                     "verbose"})
 # Why a command with a gateway handler is NOT a read for a local session (probe: the real handler
 # run through slash.exec against a local session, tests/gateway/test_session_read_commands.py).
 NOT_A_LOCAL_READ = {
     "agents": "gateway-wide: lists every chat's running agents and the process's async jobs",
     "platform": "messaging adapters; `pause`/`resume` mutate them",
-    "sessions": "messaging origin-scoped listing (`/sessions all` needs a messaging admin)",
     "debug": "`/debug upload` uploads a summary to a public paste (bare `/debug` is the privacy notice)",
     "save": "the gateway handler writes its file on the gateway host; Desktop saves `session.export` text "
             "through its own dialog",
     "rollback": "restores filesystem checkpoints",
-    "resume": "switches the messaging chat's session; local clients resume by id",
+    "resume": "switches the messaging chat's session; local clients resume by id; bare lists origin-scoped (`/resume all` needs a messaging admin)",
 }
 # The read-only argument forms of a read whose other subcommands write.
 READ_FORMS = {"usage": "bare only (`reset` refused)", "memory": "bare / `pending`",

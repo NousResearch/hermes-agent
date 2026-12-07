@@ -124,7 +124,7 @@ The following limits from the earlier audit are resolved:
 - Context-only homes share one dependency root across journal recovery,
   selected runtime state, and plugin unions. The regression batch passed
   71 tests with eight host skips.
-- `tests/tools/test_subagent_steer.py` produced the relative `MagicMock`
+- `tests/agent/subagents/test_subagent_steer.py` produced the relative `MagicMock`
   databases. Its mock parents now explicitly have no database. The delegate
   verification batch passed without new debris. Earlier debris is archived
   outside the repository.

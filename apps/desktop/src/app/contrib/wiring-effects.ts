@@ -2,7 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
-import { $freshSessionRequest, refreshActiveProfile } from '@/store/profile'
+import {
+  $freshSessionRequest,
+  $freshSessionRequestOptions,
+  markFreshSessionServed,
+  refreshActiveProfile
+} from '@/store/profile'
 
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { SETTINGS_ROUTE } from '../routes'
@@ -53,18 +58,22 @@ export function usePublishRestartPreviewServer(restartPreviewServer: RestartPrev
 
 // A profile switch/create drops to a fresh new-session draft so the
 // previously open session doesn't bleed across contexts. Skip initial value.
-export function useFreshSessionRequest(startFreshSessionDraft: () => void) {
+export function useFreshSessionRequest(
+  startFreshSessionDraft: (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
+) {
   const freshSessionRequest = useStore($freshSessionRequest)
   const lastFreshRef = useRef(freshSessionRequest)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (freshSessionRequest === lastFreshRef.current) {
-      return
+    if (freshSessionRequest !== lastFreshRef.current) {
+      lastFreshRef.current = freshSessionRequest
+      startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
     }
 
-    lastFreshRef.current = freshSessionRequest
-    startFreshSessionDraft()
+    // Whoever asked for this draft (host.newChat) can now show what follows
+    // it without the reset's notice sweep taking it away.
+    markFreshSessionServed(freshSessionRequest)
   }, [freshSessionRequest, startFreshSessionDraft])
 }
 
@@ -80,7 +89,7 @@ export function useGatewayScopeRefresh(
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
   const lastGatewayScopeRef = useRef(gatewayScope)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (gatewayScope === lastGatewayScopeRef.current) {
       return

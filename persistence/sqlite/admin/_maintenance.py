@@ -49,11 +49,10 @@ def _optimize_fts(holder: StoreHolder) -> int:
     optimized = 0
     with holder._lock:
         holder._raise_if_db_replaced()
-        if holder._conn is None:
-            holder._reopen_after_close_locked(context="write")
+        conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
         for tbl in _present_fts_tables(holder):
             try:
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('optimize')")
+                conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('optimize')")
                 optimized += 1
             except sqlite3.DatabaseError as exc:  # SQLITE_CORRUPT is not an OperationalError
                 logger.warning("FTS optimize failed for %s: %s", tbl, exc)
@@ -61,8 +60,11 @@ def _optimize_fts(holder: StoreHolder) -> int:
 
 
 def _try_checkpoint(holder: StoreHolder, mode: str, fail_msg: str) -> None:
+    conn = holder._conn
+    if conn is None:
+        return
     try:
-        holder._conn.execute(f"PRAGMA wal_checkpoint({mode})")
+        conn.execute(f"PRAGMA wal_checkpoint({mode})")
     except Exception as exc:  # health: allow BLE001 -- a failed checkpoint is logged at debug
         logger.debug(fail_msg, exc)
 
@@ -394,7 +396,7 @@ class _FtsStorageOptimizer:
             return False
         with holder._read_ctx() as conn:
             return (
-                _db_needs_fts_storage_upgrade(conn)
+                _db_needs_fts_storage_upgrade(conn.cursor())
                 or _meta_row(conn, "fts_rebuild_high_water") is not None  # interrupted optimize
                 or _has_fts_trash(holder, conn)
                 or _fts_external_index_empty_with_messages(holder, conn)
@@ -443,12 +445,16 @@ class _FtsStorageOptimizer:
         *failure_message* without the base table (the backfill loop would retry forever)."""
         holder = self._holder
         with holder._lock:
-            base_ok = _ensure_fts_schema(holder, holder._conn, "messages_fts", FTS_SQL)
-            trigram_ok = _ensure_fts_schema(holder, holder._conn, "messages_fts_trigram", FTS_TRIGRAM_SQL)
+            conn = holder._conn
+            if conn is None:
+                raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+            cursor = conn.cursor()
+            base_ok = _ensure_fts_schema(holder, cursor, "messages_fts", FTS_SQL)
+            trigram_ok = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", FTS_TRIGRAM_SQL)
             holder._trigram_available = bool(trigram_ok)
             if not base_ok:
                 raise sqlite3.OperationalError(failure_message)
-            holder._conn.commit()
+            conn.commit()
 
     def _optimize_drive(self, step: Callable[[], bool], info: Optional[Callable[[], dict[str, Any]]],
                         emit: Callable[[dict[str, Any]], None], watch: _HolderWatch) -> None:
@@ -506,7 +512,10 @@ class _FtsStorageOptimizer:
             ticker.start()
         try:
             with holder._lock:
-                holder._conn.execute("VACUUM")
+                conn = holder._conn
+                if conn is None:
+                    raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+                conn.execute("VACUUM")
             vacuum_ok = True
         except sqlite3.OperationalError as exc:
             logger.warning("VACUUM after FTS optimize failed: %s", exc)
@@ -523,7 +532,8 @@ class _FtsStorageOptimizer:
                 # Best-effort: fold the WAL back into the main file so the on-disk size settles now rather
                 # than at close(). Callers must therefore NOT size the result by stat()ing the file; use
                 # logical_size_bytes, which is truthful immediately regardless of readers.
-                holder._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                if holder._conn is not None:
+                    holder._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         except Exception as exc:  # health: allow BLE001 -- the checkpoint after VACUUM is best-effort
             logger.debug("WAL checkpoint (PASSIVE) after optimize VACUUM failed: %s", exc)
         return vacuum_ok
@@ -572,7 +582,10 @@ class _FtsStorageOptimizer:
         # Heal bookkeeping BEFORE deciding whether to demote again.
         self._repair_optimize_bookkeeping()
         with holder._lock:
-            needs_storage_upgrade = _db_needs_fts_storage_upgrade(holder._conn)
+            conn = holder._conn
+            if conn is None:
+                raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+            needs_storage_upgrade = _db_needs_fts_storage_upgrade(conn.cursor())
         pending = holder.get_meta("fts_rebuild_high_water") is not None
         if needs_storage_upgrade and not pending:
             self._demote_legacy_fts_to_trash()
@@ -640,12 +653,11 @@ class MaintenanceAdmin(AdminFile):
                 logger.warning("FTS optimize before VACUUM failed: %s", exc)
             with holder._lock:
                 holder._raise_if_db_replaced()
-                if holder._conn is None:
-                    holder._reopen_after_close_locked(context="write")
+                conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
                 # PASSIVE, not TRUNCATE: a manual `hermes sessions vacuum` runs in a transient CLI
                 # process; a TRUNCATE reset here would race a live gateway writer.
                 _try_checkpoint(holder, "PASSIVE", "WAL checkpoint (PASSIVE) before VACUUM failed: %s")
-                holder._conn.execute("VACUUM")
+                conn.execute("VACUUM")
                 # VACUUM rewrites every page THROUGH the WAL; without this TRUNCATE a 3 GB DB leaves a 3 GB -wal.
                 _try_checkpoint(holder, "TRUNCATE", "WAL checkpoint (TRUNCATE) after VACUUM failed: %s")
                 # TRUNCATE may replace the WAL inode; adopt the new sidecars so the
@@ -713,7 +725,8 @@ class MaintenanceAdmin(AdminFile):
             with translated():
                 holder = StoreHolder(self.db_path, read_only=True)
             try:
-                return fts_layout_drift(holder._conn)
+                conn = holder._conn
+                return [] if conn is None else fts_layout_drift(conn.cursor())
             finally:
                 holder.close()
         except Exception:  # health: allow BLE001 -- an unreadable file reports no drift
@@ -727,8 +740,11 @@ class MaintenanceAdmin(AdminFile):
             holder = StoreHolder(self.db_path, read_only=True)
             try:
                 conn = holder._conn
-                drift = fts_layout_drift(conn)
-                legacy_inline = _db_has_legacy_inline_fts(conn)
+                if conn is None:
+                    raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+                cursor = conn.cursor()
+                drift = fts_layout_drift(cursor)
+                legacy_inline = _db_has_legacy_inline_fts(cursor)
                 interrupted = bool(
                     conn.execute(
                         "SELECT 1 FROM state_meta "

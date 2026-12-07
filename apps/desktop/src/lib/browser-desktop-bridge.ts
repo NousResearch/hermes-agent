@@ -120,6 +120,12 @@ export function installBrowserDesktopBridge(): boolean {
     }
 
     const owner = request.connectionId || LOCAL_CONNECTION_ID
+
+    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
+    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+      await relays.gateways()
+    }
+
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'
@@ -332,7 +338,8 @@ export function installBrowserDesktopBridge(): boolean {
       bootstrap: activeBootstrap,
       bootstrapFor: relays ? bootstrapFor : undefined,
       currentProfile,
-      openWindow
+      openWindow,
+      relays
     }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)

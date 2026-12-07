@@ -645,16 +645,20 @@ describe('PortalAgentProjects reordering', () => {
     const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
     await waitFor(() => expect(window.document.activeElement).toBe(input))
 
-    // While renaming, right-clicking the input opens edit verbs instead of the project menu without aborting rename.
+    // While renaming, right-clicking the input opens edit verbs instead of the project menu without aborting rename,
+    // and dismissing the edit menu with Escape returns keyboard focus to the rename input (PR #165345 review).
     fireEvent.contextMenu(input, { button: 2 })
     expect(await screen.findByRole('menuitem', { name: /paste/i })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Delete project' })).toBeNull()
     expect(input.isConnected).toBe(true)
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    expect(await screen.findByRole('textbox', { name: 'Rename Alpha' })).toBe(input)
 
-    fireEvent.change(input, { target: { value: 'Alpha Renamed' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect($contextMenu.get()).toBeNull())
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // Normal keyboard typing & blur commit work again once focus returns to the rename input.
+    fireEvent.change(window.document.activeElement!, { target: { value: 'Alpha Renamed' } })
+    fireEvent.blur(window.document.activeElement!)
 
     await waitFor(() => expect(projectNames()).toEqual(['Alpha Renamed', 'Beta']))
     expect(

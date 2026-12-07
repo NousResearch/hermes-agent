@@ -286,6 +286,7 @@ function ProjectRowHeader({
   truncated
 }: ProjectRowHeaderProps) {
   const { t } = useI18n()
+  const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
   const iconName = project.icon || 'folder'
   const iconStyle = project.color ? { color: project.color } : undefined
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
@@ -293,6 +294,14 @@ function ProjectRowHeader({
     <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
       {project.name}
     </span>
+  )
+
+  useEffect(
+    () => () => {
+      cancelMenuFocusRestoreRef.current?.()
+      cancelMenuFocusRestoreRef.current = null
+    },
+    [renaming]
   )
 
   if (renaming) {
@@ -304,8 +313,40 @@ function ProjectRowHeader({
           autoFocus
           className="portal-project-rename-input"
           maxLength={PORTAL_PROJECT_NAME_MAX}
-          onBlur={() => {
-            if ($contextMenu.get()) {
+          onBlur={event => {
+            const input = event.currentTarget
+            const openMenu = $contextMenu.get()
+
+            if (openMenu?.kind === 'dom' && openMenu.target.editable === input) {
+              cancelMenuFocusRestoreRef.current?.()
+              let frame: number | null = null
+
+              const unsubscribe = $contextMenu.listen(nextMenu => {
+                if (nextMenu) {
+                  return
+                }
+
+                unsubscribe()
+                // AppContextMenu prevents Radix auto-focus on close, so return keyboard
+                // focus once its focus trap finishes unmounting (matching its edit-verb handoff).
+                frame = window.requestAnimationFrame(() => {
+                  frame = null
+
+                  if (input.isConnected && input.ownerDocument.activeElement !== input) {
+                    input.focus()
+                  }
+                })
+              })
+
+              cancelMenuFocusRestoreRef.current = () => {
+                unsubscribe()
+
+                if (frame !== null) {
+                  window.cancelAnimationFrame(frame)
+                  frame = null
+                }
+              }
+
               return
             }
 

@@ -730,14 +730,16 @@ class PluginSourceOversizeError extends Error {}
 async function readPluginSourceText(file: string): Promise<string> {
   const desktop = window.hermesDesktop!
 
-  if (desktop.readPluginSource) {
-    return (await desktop.readPluginSource(file)).text
-  }
-
-  const result = await desktop.readFileText(file)
+  const result = await (desktop.readPluginSource?.(file) ?? desktop.readFileText(file))
 
   if (isReadFileErrorResult(result)) {
-    throw new Error(result.message || `Plugin read failed: ${result.error}`)
+    const message = result.message || `Plugin read failed: ${result.error}`
+
+    if (result.error === 'EFBIG') {
+      throw new PluginSourceOversizeError(message)
+    }
+
+    throw new Error(message)
   }
 
   if (result.truncated) {

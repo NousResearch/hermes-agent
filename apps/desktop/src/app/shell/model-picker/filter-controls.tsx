@@ -15,6 +15,8 @@ import {
 
 import { DropdownMenuSearch } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
+import { layoutQuery } from '@/lib/layout-scale'
 
 import { BenchmarkHelpPopover } from './benchmark-help-popover'
 import type { ModelPickerCopy } from './copy'
@@ -37,10 +39,12 @@ const MENU_NAV_KEYS: Record<string, true> = {
 }
 
 const COMPACT_PICKER_MAX_WIDTH = 360
+// Content-box <= 360px when border (2px) + content padding (8px) + viewport gutters (32px) = 42px.
+const COMPACT_VIEWPORT_FALLBACK_QUERY = '(max-width: 402px)'
 
 function matchesNarrowViewport() {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 400px)').matches
+    ? window.matchMedia(layoutQuery(COMPACT_VIEWPORT_FALLBACK_QUERY)).matches
     : false
 }
 
@@ -56,7 +60,9 @@ function useCompactPickerBar(barRef: RefObject<HTMLDivElement | null>): boolean 
 
     const target = bar.closest<HTMLElement>('[data-slot="dropdown-menu-content"]') ?? bar
     const update = (measuredWidth?: number) => {
-      const width = measuredWidth ?? target.getBoundingClientRect().width
+      // Measure the container's content-box inline size in CSS layout pixels so JS matches
+      // `@container model-picker (max-width: 360px)` exactly, including under Webapp CSS zoom.
+      const width = measuredWidth ?? layoutRect(bar).width
 
       if (width > 0) {
         setCompact(width <= COMPACT_PICKER_MAX_WIDTH)
@@ -67,19 +73,24 @@ function useCompactPickerBar(barRef: RefObject<HTMLDivElement | null>): boolean 
 
     update()
 
+    const unsubscribeZoom = onBrowserZoomSettled(() => update())
+
     if (typeof ResizeObserver === 'undefined') {
-      return
+      return unsubscribeZoom
     }
 
     const observer = new ResizeObserver(entries => {
-      const width = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? entries[0]?.contentRect.width
+      const width = entries[0]?.contentBoxSize?.[0]?.inlineSize ?? entries[0]?.contentRect.width
 
       update(width)
     })
 
     observer.observe(target)
 
-    return () => observer.disconnect()
+    return () => {
+      unsubscribeZoom()
+      observer.disconnect()
+    }
   }, [barRef])
 
   return compact

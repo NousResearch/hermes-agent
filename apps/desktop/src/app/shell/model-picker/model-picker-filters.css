@@ -437,32 +437,6 @@
   }
 }
 
-@media (max-width: 400px) {
-  :root[data-shell='portal'] .mp-filter-trigger {
-    width: 2.5rem;
-    min-width: 2.5rem;
-    padding-inline: 0;
-    gap: 0;
-  }
-
-  :root[data-shell='portal'] .mp-filter-label {
-    display: none;
-  }
-
-  :root[data-shell='portal'] .mp-provider-trigger {
-    width: 6.75rem;
-    justify-content: space-between;
-    padding-inline: 0.5rem;
-    gap: 0.25rem;
-  }
-
-  :root[data-shell='portal'] .mp-provider-label {
-    flex: 1 1 auto;
-    max-width: none;
-    text-align: start;
-  }
-}
-
 /* Coarse pointers: all three top-row controls and list options expand uniformly to 44px. */
 @media (pointer: coarse) {
   :root[data-shell='portal'] .mp-search,
@@ -482,13 +456,6 @@
   }
 
   @container model-picker (max-width: 360px) {
-    :root[data-shell='portal'] .mp-filter-trigger {
-      width: var(--portal-touch-target);
-      min-width: var(--portal-touch-target);
-    }
-  }
-
-  @media (max-width: 400px) {
     :root[data-shell='portal'] .mp-filter-trigger {
       width: var(--portal-touch-target);
       min-width: var(--portal-touch-target);

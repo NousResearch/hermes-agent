@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import type { ModelOptionProvider } from '@hermes/shared'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { type RefObject, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -320,6 +320,106 @@ describe('the portal model picker filter row', () => {
       expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()
     } finally {
       rectSpy.mockRestore()
+    }
+  })
+
+  it('measures content-box inline size so 361-370px border-box matches @container (max-width: 360px) and keeps Filter accessible', () => {
+    let observedCallback: ResizeObserverCallback | null = null
+    const OriginalResizeObserver = globalThis.ResizeObserver
+
+    class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observedCallback = callback
+      }
+      disconnect = vi.fn()
+      observe = vi.fn()
+      unobserve = vi.fn()
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    try {
+      render(<Harness />)
+
+      // 368px border-box minus 10px container border+padding = 358px content-box (<= 360px).
+      act(() => {
+        observedCallback?.(
+          [
+            {
+              borderBoxSize: [{ blockSize: 40, inlineSize: 368 }],
+              contentBoxSize: [{ blockSize: 40, inlineSize: 358 }],
+              contentRect: { width: 358 }
+            } as unknown as ResizeObserverEntry
+          ],
+          {} as ResizeObserver
+        )
+      })
+
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
+      const filterButton = screen.getByRole('button', { name: 'Filter models' })
+      const providerButton = screen.getByRole('button', { name: 'All providers' })
+
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(searchInput.placeholder).toBe('Search')
+      expect(filterButton.getAttribute('aria-label')).toBe('Filter models')
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('Providers')
+
+      // Above 360px content-box, full desktop labels and placeholders restore.
+      act(() => {
+        observedCallback?.(
+          [
+            {
+              borderBoxSize: [{ blockSize: 40, inlineSize: 371 }],
+              contentBoxSize: [{ blockSize: 40, inlineSize: 361 }],
+              contentRect: { width: 361 }
+            } as unknown as ResizeObserverEntry
+          ],
+          {} as ResizeObserver
+        )
+      })
+
+      expect(bar.getAttribute('data-compact')).toBeNull()
+      expect(searchInput.placeholder).toBe('Search models')
+      expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('All providers')
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver)
+    }
+  })
+
+  it('converts zoomed screen pixels to layout pixels under Webapp CSS zoom when computing compact mode', () => {
+    const previousScale = window.document.documentElement.style.getPropertyValue('--browser-ui-scale')
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    // 510 screen px / 1.5 zoom = 340 layout CSS px (<= 360px).
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 60,
+      height: 60,
+      left: 0,
+      right: 510,
+      toJSON: () => ({}),
+      top: 0,
+      width: 510,
+      x: 0,
+      y: 0
+    })
+
+    try {
+      render(<Harness />)
+
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()
+      expect((screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement).placeholder).toBe('Search')
+    } finally {
+      rectSpy.mockRestore()
+      if (previousScale) {
+        window.document.documentElement.style.setProperty('--browser-ui-scale', previousScale)
+      } else {
+        window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      }
     }
   })
 })

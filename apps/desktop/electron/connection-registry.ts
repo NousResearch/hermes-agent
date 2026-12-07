@@ -91,6 +91,10 @@ export interface RegistryConnection {
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
+  /** The dashboard principal that saved this row through the gateway's Webapp
+   *  (hermes_cli/gateway_connections.py): other signed-in people there never see it. Only that
+   *  store sets it; Desktop keeps it as stored. Absent = everyone's. */
+  savedBy?: string
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -104,6 +108,21 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   const entries = Object.entries(value).filter(([id, envelope]) => SSH_OWNERSHIP_ID_RE.test(id) && envelope != null)
 
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+/**
+ * The rows one owner keeps (`owner` undefined: the rows everyone shares, which is every row native
+ * Desktop saves): a save's URL / SSH-target duplicate check, Apply's URL match and the by-URL
+ * sign-in lookup compare within it, so several owners may each keep a row at one address and one
+ * owner never keeps two. `owner_scope` in hermes_cli/gateway_connections_normalize.py.
+ */
+export function ownerScope<T extends { savedBy?: string }>(connections: T[], owner: string | undefined): T[] {
+  return connections.filter(c => c.savedBy === owner)
+}
+
+/** The row's owner as stored (`savedBy`), kept when it is a non-empty string. */
+export function savedByField(entry: { savedBy?: unknown }): Pick<RegistryConnection, 'savedBy'> {
+  return typeof entry.savedBy === 'string' && entry.savedBy ? { savedBy: entry.savedBy } : {}
 }
 
 function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
@@ -1114,6 +1133,9 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       registry.connections.map(c => c.id)
     )
 
+  // An edit keeps its row's owner; Desktop's new rows have none.
+  const peers = ownerScope(registry.connections, registry.connections.find(c => c.id === input.id)?.savedBy)
+
   if (kind === 'ssh') {
     const ssh = normalizeSshConfig({
       mode: 'ssh',
@@ -1137,7 +1159,7 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
     const sshKey = (c: { host?: string; port?: number; remoteProfile?: string; user?: string }) =>
       `${(c.user || '').toLowerCase()}@${(c.host || '').toLowerCase()}:${c.port ?? 22}::${(c.remoteProfile || '').trim()}`
 
-    const sshDupe = registry.connections.find(c => c.kind === 'ssh' && c.id !== id && sshKey(c) === sshKey(sshFields))
+    const sshDupe = peers.find(c => c.kind === 'ssh' && c.id !== id && sshKey(c) === sshKey(sshFields))
 
     if (sshDupe) {
       throw new Error(`A connection to this SSH host already exists ("${sshDupe.label}").`)
@@ -1164,7 +1186,7 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
     // cloud entry and a remote entry pointing at the same gateway are dupes.
     const urlKey = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
 
-    const urlDupe = registry.connections.find(
+    const urlDupe = peers.find(
       c => (c.kind === 'remote' || c.kind === 'cloud') && c.id !== id && urlKey(c.url || '') === urlKey(url)
     )
 
@@ -1465,7 +1487,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
           clean.org = org
         }
 
-        Object.assign(clean, cloudMachineFields(entry))
+        Object.assign(clean, cloudMachineFields(entry), savedByField(entry))
       } else if (kind === 'ssh') {
         const ssh = normalizeSshConfig({ ...entry, mode: 'ssh' })
 
@@ -1480,7 +1502,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         // persistSshConnectionToken() adopted must be carried explicitly (as the
         // remote/cloud branch does). Losing them on a cold read fails the
         // remote-lifecycle reuse gate and reaps a healthy backend (#103795).
-        Object.assign(clean, sshFields, sshStoredTokens(entry))
+        Object.assign(clean, sshFields, sshStoredTokens(entry), savedByField(entry))
       }
 
       connections.push(clean)
@@ -1757,7 +1779,9 @@ export function reconcileAppliedGlobalConnection(
   const block = config.remote && typeof config.remote === 'object' ? config.remote : {}
   const url = normalizeRemoteBaseUrl(block.url)
 
-  const existing = registry.connections.find(connection => {
+  // Desktop's own row at that address: one someone saved for themselves on the gateway's Webapp
+  // stays theirs (Apply then adds a row everyone shares beside it).
+  const existing = ownerScope(registry.connections, undefined).find(connection => {
     if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
       return false
     }
@@ -1929,7 +1953,7 @@ export function reconcileRegistryDrift(
     return unchanged
   }
 
-  const alreadyRegistered = registry.connections.some(connection => {
+  const alreadyRegistered = ownerScope(registry.connections, undefined).some(connection => {
     if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
       return false
     }

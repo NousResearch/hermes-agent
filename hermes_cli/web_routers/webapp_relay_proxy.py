@@ -15,6 +15,9 @@ minted by ``POST /api/webapp/socket-ticket?socket=relay``) for the same identity
 the browser's other sockets, so signing out here closes it. The socket's credential at the other
 gateway is minted here per dial (its session token, or a one-use ticket). Frames pass through as they
 are; each side's close reaches the other, and removing the connection closes it.
+
+Both act as the signed-in person (the request's session, the socket's ticket identity): another
+person's saved connection answers as no such connection, and its credential is never sent.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
+from hermes_cli.dashboard_auth import principal as dashboard_principal
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -202,6 +206,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
 
     state = request.app.state
     _signed_in(request)
+    dashboard_principal.bind(dashboard_principal.of_request(state, request.state))
     try:
         row = await _resolve(state, connection_id, background=_background(request))
     except reach.Asleep as exc:
@@ -386,6 +391,9 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
 
     raw_target = _target(ws.scope, connection_id, drop_query=_CREDENTIAL_QUERY)
     admitted, plugin_subprotocol, bound_profile = _admit_browser(ws, connection_id, path, raw_target)
+    if admitted is not None:
+        dashboard_principal.bind(dashboard_principal.of_request(
+            ws.app.state, None, identity=getattr(ws, "_hermes_auth_identity", None)))
     plugin_name = _relay_plugin_name(path, raw_target) if plugin_subprotocol else ""
     try:
         if admitted is not None and path == "api/host-terminal":

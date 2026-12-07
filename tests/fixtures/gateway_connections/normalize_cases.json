@@ -286,6 +286,54 @@
           "autoDiscovered": true
         }
       ]
+    },
+    "saved-by": {
+      "version": 2,
+      "primary": "mine",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "mine",
+          "kind": "remote",
+          "label": "Mine",
+          "url": "https://mine.example",
+          "authMode": "token",
+          "token": {
+            "encoding": "plain",
+            "value": "tok-mine-123456"
+          },
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.example",
+          "user": "me",
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "shared",
+          "kind": "remote",
+          "label": "Shared",
+          "url": "https://shared.example",
+          "authMode": "oauth",
+          "savedBy": ""
+        },
+        {
+          "id": "odd",
+          "kind": "cloud",
+          "label": "Odd",
+          "url": "https://odd.example",
+          "savedBy": 7
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -333,6 +381,28 @@
         "user": "alice",
         "port": 2222,
         "remoteProfile": "coder"
+      },
+      {
+        "id": "alice-home",
+        "kind": "remote",
+        "label": "Alice home",
+        "url": "http://alice.example:9119",
+        "authMode": "token",
+        "token": {
+          "encoding": "plain",
+          "value": "tok-alice"
+        },
+        "savedBy": "basic||alice"
+      },
+      {
+        "id": "alice-box",
+        "kind": "ssh",
+        "label": "Alice box",
+        "host": "box.lan",
+        "user": "alice",
+        "port": 2222,
+        "remoteProfile": "coder",
+        "savedBy": "basic||alice"
       }
     ]
   },
@@ -465,6 +535,34 @@
       "kind": "remote",
       "label": "Connection",
       "url": "http://slug1"
+    },
+    {
+      "kind": "remote",
+      "label": "Team home",
+      "url": "http://alice.example:9119/",
+      "token": {
+        "encoding": "plain",
+        "value": "t"
+      }
+    },
+    {
+      "id": "alice-home",
+      "kind": "remote",
+      "label": "Alice home",
+      "url": "http://10.0.0.5:9119"
+    },
+    {
+      "id": "alice-box",
+      "kind": "ssh",
+      "label": "Alice box",
+      "host": "alice@box.lan:2222",
+      "remoteProfile": "coder"
+    },
+    {
+      "id": "cloud",
+      "kind": "cloud",
+      "label": "Cloud",
+      "url": "http://10.0.0.5:9119"
     }
   ],
   "expected": {
@@ -800,6 +898,53 @@
           "authMode": "oauth"
         }
       ]
+    },
+    "saved-by": {
+      "version": 2,
+      "primary": "mine",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "mine",
+          "kind": "remote",
+          "label": "Mine",
+          "url": "https://mine.example",
+          "authMode": "token",
+          "token": {
+            "encoding": "plain",
+            "value": "tok-mine-123456"
+          },
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.example",
+          "user": "me",
+          "savedBy": "basic||alice"
+        },
+        {
+          "id": "shared",
+          "kind": "remote",
+          "label": "Shared",
+          "url": "https://shared.example",
+          "authMode": "oauth"
+        },
+        {
+          "id": "odd",
+          "kind": "cloud",
+          "label": "Odd",
+          "url": "https://odd.example",
+          "authMode": "oauth"
+        }
+      ]
     }
   },
   "expectedSaves": [
@@ -968,6 +1113,42 @@
         "url": "http://slug1",
         "authMode": "token"
       }
+    },
+    {
+      "entry": {
+        "id": "team-home",
+        "kind": "remote",
+        "label": "Team home",
+        "url": "http://alice.example:9119",
+        "authMode": "token",
+        "token": {
+          "encoding": "plain",
+          "value": "t"
+        }
+      }
+    },
+    {
+      "entry": {
+        "id": "alice-home",
+        "kind": "remote",
+        "label": "Alice home",
+        "url": "http://10.0.0.5:9119",
+        "authMode": "token"
+      }
+    },
+    {
+      "entry": {
+        "id": "alice-box",
+        "kind": "ssh",
+        "label": "Alice box",
+        "host": "box.lan",
+        "user": "alice",
+        "port": 2222,
+        "remoteProfile": "coder"
+      }
+    },
+    {
+      "error": "A connection to this gateway URL already exists (\"Homelab\")."
     }
   ]
 }

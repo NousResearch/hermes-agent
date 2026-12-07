@@ -5,17 +5,20 @@ Thin HTTP over :mod:`hermes_cli.gateway_connections`, answering in the shapes na
 browser bridge is a transport swap. Mounted only where the surface policy names
 ``gateway_connections`` (the Webapp) and, like every ``/api/`` route, only past the sign-in gate.
 Token and header values never leave the server: the registry is :func:`public_registry`'s view.
+Every route acts as the signed-in person (:func:`act_as_dashboard_principal`); the store then
+answers another person's rows as no such connection.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 from hermes_cli import gateway_connections as store
+from hermes_cli.web_routers._common import act_as_dashboard_principal
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(act_as_dashboard_principal)])
 
 _STATUS = (
     (store.NoSuchConnection, 404),

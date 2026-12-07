@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from hermes_cli import gateway_connections as store
+from hermes_cli.dashboard_auth import principal as dashboard_principal
 
 NATIVE_FLOW_ID = "native_pkce"
 CALLBACK_PATH = "/webapp/gateway-connections/oauth/callback"
@@ -57,6 +58,9 @@ class _Flight:
     redirect_uri: str
     authorize_url: str
     expires_at: float
+    #: The dashboard principal that started it: the sign-in completes as them, and no one else's
+    #: request reads or consumes it (``gateway_connections`` rows can be private to one person).
+    principal: Optional[str] = None
 
 
 _flights: dict[str, _Flight] = {}  # state -> flight
@@ -174,12 +178,13 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
     """
     _entry, base_url, headers = _connection(connection_id)
     redirect_uri = loopback_redirect_uri(bound_host, bound_port)
+    principal = dashboard_principal.current()
     now = time.time()
     with _flights_lock:
         _gc_flights_locked(now)
         for flight in _flights.values():
             if (flight.connection_id == connection_id and flight.base_url == base_url
-                    and flight.redirect_uri == redirect_uri):
+                    and flight.redirect_uri == redirect_uri and flight.principal == principal):
                 return _flight_view(flight)
     if not status_supports_native_flow(_remote_status(base_url, headers)):
         raise OAuthSignInError(
@@ -188,7 +193,7 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
     verifier, challenge = generate_pkce_pair()
     state = _b64url(secrets.token_bytes(24))
     flight = _Flight(connection_id=connection_id, base_url=base_url, verifier=verifier,
-                     redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S,
+                     redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S, principal=principal,
                      authorize_url=build_authorize_url(base_url, challenge=challenge,
                                                        redirect_uri=redirect_uri, state=state,
                                                        provider=provider))
@@ -218,15 +223,22 @@ def cancel_sign_in(connection_id: str) -> None:
 
 
 def complete_sign_in(*, code: str, state: str, error: str = "", error_description: str = "",
-                     connection_id: str = "") -> dict:
+                     connection_id: str = "", by_redirect: bool = False) -> dict:
     """Finish the flight *state* names: redeem *code* with its verifier and store the tokens.
 
     The flight is consumed on every path (one try per state, as the remote's one-time code), and an
     unknown state is refused before anything else is read (RFC 6749 §10.12). With *connection_id*,
-    a flight started for another connection is refused before its code is redeemed, and left alone."""
+    a flight started for another connection is refused before its code is redeemed, and left alone.
+
+    The sign-in completes as the principal that started it. A pasted redirect (the caller's own
+    request) must come from that principal: anyone else's reads as an unknown state and leaves the
+    flight alone. The public redirect (*by_redirect*) carries no session; its one-use state is the
+    credential, so it completes as the starter."""
     with _flights_lock:
         _gc_flights_locked(time.time())
         flight = _flights.get(state) if state else None
+        if flight is not None and not by_redirect and flight.principal != dashboard_principal.current():
+            raise OAuthSignInError("This sign-in is unknown or expired. Start it again from Settings → Gateways.")
         if flight is not None and connection_id and flight.connection_id != connection_id:
             raise store.ConnectionStoreError("That redirect belongs to another connection's sign-in.")
         flight = _flights.pop(state, None) if state else None
@@ -237,6 +249,11 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
         raise OAuthSignInError(f"The gateway refused the sign-in: {error}{detail}")
     if not code:
         raise OAuthSignInError("The sign-in redirect carried no authorization code.")
+    with dashboard_principal.acting_as(flight.principal):
+        return _redeem(flight, code)
+
+
+def _redeem(flight: _Flight, code: str) -> dict:
     try:
         snap = store.dial_snapshot(flight.connection_id)
     except store.NoSuchConnection as exc:
@@ -281,6 +298,9 @@ def _store_tokens(connection_id: str, base_url: str, tokens: dict) -> None:
 
 
 def sign_out(connection_id: str) -> None:
+    # Checked before the pending sign-ins are touched: another person's row answers as no row.
+    if store.find_connection(connection_id) is None:
+        raise store.NoSuchConnection(f'No connection with id "{connection_id}".')
     cancel_sign_in(connection_id)
     store.write_tokens(connection_id, None)
 

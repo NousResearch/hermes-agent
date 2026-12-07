@@ -22,6 +22,7 @@ from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_reach as reach
 from hermes_cli.cloud_agents.passes import MachineAsleep
+from hermes_cli.dashboard_auth import principal as dashboard_principal
 from hermes_cli.gateway_connections_ssh_transport import SshReachError
 
 #: The socket that opens only with a ticket of its own (``web_session_sockets.HOST_TERMINAL_SOCKET``).
@@ -29,7 +30,9 @@ _OWN_TICKET_PATHS = {"/api/host-terminal": "host-terminal"}
 #: What resolving a saved connection can refuse with: a reason the browser is shown.
 _REACH_ERRORS = (store.ConnectionStoreError, oauth.NotSignedIn, oauth.OAuthSignInError, SshReachError)
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gateway-reach")
-_resolving: dict[tuple[str, str, bool], Future] = {}
+#: In-flight resolutions by (connection id, rejected bearer, background, dashboard principal): one
+#: person never waits on (or is handed) a resolution made as another.
+_resolving: dict[tuple[str, str, bool, Optional[str]], Future] = {}
 _resolving_lock = threading.Lock()
 
 
@@ -63,7 +66,7 @@ def entry_url(connection_id: str) -> Optional[str]:
     return (entry.get("url") or entry.get("host") or entry["id"]) if entry else None
 
 
-def _resolve(connection_id: str, rejected_token: str, background: bool) -> Optional[Target]:
+def _resolve(connection_id: str, rejected_token: str, background: bool, _principal: Optional[str]) -> Optional[Target]:
     entry = _entry(connection_id)
     if entry is None or entry["kind"] == "local":
         return None
@@ -84,7 +87,7 @@ def _submit(fn, *args) -> Future:
     return _POOL.submit(contextvars.copy_context().run, fn, *args)
 
 
-def _settled(key: tuple[str, str, bool], done: Future) -> None:
+def _settled(key: tuple[str, str, bool, Optional[str]], done: Future) -> None:
     with _resolving_lock:
         if _resolving.get(key) is done:
             del _resolving[key]
@@ -97,7 +100,7 @@ async def resolve_target(connection_id: str, *, rejected: Optional[Target] = Non
     *background* (no user asked: ``X-Hermes-Background: 1``), a sleeping Cloud machine raises
     :class:`Asleep` instead of being woken. A caller that arrives while the same resolution is in
     flight gets its answer."""
-    key = (connection_id, rejected.bearer if rejected else "", background)
+    key = (connection_id, rejected.bearer if rejected else "", background, dashboard_principal.current())
     with _resolving_lock:
         work = _resolving.get(key)
         started = work is None

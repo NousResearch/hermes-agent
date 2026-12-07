@@ -729,6 +729,36 @@ describe('dedupe helpers', () => {
     ).toBeNull()
   })
 
+  it('counts URL dupes only among rows sharing the edited row owner, as the stores do', () => {
+    const mine = {
+      authMode: 'oauth' as const,
+      id: 'mine',
+      kind: 'remote' as const,
+      label: 'Mine',
+      savedBy: 'basic||alice',
+      tokenPreview: null,
+      tokenSet: false,
+      url: 'http://homelab.lan:9119'
+    }
+
+    const connections = [...registry.connections, mine]
+
+    // A private row beside a shared one at that address (Cloud sync makes the pair) stays editable.
+    expect(
+      findDuplicateConnection(
+        { host: '', id: 'mine', kind: 'remote', remoteProfile: '', url: 'http://homelab.lan:9119' },
+        connections
+      )
+    ).toBeNull()
+    // ...while a shared row still collides with another shared one.
+    expect(
+      findDuplicateConnection(
+        { host: '', id: null, kind: 'remote', remoteProfile: '', url: 'http://homelab.lan:9119' },
+        connections
+      )
+    ).toMatchObject({ id: 'homelab' })
+  })
+
   it('keys ssh dupes on user@host:port + remote profile', () => {
     const connections = [
       ...registry.connections,

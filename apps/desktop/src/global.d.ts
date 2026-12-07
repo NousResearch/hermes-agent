@@ -1441,6 +1441,9 @@ export interface DesktopRegistryConnection {
   cloudAccountId?: string
   cloudMachineId?: string
   autoDiscovered?: boolean
+  // The person who saved it on a gateway's shared Webapp (electron/connection-registry.ts
+  // `savedBy`); absent = everyone's. A Webapp reader only ever sees its own.
+  savedBy?: string
 }
 
 export interface DesktopConnectionsRegistry {

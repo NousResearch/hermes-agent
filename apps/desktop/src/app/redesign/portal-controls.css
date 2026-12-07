@@ -707,6 +707,13 @@
   color: var(--portal-text-danger);
 }
 
+:root[data-shell='portal']
+  :is([data-page-surface], [data-zone-page], [data-slot='dialog-content'])
+  [data-slot='alert'][data-variant='destructive']:not(:has(> svg)) {
+  border-color: var(--portal-stroke-danger);
+  color: var(--portal-text-danger);
+}
+
 /* Keycaps (U9, 1038:7401): ink 4 under a 1px ink 14 rim, r3, at the 11px keycap size. */
 :root[data-shell='portal']
   :is([data-page-surface], .hermes-floating-surface, [data-slot='dialog-content'])

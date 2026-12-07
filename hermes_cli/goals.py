@@ -482,9 +482,12 @@ def _gate_env(gate: GoalGate):
         yield None
         return
     from hermes_constants import get_scratch_dir
+    from terminal_backends.local import build_subprocess_env
 
     with tempfile.TemporaryDirectory(prefix="goal-gate-pycache-", dir=get_scratch_dir(prune=False)) as cache:
-        yield {**os.environ, "PYTHONPYCACHEPREFIX": cache}
+        # Same env a plain gate inherits (secrets kept, home untouched), plus the private prefix.
+        yield build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
+                                   extra={"PYTHONPYCACHEPREFIX": cache})
 
 
 def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:

@@ -4,7 +4,10 @@ import {
   chatMessageText,
   normalizeWs as normalizedText
 } from '@/lib/chat-messages'
-import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
+import {
+  withoutCoveredAssistantPrefix,
+  withoutPageTruncatedCoveredPrefix
+} from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { scheduleStreamWork } from '@/lib/stream-work-clock'
 
@@ -826,6 +829,117 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
   )
 }
 
+function hasCommittedPromptRow(messages: ChatMessage[]): boolean {
+  return messages.some(
+    message =>
+      message.role === 'user' &&
+      !message.recovered &&
+      !message.id.startsWith('user-inflight-') &&
+      !message.id.startsWith('user-queued-') &&
+      !chatMessageText(message).trimStart().startsWith('[System:')
+  )
+}
+
+function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
+  return messages.some(
+    message =>
+      assistantHasRecoverableContent(message) &&
+      isCommittedRow(message) &&
+      (message.durableComplete === true ||
+        (message.durableComplete === undefined &&
+          !message.interim &&
+          !message.parts.some(part => part.type === 'tool-call')))
+  )
+}
+
+function mergePageTruncatedTurn(
+  baseMessages: ChatMessage[],
+  tailAssistants: ChatMessage[],
+  keepPending: boolean,
+  noop: InFlightRecoveryResult
+): InFlightRecoveryResult | null {
+  if (hasCommittedPromptRow(baseMessages)) {
+    return null
+  }
+
+  const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
+  const remainder = withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants)
+
+  if (remainder === null) {
+    return null
+  }
+
+  if (hasCompletedCommittedReply(committedAssistants)) {
+    return { ...noop, caughtUp: true }
+  }
+
+  const lastJournalRow = remainder.findLast(assistantHasRecoverableContent) ?? null
+  const projectionIndex = baseMessages.findLastIndex(
+    message => message.role === 'assistant' && !message.interim && isLiveProjectionRow(message)
+  )
+
+  if (projectionIndex < 0) {
+    if (remainder.length === 0) {
+      return keepPending ? noop : { ...noop, caughtUp: true }
+    }
+
+    return {
+      applied: true,
+      caughtUp: false,
+      messages: [...baseMessages, ...withoutBaseIds(remainder, baseMessages)],
+      streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
+      turnStartedAt: null
+    }
+  }
+
+  const projection = baseMessages[projectionIndex]
+  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
+  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
+
+  return {
+    applied: true,
+    caughtUp: false,
+    messages: [
+      ...baseMessages.slice(0, projectionIndex),
+      ...withoutBaseIds(sealedRows, baseMessages),
+      merged,
+      ...baseMessages.slice(projectionIndex + 1)
+    ],
+    streamId: keepPending ? merged.id : null,
+    turnStartedAt: null
+  }
+}
+
+function mergeUnmatchedTail(
+  baseMessages: ChatMessage[],
+  tail: ChatMessage[],
+  tailAssistants: ChatMessage[],
+  lastJournalRow: ChatMessage | null,
+  keepPending: boolean,
+  noop: InFlightRecoveryResult
+): InFlightRecoveryResult {
+  const truncated = mergePageTruncatedTurn(baseMessages, tailAssistants, keepPending, noop)
+
+  if (truncated) {
+    return truncated
+  }
+
+  if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
+    return { ...noop, caughtUp: true }
+  }
+
+  const streamId = lastJournalRow?.id ?? null
+
+  return {
+    applied: true,
+    caughtUp: false,
+    messages: [...baseMessages, ...withoutBaseIds(tail, baseMessages)],
+    // Recovered output stays journaled without pretending the backend is busy.
+    streamId: keepPending ? streamId : null,
+    turnStartedAt: null
+  }
+}
+
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
@@ -872,26 +986,7 @@ export function mergeInFlightMessages(
   let lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
 
   if (matchingUserIndex < 0) {
-    // No base user matches the tail's user row (a projected user-inflight row
-    // that never persisted, or a tail captured without its user prompt). If the
-    // tail's answers are already committed in the transcript, the journal is
-    // stale — appending it would re-render the same replies at the end of the
-    // conversation. Otherwise, the base never saw this turn at all: append the
-    // whole tail (the crash-recovery path the journal exists for).
-    if (journalTailAlreadyCommitted(tailAssistants, baseMessages)) {
-      return { ...noop, caughtUp: true }
-    }
-
-    const streamId = lastJournalRow?.id ?? null
-
-    return {
-      applied: true,
-      caughtUp: false,
-      messages: [...baseMessages, ...withoutBaseIds(tail, baseMessages)],
-      // Recovered output stays journaled without pretending the backend is busy.
-      streamId: options.keepPending ? streamId : null,
-      turnStartedAt: null
-    }
+    return mergeUnmatchedTail(baseMessages, tail, tailAssistants, lastJournalRow, Boolean(options.keepPending), noop)
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')

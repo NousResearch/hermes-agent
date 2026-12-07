@@ -76,10 +76,10 @@ import {
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isInflightUserAlreadyPersisted,
   isLiveTailRow,
   liveOptimisticUserRun,
-  optimisticUserAlreadyRepresented,
-  optimisticUserMatchesCommitted,
+  optimisticUserPersistedOnPage,
   refusedPromptCounterparts
 } from './optimistic-user-dedup'
 import {
@@ -520,6 +520,9 @@ const textPartsOf = (message: ChatMessage) =>
 
 const isPrompt = (message: ChatMessage) => message.role === 'user' && !isGatewaySystemMarker(message)
 
+const isCommittedPrompt = (message: ChatMessage) =>
+  isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
+
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
  * the latest: rows sharing a tool call id with that turn, plus the assistant
@@ -668,6 +671,7 @@ export function preserveLocalPendingTurnMessages(
   )
 
   const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
+  const hasCommittedNextUser = nextMessages.some(isCommittedPrompt)
 
   const preserved: ChatMessage[] = []
   // Authoritative id → richer local pending row. Replacing (not appending)
@@ -744,14 +748,11 @@ export function preserveLocalPendingTurnMessages(
 
     if (
       isOptimisticUser &&
-      optimisticUserAlreadyRepresented(message, liveOptimisticUsers, contentRefusedCounterparts)
+      optimisticUserPersistedOnPage({
+        acknowledgedUserCandidates, hasCommittedNextUser, index, lastStoredRowId, liveOptimisticUsers,
+        message, nextMessages, previousMessages, refusedCounterparts: contentRefusedCounterparts
+      })
     ) {
-      continue
-    }
-
-    // The submit receipt already proved this row was saved. If the newest
-    // page has advanced beyond it, its absence is pagination, not unsent input.
-    if (isOptimisticUser && message.rowId !== undefined && message.rowId <= lastStoredRowId) {
       continue
     }
 
@@ -776,13 +777,6 @@ export function preserveLocalPendingTurnMessages(
       message.pending !== true &&
       receiptRowIds.length > 0 &&
       receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
-      continue
-    }
-
-    if (
-      isOptimisticUser &&
-      acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))
     ) {
       continue
     }
@@ -1000,8 +994,10 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(text)
     )
 
-  const inflightUserAlreadyPersisted =
-    projection[safelyPersistedInflightUser] === true || (Boolean(inflightUser) && persistedInLatestRun(inflightUser))
+  const inflightUserAlreadyPersisted = isInflightUserAlreadyPersisted({
+    inflightUser, latestUserIndex, latestUserRun, messages,
+    safelyPersisted: projection[safelyPersistedInflightUser], turnStartedAt: projection.turn_started_at
+  })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
     // Project the prompt through the same conversion history uses, so the live

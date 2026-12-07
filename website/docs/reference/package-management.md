@@ -140,6 +140,21 @@ generation (`.leases/`) and locking `installs/INSTALL_KEY/.install.lock` and
 in either place, and installers also lock the old files whenever they can open
 them.
 
+Container s6-supervised gateways and dashboards (`--external-supervisor`) notice
+a committed generation change, including lazy extras, plugin changes, repairs,
+and updates. Once provably idle (no active turns, open WebSockets, live
+terminals, background tasks, or pending human input), the service closes
+admission and exits so s6 restarts it onto the selected generation, without
+releasing a live reader's lease or adding a deadline to model work. Manual
+foreground processes still require a user-requested restart.
+
+Dependency sync and container refresh attempt best-effort generation collection
+before preparing a new environment, and a restarted supervised dashboard also
+collects on startup and periodically afterwards so eligible old generations are
+reclaimed without a manual `hermes pm gc`. Maintenance skips a busy install
+lock; selected, leased, legacy, and day-young generations retain their existing
+protection.
+
 Downloads share a lock per partial URL. A failed or paused transfer cannot
 publish a partial destination, and garbage collection cannot delete a live
 transfer's files. Resume reuses ranges only when their recorded length,

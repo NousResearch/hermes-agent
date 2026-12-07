@@ -53,7 +53,7 @@ def runtime_lock(project: Path, *, timeout: float | None = INSTALL_LOCK_TIMEOUT_
     """
     old, new = install_lock_paths(install_state_dir(project))
     with moved_lock(old, new, timeout=timeout) as held:
-        if not held:
+        if not held and timeout != 0:
             LOG.warning("dependency lock still held after %ss; continuing without it (%s)", timeout, new)
         yield held
 
@@ -212,7 +212,11 @@ def held_generations() -> list[Path]:
 
 
 def collect_generations(
-    project: Path, *, min_age_seconds: float = 86400, leased_generations: list[Path] | None = None
+    project: Path,
+    *,
+    min_age_seconds: float = 86400,
+    leased_generations: list[Path] | None = None,
+    wait: bool = True,
 ) -> list[Path]:
     """Remove unselected lease-managed generations after their readers exit.
 
@@ -224,7 +228,8 @@ def collect_generations(
     root = install_state_dir(project)
     if not root.exists():
         return removed
-    with runtime_lock(project) as held:
+    timeout = INSTALL_LOCK_TIMEOUT_SECONDS if wait else 0
+    with runtime_lock(project, timeout=timeout) as held:
         if not held:
             return removed  # maintenance: another process owns the install, skip rather than queue
         recover_publication(project)

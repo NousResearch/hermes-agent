@@ -63,17 +63,24 @@ def superseded_reason(project_root: Path) -> str | None:
 
 
 def collect_unused(project_root: Path) -> list[Path]:
-    """Best-effort ``collect_generations`` for a service that runs the current selection.
+    """Best-effort generation collection for a service or pre-build maintenance pass.
 
-    Keeps the collector's own rules (selected, leased and day-young generations stay) and never raises:
-    reclaiming space must not take a service down.
+    Reclaims unused application dependency generations and unused PM runtime generations,
+    keeping each collector's own rules (selected, leased, legacy and day-young generations stay)
+    and never raising: reclaiming space must not take a service down or block a sync.
     """
+    from pm.runtime import collect_runtime_generations
+
+    removed: list[Path] = []
     try:
-        removed = collect_generations(project_root)
+        removed.extend(collect_generations(project_root, wait=False))
     except (OSError, RuntimeError, ValueError):
         log.warning("dependency generation collection failed", exc_info=True)
-        return []
+    try:
+        removed.extend(collect_runtime_generations(install_state_dir(project_root) / "pm-runtime"))
+    except (OSError, RuntimeError, ValueError):
+        log.warning("PM runtime generation collection failed", exc_info=True)
     if removed:
-        log.info("collected %d unused dependency generation(s): %s", len(removed),
+        log.info("collected %d unused generation(s): %s", len(removed),
                  ", ".join(sorted(generation.name for generation in removed)))
     return removed

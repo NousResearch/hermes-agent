@@ -1107,6 +1107,9 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
             outcome = "ok"
             return
         shipped, frozen = _feature_policy(extras, repair=repair)
+        from pm.generation_retirement import collect_unused
+
+        collect_unused(paths.repo_root())
         package = get_package("venv")
         from functools import partial
         sync = partial(_sync_locked, package=package, plugins=plugins, repair=repair, explicit=explicit,

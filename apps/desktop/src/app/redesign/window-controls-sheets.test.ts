@@ -22,15 +22,18 @@ const rung = (css: string, name: string) => {
 describe('full-height right sheets under the window-controls bar', () => {
   const floating = stripComments(read('app/redesign/portal-floating.css'))
 
-  it('leaves the sheet full height and pads its content below the 34px bar', () => {
+  it('pads every right sheet by its side attribute, custom data-slots included', () => {
+    // ConnectionSheet / PlatformSheet / CatalogSheet / Sidebar replace data-slot, so the
+    // attribute that always survives (added by both sheet content paths) is the selector.
     expect(floating).toMatch(
-      /\[data-slot='sheet-content'\]\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*\{\s*padding-block-start:\s*2\.125rem;/
+      /\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*\{\s*padding-block-start:\s*2\.125rem;/
     )
   })
 
-  it('drops the animated and static close buttons 14px below the bar', () => {
+  it('drops the sheet\'s own direct-child × 14px below the bar', () => {
+    // Flow headers keep their own close button; only the sheet-level × is offset.
     expect(floating).toMatch(
-      /\[data-slot='sheet-content'\]\[data-sheet-side='right'\]\s*:is\(\.sheet-close-button,\s*\[data-slot='sheet-close'\]\)\s*\{\s*top:\s*calc\(2\.125rem \+ 0\.875rem\);/
+      /\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*>\s*:is\(\.sheet-close-button,\s*\[data-slot='sheet-close'\]\)\s*\{\s*top:\s*calc\(2\.125rem \+ 0\.875rem\);/
     )
   })
 
@@ -81,14 +84,22 @@ describe('right narrow sheet', () => {
 describe('caption cluster paint order', () => {
   const globals = stripStyles()
 
-  it('sits above sheets, modals and the command surface', () => {
+  it('stays reachable above every sheet, modal and boot/blocking surface', () => {
     const controls = rung(globals, '--z-window-controls')
 
-    expect(controls).toBeGreaterThan(rung(globals, '--z-modal'))
-    expect(controls).toBeGreaterThan(rung(globals, '--z-over-modal'))
-    expect(controls).toBeGreaterThan(rung(globals, '--z-over-modal-content'))
-    // Below boot/blocking surfaces (connecting, onboarding, crash).
-    expect(controls).toBeLessThan(rung(globals, '--z-connecting'))
+    for (const rungName of [
+      '--z-modal',
+      '--z-over-modal',
+      '--z-over-modal-content',
+      '--z-switcher',
+      '--z-connecting',
+      '--z-onboarding',
+      '--z-onboarding-popover',
+      '--z-setup',
+      '--z-crash'
+    ]) {
+      expect(controls).toBeGreaterThan(rung(globals, rungName))
+    }
   })
 })
 

@@ -270,18 +270,19 @@
 /* ── Self-drawn window controls over right sheets (Windows/Linux/WSLg) ──────────────────────
    The - □ × cluster paints above the sheet portal (app/shell/window-controls.tsx, z-index
    --z-window-controls), so a right sheet keeps its FULL height behind it. Only its content starts
-   below the 34px bar (2.125rem), and its × drops to 34px + the 14px top-3.5 inset it already uses
-   (48px), so the two never collide. Custom header sheets (connections, messaging, routines) add
-   that same 2.125rem on top of their own header rhythm and therefore stay clear as well.
-   `.agent-sheet` does its own 16px-rhythm math in agent-settings.css. */
+   below the 34px bar (2.125rem), and its own × drops to 34px + the 14px top-3.5 inset it already
+   uses (48px), so the two never collide.
+   The side attribute, not data-slot, identifies the sheet: callers replace data-slot with
+   connection-sheet / platform-sheet / catalog-sheet / sidebar. Custom flow headers keep their own
+   close button, so only a direct child × is offset; nested header buttons stay in their header. */
 :root[data-shell='portal'][data-window-controls-end]
-  [data-slot='sheet-content'][data-sheet-side='right']:not(.agent-sheet) {
+  [data-sheet-side='right']:not(.agent-sheet) {
   padding-block-start: 2.125rem;
 }
 
 :root[data-shell='portal'][data-window-controls-end]
-  [data-slot='sheet-content'][data-sheet-side='right']
-  :is(.sheet-close-button, [data-slot='sheet-close']) {
+  [data-sheet-side='right']:not(.agent-sheet)
+  > :is(.sheet-close-button, [data-slot='sheet-close']) {
   top: calc(2.125rem + 0.875rem);
 }
 

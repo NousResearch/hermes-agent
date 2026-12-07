@@ -19,9 +19,14 @@ const BUTTON_CLASS =
 // pointerdown. preventDefault on pointerdown suppresses the synthesized click
 // under WSLg's XWayland/RAIL compositor, so the buttons render but never fire.
 // stopPropagation keeps the drag region from swallowing the press while leaving
-// the click intact; keyboard-focus reassertion after maximize is handled on the
-// main side in performWindowControl (win.focus()).
-const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation()
+// the click intact. Radix modal sheets/dialogs listen for outside pointerdown on
+// document (bubble), so stopping the native event too keeps the controls
+// clickable without dismissing the open sheet; keyboard-focus reassertion after
+// maximize is handled on the main side in performWindowControl (win.focus()).
+const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => {
+  event.stopPropagation()
+  event.nativeEvent.stopImmediatePropagation()
+}
 
 export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProps) {
   const controls = window.hermesDesktop?.windowControls
@@ -38,7 +43,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
   return (
     <div
       aria-label="Window controls"
-      className="fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px]"
+      className="pointer-events-auto fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px]"
       data-window-controls=""
       role="group"
     >

@@ -79,7 +79,7 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
     // Windows/Linux/WSLg paint their caption cluster over the top-right corner; right-side
     // sheets and narrow overlays keep their full height and shift their × / headers below it.
-    if (!connection?.isFullscreen && (Boolean(chrome?.end) || Boolean(connection?.nativeOverlayWidth))) {
+    if (!connection?.isFullscreen && controlsEnd > 0) {
       root.setAttribute('data-window-controls-end', '')
     } else {
       root.removeAttribute('data-window-controls-end')

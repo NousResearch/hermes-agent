@@ -68,9 +68,9 @@ interface WindowControlIpc {
   on(channel: string, listener: (event: { sender: Electron.WebContents }, action: unknown) => void): unknown
 }
 
-// Registers the renderer → main channel that the WSLg window-control buttons
-// send on. Kept here (not inline in main.ts) so the registration + dispatch is
-// unit-testable without importing the electron entry module.
+// Registers the renderer → main channel that the Windows/Linux/WSLg window-control buttons
+// send on. Kept here (not inline in main.ts) so the registration + dispatch is unit-testable
+// without importing the electron entry module.
 export function registerWindowControlIpc(
   ipcMain: WindowControlIpc,
   resolveWindow: (sender: Electron.WebContents) => ControllableWindow | null | undefined

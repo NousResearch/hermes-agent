@@ -302,6 +302,46 @@ describe('PluginsCollection', () => {
     settleConfirm(true)
   }
 
+  it('offers Update for a catalog install pinned at its SHA, plus Uninstall for agent and desktop plugins', async () => {
+    // A catalog install records `pinned: true` at the reviewed SHA, so `pinned_sha` is set on every
+    // catalog install. `update_available` alone decides whether the row has a newer catalog pin.
+    $agentPlugins.set([
+      {
+        catalog_name: 'langfuse',
+        catalog_sha: 'b'.repeat(40),
+        catalog_tier: 'community',
+        catalog_version: '2.0.0',
+        description: '',
+        installed_sha: 'a'.repeat(40),
+        key: 'langfuse',
+        name: 'Langfuse',
+        pinned_sha: 'a'.repeat(40),
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        version: '1.0.0'
+      }
+    ])
+    $pluginRecords.set({
+      toolbox: { id: 'toolbox', kind: 'disk', name: 'Toolbox', status: 'loaded' }
+    })
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('button', { name: 'Uninstall: Langfuse' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Uninstall: Toolbox' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+  })
+
   it('uninstalls the plugin the user picked when two installs share a name, and keeps the other', async () => {
     await loadWorkbot([user('first/demo-review', 'demo-review'), user('second/demo-review', 'demo-review')])
     renderPlugins()

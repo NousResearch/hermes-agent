@@ -52,8 +52,7 @@ import {
   $pluginUpdateAllRunning,
   isPluginUpdateAllRunning,
   loadPluginAutoUpdate,
-  setPluginAutoUpdate,
-  updateAllAgentPlugins
+  setPluginAutoUpdate
 } from '@/store/plugin-update-all'
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
@@ -80,7 +79,7 @@ import {
   runDesktopPluginUninstall
 } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
-import { PluginUpdateAllActions } from './plugin-update-all'
+import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
 
 /** Deep-link anchor for a package row (`/capabilities?tab=plugins&plugin=<key>`).
  *  Accepts the agent key, the agent name, or the desktop record id. */
@@ -643,6 +642,21 @@ export function PluginActions({
   const auto = useStore($pluginAutoUpdate)
   const autoForScope = auto && auto.profile === scope && auto.ownerKey === requestGateway.ownerKey ? auto : null
   const updateRunning = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
+  const [checking, setChecking] = useState(false)
+
+  const runCheckForUpdates = async () => {
+    if (checking) {
+      return
+    }
+
+    setChecking(true)
+
+    try {
+      await checkPluginUpdates(requestGateway, scope, p)
+    } finally {
+      setChecking(false)
+    }
+  }
 
   useEffect(() => {
     if (portal && !checkForUpdates && gatewayState === 'open') {
@@ -659,25 +673,7 @@ export function PluginActions({
         return
       }
 
-      try {
-        const result = await updateAllAgentPlugins(requestGateway, scope)
-
-        if (result.rows.length === 0) {
-          notify({ kind: 'success', message: p.updateAllNone })
-
-          return
-        }
-
-        const message = p.updateAllDone(result.updated, result.review, result.failed)
-
-        if (result.failed > 0) {
-          notifyError(new Error(message), p.updateAllFailed)
-        } else {
-          notify({ kind: result.updated > 0 ? 'success' : 'info', message })
-        }
-      } catch (err) {
-        notifyError(err, p.updateAllFailed)
-      }
+      await updateAllPlugins(requestGateway, scope, owner, p)
     }
 
     return (
@@ -726,6 +722,10 @@ export function PluginActions({
                 <DropdownMenuSeparator />
               </>
             )}
+            <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
+              <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+              <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
+            </DropdownMenuItem>
             <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
               <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
               <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
@@ -1104,19 +1104,13 @@ export const PluginsTab = memo(function PluginsTab({
     [scope]
   )
 
-  const renderInstalledAction = useCallback(
-    (entry: CatalogEntry) => {
-      const pkg = packageById.get(entry.id)
-
-      if (!pkg) {
-        return null
-      }
-
+  // Card/row controls for an installed plugin: Update whenever its catalog or git target moved (the
+  // market shows it on the card too), plus Uninstall where this surface owns removal — the agent
+  // page's row, and a standalone desktop plugin's folder.
+  const installedRowActions = useCallback(
+    (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
-      // The agent's own page is its control surface: update and uninstall live on the row, not only
-      // in the detail pane (which keeps them too). A standalone desktop plugin's own Uninstall is the
-      // app-wide one — uninstalling its agent half would leave this row's folder behind.
-      const canUpdate = Boolean(installedOnly && agent?.update_available)
+      const canUpdate = Boolean(agent?.update_available)
       const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
       const desktopRemovable = Boolean(
         installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
@@ -1125,34 +1119,26 @@ export const PluginsTab = memo(function PluginsTab({
         ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
         : Boolean(desktop && desktopBusyId === desktop.id)
 
-      if (agent && (canUpdate || canUninstall)) {
-        return (
-          <>
-            {canUpdate && (
-              <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
-                {p.updateToPin(updateTargetLabel(agent))}
-              </Button>
-            )}
-            {canUninstall && (
-              <Button
-                aria-label={`${p.uninstall}: ${pkg.name}`}
-                className="text-destructive hover:text-destructive"
-                disabled={busy}
-                onClick={() => handleAgentRemove(agent, desktop ?? null)}
-                size="xs"
-                variant="text"
-              >
-                {p.uninstall}
-              </Button>
-            )}
-            {packageSwitch(pkg)}
-          </>
-        )
-      }
-
-      if (desktopRemovable && desktop) {
-        return (
-          <>
+      return (
+        <>
+          {canUpdate && agent && (
+            <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
+              {p.updateToPin(updateTargetLabel(agent))}
+            </Button>
+          )}
+          {canUninstall && agent && (
+            <Button
+              aria-label={`${p.uninstall}: ${pkg.name}`}
+              className="text-destructive hover:text-destructive"
+              disabled={busy}
+              onClick={() => handleAgentRemove(agent, desktop ?? null)}
+              size="xs"
+              variant="text"
+            >
+              {p.uninstall}
+            </Button>
+          )}
+          {desktopRemovable && desktop && (
             <Button
               aria-label={`${p.uninstall}: ${pkg.name}`}
               className="text-destructive hover:text-destructive"
@@ -1163,24 +1149,30 @@ export const PluginsTab = memo(function PluginsTab({
             >
               {p.uninstall}
             </Button>
-            {packageSwitch(pkg)}
-          </>
-        )
+          )}
+        </>
+      )
+    },
+    [busyKey, desktopBusyId, handleAgentRemove, handleAgentUpdate, handleDesktopRemove, installedOnly, p]
+  )
+
+  const renderInstalledAction = useCallback(
+    (entry: CatalogEntry, surface: 'detail' | 'item' = 'item') => {
+      const pkg = packageById.get(entry.id)
+
+      if (!pkg) {
+        return null
       }
 
-      return packageSwitch(pkg)
+      // The detail's header slot carries only the switch: its PackageRow spells out update/uninstall.
+      return (
+        <>
+          {surface === 'item' ? installedRowActions(pkg) : null}
+          {packageSwitch(pkg)}
+        </>
+      )
     },
-    [
-      busyKey,
-      desktopBusyId,
-      handleAgentRemove,
-      handleAgentUpdate,
-      handleDesktopRemove,
-      installedOnly,
-      p,
-      packageById,
-      packageSwitch
-    ]
+    [installedRowActions, packageById, packageSwitch]
   )
 
   const renderInstalledDetail = useCallback(

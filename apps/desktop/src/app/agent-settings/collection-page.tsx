@@ -633,7 +633,9 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     name: row.name,
     removable: removableAgentPlugin(row),
     settings: Boolean(row.settings_schema?.length),
-    update: row.update_available && !row.pinned_sha ? p.updateToPin(updateTargetLabel(row)) : undefined
+    // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
+    // `update_available` is the real signal that the catalog pin moved past the installed SHA.
+    update: row.update_available ? p.updateToPin(updateTargetLabel(row)) : undefined
   }))
   const desktopPlugins = new Map(Object.values(desktopRecords).map(record => [`desktop:${record.id}`, record]))
   const appWideItems: CollectionItem[] = [...desktopPlugins].map(([id, record]) => ({

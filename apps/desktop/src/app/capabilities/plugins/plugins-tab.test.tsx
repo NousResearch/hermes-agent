@@ -1408,6 +1408,75 @@ describe('PluginsTab catalog UX', () => {
     expect($pluginInstallRequest.get()).toBeNull()
     expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
   })
+
+  it('offers Check for updates in the Capabilities menu beside Update all', async () => {
+    const p = TRANSLATIONS.en.skills.plugins
+    renderPlugins({ profile: 'workbot' })
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: TRANSLATIONS.en.catalog.more }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+
+    expect(await screen.findByRole('menuitem', { name: p.checkForUpdates })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: p.updateAll })).toBeTruthy()
+
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: p.checkForUpdates })))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'check', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+    expect($notifications.get().some(n => n.message === p.updateAllNone)).toBe(true)
+  })
+
+  it('offers Update on an installed market card when its catalog pin moved', async () => {
+    $catalogCardView.set(true)
+    $agentPlugins.set([
+      {
+        catalog_name: 'demo-weather',
+        catalog_sha: 'b'.repeat(40),
+        catalog_tier: 'community',
+        catalog_version: '1.2.0',
+        description: '',
+        installed_sha: 'a'.repeat(40),
+        key: 'demo-weather',
+        name: 'demo-weather',
+        pinned_sha: 'a'.repeat(40),
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        version: '1.0.0'
+      }
+    ])
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'update' ? { ok: true, unchanged: false } : { plugins: $agentPlugins.get() }
+    )
+    seedCatalog([{ ...weatherEntry, name: 'demo-weather' }])
+
+    await act(async () => {
+      renderPlugins({ profile: 'workbot' })
+    })
+
+    const card = screen
+      .getAllByRole('article')
+      .find(article => within(article).queryByRole('switch', { name: 'demo-weather' }))!
+
+    const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
+    fireEvent.click(update)
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'update', name: 'demo-weather', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+  })
 })
 
 describe('PluginsTab on the redesigned page', () => {

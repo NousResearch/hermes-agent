@@ -128,8 +128,9 @@ class SimplexAdapter(BasePlatformAdapter):
         self.ws_url = extra.get("ws_url", "ws://127.0.0.1:5225").rstrip("/")
         # Mirrors the daemon's ``--files-folder`` flag. The daemon reports received-file
         # paths relative to it and offers no WS API to query it (``/_files_folder`` is a
-        # setter only), so the base has to be configured on this side.
-        self.files_folder = extra.get("files_folder", "")
+        # setter only), so the base has to be configured on this side. ``~`` is expanded
+        # because config.yaml users write ``~/...`` the same way they pass it to the daemon.
+        self.files_folder = os.path.expanduser(extra.get("files_folder") or "")
         self._warned_relative_files = False  # one warning per adapter, not per message
         # Auto-accept is on by default; env wins over the ``_env_enablement`` seed.
         env_auto = _get_scoped_secret("SIMPLEX_AUTO_ACCEPT")

@@ -60,8 +60,13 @@ function adopt(key: string, value: null | string, prune: boolean, live: boolean)
 }
 
 /** `mine`, a change made from `base`, rebased onto `current` (see ui-preferences-merge.ts);
- *  the cache takes the result, announced, when it differs from `mine`. */
+ *  the cache takes the result, announced, when it differs from `mine`. An explicit `null`
+ *  delete (e.g. Edit Models reset) is never merged back into a non-empty container. */
 function rebaseLocal(key: string, base: null | string, current: null | string, mine: null | string): null | string {
+  if (mine === null) {
+    return null
+  }
+
   const rebased = rebaseWrite(base, current, mine)
 
   if (rebased !== mine && writeRaw(key, rebased)) {
@@ -198,6 +203,9 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
   // ahead of the seed would make the seed see an existing store and skip the
   // rest of this window's values.
   let ready = false
+  // True once this window has confirmed the store's state (either empty or an
+  // applied snapshot), so `known.get(key) ?? null` is a real file-backed base.
+  let storeSynced = false
 
   const apply = (snapshot: UiPreferencesSnapshot, { live }: { live: boolean }) => {
     // A replaced store (deleted, or corrupt and kept aside) starts a new
@@ -205,6 +213,8 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     if (!snapshot.exists || (generationOf(snapshot) === generation && snapshot.revision < revision)) {
       return
     }
+
+    storeSynced = true
 
     revision = snapshot.revision
     generation = generationOf(snapshot)
@@ -330,15 +340,14 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     const batch = new Map(pending)
     const bases: Record<string, null | string> = {}
 
-    for (const [key, value] of batch) {
-      if (!pendingBase.has(key)) {
-        continue
-      }
-
-      const base = pendingBase.get(key) ?? null
-
-      if (isMergeableJson(value) || isMergeableJson(base)) {
-        bases[key] = base
+    // Send the last store-confirmed value (`known`), never the localStorage-backed
+    // `pendingBase`, so a sibling tab's unsent edit in shared localStorage is not
+    // misread by the server as a deletion. Explicit `null` deletes skip rebasing.
+    if (storeSynced) {
+      for (const [key, value] of batch) {
+        if (value !== null && isMergeableJson(value)) {
+          bases[key] = known.get(key) ?? null
+        }
       }
     }
 
@@ -415,7 +424,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     const value = rebaseLocal(event.key, base, current, event.value)
 
     if (!pendingBase.has(event.key)) {
-      pendingBase.set(event.key, current)
+      pendingBase.set(event.key, storeSynced ? (known.get(event.key) ?? null) : current)
     }
 
     refused.delete(event.key)
@@ -452,7 +461,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
             pendingBase.set(key, adopted.bases.get(key) ?? null)
           }
 
-          if (ready && known.has(key)) {
+          if (storeSynced) {
             rebasePending(key, known.get(key) ?? null)
           }
         }
@@ -536,6 +545,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
         }
 
         ready = true
+        storeSynced = true
         stale = snapshot === initial
         apply(snapshot, { live: true })
         schedule(FLUSH_DELAY_MS)

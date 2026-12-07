@@ -109,6 +109,10 @@ class GatewayUnavailable(RuntimeError):
         self.local = local
 
 
+class TicketProfileMismatch(RuntimeError):
+    """A profile-bound ticket was presented for a different ``?profile=`` target."""
+
+
 def ticket_subject(identity: dict | None) -> str | None:
     """The principal the ticket names, by ``_mutate_via_gateway_owner``'s rule: a sign-in that is the
     machine owner lets the same-user socket mint natively (None); anyone else is named."""
@@ -422,9 +426,11 @@ class SessionRelay:
             _log.info("session relay: gateway socket closed (code=%s); redialing", gateway.close_code)
             await asyncio.sleep(1.0)
 
-    def _home_for(self, ws: Any) -> Path:
-        profile = (ws.query_params.get("profile") or "").strip()
-        if not profile or profile.lower() == "current":
+    def _is_launch_home(self, home: Path) -> bool:
+        return home.resolve() == self.home.resolve()
+
+    def _query_profile_home(self, profile: str) -> Path:
+        if profile.lower() == "current":
             return self.home
         from fastapi import HTTPException
 
@@ -433,6 +439,45 @@ class SessionRelay:
             return Path(_resolve_profile_dir(profile))
         except HTTPException as exc:  # an unknown or invalid name
             raise GatewayUnavailable("profile_unknown", str(exc.detail)) from exc
+
+    def _home_for(self, ws: Any) -> Path:
+        profile = (ws.query_params.get("profile") or "").strip()
+        raw_ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
+        query_home = self._query_profile_home(profile) if profile else None
+        if raw_ticket_home:
+            ticket_home = Path(raw_ticket_home).resolve()
+            if query_home is not None and query_home.resolve() != ticket_home:
+                raise TicketProfileMismatch(f"ticket profile mismatch for profile={profile!r}")
+            return ticket_home
+        return query_home if query_home is not None else self.home
+
+    async def _try_local_fallback(self, ws: Any, home: Path, local: Any) -> bool:
+        """Take the in-process fallback on an attach-only host with no running gateway.
+
+        Returns True when the socket has been handled (served locally or closed with 1013 for a
+        sibling-profile ticket, which standalone in-process has no authority to serve).
+        """
+        from hermes_cli.gateway_runtime import gateway_profile_home
+        if attach_only_reason(gateway_profile_home(home)) is None:
+            return False
+        found = await asyncio.to_thread(_resolve_gateway, home, 0.0)
+        if not _local_owner(found):
+            return False
+        ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
+        is_launch = self._is_launch_home(home)
+        if ticket_home and not is_launch:
+            await ws.close(code=1013)
+            return True
+        if is_launch:  # a named profile's fallback is its own, not the launch home's status
+            self._note(f"gateway_{found.state}:{found.reason_code}", found.detail, "local")
+        if ticket_home:
+            ws._hermes_ticket_profile_home = None
+        self._local_sockets += 1  # live in-process sockets, released when each one ends
+        try:
+            await local()
+        finally:
+            self._local_sockets -= 1
+        return True
 
     async def relay(self, ws: Any, identity: dict | None, subprotocol: str | None, local=None) -> None:
         """Accept the client, dial the gateway for its profile and pipe frames both ways until either
@@ -443,39 +488,36 @@ class SessionRelay:
         # Read once, now: a sign-out clears the live record before it closes this socket, and a
         # ``display.observe`` answer still in flight must stay bound to the browser that asked.
         admitted = admission_of(ws)
-        if local is not None:
-            # Decided before the upgrade answer, since the in-process path accepts the socket itself; read
-            # for the dialed home (a profile-launched serve may dial a managed root).
-            try:
-                home = self._home_for(ws)
-            except GatewayUnavailable:
-                home = None  # an unknown profile: refused below, as everywhere
-            from hermes_cli.gateway_runtime import gateway_profile_home
-            found = (await asyncio.to_thread(_resolve_gateway, home, 0.0)
-                     if home is not None and attach_only_reason(gateway_profile_home(home)) is not None else None)
-            if found is not None and _local_owner(found):
-                if home == self.home:  # a named profile's fallback is its own, not the launch home's status
-                    self._note(f"gateway_{found.state}:{found.reason_code}", found.detail, "local")
-                self._local_sockets += 1  # live in-process sockets, released when each one ends
-                try:
-                    return await local()
-                finally:
-                    self._local_sockets -= 1
-        await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
         try:
-            dialed = await _dial_with_client_watch(ws, self._home_for(ws), ticket_subject(identity))
+            home: Path | None = self._home_for(ws)
+            home_error: GatewayUnavailable | None = None
+        except TicketProfileMismatch:
+            await ws.close(code=4403)
+            return
         except GatewayUnavailable as exc:
-            if ws.query_params.get("profile"):
-                _log.warning("session relay: refused profile=%s: %s", ws.query_params.get("profile"), exc)
-            else:
+            home, home_error = None, exc
+
+        if local is not None and home is not None and await self._try_local_fallback(ws, home, local):
+            return
+        await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
+        is_launch = home is not None and self._is_launch_home(home)
+        try:
+            if home is None:
+                raise home_error or GatewayUnavailable("profile_unknown")
+            dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+        except GatewayUnavailable as exc:
+            if is_launch:
                 self._note(exc.reason, exc.detail)
+            else:
+                _log.warning("session relay: refused profile=%s: %s",
+                             ws.query_params.get("profile") or home or "unknown", exc)
             with contextlib.suppress(Exception):
                 await ws.close(code=CLOSE_GATEWAY_UNAVAILABLE, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
             return
         if dialed is None:
             return
         (gateway, early, reader), dialed = dialed, None
-        if not ws.query_params.get("profile"):
+        if is_launch:
             self._note(None)
         watch = self.display_admissions.watch(getattr(gateway, "hermes_api_origin", None), admitted)
         try:

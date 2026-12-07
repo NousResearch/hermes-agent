@@ -20,6 +20,7 @@ const createFallbackCursor = vi.hoisted(() => ({ enabled: false }))
 vi.mock('@hermes/plugin-sdk', async () => {
   const { useStore } = await import('@nanostores/react')
   const { onGatewayEvent } = await import('../../contrib/events')
+  const { onBrowserZoomSettled } = await import('../../lib/browser-zoom')
 
   return {
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
@@ -28,6 +29,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Codicon: () => null,
     EmptyState: () => null,
     GlyphSpinner: () => null,
+    onBrowserZoomSettled,
     Tip: ({ children }: { children: ReactNode }) => <>{children}</>,
     host: {
       onEvent: onGatewayEvent,
@@ -234,13 +236,13 @@ it('re-applies scaleViewport across two animation frames on live UI zoom changes
       listener({ level: 1, percent: 125 })
     }
   })
-  expect(rfbs[0].scaleWrites.length).toBe(initialWrites)
-
-  act(() => flushOneFrame())
   expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 1)
 
   act(() => flushOneFrame())
   expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 2)
+
+  act(() => flushOneFrame())
+  expect(rfbs[0].scaleWrites.length).toBe(initialWrites + 3)
   expect(pendingFrames.size).toBe(0)
 
   act(() => {

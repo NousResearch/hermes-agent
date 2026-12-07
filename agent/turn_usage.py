@@ -74,10 +74,13 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
 @dataclass
 class ResponseUsageOutcome:
     """``compression_attempts`` is the (possibly rearmed-to-zero) budget counter;
-    ``rearmed`` tells the loop to also clear its preflight-block latch."""
+    ``rearmed`` tells the loop to also clear its preflight-block latch;
+    ``context_prompt_tokens`` is the provider's count of THIS request alone (first hop,
+    before MoA folds advisor usage in), 0 when the response carried no usage."""
 
     compression_attempts: int
     rearmed: bool = False
+    context_prompt_tokens: int = 0
 
 
 def note_response_reasoning_tokens(agent: Any, response: Any) -> None:
@@ -373,4 +376,7 @@ def record_response_usage(
             f"{cached:,}/{prompt:,} tokens "
             f"({hit_pct:.0f}% hit, {written:,} written)"
         )
-    return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
+    return ResponseUsageOutcome(
+        compression_attempts=compression_attempts, rearmed=rearmed,
+        context_prompt_tokens=context_prompt_tokens or aggregator_usage.prompt_tokens,
+    )

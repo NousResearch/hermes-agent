@@ -206,7 +206,7 @@ def check_api_response(
         api_duration=api_duration, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts,
     )
-    note_response_density(agent, response, api_messages)
+    note_response_density(agent, _usage_outcome.context_prompt_tokens, api_messages)
     compression_attempts = _usage_outcome.compression_attempts
     if _usage_outcome.rearmed:
         _preflight_compression_blocked = False

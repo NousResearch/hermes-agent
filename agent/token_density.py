@@ -61,10 +61,10 @@ def note_server_token_count(compressor: Any, measured: int, estimated: int) -> N
         compressor.server_token_ratio = max(1.0, ratio)
 
 
-def note_response_density(agent: Any, response: Any, api_messages: Any) -> None:
-    """Pair the prompt count a response just reported (folded into ``last_prompt_tokens`` by
-    ``record_response_usage``) with the rough estimate of the exact request it priced."""
-    compressor = agent.context_compressor
-    if getattr(response, "usage", None) and api_messages:
-        note_server_token_count(compressor, int(getattr(compressor, "last_prompt_tokens", 0) or 0),
+def note_response_density(agent: Any, prompt_tokens: int, api_messages: Any) -> None:
+    """Pair a response's own prompt count (``ResponseUsageOutcome.context_prompt_tokens``: first hop,
+    before MoA folds advisor usage in; 0 without usage) with the rough estimate of the exact request it
+    priced."""
+    if prompt_tokens > 0 and api_messages:
+        note_server_token_count(agent.context_compressor, prompt_tokens,
                                 estimate_request_tokens_rough(api_messages, tools=agent.tools or None))

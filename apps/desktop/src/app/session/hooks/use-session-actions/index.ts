@@ -7,9 +7,7 @@ import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
-  olderPageReader,
-  paintRecoveredTranscript,
-  recoverFallbackInFlightTurn
+  olderPageReader
 } from '@/app/chat/transcript-backfill'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
@@ -154,6 +152,7 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
+import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
@@ -2358,7 +2357,7 @@ export function useSessionActions({
             storedSessionId, sessionRestScope, fallback,
             reconcileAuthoritativeMessages(fallback.messages, previousMessages), isCurrentResume, () => $messages.get()
           )
-          if (!paintRecoveredTranscript(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages, chatMessageArraysEquivalent)) {
+          if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
             return
           }
         } catch (e) {

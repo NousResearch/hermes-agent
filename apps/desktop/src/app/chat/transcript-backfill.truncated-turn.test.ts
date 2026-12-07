@@ -1,11 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  graftRefreshedTailOntoBackfill,
-  mergeOlderTranscriptPage,
-  recoverFallbackInFlightTurn
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
+import { recoverFallbackInFlightTurn } from '@/app/session/hooks/use-session-actions/fallback-journal-recovery'
 import {
   appendLiveSessionProjection,
   preserveLocalPendingTurnMessages,

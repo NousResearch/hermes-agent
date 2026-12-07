@@ -126,6 +126,9 @@ describe('windowControlsAtEnd', () => {
       windowButtonPosition: null
     } as HermesConnection)
     expect(marked()).toBe(true)
+    // The installer publishes the band and chrome facts only; the workspace frame inset stays the
+    // token's 6px (HADESK-278 owns raising it), so sheets/narrow overlays cannot double-inset it.
+    expect(root.style.getPropertyValue('--portal-workspace-inset-top')).toBe('')
 
     // macOS: the lights are at the start; a right-side sheet must not move.
     $connection.set({

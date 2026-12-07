@@ -167,15 +167,24 @@
   z-index: var(--portal-layer-page);
 }
 
-/* Windows/Linux/WSLg native caption buttons hold the window's top-end corner. Raise the frame's
-   top inset to clear the band (the taller of the logical band and Electron's physical overlay, so
-   low zoom never overhangs either) — a docked right panel's header close/toggle, a page toolbar and
-   Simple mode's sidebar toggle then sit fully below `- □ ×`. The same inset already seats the
-   compact frame, so a narrow window clears the band too. macOS keeps its traffic lights on the
-   leading edge, and the browser reports no native chrome: neither carries the attribute, so
-   nothing moves there. */
+/* Windows/Linux/WSLg native caption buttons hold the window's top-end corner. Window-portalled
+   surfaces — right-side sheets and the redesign's narrow overlays — seat below that band. The
+   2.125rem floor keeps them clear of the 34px OS band even before native chrome arrives (the
+   frame's own 6px band and a zero --window-native-top would otherwise win); --window-native-top
+   then tracks Electron's physical overlay at low zoom. The frame itself keeps its 6px inset:
+   HADESK-278 owns the workspace band, so raising it here would double-inset the frame and its
+   split tiles. macOS keeps its traffic lights on the leading edge and the browser reports no
+   native chrome: neither carries the attribute, so nothing moves there. */
 :root[data-shell='portal'][data-window-controls-end] {
-  --portal-workspace-inset-top: max(var(--titlebar-band-height, 2.125rem), var(--window-native-top, 0rem));
+  --portal-sheet-inset-top: max(2.125rem, var(--titlebar-band-height, 0rem), var(--window-native-top, 0rem));
+}
+
+/* A right-side narrow overlay is a fixed sheet at the window edge: start it below the caption
+   band so its background, border, shadow, tab strip and close controls never paint behind or
+   over `- □ ×`. Both insets set, `height: auto` stretches it to the window floor. */
+:root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+  inset-block-start: var(--portal-sheet-inset-top);
+  height: auto;
 }
 
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art

@@ -270,10 +270,11 @@
 /* Windows/Linux/WSLg: the native caption buttons own the window's top-right corner. A sheet is
    portalled to the body, so it seats itself below that band — top edge and close button alike —
    while staying flush to the end and bottom. With both inset edges set, `height: auto` fills the
-   space between them. macOS (lights on the left) and the browser never carry the attribute, so
-   their sheets keep the full-height sheet geometry. */
-:root[data-shell='portal'][data-window-controls-end] [data-slot='sheet-content'][data-sheet-side='right'] {
-  inset-block-start: var(--portal-workspace-inset-top);
+   space between them. Target the side marker only: Connections, the platform/catalog drawers and
+   the mobile sidebar override `data-slot`, and every right sheet must clear the band. macOS
+   (lights on the left) and the browser never carry the attribute, so theirs stay unchanged. */
+:root[data-shell='portal'][data-window-controls-end] [data-sheet-side='right'] {
+  inset-block-start: var(--portal-sheet-inset-top);
   height: auto;
 }
 

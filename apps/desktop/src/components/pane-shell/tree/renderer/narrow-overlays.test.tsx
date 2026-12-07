@@ -360,7 +360,7 @@ describe('narrow overlay in the redesign', () => {
     )
   })
 
-  it('seats a right-side overlay on the frame’s caption-clearing top inset', () => {
+  it('names a right-side overlay so the sheet CSS seats it below the caption band', () => {
     asNativeDesktop()
     registerPane('files', 'files', { collapsible: true, placement: 'right', width: '300px' }, 'file tree')
     $layoutTree.set(split('row', [group(['workspace'], { id: 'main' }), group(['files'], { id: 'side' })]))
@@ -376,9 +376,10 @@ describe('narrow overlay in the redesign', () => {
 
     const overlay = globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay="files"]')
     expect(overlay?.dataset.narrowOverlaySide).toBe('right')
-    // The frame's inset (portal-shell.css) carries the Windows/Linux caption clearance; macOS and
-    // the browser keep the ordinary 6px band, so the same declaration is a no-op there.
-    expect(overlay?.style.paddingTop).toBe('var(--portal-workspace-inset-top)')
+    // Inline padding stays the ordinary redesign band (macOS/browser unchanged); the top seat is
+    // the sheet's inset-block-start in portal-shell.css (data-window-controls-end).
+    expect(overlay?.style.paddingTop).toBe('6px')
+    expect(overlay?.style.top).toBe('')
   })
 
   it('closes on Escape and on an explicit close', () => {

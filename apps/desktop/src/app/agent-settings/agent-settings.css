@@ -847,9 +847,11 @@
 /* Windows/Linux/WSLg: native caption buttons hold the window's top-right corner, so the floating
    sheet starts below that band — its top edge and the × row alike — keeping its 5px gap from the
    frame/band. macOS (lights on the left) and the browser never carry the attribute. */
-:root[data-shell='portal'][data-window-controls-end]
-  [data-slot='sheet-content'].agent-sheet[data-sheet-motion='right'] {
-  inset-block-start: calc(var(--portal-workspace-inset-top) + 0.3125rem);
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-slot='sheet-content'].agent-sheet[data-sheet-motion='right'] {
+    inset-block-start: calc(var(--portal-sheet-inset-top) + 0.3125rem);
+  }
 }
 
 .agent-sheet-toprow {
@@ -1207,6 +1209,11 @@
     border: 0;
     border-radius: 0;
     padding: 1.25rem 1rem;
+  }
+
+  /* Compact sheets are borderless full-bleed: sit flush on the caption band's edge, no 5px float. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    inset-block-start: var(--portal-sheet-inset-top);
   }
 
   .agent-sheet-header {

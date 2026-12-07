@@ -13,6 +13,7 @@ const read = (path: string) =>
   readFileSync(resolve(process.cwd(), path), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 
 const content = () => globalThis.document.querySelector<HTMLElement>('[data-slot="sheet-content"]')
+const sided = () => globalThis.document.querySelector<HTMLElement>('[data-sheet-side]')
 
 function renderSheet(node: ReactNode) {
   return render(
@@ -32,11 +33,32 @@ describe('sheet side', () => {
     expect(content()?.dataset.sheetSide).toBe('right')
   })
 
+  it.each(['connection-sheet', 'platform-sheet'])(
+    'keeps the right-side marker when %s overrides data-slot',
+    slot => {
+      renderSheet(<SheetContent data-slot={slot}>body</SheetContent>)
+
+      expect(sided()?.dataset.slot).toBe(slot)
+      expect(sided()?.dataset.sheetSide).toBe('right')
+    }
+  )
+
   it('names a static right drawer’s side (the mobile sidebar) without animation', () => {
     renderSheet(<SheetContent data-sidebar="">body</SheetContent>)
 
     expect(content()?.dataset.sheetMotion).toBeUndefined()
     expect(content()?.dataset.sheetSide).toBe('right')
+  })
+
+  it('keeps the right-side marker when the mobile Sidebar overrides data-slot', () => {
+    renderSheet(
+      <SheetContent data-sidebar="" data-slot="sidebar">
+        body
+      </SheetContent>
+    )
+
+    expect(sided()?.dataset.slot).toBe('sidebar')
+    expect(sided()?.dataset.sheetSide).toBe('right')
   })
 
   it('names a static left drawer’s side so only trailing sheets clear the caption band', () => {
@@ -47,49 +69,46 @@ describe('sheet side', () => {
 })
 
 describe('right sheet caption clearance', () => {
-  it('seats the sheet below the band only on hosts whose native buttons hold the trailing edge', () => {
+  it('seats every right sheet below the band only on hosts whose native buttons hold the trailing edge', () => {
     const css = read('src/app/redesign/portal-floating.css')
-    const rule =
-      /:root\[data-shell='portal'\]\[data-window-controls-end\]\s*\[data-slot='sheet-content'\]\[data-sheet-side='right'\]\s*\{([^}]*)\}/.exec(
-        css
-      )
+    const rule = /:root\[data-shell='portal'\]\[data-window-controls-end\]\s*\[data-sheet-side='right'\]\s*\{([^}]*)\}/.exec(
+      css
+    )
 
-    // macOS (lights on the left), the browser and fullscreen never carry the attribute, so the
-    // selector only matches Windows/Linux/WSLg — the top edge and the × start under `- □ ×`.
-    expect(rule?.[1]).toContain('inset-block-start: var(--portal-workspace-inset-top);')
+    // The selector keys off the side marker alone: Connections, the platform/catalog drawers and the
+    // mobile Sidebar override data-slot, so gating on [data-slot='sheet-content'] would miss them.
+    expect(rule).not.toBeNull()
+    expect(rule?.[1]).toContain('inset-block-start: var(--portal-sheet-inset-top);')
     // Both inset edges set: the panel stretches from the band down to the floor.
     expect(rule?.[1]).toContain('height: auto;')
   })
 
-  it('clears the top edge only under the Windows/Linux attribute — macOS and web stay put', () => {
+  it('floors the sheet inset at 34px, so a pre-nativeChrome frame still clears the OS band', () => {
     const css = read('src/app/redesign/portal-shell.css')
-    // The raised frame inset and every rule that reads it sit behind the marker; without it the
-    // 6px frame (macOS traffic lights live in the rail) and the browser's band are untouched.
-    const raisedInset =
-      /:root\[data-shell='portal'\]\[data-window-controls-end\][^{]*\{[^}]*--portal-workspace-inset-top[^}]*\}/.exec(
-        css
-      )
-    expect(raisedInset).not.toBeNull()
 
-    // No unconditional rule re-seats sheets by the native overlay either.
-    const floating = read('src/app/redesign/portal-floating.css')
-    const sheetTops = floating
-      .split('}')
-      .filter(part => /\[data-slot='sheet-content'\]/.test(part) && /inset-block-start/.test(part))
+    // 2.125rem = 34px: the first max() argument wins over the frame's 6px band and a zero
+    // --window-native-top until native chrome reports (then the physical overlay can raise it).
+    expect(css).toContain(
+      '--portal-sheet-inset-top: max(2.125rem, var(--titlebar-band-height, 0rem), var(--window-native-top, 0rem));'
+    )
+  })
 
-    expect(sheetTops.length).toBeGreaterThan(0)
+  it('leaves the workspace frame inset alone so HADESK-278 owns the band', () => {
+    const css = read('src/app/redesign/portal-shell.css')
+    const gated = css.split('}').filter(part => part.includes('[data-window-controls-end]'))
 
-    for (const rule of sheetTops) {
-      expect(rule).toContain('[data-window-controls-end]')
+    expect(gated.length).toBeGreaterThan(0)
+
+    for (const rule of gated) {
+      expect(rule).not.toContain('--portal-workspace-inset-top:')
     }
   })
 
-  it('clears the taller of the logical band and the physical overlay (low zoom clamp)', () => {
+  it('seats the right narrow overlay by its top edge, not inner padding', () => {
     const css = read('src/app/redesign/portal-shell.css')
-    const rule = /:root\[data-shell='portal'\]\[data-window-controls-end\]\s*\{([^}]*)\}/.exec(css)
+    const rule = /\[data-window-controls-end\]\s*\[data-narrow-overlay-side='right'\]\s*\{([^}]*)\}/.exec(css)
 
-    expect(rule?.[1]).toContain(
-      '--portal-workspace-inset-top: max(var(--titlebar-band-height, 2.125rem), var(--window-native-top, 0rem));'
-    )
+    expect(rule?.[1]).toContain('inset-block-start: var(--portal-sheet-inset-top);')
+    expect(rule?.[1]).toContain('height: auto;')
   })
 })

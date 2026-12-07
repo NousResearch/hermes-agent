@@ -96,13 +96,15 @@ it('lays list rows on the shared settings row padding', () => {
   }
 })
 
-it('seats the agent sheet below the Windows/Linux native caption band', () => {
+it('seats the agent sheet below the native caption band', () => {
   const css = stripComments(read('agent-settings.css'))
-  const rule =
+  const desktop =
     /:root\[data-shell='portal'\]\[data-window-controls-end\][^{]*\.agent-sheet\[data-sheet-motion='right'\]\s*\{([^}]*)\}/.exec(
       css
     )
+  const compact = /:root\[data-shell='portal'\]\[data-window-controls-end\]\s+\.agent-sheet\s*\{([^}]*)\}/.exec(css)
 
-  // The floating sheet's top edge and its × row start under `- □ ×`, keeping the 5px gap.
-  expect(rule?.[1]).toContain('inset-block-start: calc(var(--portal-workspace-inset-top) + 0.3125rem);')
+  // Desktop keeps the floating 5px gap under the band; compact sits flush (borderless full-bleed).
+  expect(desktop?.[1]).toContain('inset-block-start: calc(var(--portal-sheet-inset-top) + 0.3125rem);')
+  expect(compact?.[1]).toContain('inset-block-start: var(--portal-sheet-inset-top);')
 })

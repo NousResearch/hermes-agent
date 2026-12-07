@@ -346,27 +346,22 @@ def install_after_setup(args) -> bool:
     from hermes_cli import gateway as gw
     from hermes_constants import is_container
 
-    declined = _recorded_choice() == "decline"
-    installed = gw._is_service_installed()
-    if installed:
-        needs_enable = False
+    if _recorded_choice() == "decline":
+        gw.print_info("Gateway service skipped (declined in setup). Install it any time: hermes gateway install")
+        return False
+    if gw._is_service_installed():
+        # --start-on-login re-enables a unit left installed but disabled (plain ``gateway install``
+        # without --if-missing always overrides a saved decline).
         if getattr(args, "start_on_login", None):
             enabled = _probe_login_enabled(
                 gw, gw._service_backend(),
                 warning="Could not confirm start-at-login state; leaving the installed gateway service as-is",
             )
+            if enabled is False:
+                return True
             if enabled is None:
                 return False
-            needs_enable = not enabled
-        if not needs_enable:
-            print("✓ Gateway service already installed")
-            return False
-    # --start-on-login re-enables a unit left installed but disabled, unless the user turned login
-    # start off (a saved decline); plain ``gateway install`` without --if-missing still overrides it.
-    if installed and not declined:
-        return True
-    if declined:
-        gw.print_info("Gateway service skipped (declined in setup). Install it any time: hermes gateway install")
+        print("✓ Gateway service already installed")
         return False
     if _requests_install_options(args):
         # An installer's explicit opt-in (``--start-on-login --no-start-now``) is best-effort: a

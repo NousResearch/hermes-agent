@@ -7,6 +7,7 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
 from .resume import read_history as _resume_read_history
 
@@ -569,9 +570,7 @@ class _Resume:
 
     def child_history(self, repair: bool) -> list:
         """The child's OWN conversation (no ancestors), row ids included."""
-        from persistence.conversation.messages import ConversationRequest
-        return [m.as_openai_message() for m in self.persistence.messages.read_conversation(
-            self.target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
+        return _resume_child_history(self.persistence, self.target, repair=repair)
 
     def messages(self, display: list) -> list:
         return [] if self.omit_messages else _history_to_messages(

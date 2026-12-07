@@ -25,14 +25,18 @@ def read_with_retry(read: Callable[[], _T]) -> _T:
     return read()
 
 
+def child_history(persistence, target: str, *, repair: bool) -> list:
+    """The child's OWN conversation (no ancestors), row ids included."""
+    return [m.as_openai_message() for m in persistence.messages.read_conversation(
+        target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
+
+
 def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list]:
     """Retire abandoned queue rows and restore the model/display projections as one retryable read."""
     def read():
         persistence.sessions.retire_undrained_queue_rows(target)
         if omit_messages:
-            history = persistence.messages.read_conversation(
-                target, ConversationRequest(repair_alternation=True, include_row_ids=True))
-            return [m.as_openai_message() for m in history], []
+            return child_history(persistence, target, repair=True), []
         history = persistence.messages.read_resume_conversations(target)
         return [m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display]
     return read_with_retry(read)

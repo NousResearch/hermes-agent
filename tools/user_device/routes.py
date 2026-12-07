@@ -76,8 +76,44 @@ class DeviceRoute(Protocol):
                 cancelled: Callable[[], bool] = ...) -> dict: ...
 
 
-# The grant the current tool call carries on each ``device.exec`` (set by ``dispatch``).
-current_grant: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("user_device_grant", default=None)
+# How a ``device.exec`` the app never ran begins (refused, no grant, nothing answered): never a process's output.
+NOT_RUN_PREFIX = "[the user's computer did not run this"
+_RENEW_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
+
+
+def renew_standing_grant(route: DeviceRoute) -> Optional[str]:
+    """A fresh grant for work outside any tool call (a background command's polls and kill) once the app forgot
+    the last one (a restart, a mode change, an expired once-grant): asked of the app, kept on the route."""
+    if route.withdrawn or not route.connected():
+        return None
+    params = {"device_id": route.descriptor.get("device_id"), "tool": "process_manage",
+              "summary": "Keep checking on a background command already running on your computer"}
+    try:
+        answer = route.request("device.authorize", params, timeout=_RENEW_TIMEOUT_S)
+    except DeviceRequestError:
+        return None
+    grant = answer.get("grant") if isinstance(answer, dict) and not answer.get("denied") else None
+    if grant and answer.get("scope") == "session":
+        route.grants.keep_session(grant, answer.get("expires_in_s"))
+    elif grant:
+        route.grants.keep_for_background(grant)
+    return grant
+
+
+class CallGrant:
+    """The grant one ``device="user"`` tool call carries on each ``device.exec`` (set by ``dispatch``). A thread the
+    call started (a background command's poller) copies the context, so the call marks it ended: past that,
+    work runs on the route's standing grant instead."""
+
+    def __init__(self, grant: str) -> None:
+        self.grant = grant
+        self.active = True
+
+    def current(self) -> Optional[str]:
+        return self.grant if self.active else None
+
+
+current_call: contextvars.ContextVar[Optional[CallGrant]] = contextvars.ContextVar("user_device_call", default=None)
 
 _registry_lock = threading.Lock()
 _env_routes: dict[str, DeviceRoute] = {}

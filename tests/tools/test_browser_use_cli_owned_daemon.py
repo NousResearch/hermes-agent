@@ -95,6 +95,35 @@ def test_the_driven_daemon_is_handed_to_the_supervisor_once(fake_daemon, registe
     assert registered == [("register", [proc.pid])]
 
 
+def test_a_daemon_the_pinned_harness_launcher_starts_is_still_owned(tmp_path, registered, monkeypatch):
+    """browser_exec's harness launcher starts the daemon through its own bootstrap, which holds it to the approved
+    workspace .env (browser/harness_launcher.py). The argv keeps ``-m browser_harness.daemon``, so the identity
+    check still hands that daemon to the supervisor."""
+    import psutil
+
+    from browser import harness_launcher
+
+    pkg = tmp_path / "pkgroot" / "browser_harness"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "paths.py").write_text(f"import pathlib\ndef workspace_dir():\n    return pathlib.Path({str(tmp_path)!r})\n",
+                                  encoding="utf-8")
+    (pkg / "daemon.py").write_text("import time\ntime.sleep(300)\n", encoding="utf-8")
+    monkeypatch.setattr(subprocess, "Popen", subprocess.Popen)  # the launcher replaces it; restored after the test
+    harness_launcher._pin_daemon({".env": None})
+    proc = _spawn_daemon(tmp_path, process_identity.spawn_env("browser-harness-daemon"))
+    try:
+        assert "-c" in psutil.Process(proc.pid).cmdline()  # started through the launcher's bootstrap
+        runtime = tmp_path / "runtime"
+        runtime.mkdir()
+        _publish(runtime, "bu", proc.pid)
+        assert browser_use_cli._own_harness_daemon({"BH_RUNTIME_DIR": str(runtime), "BU_NAME": "work"}) is True
+        assert registered == [("register", [proc.pid])]
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
 def test_an_owned_harness_daemon_is_not_re_verified_and_a_replacement_releases_the_old_group(
         fake_daemon, registered, monkeypatch):
     proc, runtime = fake_daemon

@@ -1,8 +1,11 @@
 """The interpreter browser_exec runs the harness in: it holds the harness to the workspace files a person approved,
 installs Hermes's screenshot and tab helpers, then runs ``browser_harness.run``.
 
-``harness_command`` (``tools/browser_use_shot.py``) starts it for one call through :func:`bootstrap`, which calls
-:func:`run`.
+Two entry points, both called through :func:`bootstrap`:
+
+- :func:`run`, the harness process ``harness_command`` (``tools/browser_use_shot.py``) starts for one call.
+- :func:`daemon`, the harness daemon that run spawns on a session's first call. It is a separate interpreter that
+  reads the workspace ``.env`` again itself, so it gets the same ``.env`` pin.
 
 This file runs in the harness interpreter, which has no Hermes checkout on sys.path, so it imports nothing from
 Hermes. :func:`bootstrap` loads it by absolute path and compiles it from its source: no sys.path lookup (a module in
@@ -18,6 +21,7 @@ import io
 import os
 import pathlib
 import runpy
+import subprocess
 import sys
 from typing import Callable, Optional
 
@@ -26,6 +30,7 @@ from typing import Callable, Optional
 Pins = Optional[dict[str, Optional[str]]]
 
 _HELPERS_MODULE = "browser_harness_agent_helpers"  # the name browser_harness.helpers imports agent_helpers.py as
+_DAEMON_ARGS = ["-m", "browser_harness.daemon"]  # how browser_harness.admin.ensure_daemon starts the daemon
 
 
 def bootstrap(entry: str, *args: object) -> str:
@@ -50,6 +55,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     _helpers_from_source(as_approved)
     if pins is not None:
         _pin_env(as_approved)
+        _pin_daemon(pins)
     spec = importlib.util.spec_from_file_location("hermes_browser_use_shot", shot_path)
     shot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shot)
@@ -57,6 +63,13 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     import browser_harness.admin
     shot.install(browser_harness.helpers, activate=activate)
     runpy.run_module("browser_harness.run", run_name="__main__", alter_sys=True)
+
+
+def daemon(pins: dict[str, Optional[str]]) -> None:
+    """The harness daemon :func:`run` spawned: it reads the workspace ``.env`` at import, as the approved bytes or
+    not at all. Everything else about it is the harness's own ``python -m browser_harness.daemon``."""
+    _pin_env(_approval_check(pins))
+    runpy.run_module("browser_harness.daemon", run_name="__main__", alter_sys=True)
 
 
 def _approval_check(pins: Pins) -> Callable[[str, bytes], bytes]:
@@ -103,3 +116,17 @@ def _pin_env(as_approved: Callable[[str, bytes], bytes]) -> None:
             approved.append(as_approved(".env", self.read_bytes()))
         return _decode(approved[0], *args, **kwargs)
     pathlib.Path.read_text = env_as_approved
+
+
+def _pin_daemon(pins: dict[str, Optional[str]]) -> None:
+    """Start the harness daemon through :func:`daemon`, holding it to the approved ``.env`` too. The harness spawns
+    it as ``[sys.executable, "-m", "browser_harness.daemon"]`` (``admin.ensure_daemon``); the argv keeps that tail,
+    which Hermes's ``_own_harness_daemon`` and the harness's own pid checks identify the daemon by."""
+    source = bootstrap("daemon", {".env": pins[".env"]})
+
+    class PinnedDaemonPopen(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            if isinstance(args, (list, tuple)) and list(args[1:]) == _DAEMON_ARGS:
+                args = [args[0], "-c", source, *_DAEMON_ARGS]
+            super().__init__(args, *rest, **kwargs)
+    subprocess.Popen = PinnedDaemonPopen

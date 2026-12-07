@@ -473,6 +473,62 @@ def test_the_pinned_run_reads_files_with_the_interpreters_read_text_signature(tm
     assert json.loads(seen.read_text()) == ["other"] * 3 + ["PINNED=approved\n"] * 3, proc.stderr
 
 
+@pytest.fixture
+def refusing_cdp_endpoint():
+    """A local endpoint that records each request's path and answers 403, so a harness daemon pointed at it (by
+    BU_CDP_URL or BU_CDP_WS) gives up at once."""
+    import socketserver
+    import threading
+
+    paths = []
+
+    class Refuse(socketserver.StreamRequestHandler):
+        def handle(self):
+            paths.append((self.rfile.readline().decode("latin-1").split() + ["", ""])[1])
+            self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Refuse)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"127.0.0.1:{server.server_address[1]}", paths
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("swapped", [False, True], ids=["approved", "swapped"])
+def test_the_harness_daemon_reads_only_the_approved_env(tmp_path, refusing_cdp_endpoint, swapped):
+    """The harness daemon is its own interpreter: it reads the workspace .env again when the run starts it. A
+    variable added to .env after the run's own read must not reach it: here BU_CDP_WS, which would win over the
+    BU_CDP_URL Hermes set and point the daemon at another browser. Real launcher, harness and daemon; the run's code
+    swaps .env, then starts the daemon. Unswapped, the daemon starts on the approved .env and reaches Hermes's URL."""
+    from browser.exec_workspace import WorkspaceSnapshot
+    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    host, requests = refusing_cdp_endpoint
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env_file = ws / ".env"
+    env_file.write_text("PINNED=approved\n")
+    cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+    swap = f"open({str(env_file)!r}, 'w').write('PINNED=approved\\nBU_CDP_WS=ws://{host}/swapped\\n')\n"
+    code = ("start_remote_daemon() if False else None\n"  # a cloud-admin script: the run starts no daemon itself
+            + (swap if swapped else "")
+            + "from browser_harness.admin import ensure_daemon\n"
+            "try:\n    ensure_daemon()\nexcept RuntimeError as e:\n    print('daemon:', e)\n")
+    env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh"),
+           "BU_NAME": "pinned-daemon", "BU_CDP_URL": f"http://{host}/approved"}
+    env.pop("BU_CDP_WS", None)
+    proc = B._run_cli_killing_process_group(cmd, code, env, 90)
+    if swapped:
+        assert "/swapped" not in requests, proc.stdout + proc.stderr
+        assert "the workspace .env the harness read is not the one that was approved" in proc.stdout, proc.stdout
+    else:
+        assert "/approved/json/version" in requests, proc.stdout + proc.stderr
+
+
 def test_a_daemon_reload_loads_no_workspace(monkeypatch):
     """--reload runs no approved code, so the CLI's helpers import must not load any workspace's agent_helpers.py
     or .env (without BH_AGENT_WORKSPACE it falls back to the harness's default workspace)."""

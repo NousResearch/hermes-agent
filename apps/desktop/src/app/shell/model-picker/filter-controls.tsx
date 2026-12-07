@@ -1,18 +1,20 @@
 import './model-picker-filters.css'
 
 import type { ModelOptionProvider } from '@hermes/shared'
-import { Check, ChevronDown, ListFilter } from 'lucide-react'
+import { Check, ChevronDown, ListFilter, Search } from 'lucide-react'
 import {
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
 
 import { DropdownMenuSearch } from '@/components/ui/dropdown-menu'
+import { Tip } from '@/components/ui/tooltip'
 
 import { BenchmarkHelpPopover } from './benchmark-help-popover'
 import type { ModelPickerCopy } from './copy'
@@ -32,6 +34,55 @@ const MENU_NAV_KEYS: Record<string, true> = {
   Enter: true,
   Escape: true,
   Tab: true
+}
+
+const COMPACT_PICKER_MAX_WIDTH = 360
+
+function matchesNarrowViewport() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 400px)').matches
+    : false
+}
+
+function useCompactPickerBar(barRef: RefObject<HTMLDivElement | null>): boolean {
+  const [compact, setCompact] = useState(matchesNarrowViewport)
+
+  useLayoutEffect(() => {
+    const bar = barRef.current
+
+    if (!bar) {
+      return
+    }
+
+    const target = bar.closest<HTMLElement>('[data-slot="dropdown-menu-content"]') ?? bar
+    const update = (measuredWidth?: number) => {
+      const width = measuredWidth ?? target.getBoundingClientRect().width
+
+      if (width > 0) {
+        setCompact(width <= COMPACT_PICKER_MAX_WIDTH)
+      } else {
+        setCompact(matchesNarrowViewport())
+      }
+    }
+
+    update()
+
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+
+    const observer = new ResizeObserver(entries => {
+      const width = entries[0]?.borderBoxSize?.[0]?.inlineSize ?? entries[0]?.contentRect.width
+
+      update(width)
+    })
+
+    observer.observe(target)
+
+    return () => observer.disconnect()
+  }, [barRef])
+
+  return compact
 }
 
 interface ModelPickerFilterBarProps {
@@ -94,6 +145,8 @@ export function ModelPickerFilterBar({
   const [filterOpen, setFilterOpen] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const barRef = useRef<HTMLDivElement>(null)
+  const compact = useCompactPickerBar(barRef)
   const filterWrapperRef = useRef<HTMLDivElement>(null)
   const filterTriggerRef = useRef<HTMLButtonElement>(null)
   const filterMenuRef = useRef<HTMLDivElement>(null)
@@ -102,7 +155,7 @@ export function ModelPickerFilterBar({
   const providerMenuRef = useRef<HTMLDivElement>(null)
   const lastLayerRef = useRef<'filter' | 'provider' | null>(null)
   const selectedProvider = providers.find(provider => provider.slug === state.providerId) ?? null
-
+  const effectivePlaceholder = compact && placeholder === searchLabel ? copy.compactSearchPlaceholder : placeholder
   const closeFilter = (restoreFocus: boolean) => {
     setFilterOpen(false)
     setHelpOpen(false)
@@ -204,8 +257,9 @@ export function ModelPickerFilterBar({
   }, [filterOpen, helpOpen, providerOpen])
 
   return (
-    <div className="mp-bar" data-slot="model-picker-filter-bar">
+    <div className="mp-bar" data-compact={compact ? 'true' : undefined} data-slot="model-picker-filter-bar" ref={barRef}>
       <div className="mp-search" data-slot="dropdown-menu-search">
+        <Search aria-hidden="true" className="mp-search-icon" size={16} />
         <input
           aria-label={searchLabel}
           autoFocus
@@ -218,7 +272,7 @@ export function ModelPickerFilterBar({
 
             onSearchKeyDown(event)
           }}
-          placeholder={placeholder}
+          placeholder={effectivePlaceholder}
           ref={searchRef}
           spellCheck={false}
           type="text"
@@ -230,37 +284,40 @@ export function ModelPickerFilterBar({
         className="mp-anchor"
         ref={filterWrapperRef}
       >
-        <button
-          aria-controls={filterMenuId}
-          aria-describedby={filterDescriptionId}
-          aria-expanded={filterOpen}
-          aria-haspopup="dialog"
-          className="mp-control mp-filter-trigger"
-          data-applied={isTaskFilterApplied(state)}
-          data-state={filterOpen ? 'open' : 'closed'}
-          onClick={event => {
-            trackModelPickerControlActivated({
-              control: 'filter',
-              inputMethod: inputMethodOf(event),
-              pickerOpenId
-            })
-            lastLayerRef.current = 'filter'
-            const next = !filterOpen
+        <Tip disabled={!compact || filterOpen} label={copy.filterMenuLabel} side="top">
+          <button
+            aria-controls={filterMenuId}
+            aria-describedby={filterDescriptionId}
+            aria-expanded={filterOpen}
+            aria-haspopup="dialog"
+            aria-label={compact ? copy.filterMenuLabel : undefined}
+            className="mp-control mp-filter-trigger"
+            data-applied={isTaskFilterApplied(state)}
+            data-state={filterOpen ? 'open' : 'closed'}
+            onClick={event => {
+              trackModelPickerControlActivated({
+                control: 'filter',
+                inputMethod: inputMethodOf(event),
+                pickerOpenId
+              })
+              lastLayerRef.current = 'filter'
+              const next = !filterOpen
 
-            if (next) {
-              setProviderOpen(false)
-            } else {
-              setHelpOpen(false)
-            }
+              if (next) {
+                setProviderOpen(false)
+              } else {
+                setHelpOpen(false)
+              }
 
-            setFilterOpen(next)
-          }}
-          ref={filterTriggerRef}
-          type="button"
-        >
-          <ListFilter aria-hidden size={16} />
-          <span>{copy.filter}</span>
-        </button>
+              setFilterOpen(next)
+            }}
+            ref={filterTriggerRef}
+            type="button"
+          >
+            <ListFilter aria-hidden="true" size={16} />
+            <span className="mp-filter-label">{copy.filter}</span>
+          </button>
+        </Tip>
         <span className="sr-only" id={filterDescriptionId}>
           {describeTaskFilter(state, copy)}
         </span>
@@ -352,6 +409,7 @@ export function ModelPickerFilterBar({
             aria-describedby={providerDescriptionId}
             aria-expanded={providerOpen}
             aria-haspopup="menu"
+            aria-label={selectedProvider ? selectedProvider.name : copy.allProviders}
             className="mp-control mp-provider-trigger"
             data-applied={isProviderFilterApplied(state)}
             data-state={providerOpen ? 'open' : 'closed'}
@@ -374,8 +432,10 @@ export function ModelPickerFilterBar({
             ref={providerTriggerRef}
             type="button"
           >
-            <span className="mp-provider-label">{selectedProvider?.name ?? copy.allProviders}</span>
-            <ChevronDown aria-hidden className="mp-provider-caret" size={14} />
+            <span className="mp-provider-label">
+              {selectedProvider?.name ?? (compact ? copy.compactProviders : copy.allProviders)}
+            </span>
+            <ChevronDown aria-hidden="true" className="mp-provider-caret" size={12} />
           </button>
           <span className="sr-only" id={providerDescriptionId}>
             {describeProviderFilter(state, providers, copy)}

@@ -154,6 +154,8 @@
   /* Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on
      light). Solid, never see-through (LB-08). */
   --portal-surface-elevated: var(--portal-raw-elevated-dark);
+  /* Model picker, filter, provider, effort, and help floating menus: opaque #202033 on dark, elevated white on light. */
+  --portal-surface-floating: var(--portal-raw-floating-dark);
   /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. */
   --portal-surface-card: color-mix(
     in srgb,
@@ -273,6 +275,8 @@
   --portal-stroke-strong: var(--portal-raw-ink-28);
   --portal-stroke-selected: var(--portal-raw-ink-5);
   --portal-stroke-floating: var(--portal-raw-ink-10);
+  /* 1px 14%-ink perimeter stroke for model picker, filter, provider, effort, and help floating menus. */
+  --portal-stroke-floating-menu: var(--portal-raw-ink-14);
 
   /* Status inks, one set for the whole redesign (sidebar machines, dots, chips, page status text):
      online is secondary/green at .6 (1089:8305, the newest sidebar), pending Figma's orange, failed its soft red; each passes
@@ -415,6 +419,7 @@
   --portal-stroke-divider: var(--portal-raw-ink-10);
   --portal-stroke-hairline: var(--portal-raw-ink-10);
   --portal-surface-elevated: var(--portal-raw-elevated-light);
+  --portal-surface-floating: var(--portal-surface-elevated);
   --portal-stroke-control: color-mix(in srgb, var(--ui-base) 26%, transparent);
   --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
@@ -465,6 +470,7 @@
   --portal-surface-collection: color-mix(in srgb, var(--ui-base) 3%, var(--theme-background-seed));
   --portal-welcome-card: color-mix(in srgb, var(--ui-base) 5%, var(--theme-background-seed));
   --portal-surface-elevated: var(--ui-bg-elevated);
+  --portal-surface-floating: var(--ui-bg-elevated);
   --portal-sidebar-panel-background: var(--portal-sidebar-background);
   --portal-surface-chrome: var(--portal-raw-ink-5);
   --portal-surface-chrome-hover: var(--portal-raw-ink-8);

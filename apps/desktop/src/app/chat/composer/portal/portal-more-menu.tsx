@@ -137,7 +137,7 @@ export function PortalMoreMenu({
                 <Codicon name="brain" size="0.875rem" />
                 <span>{t.shell.modelOptions.effort}</span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-52 p-0">
+              <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true">
                 {model.reasoningMenuContent}
               </DropdownMenuSubContent>
             </DropdownMenuSub>

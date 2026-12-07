@@ -83,11 +83,11 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
             variant="ghost"
           >
             {pending ? <GlyphSpinner className="opacity-50" spinner="braille" /> : <span>{label}</span>}
-            <ChevronDown className="size-2.5 shrink-0 opacity-50" />
+            <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="w-52 p-0" side="top" sideOffset={8}>
+      <DropdownMenuContent align="end" className="w-52 p-0" data-model-picker-surface="true" side="top" sideOffset={8}>
         <ModelMenuCloseContext.Provider value={() => setMenuOpen(false)}>
           {model.reasoningMenuContent}
         </ModelMenuCloseContext.Provider>

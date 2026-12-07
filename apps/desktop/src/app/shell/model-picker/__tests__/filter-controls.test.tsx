@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import type { ModelOptionProvider } from '@hermes/shared'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { type RefObject, useRef, useState } from 'react'
@@ -248,5 +251,75 @@ describe('the portal model picker filter row', () => {
 
     expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
     expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+  })
+
+  it('renders a real 16px Lucide Search SVG before the input while preserving its accessible name', () => {
+    render(<Harness />)
+
+    const searchInput = screen.getByRole('textbox', { name: 'Search models' })
+    const searchBox = searchInput.closest('.mp-search')!
+    const icon = searchBox.querySelector('svg.mp-search-icon')
+
+    expect(icon).toBeTruthy()
+    expect(icon?.getAttribute('aria-hidden')).toBe('true')
+    expect(icon?.getAttribute('width')).toBe('16')
+    expect(icon?.getAttribute('height')).toBe('16')
+    expect(icon!.compareDocumentPosition(searchInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps Search, Filter, and All providers at equal 40px/44px heights and 8px control radius in CSS', () => {
+    const css = readFileSync(resolve(__dirname, '../model-picker-filters.css'), 'utf8')
+
+    expect(css).toContain('height: 2.5rem;')
+    expect(css).not.toContain('height: 30px;')
+    expect(css).toContain('border-radius: var(--mp-radius-control);')
+    expect(css).toMatch(/@media \(pointer: coarse\)[\s\S]*height: var\(--portal-touch-target\);/)
+    expect(css).toContain('@container model-picker (max-width: 360px)')
+  })
+
+  it('switches to compact <=360px mode with hidden Filter text, accessible Filter models name, Search placeholder, and Providers label', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 358,
+      toJSON: () => ({}),
+      top: 0,
+      width: 358,
+      x: 0,
+      y: 0
+    })
+
+    try {
+      const { unmount } = render(<Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />)
+
+      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
+      const filterButton = screen.getByRole('button', { name: 'Filter models' })
+      const providerButton = screen.getByRole('button', { name: 'All providers' })
+
+      expect(bar.getAttribute('data-compact')).toBe('true')
+      expect(searchInput.placeholder).toBe('Search')
+      expect(filterButton.getAttribute('data-applied')).toBe('true')
+      expect(filterButton.querySelector('svg')).toBeTruthy()
+      expect(filterButton.querySelector('.mp-filter-label')?.textContent).toBe('Filter')
+      expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('Providers')
+      expect(providerButton.querySelector('.mp-provider-caret')?.getAttribute('width')).toBe('12')
+
+      fireEvent.click(providerButton)
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))
+      expect(screen.getByRole('button', { name: 'OpenRouter' }).querySelector('.mp-provider-label')?.textContent).toBe(
+        'OpenRouter'
+      )
+
+      unmount()
+
+      // Single-provider catalogs still omit the provider trigger in compact mode.
+      render(<Harness providers={[{ models: ['solo'], name: 'Solo', slug: 'solo' }]} />)
+      expect(screen.queryByRole('button', { name: 'All providers' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()
+    } finally {
+      rectSpy.mockRestore()
+    }
   })
 })

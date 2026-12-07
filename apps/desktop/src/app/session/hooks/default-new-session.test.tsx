@@ -11,6 +11,7 @@ import {
   $newChatConnectionId,
   $newChatProfile,
   $newChatRoute,
+  $profiles,
   captureNewChatSource,
   ensureGatewayAgent,
   ensureGatewayProfile,
@@ -53,7 +54,9 @@ const FOREGROUND_CREATE_DIAL = [undefined, undefined, { spawnPriority: 'foregrou
 
 function mountActions() {
   const ref = <T,>(current: T) => ({ current })
-  const requestGateway = vi.fn(async () => ({ session_id: 'ambient', stored_session_id: 'ambient-stored' }) as never)
+  const requestGateway = vi.fn(
+    async () => ({ info: {}, session_id: 'ambient', stored_session_id: 'ambient-stored' }) as never
+  )
   const navigate = vi.fn()
   const state = createClientSessionState()
 
@@ -135,6 +138,7 @@ afterEach(() => {
   $newChatRoute.set(null)
   $newChatProfile.set(null)
   $newChatConnectionId.set(null)
+  $profiles.set([])
   captureNewChatSource(null)
   setActiveSessionId(null)
   setConnection(null)
@@ -224,17 +228,22 @@ describe('generic new session default routing', () => {
 
   it('keeps a connectionless local agent split target off a stale remote new-chat route', async () => {
     const { result, requestGateway } = mountActions()
-    $newChatRoute.set({ connectionId: 'mini', profile: 'default' })
+    setConnection({ mode: 'local' } as never)
+    $profiles.set([{ name: 'default' }, { name: 'omar' }] as never)
+    $newChatRoute.set({ connectionId: 'mini', profile: 'omar' })
     $newChatConnectionId.set('mini')
-    $newChatProfile.set('default')
+    $newChatProfile.set('omar')
 
     await act(() =>
-      result.current.openNewSessionTile('center', newSessionSplitTarget({ connectionId: null, profile: 'default' }))
+      result.current.openNewSessionTile('center', newSessionSplitTarget({ connectionId: null, profile: 'omar' }))
     )
 
-    expect(ensureGatewayProfile).toHaveBeenCalledWith('default', { forceLegacyRoute: true })
-    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'default' }))
+    expect(ensureGatewayProfile).toHaveBeenCalledWith('omar', { forceLegacyRoute: true })
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'omar' }))
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect($sessionTiles.get()).toContainEqual(
+      expect.objectContaining({ ownerProfile: 'omar', storedSessionId: 'ambient-stored' })
+    )
   })
 
   it('does not mistake the configured default folder for explicit project routing', async () => {

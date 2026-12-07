@@ -220,3 +220,30 @@ it("classic All Profiles leaves another agent's open tab alone when its same-id 
     $connection.set(null)
   }
 })
+
+it.each([false, true])(
+  'shows a load failure when the backend lacks inbox.list (previously loaded: %s)',
+  async loaded => {
+    const missingMethod = Object.assign(new Error('unknown method'), { code: -32601 })
+
+    if (loaded) {
+      await renderInbox(true)
+      expect(screen.getByText('No results yet')).toBeTruthy()
+      vi.mocked(Gateway.requestGatewayForAgent).mockRejectedValueOnce(missingMethod)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      })
+    } else {
+      vi.mocked(Gateway.requestGatewayForAgent).mockRejectedValueOnce(missingMethod)
+      await renderInbox(true)
+    }
+
+    expect(screen.getByText("Couldn't load the inbox")).toBeTruthy()
+    expect(screen.queryByText('No results yet')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(screen.getByText('No results yet')).toBeTruthy()
+  }
+)

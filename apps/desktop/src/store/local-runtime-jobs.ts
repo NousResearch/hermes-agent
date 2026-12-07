@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import {
   MutationObserver,
+  onlineManager,
   type Query,
   type QueryCacheNotifyEvent,
   type QueryKey,
@@ -12,6 +13,7 @@ import {
   type UseQueryOptions,
   type UseQueryResult
 } from '@tanstack/react-query'
+import type { ReadableAtom } from 'nanostores'
 import { useEffect, useMemo } from 'react'
 
 import { $apiRequestScope, getApiRequestConnection, getApiRequestProfile } from '@/api/client'
@@ -246,7 +248,76 @@ export function localModelsJobsOptions(owner: LocalModelsOwner): UseQueryOptions
 
 // Only observers and transition identities live here. All payloads, request
 // deduplication, structural sharing and poll scheduling belong to QueryClient.
-const watchers: WeakMap<QueryClient, Map<string, QueryObserver<readonly LocalRuntimeJob[]>>> = new WeakMap()
+interface JobsWatch {
+  observer: QueryObserver<readonly LocalRuntimeJob[]>
+  trailing: boolean
+}
+const watchers: WeakMap<QueryClient, Map<string, JobsWatch>> = new WeakMap()
+
+// Route publication and mounted surfaces can all discover the same owner.
+// Share in-flight and just-finished reads, but never suppress a mutation or
+// reconnect signal on the strength of a cached idle result.
+const DISCOVERY_FRESH_MS = 1_000
+
+function discoverLocalRuntimeJobs(owner: LocalModelsOwner, client: QueryClient): void {
+  const key = localModelsKey(owner, 'jobs')
+  const state = client.getQueryState(key)
+
+  if (
+    !onlineManager.isOnline() ||
+    watchers.get(client)?.has(JSON.stringify(key)) ||
+    (state?.status === 'success' && Date.now() - state.dataUpdatedAt < DISCOVERY_FRESH_MS)
+  ) {
+    return
+  }
+
+  watchLocalRuntimeJobs(owner, client)
+}
+
+export function followLocalRuntimeJobRoute(
+  ready: () => boolean,
+  client: QueryClient = queryClient,
+  profileSwap?: ReadableAtom<string | null>
+): () => void {
+  let pending = false
+  let queued = false
+  let stopped = false
+  const flush = () => {
+    if (queued || !pending) {
+      return
+    }
+
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      // A profile swap can publish the primary's `default` scope before the
+      // selected profile and its descriptor land in a later microtask.
+      if (stopped || profileSwap?.get() != null) {
+        return
+      }
+
+      pending = false
+      if (ready()) {
+        discoverLocalRuntimeJobs(localModelsOwner(), client)
+      }
+    })
+  }
+  const offScope = $apiRequestScope.listen(() => {
+    pending = true
+    flush()
+  })
+  const offSwap = profileSwap?.listen(target => {
+    if (target === null) {
+      flush()
+    }
+  })
+
+  return () => {
+    stopped = true
+    offScope()
+    offSwap?.()
+  }
+}
 
 export function refreshLocalModels(owner: LocalModelsOwner, client: QueryClient = queryClient): void {
   if (!owner.connectionId && !isCurrentLocalModelsOwner(owner)) {
@@ -272,7 +343,11 @@ export function watchLocalRuntimeJobs(
   owner: LocalModelsOwner = localModelsOwner(),
   client: QueryClient = queryClient
 ): void {
-  let owners: Map<string, QueryObserver<readonly LocalRuntimeJob[]>> | undefined = watchers.get(client)
+  if (!isLocalModelsOwnerLive(owner)) {
+    return
+  }
+
+  let owners = watchers.get(client)
 
   if (!owners) {
     owners = new Map()
@@ -280,13 +355,7 @@ export function watchLocalRuntimeJobs(
     client.getQueryCache().subscribe((event: QueryCacheNotifyEvent): void => {
       if (event.type === 'removed') {
         const id: string = JSON.stringify(event.query.queryKey)
-        const observer: QueryObserver<readonly LocalRuntimeJob[]> | undefined = watchers.get(client)?.get(id)
-
-        if (!observer) {
-          return
-        }
-
-        observer.destroy()
+        watchers.get(client)?.get(id)?.observer.destroy()
         watchers.get(client)?.delete(id)
       }
     })
@@ -295,16 +364,15 @@ export function watchLocalRuntimeJobs(
   const key: QueryKey = localModelsKey(owner, 'jobs')
   const id: string = JSON.stringify(key)
 
-  if (owners.has(id)) {
-    // In-flight refresh signals need one trailing read. All callers await the
-    // same Query promise, then QueryClient coalesces their trailing refetches.
-    if (client.getQueryState(key)?.fetchStatus === 'fetching') {
-      void client
-        .fetchQuery({ ...localModelsJobsOptions(owner), staleTime: 0 })
-        .catch((): void => {})
-        .then((): Promise<void> => client.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false }))
+  const existing = owners.get(id)
+
+  if (existing) {
+    // A start/control/reconnect signal may postdate the in-flight snapshot.
+    // Keep one trailing read, even if that first snapshot is empty.
+    if (client.getQueryState(key)?.fetchStatus !== 'idle') {
+      existing.trailing = true
     } else {
-      void client.refetchQueries({ queryKey: key, exact: true }, { cancelRefetch: false })
+      void existing.observer.refetch({ cancelRefetch: false })
     }
 
     return
@@ -315,12 +383,35 @@ export function watchLocalRuntimeJobs(
     localModelsJobsOptions(owner)
   )
 
-  owners.set(id, observer)
-  let active: Set<string> = new Set()
-  let downloading: Set<string> = new Set()
+  const watch: JobsWatch = { observer, trailing: false }
+  const owned = owners
+  owned.set(id, watch)
+  const cached = observer.getCurrentResult().data ?? EMPTY_JOBS
+  let active = new Set(cached.filter(job => isActive(job.status)).map(job => job.job_id))
+  let downloading = new Set(runningModelDownloads(cached).map(job => job.job_id))
   const settledNotified: Set<string> = new Set()
+  const releaseOrRefetch = (): void => {
+    if (!isLocalModelsOwnerLive(owner) || (!watch.trailing && active.size === 0)) {
+      owned.delete(id)
+      observer.destroy()
+    } else if (watch.trailing) {
+      watch.trailing = false
+      queueMicrotask(() => {
+        if (owned.get(id) === watch) {
+          void observer.refetch({ cancelRefetch: false })
+        }
+      })
+    }
+  }
+
   observer.subscribe((result: QueryObserverResult<readonly LocalRuntimeJob[]>): void => {
-    if (!result.isSuccess || result.isFetching) {
+    if (result.fetchStatus !== 'idle') {
+      return
+    }
+
+    if (!result.isSuccess) {
+      // A failed read can't tell us that previously running work settled.
+      releaseOrRefetch()
       return
     }
 
@@ -358,6 +449,8 @@ export function watchLocalRuntimeJobs(
     if (changed) {
       refreshLocalModels(owner, client)
     }
+
+    releaseOrRefetch()
   })
 }
 
@@ -370,7 +463,7 @@ export function useLocalRuntimeJobs<T>(
   const result: UseQueryResult<T> = useQuery({ ...localModelsJobsOptions(owner), enabled: false, select })
   useEffect((): void => {
     if (enabled) {
-      watchLocalRuntimeJobs(owner, client)
+      discoverLocalRuntimeJobs(owner, client)
     }
   }, [client, owner, enabled])
 

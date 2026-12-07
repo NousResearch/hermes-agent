@@ -16,6 +16,8 @@ export interface RegistryConfig {
   onServerRequest?: (request: ScopedServerRequest) => void
   onActiveConnectionInvalidated?: (fallbackProfile: string, activationEpoch: number) => void
   onActiveConnectionChanged?: (connection: HermesConnection) => void
+  /** Successful background repair, not a route selection or initial dial. */
+  onSecondaryReconnected?: (connectionId: string | null, profile: string, baseUrl: string) => void
   /**
    * Fires whenever applyActive() moves the active route to a (possibly
    * different) profile — including registry-internal eviction fallbacks

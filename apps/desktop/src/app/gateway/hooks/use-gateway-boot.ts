@@ -80,11 +80,12 @@ import {
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
 import { forgetItemIndexOwner } from '@/store/item-index'
-import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
+import { followLocalRuntimeJobRoute, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
 import {
   $activeGatewayProfile,
+  $gatewaySwapTarget,
   currentProfileSelectionRevision,
   ensureGatewayProfile,
   foregroundShows,
@@ -475,6 +476,11 @@ export function useGatewayBoot({
 
     let bootCompleted = false
     let initialDialCompleted = false
+    const offLocalJobRoute = followLocalRuntimeJobRoute(
+      () => bootCompleted && !$gatewaySwitching.get(),
+      undefined,
+      $gatewaySwapTarget
+    )
     // The other way a cold boot concludes. Main keeps startHermes() available
     // after the renderer gave up, and every later getConnection() caller
     // re-enters it, replaying `backend.resolve` (running:true) then
@@ -650,6 +656,20 @@ export function useGatewayBoot({
 
         if (cancelled) {
           return
+        }
+
+        // Socket reconnects also happen without a browser `online` event.
+        // Rediscover on the repaired route, never on another active source.
+        if (dialRevision === primaryRouteRevision) {
+          if (isActivePrimary()) {
+            watchLocalRuntimeJobs()
+          } else {
+            watchLocalRuntimeJobs({
+              connectionId: conn.connectionId ?? null,
+              profile: normalizeProfileKey(conn.profile),
+              legacyBaseUrl: conn.baseUrl
+            })
+          }
         }
 
         // A respawned backend re-mints (recycles) runtime ids, so any tile's
@@ -1238,6 +1258,11 @@ export function useGatewayBoot({
       liveScopes: () => liveWorkScopes(),
       onLocalProfileRetired: forgetProfileOnlyRuntimeOwners,
       onActiveConnectionChanged: publish,
+      onSecondaryReconnected: (connectionId, profile, legacyBaseUrl) => {
+        if (!cancelled) {
+          watchLocalRuntimeJobs({ connectionId, profile, legacyBaseUrl })
+        }
+      },
       // Keep $activeGatewayProfile in lockstep with the registry's OWN record
       // of which profile the active socket serves. The registry is the only
       // party that sees eviction fallbacks (connection removal,
@@ -1917,6 +1942,7 @@ export function useGatewayBoot({
     return () => {
       cancelled = true
       bootAbort.abort()
+      offLocalJobRoute()
       offSwitchLifecycle()
       endGatewaySwitch()
       clearReconnectTimer()

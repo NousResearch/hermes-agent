@@ -136,7 +136,8 @@ def _notice_lane(job: dict) -> Optional[str]:
     The job's ``failure_deliver`` when set; else the home channel of each platform the output went
     to, kept only where it is a DIFFERENT destination from the targets that refused: the notice
     never re-sends to the target that refused."""
-    from cron.scheduler_delivery import _normalize_deliver_value, _resolve_delivery_targets
+    from cron.scheduler_delivery import (
+        _expand_routing_tokens, _normalize_deliver_value, _resolve_delivery_targets)
 
     refused = _resolve_delivery_targets(dict(job, failure_deliver=None))
     refused_keys = {_target_key(target) for target in refused}
@@ -151,7 +152,9 @@ def _notice_lane(job: dict) -> Optional[str]:
     if failure_lane:
         if _normalize_deliver_value(failure_lane) == "local":
             return None
-        parts = [part.strip() for part in failure_lane.split(",") if part.strip()]
+        # ``all`` expands to each home first, so one home that refused drops only itself.
+        parts = [platform for part in failure_lane.split(",") if part.strip()
+                 for platform in _expand_routing_tokens(part.strip())]
     else:
         parts = list(dict.fromkeys(str(target["platform"]).lower() for target in refused))
     return ",".join(part for part in parts if elsewhere(part)) or None

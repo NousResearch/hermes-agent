@@ -688,3 +688,20 @@ def test_failure_lane_naming_the_refused_target_never_resends_to_it(
     sends = [call["chat_id"] for call in run_env["send"]]
     assert sends.count("report") == 1
     assert sends.count("alerts") == ("alerts" in failure_deliver)
+
+
+def test_failure_lane_all_skips_only_the_home_that_refused(run_env, monkeypatch):
+    """``failure_deliver: all`` expands per home: the home that refused is dropped, the others
+    still get the notice."""
+    from cron import scheduler_delivery
+
+    monkeypatch.setattr(scheduler_delivery, "_expand_routing_tokens",
+                        lambda part: ["slack:report", "slack:alerts"] if part == "all" else [part])
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+
+    s.run_one_job({"id": "all-lane", "name": "report", "deliver": "slack:report",
+                   "failure_deliver": "all", "no_agent": True})
+
+    sends = [call["chat_id"] for call in run_env["send"]]
+    assert sends.count("report") == 1 and sends.count("alerts") == 1

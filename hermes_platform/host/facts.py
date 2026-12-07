@@ -9,6 +9,7 @@ from __future__ import annotations
 import functools
 import os
 import platform
+import struct
 import sys
 import sysconfig
 from typing import NamedTuple
@@ -19,6 +20,13 @@ _ARCH_NAMES = {
     "amd64": "amd64", "x86_64": "amd64", "x64": "amd64",
     "arm64": "arm64", "aarch64": "arm64",
     "x86": "x86", "i386": "x86", "i686": "x86",
+}
+# (EI_CLASS, e_machine) -> canonical name. Both classes are listed: a 32-bit
+# ELF in a 64-bit kernel's ELF64 process would otherwise read as its 64-bit
+# namesake. 183/62/40/3 are EM_AARCH64/EM_X86_64/EM_ARM/EM_386.
+_ELF_MACHINES = {
+    (2, 183): "aarch64", (2, 62): "x86_64",
+    (1, 40): "armv7l", (1, 3): "x86",
 }
 IMAGE_FILE_MACHINE = {0x8664: "amd64", 0xAA64: "arm64", 0x014C: "x86"}
 # The interpreter's own build: on Windows, platform.machine() names the native machine even
@@ -49,12 +57,42 @@ def os_family() -> str:
     return sys.platform
 
 
+def elf_machine(path: str | os.PathLike[str]) -> str:
+    """Machine named by *path*'s ELF header, or ``""`` when it is not a readable ELF.
+
+    A kernel can report an architecture name the userland does not share, so
+    ``platform.machine()`` cannot be trusted alone: Android's Samsung 3.18
+    reports ``armv8l`` for a 64-bit aarch64 Ubuntu chroot, which is what makes
+    Hermes refuse to start there ("unsupported architecture: armv8l"). The
+    running executable's own header still names the real machine.
+    """
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(20)
+    except OSError:
+        return ""
+    if len(header) < 20 or header[:4] != b"\x7fELF":
+        return ""
+    endian = {1: "<", 2: ">"}.get(header[5])
+    if endian is None:
+        return ""
+    return _ELF_MACHINES.get((header[4], struct.unpack(f"{endian}H", header[18:20])[0]), "")
+
+
+def arch_from(raw: str | None, executable: str | os.PathLike[str] | None = None) -> str:
+    """Canonical arch for a kernel-reported *machine*, falling back to *executable*'s ELF header."""
+    machine = normalize_arch(raw)
+    if machine != "unknown":
+        return machine
+    return normalize_arch(elf_machine(sys.executable if executable is None else executable)) or machine
+
+
 @functools.cache
 def process_arch() -> str:
     """Return the architecture of this Python process."""
     if sys.platform == "win32":
         return _WINDOWS_BUILD_ARCH.get(sysconfig.get_platform(), "unknown")
-    return normalize_arch(platform.machine())
+    return arch_from(platform.machine(), sys.executable)
 
 
 def windows_native_arch(*, wow64_native: int | None, machine: str) -> str:

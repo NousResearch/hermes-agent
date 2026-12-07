@@ -117,3 +117,55 @@ def test_linux_live_cpu_facts_match_cpuinfo(cleared_fact_caches) -> None:
 
     assert facts.cpu_vendor() == facts.parse_cpuinfo_vendor(cpuinfo)
     assert facts.cpu_model() in cpuinfo
+
+
+def _elf_header(ei_class: int, machine: int, *, little_endian: bool = True) -> bytes:
+    """The first 20 bytes of an ELF header: magic, EI_CLASS, EI_DATA, e_machine."""
+    endian = 1 if little_endian else 2
+    return (b"\x7fELF" + bytes([ei_class, endian, 1]) + b"\0" * 11
+            + machine.to_bytes(2, "little" if little_endian else "big"))
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (_elf_header(2, 183), "aarch64"),  # aarch64 Ubuntu chroot under a 32-bit-named kernel
+        (_elf_header(2, 62), "x86_64"),
+        (_elf_header(1, 40), "armv7l"),    # a genuine 32-bit ARM userland is not arm64
+        (_elf_header(2, 183, little_endian=False), "aarch64"),
+        (_elf_header(2, 243), ""),         # riscv64: no PM target, so no guess
+        (b"#!/bin/sh\n", ""),
+        (b"\x7fELF\x02", ""),              # truncated
+    ],
+)
+def test_elf_machine_reads_the_executable_header(tmp_path, header: bytes, expected: str) -> None:
+    executable = tmp_path / "interpreter"
+    executable.write_bytes(header + b"\0" * 128)
+    assert facts.elf_machine(executable) == expected
+
+
+def test_elf_machine_never_raises_on_an_unreadable_path(tmp_path) -> None:
+    assert facts.elf_machine(tmp_path / "missing") == ""
+    assert facts.elf_machine(tmp_path) == ""
+
+
+@pytest.mark.parametrize(
+    ("reported", "elf", "expected"),
+    [
+        ("armv8l", 183, "arm64"),      # Samsung 3.18: the bug this fixes
+        ("ARMv8L", 183, "arm64"),
+        ("unknown", 183, "arm64"),
+        ("flavour", 62, "amd64"),      # any unrecognised kernel name falls through
+        ("aarch64", 183, "arm64"),     # a name Python knows always wins
+        ("x86_64", 183, "amd64"),      # ... including when the header disagrees
+        ("i686", 183, "x86"),
+        ("armv8l", None, "unknown"),   # no header to consult: report the kernel's answer
+    ],
+)
+def test_arch_from_falls_back_to_the_header_only_when_the_kernel_name_is_unknown(
+    tmp_path, reported: str, elf: int | None, expected: str
+) -> None:
+    executable = tmp_path / "interpreter"
+    if elf is not None:
+        executable.write_bytes(_elf_header(2, elf) + b"\0" * 128)
+    assert facts.arch_from(reported, executable) == expected

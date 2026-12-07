@@ -271,7 +271,7 @@ for _ in $(seq 1 100); do
 done
 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 || { echo "Xvnc did not become ready" >&2; exit 1; }
 
-setxkbmap -display "$DISPLAY" us 2>/dev/null || true   # RFB keysyms + xdotool assume a known layout
+setxkbmap -display "$DISPLAY" -layout "${HERMES_BD_KEYBOARD_LAYOUT:-us}" || true
 xsetroot -display "$DISPLAY" -solid '#1c1f29' 2>/dev/null || true
 xset -display "$DISPLAY" s off -dpms s noblank 2>/dev/null || true
 

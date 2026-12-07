@@ -256,7 +256,7 @@ def published_env(env: Any, profile: str) -> dict[str, str]:
     return _published(env, _remote_dir(env, profile))
 
 
-def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
+def start(env: Any, profile: str, *, geometry: str, keyboard_layout: str = "us", wait_seconds: float = 20.0,
           browser_exec: Optional[str] = None, browser_exec_line: Optional[str] = None) -> dict[str, str]:
     """Bring the screen up inside ``env`` (idempotent); returns the published env. Raises RuntimeError naming
     the blocker."""
@@ -291,6 +291,7 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     child_env = {
         "HERMES_BD_PROFILE": profile, "HERMES_BD_DISPLAY_NUM": str(num), "HERMES_BD_SOCKET": f"{rdir}/rfb.sock",
         "HERMES_BD_XAUTH": f"{rdir}/Xauthority", "HERMES_BD_ENV_FILE": f"{rdir}/env",
+        "HERMES_BD_KEYBOARD_LAYOUT": keyboard_layout,
         "HERMES_BD_CONFIG_HOME": f"{rdir}/xdg", "HERMES_BD_GEOMETRY": geometry, "HERMES_BD_WALLPAPER": f"{rdir}/wallpaper.png",
     }
     if browser_exec and browser_exec_line:

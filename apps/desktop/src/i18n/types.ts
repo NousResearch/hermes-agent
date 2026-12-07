@@ -2967,6 +2967,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideTabBar: string
       openInNewTab: string
       openInSplit: string
+      alreadyOpen: string
+      openInNewTabAlreadyOpen: string
       copyIdFailed: string
       sessionActions: string
       sessionRunning: string

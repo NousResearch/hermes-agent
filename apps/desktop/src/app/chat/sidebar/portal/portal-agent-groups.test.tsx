@@ -81,19 +81,20 @@ function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>
   return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
 }
 
-function mount(
+function groupsTree(
   agents: SimplifiedAgent[],
   expanded: Record<string, boolean> = {},
   onToggle = () => {},
   query = '',
-  sessionsByAgent: Map<string, SessionInfo[]> = new Map()
+  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
+  owner: null | string = 'studio'
 ) {
-  return render(
+  return (
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
           <Groups
-            agents={{ agents, owner: 'studio', sessionsByAgent }}
+            agents={{ agents, owner, sessionsByAgent }}
             allSessions={[]}
             expanded={expanded}
             onNewAgent={onNewAgent}
@@ -110,6 +111,17 @@ function mount(
       </StableNavigateProvider>
     </MemoryRouter>
   )
+}
+
+function mount(
+  agents: SimplifiedAgent[],
+  expanded: Record<string, boolean> = {},
+  onToggle = () => {},
+  query = '',
+  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
+  owner: null | string = 'studio'
+) {
+  return render(groupsTree(agents, expanded, onToggle, query, sessionsByAgent, owner))
 }
 
 const newAgentOn = (machine: string) =>
@@ -900,4 +912,84 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
     'true'
   )
   expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
+})
+
+it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {
+  const localRow = (connectionId: null | string, profile: string, label: string): SimplifiedAgent => ({
+    connectionId,
+    gateway: 'This device',
+    id: JSON.stringify([connectionId, profile]),
+    label,
+    profile
+  })
+  const nullDefault = localRow(null, 'default', 'Hermes')
+  const localDefault = localRow('local', 'default', 'Hermes')
+  const localOps = localRow('local', 'ops', 'Ops')
+
+  const onToggle = vi.fn()
+  const view = mount([nullDefault], {}, onToggle, '', new Map(), null)
+  const initialGroup = view.container.querySelector('[data-slot="gateway-group"]')
+  const initialCard = view.container.querySelector('[data-slot="agent-group"]')
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+
+  fireEvent.click(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('This device') })[0]!)
+  expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['gateway', 'local']), true)
+
+  const transitions: Array<{
+    agents: SimplifiedAgent[]
+    checkInitialCard?: boolean
+    expanded?: Record<string, boolean>
+    expectedAgents: number
+    expectedOpen: string
+    owner: null | string
+  }> = [
+    { agents: [localDefault], checkInitialCard: true, expectedAgents: 1, expectedOpen: 'true', owner: 'local' },
+    {
+      agents: [localDefault],
+      expanded: { [JSON.stringify(['gateway', null])]: false },
+      expectedAgents: 1,
+      expectedOpen: 'false',
+      owner: 'local'
+    },
+    // Canonical ["gateway","local"]: true wins over a stale legacy ["gateway",null]: false even if owner returns to null.
+    {
+      agents: [nullDefault],
+      expanded: { [JSON.stringify(['gateway', 'local'])]: true, [JSON.stringify(['gateway', null])]: false },
+      expectedAgents: 1,
+      expectedOpen: 'true',
+      owner: null
+    },
+    { agents: [nullDefault, localOps], expectedAgents: 2, expectedOpen: 'true', owner: 'local' }
+  ]
+
+  for (const step of transitions) {
+    view.rerender(groupsTree(step.agents, step.expanded ?? {}, () => {}, '', new Map(), step.owner))
+    expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+    expect(view.container.querySelector('[data-slot="gateway-group"]')).toBe(initialGroup)
+    expect(view.container.querySelector('[data-slot="gateway-group"]')?.getAttribute('data-open')).toBe(
+      step.expectedOpen
+    )
+    if (step.expectedOpen === 'true') {
+      expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(step.expectedAgents)
+    }
+    if (step.checkInitialCard) {
+      expect(view.container.querySelector('[data-slot="agent-group"]')).toBe(initialCard)
+    }
+  }
+})
+
+it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfile', () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const primary = agent('studio', 'default', 'Studio')
+    const alias: SimplifiedAgent = { ...agent('studio', 'research', 'Studio'), targetProfile: 'default' }
+    const view = mount([primary, alias])
+
+    expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(2)
+    expect(
+      errorSpy.mock.calls.some(args => args.some(arg => typeof arg === 'string' && arg.includes('same key')))
+    ).toBe(false)
+  } finally {
+    errorSpy.mockRestore()
+  }
 })

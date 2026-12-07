@@ -1,8 +1,11 @@
 import {
   type ConnectionState,
+  decideLivenessForceClose,
   type GatewayEvent,
   isGatewayReauthRequired,
   isStableOpen,
+  LIVENESS_REPROBE_DELAY_MS,
+  probeGatewayLiveness,
   reconnectBackoffDelayMs,
   registryBackendScopeKey,
   resolveGatewayWsUrl,
@@ -15,11 +18,6 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
-import {
-  decideLivenessForceClose,
-  LIVENESS_REPROBE_DELAY_MS,
-  probeGatewayLiveness
-} from '@/lib/gateway-liveness-policy'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
@@ -49,9 +47,13 @@ import {
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
 import {
+  ACTIVATION_LEASE_MS,
+  ACTIVE_GATEWAY_OPEN_WAIT_MS,
   clearSecondaryLivenessReprobe,
   clearTimer,
   isLegacySecondary,
+  joinedDialOpened,
+  parksUntilSignIn,
   type Secondary
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -85,20 +87,6 @@ export type SpawnPriority = 'foreground' | 'background'
 const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
 // ── Secondary (pool) backends ──────────────────────────────────────────────
-// How long a mid-dial activation holds its prune lease: it must outlast every
-// dial the renderer still treats as in flight, or the pruner reaps the switch
-// target mid-dial and the click resolves on a socket that is already closed
-// (#89622's mechanism, one budget change later). The activation dials now carry
-// SOURCE_SWITCH_DIAL_TIMEOUT_MS — the whole remote bring-up chain (ssh connect,
-// the platform/locate/version probes, the remote spawn's ready sentinel, the
-// forward) — so this is DERIVED from it rather than picked independently: at
-// the old 30 s literal, raising the dial budget to 135 s left the switch target
-// prunable for the last ~105 s of a *healthy* dial. The margin covers the
-// settle that releases the lease (the renderer's switch commit). Bounded on
-// purpose: a leaked lease still expires on its own and the reaper reclaims the
-// entry.
-const ACTIVATION_LEASE_MS = SOURCE_SWITCH_DIAL_TIMEOUT_MS + 15_000
-
 // All mutable singletons live in one HMR-stable container (gateway-registry-state.ts).
 const g = gatewayState()
 
@@ -539,7 +527,7 @@ function publishActiveConnection(connection: HermesConnection): void {
   }
 }
 
-async function openSecondary(entry: Secondary): Promise<void> {
+async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   const desktop = window.hermesDesktop
 
   const reauthError = g.reauthFailures.get(entry.scope)?.error
@@ -553,9 +541,11 @@ async function openSecondary(entry: Secondary): Promise<void> {
   }
 
   if (entry.connectPromise) {
-    await entry.connectPromise
+    if (await joinedDialOpened(entry, wake)) {
+      return
+    }
 
-    return
+    return openSecondary(entry, wake)
   }
 
   const pending = (async () => {
@@ -611,7 +601,7 @@ async function openSecondary(entry: Secondary): Promise<void> {
     const conn =
       entry.connectionId && desktop.getConnectionFor
         ? await withTimeout(
-            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile }),
+            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) }),
             SOURCE_SWITCH_DIAL_TIMEOUT_MS,
             `Timed out connecting to profile "${entry.profile}"`
           )
@@ -676,11 +666,12 @@ async function openSecondary(entry: Secondary): Promise<void> {
   })()
 
   entry.connectPromise = pending
+  entry.connectWakes = wake
 
   try {
     await pending
   } catch (error) {
-    if (isGatewayReauthRequired(error) && g.secondaries.get(entry.scope) === entry) {
+    if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false
       clearTimer(entry)
@@ -738,7 +729,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
   }
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, spawnPriority === 'foreground')
   } catch (error) {
     recordDialFailure(entry, error)
     throw error
@@ -760,9 +751,10 @@ function scheduleReconnect(entry: Secondary): void {
   }, delay)
 }
 
-async function reconnectSecondary(entry: Secondary): Promise<void> {
+/** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
+async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
-    entry.reconnecting ||
+    (entry.reconnecting && !wake) ||
     !entry.wantOpen ||
     isOpen(entry.gateway) ||
     (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))
@@ -781,7 +773,7 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
   entry.reconnecting = true
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, wake)
   } catch (error) {
     // Restart the background-request cooldown from the ladder's own failure too, or a poll
     // could slip a dial in between two ladder attempts on an older, expired window.
@@ -845,7 +837,8 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
 }
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
-  const gateway = new HermesGateway()
+  // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
+  const gateway = new HermesGateway({ workingSessionCount: () => secondaryWorkCount(entry) })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {
@@ -858,6 +851,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     openedAt: null,
     activeRequests: 0,
     connectPromise: null,
+    connectWakes: false,
     offEvent: () => {},
     offRequest: () => {},
     offState: () => {},
@@ -1243,7 +1237,7 @@ function reopenAfterRedial(entry: Secondary, wasActive: boolean): void {
   }
 
   reactivatingScopes().add(entry.scope)
-  void ensureGatewayForAgent(entry.connectionId, entry.profile)
+  void ensureGatewayForAgent(entry.connectionId, entry.profile, { wake: false })
     .catch(() => undefined)
     .finally(() => {
       reactivatingScopes().delete(entry.scope)
@@ -1396,7 +1390,7 @@ export async function retainGatewayForAgent(
 
   try {
     if (!isOpen(entry.gateway)) {
-      await openSecondary(entry)
+      await openSecondary(entry, userTurn || spawnPriority === 'foreground')
     }
   } catch (error) {
     release()
@@ -1639,7 +1633,7 @@ export async function openGatewayForAgent(
   }
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, spawnPriority === 'foreground')
   } catch (error) {
     if (activationLease) {
       entry.activationLeaseUntil = 0
@@ -1649,10 +1643,11 @@ export async function openGatewayForAgent(
   }
 }
 
+// An activation is the user's own open (rail switch, session resume): it may wake a Cloud machine.
 export async function ensureGatewayForAgent(
   connectionId: null | string,
   profile: string,
-  { signal }: { signal?: AbortSignal } = {}
+  { signal, wake = true }: { signal?: AbortSignal; wake?: boolean } = {}
 ): Promise<boolean> {
   const scope = registryBackendScopeKey(connectionId, profile)
 
@@ -1697,7 +1692,7 @@ export async function ensureGatewayForAgent(
     entry.reconnectAttempt = 0
 
     try {
-      await openSecondary(entry)
+      await openSecondary(entry, wake)
     } catch {
       scheduleReconnect(entry)
     }
@@ -1835,7 +1830,7 @@ export async function ensureActiveGatewayOpen({
     // again here, not stay parked. A reauth-parked one only reaches this line
     // via `explicit`; the foreground rearm clears its rejection.
     rearmSecondary(entry)
-    await reconnectSecondary(entry)
+    await reconnectSecondary(entry, explicit)
   }
 
   if (!isOpen(entry.gateway)) {
@@ -1858,14 +1853,19 @@ export async function ensureActiveGatewayOpen({
   return isOpen(entry.gateway) ? entry.gateway : null
 }
 
-// How long ensureActiveGatewayOpen waits out an in-flight secondary
-// activation before reporting the gateway as unavailable.
-const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
-
 // Grace period before the live-work pruner may dispose a freshly opened
 // secondary socket; see the min-lifetime guard in pruneSecondaryGateways
 // (#94769 prune ↔ redial race). Exported for the tests that age a socket past it.
 export const SECONDARY_MIN_LIFETIME_MS = 30_000
+
+// Scope-local in-flight work for both the forced-wake and stall probes. prompt.submit returns before
+// the turn ends (activeRequests 0 mid tool call), so the registry's live-scope hook supplies the turn.
+function secondaryWorkCount(entry: Secondary): number {
+  const live = g.config?.liveScopes?.()
+  const turnInFlight = live && (live.has(entry.scope) || (!entry.connectionId && live.has(entry.profile))) ? 1 : 0
+
+  return entry.activeRequests + turnInFlight
+}
 
 // Probe a live-in-use secondary instead of blind-closing it on a forced wake,
 // and close it only when the probe proves it not alive. A half-open TCP
@@ -1907,16 +1907,8 @@ function probeSecondaryLiveness(entry: Secondary): void {
       // exhausted — or immediately when nothing is in flight to protect.
       entry.livenessProbeFailures += 1
 
-      // Counted RPCs alone under-report in-flight work: prompt.submit returns
-      // before the turn ends, so a foreground turn mid tool call shows
-      // activeRequests 0. The registry's live-scope hook supplies the turn.
-      const liveScopes = g.config?.liveScopes?.()
-
-      const turnInFlight =
-        liveScopes && (liveScopes.has(entry.scope) || (!entry.connectionId && liveScopes.has(entry.profile))) ? 1 : 0
-
       const decision = decideLivenessForceClose({
-        workingSessionCount: entry.activeRequests + turnInFlight,
+        workingSessionCount: secondaryWorkCount(entry),
         consecutiveFailures: entry.livenessProbeFailures
       })
 
@@ -2187,7 +2179,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
         // Through its own door. A route that rides the window's primary
         // socket lands on it, and the profile stays shown (below).
         rides = true
-        await ensureGatewayForAgent('local', key)
+        await ensureGatewayForAgent('local', key, { wake: false })
       }
     } finally {
       reactivatingScopes().delete(scope)

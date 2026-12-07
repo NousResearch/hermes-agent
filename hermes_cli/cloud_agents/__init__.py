@@ -19,13 +19,13 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from hermes_cli.cloud_agents.agents import discover, mint_agent_token, start_agent
+    from hermes_cli.cloud_agents.agents import connect_agent, discover, mint_agent_token, start_agent
     from hermes_cli.cloud_agents.portal import PORTAL_SIGNIN_STATUS, CloudAgentsError, checked_agent_id
 
 #: Facade name -> the module that defines it. Resolved on first use (PEP 562): ``agents`` (through
 #: ``accounts``) imports the gateway-connections store, whose own imports must not reach back here.
 _SURFACE = {
-    **dict.fromkeys(("discover", "mint_agent_token", "start_agent"), "hermes_cli.cloud_agents.agents"),
+    **dict.fromkeys(("connect_agent", "discover", "mint_agent_token", "start_agent"), "hermes_cli.cloud_agents.agents"),
     **dict.fromkeys(("PORTAL_SIGNIN_STATUS", "CloudAgentsError", "checked_agent_id"), "hermes_cli.cloud_agents.portal"),
 }
 
@@ -41,6 +41,7 @@ __all__ = [
     "PORTAL_SIGNIN_STATUS",
     "CloudAgentsError",
     "checked_agent_id",
+    "connect_agent",
     "discover",
     "mint_agent_token",
     "start_agent",

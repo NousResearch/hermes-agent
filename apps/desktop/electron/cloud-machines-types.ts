@@ -14,6 +14,48 @@ export interface CloudMachineLink {
   machineId: string
 }
 
+/** Normalize and deduplicate per-machine disconnect suppression entries. */
+export function normalizeDisconnectedCloudMachines(raw: unknown): CloudMachineLink[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+
+  const seen = new Set<string>()
+  const out: CloudMachineLink[] = []
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue
+    }
+
+    const row = item as Record<string, unknown>
+
+    if (typeof row.accountId !== 'string' || typeof row.machineId !== 'string') {
+      continue
+    }
+
+    const accountId = row.accountId.trim()
+    const machineId = row.machineId.trim()
+    const key = `${accountId}\0${machineId}`
+
+    if (!accountId || !machineId || seen.has(key)) {
+      continue
+    }
+
+    seen.add(key)
+    out.push({ accountId, machineId })
+  }
+
+  return out
+}
+
+/** Registry field spread for `disconnectedCloudMachines`, omitted when empty. */
+export function disconnectedCloudMachinesField(raw: unknown): { disconnectedCloudMachines?: CloudMachineLink[] } {
+  const entries = normalizeDisconnectedCloudMachines(raw)
+
+  return entries.length > 0 ? { disconnectedCloudMachines: entries } : {}
+}
+
 /**
  * THE identity for "is this saved row a Hermes Cloud machine": its `cloudAccountId` +
  * `cloudMachineId`, whatever its `kind`. A hand-saved `remote` row the sync adopted keeps its kind,
@@ -74,6 +116,8 @@ export interface CloudMachine {
   connectionId: null | string
   /** Saved earlier but missing from the account's latest listing (deleted or moved team). */
   missing: boolean
+  /** Explicitly disconnected by the user; hidden from auto-discovery until reconnected or signed out. */
+  disconnected: boolean
   /** The machine the gateway answering this listing IS ("This device"); never saved as a row. */
   self: boolean
 }
@@ -94,7 +138,9 @@ export interface CloudAccountSnapshot {
 export interface CloudMachinesSnapshot {
   portalBaseUrl: string
   accounts: CloudAccountSnapshot[]
-  /** The gateway's own Hermes Cloud machine id, when it runs on one. */
+  /** True when the answering gateway persists `disconnectedCloudMachines` and serves `/connect`. */
+  canDisconnect?: boolean
+  /** The gateway's own Hermes Cloud machine id when running on one, else null. */
   self: { machineId: null | string }
 }
 
@@ -110,6 +156,8 @@ export interface CloudMachinesBridge {
   snapshot: () => Promise<CloudMachinesSnapshot>
   /** Re-list the account. Resolves with the new snapshot. */
   refresh: (accountId?: string) => Promise<CloudMachinesSnapshot>
+  /** Clear disconnect suppression for one machine and re-save it. Resolves with the new snapshot. */
+  connectMachine: (accountId: string, machineId: string) => Promise<CloudMachinesSnapshot>
   startMachine: (accountId: string, machineId: string) => Promise<CloudMachine>
   /** Fires after any listing or auto-saved connection change. */
   onChanged: (callback: (snapshot: CloudMachinesSnapshot) => void) => () => void

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -51,9 +52,65 @@ RELAY_SOCKET = "relay"
 PLUGIN_SOCKET = "plugin"
 #: Sockets that open only with a ticket minted for them, never with a standing credential.
 OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET})
+#: Maximum tickets one batched ``POST /api/webapp/socket-ticket`` request may mint.
+MAX_BATCH_TICKETS = 64
+#: Upper bound on the JSON body for a batched ``POST /api/webapp/socket-ticket`` request.
+#: A 64-entry ``{"sockets": ["transcribe-stream", ...]}`` payload is ~1.4 KiB; 8 KiB leaves
+#: ample headroom without buffering an unbounded request body on either the route or drain gate.
+MAX_BATCH_TICKET_BODY_BYTES = 8 * 1024
 #: What a signed-out tab's sockets are closed with: the same code a refused credential gets.
 SIGNED_OUT_CODE = 4401
 _PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+class BatchTicketParseError(ValueError):
+    """Structured refusal from :func:`parse_socket_ticket_batch`."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def parse_socket_ticket_batch(raw: bytes, default_socket: str = "") -> list[str] | None:
+    """Parse a batched ``POST /api/webapp/socket-ticket`` body into socket names, or None if empty.
+
+    Accepts ``{"sockets": [name, ...]}`` or ``{"socket": name, "count": n}`` (where ``socket``
+    defaults to *default_socket* when omitted or empty). Enforces :data:`MAX_BATCH_TICKET_BODY_BYTES`
+    (413) and :data:`MAX_BATCH_TICKETS` (429, checked on ``count`` before materialising a list),
+    raising :class:`BatchTicketParseError` for any malformed or oversized request.
+    """
+    if not raw:
+        return None
+    if len(raw) > MAX_BATCH_TICKET_BODY_BYTES:
+        raise BatchTicketParseError(413, f"Batch ticket body exceeds {MAX_BATCH_TICKET_BODY_BYTES} bytes")
+    try:
+        body = json.loads(raw)
+    except ValueError as exc:
+        raise BatchTicketParseError(400, "Batch ticket body is not JSON") from exc
+    if not isinstance(body, dict):
+        raise BatchTicketParseError(400, "Batch ticket body must be an object")
+    count, names = body.get("count"), body.get("sockets")
+    if count is not None:
+        if names is not None:
+            raise BatchTicketParseError(400, "Batch ticket takes {sockets: [...]} or {socket, count}, not both")
+        if type(count) is not int or count < 1:
+            raise BatchTicketParseError(400, "count must be a positive integer")
+        if count > MAX_BATCH_TICKETS:
+            raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+        target = body.get("socket")
+        if target is None or target == "":
+            target = default_socket
+        if not isinstance(target, str) or not target:
+            raise BatchTicketParseError(400, "Unknown socket")
+        return [target] * count
+    if not isinstance(names, list) or not names:
+        raise BatchTicketParseError(400, "Batch ticket needs {sockets: [...]} or {socket, count}")
+    if len(names) > MAX_BATCH_TICKETS:
+        raise BatchTicketParseError(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+    if not all(isinstance(name, str) and name for name in names):
+        raise BatchTicketParseError(400, "Unknown socket")
+    return names
 
 _lock = threading.Lock()
 _live: dict[int, tuple[weakref.ref, asyncio.AbstractEventLoop, str]] = {}

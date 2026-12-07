@@ -12,6 +12,7 @@ import { $apiRequestScope } from '@/api/client'
 import { contributedRoutes } from '@/app/routes'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { $commandPaletteOpen } from '@/store/command-palette'
+import { dropHeldConnectionOutcomes } from '@/store/desktop-connection-metrics'
 import {
   bindDesktopMetrics,
   cancelPendingBackendDrop,
@@ -155,6 +156,8 @@ export function useDesktopMetrics({
         // A delayed withdrawal still revokes its original cohort after a switch or rename.
         if (consent && (!cancelled || !consent.enabled)) {
           await applyGate(gateFor(consent), consent.decided)
+        } else if (!consent && !cancelled) {
+          dropHeldConnectionOutcomes()
         }
       })
     }

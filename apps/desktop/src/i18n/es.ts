@@ -36,6 +36,12 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  catalog: {
+    searchCategories: 'Buscar categorías',
+    noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
+    clearSearch: 'Borrar búsqueda',
+    showAllCategories: (count: number) => `Mostrar las ${count}`
+  },
   githubPrLink: {
     stateMerged: 'Fusionado',
     stateOpen: 'Abierto',
@@ -3837,6 +3843,8 @@ export const esOverrides = {
       hideTabBar: 'Ocultar barra de pestañas',
       openInNewTab: 'Abrir en una pestaña nueva',
       openInSplit: 'Abrir en vista dividida',
+      alreadyOpen: 'Ya está abierto',
+      openInNewTabAlreadyOpen: 'Abrir en una pestaña nueva, no disponible, ya está abierto',
       copyIdFailed: 'No se pudo copiar el ID de sesión',
       sessionActions: 'Acciones de sesión',
       sessionRunning: 'Sesión en ejecución',

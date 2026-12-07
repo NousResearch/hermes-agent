@@ -48,11 +48,22 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--portal-sidebar-action-gap);
-  margin-inline: calc(var(--portal-sidebar-head-start) - var(--portal-sidebar-gutter))
-    calc(var(--portal-sidebar-head-end) - var(--portal-sidebar-gutter));
+  /* Drag band: the header's box spans the whole sidebar width, so the gutters either side of the
+     "Chats" row (and the 30px of top padding above it) move the window instead of dead-clicking.
+     The inline padding restores the visual 30px/28px insets the old margins gave the content. */
+  margin-inline: calc(-1 * var(--portal-sidebar-gutter));
+  padding-inline: var(--portal-sidebar-head-start) var(--portal-sidebar-head-end);
   /* The column's gap supplies 16 of the 20px under the header. */
   padding-block: var(--portal-sidebar-head-top)
     calc(var(--portal-sidebar-head-bottom) - var(--portal-sidebar-actions-gap));
+}
+
+/* Desktop only: the sidebar becomes a sheet drawer below 640px, where the band above it already
+   carries the window controls and a drag region inside the sheet would be wrong. */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet='sessions']) .portal-sidebar-head {
+    -webkit-app-region: drag;
+  }
 }
 
 .portal-sidebar-brand {
@@ -604,6 +615,79 @@ button.portal-section-title:hover {
   min-width: 0;
 }
 
+.portal-session-cluster {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Branched chats nested under their parent (Figma 3159:10891 / 3159:10935): pure 24px
+   indentation, zero connector lines/elbows, 32px pills on a 36px pitch (4px gap), indenting
+   each branch's hover/selected pill along with its label while keeping the parent's right edge. */
+.portal-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--portal-sidebar-branch-gap);
+  min-width: 0;
+  padding-inline-start: var(--portal-sidebar-branch-indent);
+  margin-top: var(--portal-sidebar-branch-gap);
+  margin-bottom: var(--portal-sidebar-branch-gap);
+}
+
+.portal-branch-list .portal-session-row,
+.portal-agent-sessions .portal-branch-list .portal-session-row {
+  min-height: var(--portal-sidebar-branch-row);
+  padding-inline: var(--portal-sidebar-branch-pad);
+  border-radius: var(--portal-sidebar-chat-radius);
+}
+
+.portal-branch-list .portal-row-mark:empty {
+  display: none;
+}
+
+.portal-agent-sessions .portal-branch-list .portal-session-meta {
+  margin-inline-start: var(--portal-space-tight);
+}
+
+.portal-branch-more-item {
+  display: flex;
+  min-width: 0;
+}
+
+.portal-branch-more {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--portal-sidebar-branch-row);
+  align-items: center;
+  padding-inline: var(--portal-sidebar-branch-pad);
+  border-radius: var(--portal-sidebar-chat-radius);
+  background: transparent;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-sidebar-row-weight);
+  line-height: var(--portal-sidebar-row-line);
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-branch-more:hover {
+  background: var(--portal-sidebar-hover);
+  color: var(--ui-text-primary);
+}
+
+.portal-branch-more:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.portal-session-item[data-search-context-parent='true'] > .portal-session-row:not([aria-current='page']) {
+  color: var(--portal-sidebar-meta);
+}
+
 .portal-session-row,
 .portal-machine-row {
   position: relative;
@@ -669,7 +753,7 @@ button.portal-section-title:hover {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 0;
+  inset: calc(var(--portal-sidebar-chat-fill-gap) / 2) 0;
   border-radius: inherit;
   opacity: 0;
   pointer-events: none;
@@ -702,9 +786,18 @@ button.portal-section-title:hover {
 }
 
 .portal-session-item[data-dragging] > .portal-session-row {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
   color: var(--portal-sidebar-row-selected-ink);
   cursor: grabbing;
+}
+
+/* The rule traces the fill, not the taller row box under it. */
+.portal-session-item[data-dragging] > .portal-session-row::before,
+.portal-session-item[data-dragging] > .portal-session-row::after {
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
+}
+
+.portal-session-item[data-dragging] > .portal-session-row:not([aria-current='page'])::before {
+  opacity: 1;
 }
 
 .portal-session-row[aria-current='page'] {
@@ -1946,6 +2039,7 @@ button.portal-section-title:hover {
     --portal-sidebar-row: var(--portal-touch-target);
     --portal-sidebar-pin-row: var(--portal-touch-target);
     --portal-sidebar-chat-row: var(--portal-touch-target);
+    --portal-sidebar-branch-row: var(--portal-touch-target);
   }
 
   /* The field's text is 16px on touch (no iOS zoom), and a shortcut is rarely typed there: the
@@ -2041,7 +2135,7 @@ button.portal-section-title:hover {
   text-align: start;
 }
 
-.portal-project-item:hover > .portal-project-row,
+.portal-project-item:is(:hover, [data-state='open'], :has([data-state='open'])) > .portal-project-row,
 .portal-project-row:focus-visible {
   background: var(--portal-sidebar-hover);
 }

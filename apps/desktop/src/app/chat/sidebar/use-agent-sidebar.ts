@@ -15,10 +15,13 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
+  $portalNoProjectPreviewSessions,
   sidebarPortalCarriedRows,
+  sidebarPortalNoProjectPreviewRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
@@ -40,6 +43,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 
 import { messagingPageOwners } from './portal/agent-paging'
+import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
@@ -71,6 +75,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const carried = useStore($portalCarriedSessions)
   const portalProjectSessions = useStore($portalProjectSessions)
   const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
+  const portalNoProjectPreview = useStore($portalNoProjectPreviewSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -158,19 +163,28 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
     }
 
-    // Older chats this window moved or pinned/running shelf rows come first, so a loaded row for the same chat replaces them.
+    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner).filter(
+      shelfRowAllowed
+    )
+
+    // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
 
     return [
       ...new Map(
-        [...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
+        [...noProjectPreviewRows, ...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(
+          row => [keyFor(row), row]
+        )
       ).values()
     ]
-      .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+      .filter(
+        row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
+      )
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
   }, [
     carried,
     connectionsRegistry,
+    portalNoProjectPreview,
     portalNonExplicitShelf,
     portalProjectSessions,
     owner,
@@ -238,6 +252,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const visible = searchRows.filter(
       row =>
         !row.hidden &&
+        !isDelegatedSubagent(row) &&
         (showArchived
           ? Boolean(row.archived)
           : isSearching || (!row.archived && normalizeSessionSource(row.source) !== 'cron')) &&
@@ -262,6 +277,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
   const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows]), [all, rows])
   const shared = {
+    contextSessions: all,
     searching: Boolean(query.trim()),
     activeSessionId,
     pinnedIds,
@@ -314,7 +330,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       const owner = row.connection_id || agents.owner
       setExpanded(current => ({
         ...current,
-        [JSON.stringify(['gateway', owner])]: true,
+        [JSON.stringify(['gateway', machineOrderKey(owner)])]: true,
         [sessionAgentKey(row, agents.owner)]: true
       }))
     }

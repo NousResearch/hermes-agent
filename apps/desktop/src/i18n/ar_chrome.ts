@@ -351,6 +351,8 @@ export const arChrome = {
       hideTabBar: 'إخفاء شريط التبويبات',
       openInNewTab: 'فتح في تبويب جديد',
       openInSplit: 'فتح في تقسيم',
+      alreadyOpen: 'مفتوح بالفعل',
+      openInNewTabAlreadyOpen: 'فتح في تبويب جديد، غير متاح، مفتوح بالفعل',
       ownedByProfile: profile => `مملوكة للملف الشخصي ${profile}`,
       untitledChat: id => `محادثة ${id}`,
       handoffOrigin: platform => `قادمة من ${platform}`,

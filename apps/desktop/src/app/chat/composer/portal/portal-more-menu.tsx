@@ -39,8 +39,8 @@ interface PortalMoreMenuProps {
   profile?: null | string
 }
 
-/** The narrow width's `…`: the model slot and the voice options fold here, so the toolbar never
- *  stacks and Send plus the text field never move. */
+/** The narrow width's `…`: the effort pill and the voice options fold here, so the model name and
+ *  its picker keep their room in the lane. */
 export function PortalMoreMenu({
   autoSpeak,
   disabled,

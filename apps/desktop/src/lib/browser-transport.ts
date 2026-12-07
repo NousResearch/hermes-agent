@@ -1,7 +1,10 @@
 import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from '@hermes/shared'
 
+import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -30,6 +33,56 @@ export class BrowserApiError extends Error {
     this.statusText = statusText
     this.body = body
   }
+}
+
+/**
+ * The serving gateway's relay refused a Hermes Cloud machine because this Hermes's Nous login
+ * cannot open it (409 `cloud_signin_required`): only a new Nous sign-in helps. Still an HTTP error
+ * (callers that read a 409 keep reading it), worded for its cause instead of the raw body.
+ */
+export class CloudSignInRequiredError extends BrowserApiError {
+  /** Offered to the user as the sign-in prompt (a request the user made); a background read is not. */
+  announced = false
+
+  constructor(
+    readonly connectionId: string,
+    readonly reason = '',
+    body = ''
+  ) {
+    super(409, body)
+    const copy = cloudMachinesCopy(getRuntimeI18nLocale())
+    // The relay's `reason` (the portal's code) worded on its own; any other reads as scope.
+    const known = reason === 'org_selection_required' || reason === 'portal_signin_required' ? reason : null
+    this.message = known ? copy.errors[known] : copy.scopeRequiredHint
+    this.name = 'CloudSignInRequiredError'
+  }
+}
+
+/** The typed refusal *text* is, or null; a user's request (*announce*) offers the sign-in prompt. */
+function cloudSignInRefusal(status: number, text: string, announce: boolean): CloudSignInRequiredError | null {
+  if (status !== 409) {
+    return null
+  }
+
+  let parsed: { connection_id?: unknown; error?: unknown; reason?: unknown } | null
+
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+
+  if (parsed?.error !== 'cloud_signin_required' || typeof parsed.connection_id !== 'string') {
+    return null
+  }
+
+  const refusal = new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+
+  if (announce) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
 }
 
 export class BrowserTimeoutError extends Error {
@@ -426,7 +479,10 @@ export async function browserApi<T>(
   })
 
   if (!response.ok) {
-    throw new BrowserApiError(response.status, text, response.statusText)
+    throw (
+      cloudSignInRefusal(response.status, text, !request.passive) ??
+      new BrowserApiError(response.status, text, response.statusText)
+    )
   }
 
   if (!text) {

@@ -51,7 +51,12 @@ _minting: dict[tuple[str, str], threading.Lock] = {}
 
 
 class PassRefused(store.ConnectionStoreError):
-    """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway)."""
+    """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway).
+    *code* is the portal's refusal code when the portal refused (``insufficient_scope``...)."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 class MachineAsleep(PassRefused):
@@ -99,21 +104,28 @@ def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
-        machines.note_refusal(account_id, exc)
+        machines.note_refusal(account_id, exc, session)
         raise
     ttl = minted.get("expires_in")
     fresh = _Pass(minted["access_token"], time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
                   str(minted.get("scope") or ""))
     with _lock:
         _passes[key] = fresh
+    machines.no_pass.pop(account_id, None)  # this login is granted passes now
     return fresh
+
+
+def forget_machine(account_id: str, machine_id: str) -> None:
+    """Evict any cached machine pass for *(account_id, machine_id)* after disconnect."""
+    with _lock:
+        _passes.pop((account_id, machine_id), None)
 
 
 def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:
     try:
         return _cached(session, account_id, machine_id, rejected).token
     except CloudAgentsError as exc:
-        raise PassRefused(str(exc)) from None
+        raise PassRefused(str(exc), exc.code) from None
 
 
 def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "") -> dict:
@@ -126,7 +138,8 @@ def machine_pass(account: accounts.Account, session: portal.Session, machine_id:
             raise CloudAgentsError(failed.error, 502, failed.error_code or "portal_error")
         raise CloudAgentsError(f"{machine_id} is not in {account.label or account.id}'s machines any more.",
                                404, "invalid_target")
-    held = _cached(session, account.id, machine_id, rejected)
+    # Keyed by the id the listing just settled (an org-less login's team), as the snapshot reads it.
+    held = _cached(session, accounts.listed_id(account), machine_id, rejected)
     return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
             "scope": held.scope, "token_type": "Bearer"}
 
@@ -137,7 +150,7 @@ def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session
     except CloudAgentsError as exc:
         if exc.code == "unknown_account":
             return None
-        raise PassRefused(str(exc)) from None
+        raise PassRefused(str(exc), exc.code) from None
 
 
 def target(entry: dict, rejected_token: str = "", background: bool = False) -> Optional[tuple[str, dict[str, str]]]:
@@ -155,7 +168,7 @@ def target(entry: dict, rejected_token: str = "", background: bool = False) -> O
         snap = store.dial_snapshot(entry["id"])
         if snap["url"] != url or sync.machine_link(snap["entry"]) != sync.machine_link(entry):
             raise store.ConnectionStoreError(f'"{entry.get("label")}" changed while connecting; try again.')
-        token = _mint(session, account.id, machine_id, rejected_token)
+        token = _mint(session, accounts.listed_id(account), machine_id, rejected_token)
         return url, {**snap["headers"], "Authorization": f"Bearer {token}"}
 
 
@@ -189,6 +202,11 @@ def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, 
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
     machine = _listed(account, session, machine_id, is_self)
     if machine is None:
+        failed = machines.listing(accounts.listed_id(account))
+        if failed.error:
+            if background:
+                raise MachineAsleep(f'"{entry.get("label")}" could not be confirmed awake; open it to wake it.')
+            raise PassRefused(failed.error, failed.error_code or "portal_error")
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if is_self.matches(machine):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')

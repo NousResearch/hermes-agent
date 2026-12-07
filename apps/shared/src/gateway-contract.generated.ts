@@ -825,6 +825,35 @@ export interface SharedMetricsDesktopLongFrameCount {
   bucket: '50ms_to_100ms' | '100ms_to_250ms' | '250ms_to_1s' | '1s_to_5s' | 'gte_5s'
   count: number
 }
+/** One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD) only latches a resend and is never recorded; the backend buckets every count. */
+export interface SharedMetricsDesktopConnectionsParams {
+  profile?: string | null
+  day: string
+  inventory?: SharedMetricsDesktopConnectionInventory
+  used_kinds?: ('cloud' | 'local' | 'remote' | 'ssh')[]
+  used_count?: number
+  switches?: SharedMetricsDesktopConnectionSwitch[]
+}
+/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+export interface SharedMetricsDesktopConnectionInventory {
+  saved_ssh?: number
+  saved_remote?: number
+  saved_cloud?: number
+  distinct_backends?: number
+  primary_kind?: 'cloud' | 'local' | 'remote' | 'ssh' | 'unknown'
+  launch_mode?: 'last_used' | 'primary' | 'unknown'
+  token_auth?: number
+  oauth_auth?: number
+  cloud_synced?: number
+  cloud_manual?: number
+  access_headers?: number
+}
+export interface SharedMetricsDesktopConnectionSwitch {
+  kind: 'cloud' | 'local' | 'remote' | 'ssh'
+  trigger: 'launch' | 'switch'
+  outcome: 'failed_activate' | 'failed_dial' | 'failed_sign_in' | 'ok' | 'timed_out'
+  count: number
+}
 export interface ModelOptionsParams {
   profile?: string | null
   session_id?: string | null
@@ -2058,6 +2087,7 @@ export interface PingResult {
 }
 export interface GatewayCapabilitiesResult {
   per_session_exclusive_submit: boolean
+  resumed_handshake?: boolean
 }
 export interface ClientCapabilitiesParams {
   server_requests?: boolean
@@ -3700,6 +3730,7 @@ export interface SessionHistoryParams {
 export interface SessionHistoryResult {
   count: number
   messages: TranscriptMessage[]
+  fork_after_row_id?: number | null
 }
 export interface SessionUsageParams {
   session_id: string
@@ -5657,6 +5688,35 @@ export interface SessionWorktree {
   subagent_id?: string | null
   goal?: string | null
 }
+/** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
+export interface ClientHelloParams {
+  capabilities?: ClientCapabilitiesParams | null
+  replay_epoch?: string | null
+  watermarks?: Record<string, number>
+  session_epochs?: Record<string, string>
+  session_profiles?: Record<string, string>
+}
+/** The ``client.hello`` answer — capabilities, skin identity, every session's replay and the open server→client requests, in ONE response. */
+export interface SessionResumedResult {
+  capabilities_result: ClientCapabilitiesResult
+  skin_etag?: string
+  per_session_replay?: SessionReplaySnapshot[]
+  open_requests?: OpenRequestEntry[]
+}
+/** One session's replay window: the ``session.events.since`` answer batched, plus the session it belongs to. ``open_requests`` stays None here — the answer carries the deduped union at the top level, so a reconnecting client's questions are re-delivered once. */
+export interface SessionReplaySnapshot {
+  events: CanonicalReplayEvent[]
+  latest_seq: number
+  last_sequence: number
+  epoch: string
+  replay_epoch: string
+  truncated: boolean
+  snapshot_required: boolean
+  count: number
+  open_requests?: OpenRequestEntry[] | null
+  session_id: string
+  error?: string | null
+}
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
   display?: string | null
@@ -6089,6 +6149,8 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  skin_etag?: string
+  resumed_handshake?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -7002,6 +7064,8 @@ export interface RpcMethods {
   'setup.runtime_check': { params: SetupRuntimeCheckParams; result: SetupRuntimeCheckResult }
   /** Loose provider check: is ANY provider auth state discoverable for the (launch or named) profile. */
   'setup.status': { params: ProfileParams; result: SetupStatusResult }
+  /** Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it. */
+  'shared_metrics.desktop_connections': { params: SharedMetricsDesktopConnectionsParams; result: SharedMetricsDesktopDailyResult }
   /** Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry. */
   'shared_metrics.desktop_daily': { params: SharedMetricsDesktopDailyParams; result: SharedMetricsDesktopDailyResult }
   /** Count one Desktop dislike signal (fire-and-forget; capped per signal per day; a no-op unless on). */
@@ -7324,6 +7388,7 @@ export const RPC_METHODS = [
   'session.workspace.move',
   'setup.runtime_check',
   'setup.status',
+  'shared_metrics.desktop_connections',
   'shared_metrics.desktop_daily',
   'shared_metrics.desktop_dislike',
   'shared_metrics.desktop_feature_use',
@@ -7391,6 +7456,8 @@ export interface CanonicalRpcMethods {
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
   'clarify.respond': { params: ClarifyRespondParams; result: PromptResponseResult }
+  /** The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response — ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``. */
+  'client.hello': { params: ClientHelloParams; result: SessionResumedResult }
   /** Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired). */
   'command.observe': { params: CommandObserveParams; result: CommandObserveResult }
   'config.get': { params: ConfigGetParams; result: CanonicalConfigGetResult }
@@ -7488,6 +7555,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.settle',
   'clarify.lock',
   'clarify.respond',
+  'client.hello',
   'command.observe',
   'config.get',
   'config.set',

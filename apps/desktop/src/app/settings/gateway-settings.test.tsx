@@ -700,6 +700,52 @@ describe('GatewaySettings', () => {
       expect(window.hermesDesktop!.cloud!.agentSignIn).toHaveBeenCalledWith(saved.url)
       registry.value = null
     })
+
+    it('disconnects an active saved Cloud machine, switches back to local, and never calls cloud.logout', async () => {
+      const cloudLogout = vi.fn()
+      const remove = vi.fn().mockResolvedValue({
+        ok: true,
+        registry: {
+          connections: [{ id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false }],
+          primary: 'local',
+          secureTokenStorage: true,
+          version: 2
+        }
+      })
+
+      getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud', remoteUrl: saved.url })
+      activeId.value = saved.id
+      registry.value = {
+        connections: [{ id: 'local', kind: 'local', label: 'This device' }, saved]
+      }
+      Object.assign(window.hermesDesktop, {
+        cloud: {
+          logout: cloudLogout,
+          status: vi.fn().mockResolvedValue({ signedIn: true })
+        },
+        connections: {
+          list: vi.fn().mockResolvedValue(registry.value),
+          remove
+        }
+      })
+
+      try {
+        render(<GatewaySettings embedded />)
+        const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
+        expect(within(row).getByText(cloudCopy.page.active)).toBeTruthy()
+        fireEvent.click(within(row).getByRole('button', { name: 'Disconnect' }))
+
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+
+        await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith(saved.id))
+        await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('local', { preserveRoute: true }))
+        expect(cloudLogout).not.toHaveBeenCalled()
+      } finally {
+        registry.value = null
+        activeId.value = 'saved-b'
+      }
+    })
   })
 
   it('shows the remote cause for an unclassified SSH test failure, not the generic copy', async () => {

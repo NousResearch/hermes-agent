@@ -52,7 +52,9 @@ async def test_native_waiter_registered_after_the_claim_still_gets_the_only_deli
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action', ['restart', 'connecting', 'stop', 'cancel', 'already-sending'])
+@pytest.mark.parametrize('action', [
+    'restart', 'connecting', 'stop', 'cancel', 'already-sending', 'stalled-send', 'failed-cleanup',
+])
 async def test_platform_reconcile_preserves_native_reply_after_retirement(monkeypatch, caplog, action):
     from gateway.config import GatewayConfig, Platform
     from gateway.platforms.event import MessageEvent
@@ -76,6 +78,8 @@ async def test_platform_reconcile_preserves_native_reply_after_retirement(monkey
     event = MessageEvent(text='hello', source=source, message_id='m1')
     key = old._event_session_key(event)
     running, finish, sending, awaiting_adapter = (asyncio.Event() for _ in range(4))
+    release_send = asyncio.Event()
+    cleanup_fails = action in ('stalled-send', 'failed-cleanup')
     post_delivery, marker_at_ledger = [], []
 
     async def turn(event, source, quick_key, run_generation):
@@ -132,6 +136,19 @@ async def test_platform_reconcile_preserves_native_reply_after_retirement(monkey
         monkeypatch.setattr(authority, 'admit_native', late_admit)
     elif action == 'already-sending':
         monkeypatch.setattr(old, 'send', send_started)
+    elif action == 'stalled-send':
+        async def stalled_send(chat_id, content, **kwargs):
+            sending.set()
+            await release_send.wait()
+            return await Adapter.send(replacement, chat_id, content, **kwargs)
+
+        monkeypatch.setattr(replacement, 'send', stalled_send)
+        monkeypatch.setattr('gateway.session_authority._MARKER_RELEASE_WAIT_S', 0.01)
+    if cleanup_fails:
+        def fail_cleanup(*args, **kwargs):
+            raise RuntimeError('replacement post-delivery failed')
+
+        monkeypatch.setattr(replacement, 'pop_post_delivery_callback', fail_cleanup)
 
     await old.handle_message(event)
     (caller,) = old._session_tasks.values()
@@ -152,6 +169,7 @@ async def test_platform_reconcile_preserves_native_reply_after_retirement(monkey
             return adapter
 
         monkeypatch.setattr(runner, '_adapter_for_source', watch_resolution)
+    handoff = None
     try:
         if action == 'already-sending':
             finish.set()
@@ -164,20 +182,37 @@ async def test_platform_reconcile_preserves_native_reply_after_retirement(monkey
             assert (plan.stop if action == 'stop' else plan.restart) == (platform,)
             assert runner.adapters.get(platform) is (None if action == 'stop' else replacement)
         assert caller.cancelled()
-        if action in ('restart', 'stop'):
+        if action in ('restart', 'stop', 'stalled-send', 'failed-cleanup'):
             assert not drain.done() and marker.active_turn_token is not None
+        if action == 'stalled-send':
+            (adopter,) = authority.marker_adopters.values()
+            handoff = adopter._retired_reply_task
     finally:
         finish.set()
-        await asyncio.wait_for(drain, 10)
+        if handoff is None:
+            await asyncio.wait_for(drain, 10)
+        else:
+            try:
+                await asyncio.wait_for(sending.wait(), 10)
+                await asyncio.wait_for(asyncio.shield(drain), 2)
+                assert not handoff.done() and not replacement.sent
+            finally:
+                release_send.set()
+                _, pending = await asyncio.wait({drain, handoff}, timeout=10)
+                assert not pending
 
     (row,) = authority.persistence.admissions.list(session_id=marker.session_id, pending_only=False)
     assert (row.status, row.outcome) == ('terminal', 'completed')
     assert not runner.session_store._entries[key].active_turn_token
     assert old.sent == (['model reply'] if action == 'already-sending' else [])
-    restarted = action in ('restart', 'connecting')
+    restarted = action in ('restart', 'connecting', 'stalled-send', 'failed-cleanup')
     assert replacement.sent == (['model reply'] if restarted else [])
     warnings = [record for record in caplog.records if 'no live telegram adapter' in record.message]
     assert len(warnings) == (1 if action == 'stop' else 0)
+    failures = [record for record in caplog.records if 'Retired reply handoff for admission' in record.message]
+    assert len(failures) == int(cleanup_fails)
+    if cleanup_fails:
+        assert str(failures[0].exc_info[1]) == 'replacement post-delivery failed'
     if restarted:
         assert len(marker_at_ledger) == 1 and marker_at_ledger[0] is not None
         assert post_delivery == [['model reply']]

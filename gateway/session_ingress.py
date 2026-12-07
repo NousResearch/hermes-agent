@@ -213,8 +213,14 @@ def _hand_over_retired_waiter(authority, admission_id, waiter, event, cancellati
             if released is not None:
                 released.set()
 
+    def log_failure(task):
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error('Retired reply handoff for admission %s failed', admission_id, exc_info=exc)
+
     event._reply_handed_over = True
-    adopter._retired_reply_task = runner._retain_background_task(asyncio.create_task(finish()))
+    task = runner._retain_background_task(asyncio.create_task(finish()))
+    task.add_done_callback(log_failure)
+    adopter._retired_reply_task = task
 
 
 def _held_markers(authority):

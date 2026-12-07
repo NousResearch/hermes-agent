@@ -37,7 +37,7 @@ describe('agent page routing (HADESK-380)', () => {
   })
 
   it('keeps every old settings link working', () => {
-    expect(page('panel=history')).toEqual({ kind: 'chats' })
+    expect(page('panel=history')).toEqual({ choice: null, kind: 'overview' })
     expect(page('panel=settings&tab=agent:instructions')).toEqual({ kind: 'instructions' })
     expect(page('panel=settings&tab=agent:general')).toEqual({ kind: 'legacy', section: 'general' })
     expect(page('panel=messaging')).toEqual({ kind: 'legacy', section: 'messaging' })
@@ -84,7 +84,6 @@ describe('agent page routing (HADESK-380)', () => {
       { choice: 'style', kind: 'overview' },
       { choice: 'model', kind: 'overview' },
       { choice: 'approvals', kind: 'overview' },
-      { kind: 'chats' },
       { kind: 'instructions' },
       { collection: 'skills', kind: 'collection' },
       { collection: 'actions', kind: 'collection' },

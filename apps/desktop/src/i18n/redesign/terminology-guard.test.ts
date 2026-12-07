@@ -4,7 +4,6 @@ import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { useAgentSettingsCopy } from '@/app/agent-settings/copy'
-import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
@@ -197,7 +196,6 @@ function redesignCopyModules(): Record<string, unknown> {
     discovery: discoveryCopy('en'),
     firstTime: firstTimeCopy('en'),
     hiddenAgent: hook(useHiddenAgentCopy),
-    history: hook(useHistoryCopy),
     newSession: hook(useNewSessionCopy),
     overviewActions: hook(useOverviewActionsCopy),
     pageFrame: hook(usePageFrameCopy),

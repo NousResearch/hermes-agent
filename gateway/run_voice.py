@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Dict, List, Optional
 
 from agent.i18n import t
+from gateway import access_groups
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
 from gateway.platforms.event import MessageEvent, MessageType
@@ -357,6 +358,10 @@ class GatewayVoiceMixin:
         if channel is not None and callable(labels := getattr(adapter, "_guild_channel_labels", None)):
             if isinstance(current := labels(channel), tuple):
                 source.chat_name, source.chat_topic = current
+        # The speaker's roles in this server (gateway.access_groups); unknown without a cached member.
+        roles = (getattr(member, "roles", None) or ()) if member is not None else None
+        source.sender_role_ids = None if roles is None else frozenset(
+            str(r.id) for r in roles if getattr(r, "id", None) is not None)
         # Serialization drops transport provenance; auth must still follow the receiving bot.
         source._transport_adapter_ref = weakref.ref(adapter)
         return source
@@ -387,7 +392,11 @@ class GatewayVoiceMixin:
         # The /voice join copy never carries the per-event role grant (to_dict drops it), so a
         # role-only speaker was always refused here. Recompute it for THIS speaker against the
         # guild's current member, with the flag's message-path meaning, never the joiner's.
-        if isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
+        # In a governed server the speaker's access group decides: matched through a role, the session
+        # authority fetches the roles fresh before the admission runs.
+        if (access := access_groups.source_resolution(self, source)).governed:
+            source.role_authorized = access.via_role
+        elif isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client else None
             source.role_authorized = guild is not None and adapter._is_allowed_user(

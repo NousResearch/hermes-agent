@@ -10,11 +10,13 @@ must never shadow a shipped provider. Changing this order is a breaking change.
 from __future__ import annotations
 
 import ast
+import contextvars
 import hashlib
 import importlib.metadata
 import importlib.util
 import logging
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional, Tuple, TYPE_CHECKING
@@ -218,14 +220,19 @@ def discover_memory_providers() -> list[tuple[str, str, bool]]:
 
 
 def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
-                         manager=None) -> Optional[MemoryProvider]:
+                         manager=None, hooks_only: bool = False) -> Optional[MemoryProvider]:
     """Load a MemoryProvider by name (bundled, user, project, then pip entry point);
     None if not found or failing to load. Skills register only for the configured
     active provider unless ``register_skills`` is explicit, so inspecting inactive
-    providers leaves no registry side effects. ``manager``: a hosted provider loads into that
-    plugin manager and its host, not the active profile's (``transient_plugin_host``)."""
+    providers leaves no registry side effects. Hooks register only for the active provider,
+    whatever ``register_skills`` says; another provider's load leaves the home's hooks as they are.
+    ``manager``: the provider loads into that plugin manager (and, under ``plugins.isolation: host``,
+    its host), not the active profile's (``transient_plugin_host``), and claims no ``@`` prefix.
+    ``hooks_only``: every registration but hooks and access-group fields is inert (plugin discovery's
+    load, whose instance is dropped: the agent build registers the rest)."""
+    active = name == _get_active_memory_provider()
     if register_skills is None:
-        register_skills = name == _get_active_memory_provider()
+        register_skills = active
 
     provider_dir = find_provider_dir(name)
     entry_point = None if provider_dir else find_provider_entry_point(name)
@@ -240,15 +247,60 @@ def load_memory_provider(name: str, *, register_skills: Optional[bool] = None,
 
     def _load(_dir):
         if provider_dir:
-            return _load_provider_from_dir(provider_dir, register_skills=register_skills, manager=manager)
+            return _load_provider_from_dir(provider_dir, register_skills=register_skills, manager=manager,
+                                           active=active, hooks_only=hooks_only)
         from hermes_cli.plugin_isolation import in_process_import_refusal
         refusal = in_process_import_refusal(f"pip-installed memory provider {name!r}")
         if refusal:
             logger.warning("%s", refusal)
             return None
-        return _load_provider_from_entry_point(entry_point, register_skills=register_skills)
+        return _load_provider_from_entry_point(entry_point, register_skills=register_skills, manager=manager,
+                                               active=active, hooks_only=hooks_only)
 
     return _loader.load_named(name, provider_dir, _load, kind="Memory provider", noun="provider", logger=logger)
+
+
+def load_selected_provider(manager) -> None:
+    """Load the provider ``memory.provider`` selects into *manager*, whose plugin discovery of the active
+    home just ran, keeping only its hooks (and access-group fields) and dropping the instance: they then
+    fire from discovery on (the first gateway message, a forced re-discovery), not only from the first
+    agent build, which registers the rest as before. Nothing to do while *manager* still holds its hooks.
+    Bounded by ``plugins.load_timeout_seconds`` like a general plugin's load: a provider still loading
+    then hooks in once it finishes. A provider that fails is logged; the agent build reports it."""
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins_loader import _resolve_plugin_load_timeout
+    from hermes_cli.profile_memory_config import active_memory_provider
+
+    try:
+        # load_config, as _get_active_memory_provider reads it: the load registers hooks only for that name.
+        name = active_memory_provider(load_config())  # None: built-in store or not a bare name
+        timeout = _resolve_plugin_load_timeout()
+    except (Exception, SystemExit):  # an unreadable config is the sweep's to report, not this step's
+        logger.debug("memory.provider unreadable at plugin discovery", exc_info=True)
+        return
+    if name is None:
+        return
+    with manager._discovery_lock:  # another thread's load may be adding its group
+        if any(source[0] == name for source in manager._memory_hook_registrations):
+            return
+
+    def load() -> None:
+        try:
+            load_memory_provider(name, register_skills=False, manager=manager, hooks_only=True)
+        except (Exception, SystemExit):  # SystemExit too: a provider's register() must not end discovery
+            logger.warning("Memory provider %r failed to load at plugin discovery; its hooks are not registered",
+                           name, exc_info=True)
+
+    if timeout <= 0:
+        load()
+        return
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(load,), daemon=True,
+                              name=f"memory-provider-hooks-{name}")
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        logger.warning("Memory provider %r did not load within %gs at plugin discovery; its hooks follow once it does",
+                       name, timeout)
 
 
 def import_memory_provider_module(name: Optional[str] = None) -> bool:
@@ -334,7 +386,8 @@ def _instantiate_subclass(namespace) -> Optional[MemoryProvider]:
     return None
 
 
-def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True) -> Optional[MemoryProvider]:
+def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True, manager=None,
+                                    active: bool = False, hooks_only: bool = False) -> Optional[MemoryProvider]:
     """Import a provider entry point and extract the MemoryProvider instance: an
     instance, a subclass, a module with ``register(ctx)``, a factory / ``register``
     callable, or a namespace holding a subclass — in that order."""
@@ -350,7 +403,8 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
             pass
     collector = None
     if hasattr(loaded, "register"):
-        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills, active=active,
+                                       hooks_only=hooks_only, manager=manager)
         collector.collect(loaded.register, source=getattr(loaded, "__file__", None))
         if collector.provider:
             return collector.provider
@@ -361,7 +415,8 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
                 return provider
         except TypeError:
             pass
-        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills, active=active,
+                                       hooks_only=hooks_only, manager=manager)
         collector.collect(loaded)
         return collector.provider
 
@@ -374,22 +429,23 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
 
 
 def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
-                            manager=None) -> Optional[MemoryProvider]:
+                            manager=None, active: bool = False, hooks_only: bool = False) -> Optional[MemoryProvider]:
     """Import a provider module; ``register(ctx)`` first, else a top-level subclass."""
     name = provider_dir.name
-    from hermes_cli.plugin_isolation import user_plugin_host
-    host = None if _is_bundled(provider_dir) else (
-        manager._plugin_host() if manager is not None else user_plugin_host())
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode, user_plugin_host
+    host = None if _is_bundled(provider_dir) else user_plugin_host() if manager is None else (
+        manager._plugin_host() if isolation_mode() == ISOLATION_HOST else None)
     if host is not None:
-        return _ProviderCollector(name, register_skills=register_skills, manager=manager).collect_in_host(
-            host, provider_dir, _module_name(provider_dir, name))
+        return _ProviderCollector(name, register_skills=register_skills, active=active, hooks_only=hooks_only,
+                                  manager=manager).collect_in_host(host, provider_dir, _module_name(provider_dir, name))
     mod = _load_package(provider_dir, name)
     if mod is None:
         return None
 
     collector = None
     if hasattr(mod, "register"):
-        collector = _ProviderCollector(name, register_skills=register_skills)
+        collector = _ProviderCollector(name, register_skills=register_skills, active=active, hooks_only=hooks_only,
+                                       manager=manager)
         try:
             collector.collect(mod.register, source=mod.__file__)
         except Exception as e:
@@ -444,12 +500,17 @@ class _ClaimGatedHandler:
 class _ProviderCollector:
     """Plugin context for memory providers: captures ``register_memory_provider``
     (the one call the activation path owns) and delegates other ``register_*``
-    calls to a real ``PluginContext`` so providers have the full plugin surface."""
+    calls to a real ``PluginContext`` so providers have the full plugin surface.
+    Hooks and access-group fields only on a load of the active provider (``active``): listing or
+    inspecting another provider must leave no callback or field of it in this home."""
 
-    def __init__(self, name: str, *, register_skills: bool = True, manager=None):
+    def __init__(self, name: str, *, register_skills: bool = True, active: bool = False, hooks_only: bool = False,
+                 manager=None):
         self.name = name
         self.provider = None
         self._register_skills = register_skills
+        self._active = active
+        self._hooks_only = hooks_only
         self._context = None
         self._manager = manager  # None: the active profile's plugin manager
         self._hook_source = None
@@ -463,7 +524,8 @@ class _ProviderCollector:
         self._hook_source = _hook_source_of(self.name, SimpleNamespace(__file__=source) if source else module)
         manager = self._plugin_context()._manager
         with manager._discovery_lock:
-            manager._drop_fallback_hooks(self._hook_source)
+            if self._active:
+                manager._drop_fallback_hooks(self._hook_source)
             register(self)
 
     def collect_in_host(self, host, provider_dir: Path, module_name: str):
@@ -476,8 +538,9 @@ class _ProviderCollector:
         manager = self._plugin_context()._manager
 
         def drop_hooks() -> None:  # also before a reload into a restarted host: no stale hook proxies
-            with manager._discovery_lock:
-                manager._drop_fallback_hooks(self._hook_source)
+            if self._active:
+                with manager._discovery_lock:
+                    manager._drop_fallback_hooks(self._hook_source)
 
         drop_hooks()
         self.provider = host.load_instance(
@@ -486,10 +549,19 @@ class _ProviderCollector:
         return self.provider
 
     def register_hook(self, hook_name, callback, *, hold_stream=False):
+        if not self._active:
+            from hermes_cli.plugins_ledger import PluginRegistration
+
+            # Inert handle: the provider keeps its disposable-handle contract.
+            return PluginRegistration(kind="hook", key=hook_name, release=lambda: None)
         context = self._plugin_context()
         with context._manager._discovery_lock:
             return context._manager._register_fallback_hook(
                 context, self._hook_source, hook_name, callback, hold_stream=hold_stream)
+
+    def register_access_fields(self, *args, **kwargs):
+        """Access-group fields, like hooks, come only from a load of the active provider."""
+        return self.__getattr__("register_access_fields")(*args, **kwargs) if self._active else None
 
     def register_memory_provider(self, provider):
         self.provider = provider
@@ -539,6 +611,10 @@ class _ProviderCollector:
         Non-``register_*`` attributes raise normally so a typo still fails loudly."""
         if not attr.startswith("register_"):
             raise AttributeError(attr)
+        if self._hooks_only and attr != "register_access_fields":
+            from hermes_cli.plugins_ledger import PluginRegistration
+
+            return lambda *args, **kwargs: PluginRegistration(kind=attr[len("register_"):], key="", release=lambda: None)
 
         def _forward(*args, **kwargs):
             try:

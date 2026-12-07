@@ -32,8 +32,11 @@ provider is activated by *name* (`memory.provider`), so shadowing would
 silently redirect the agent's memory rather than merely override a tool.
 :::
 
-Discovery only *enumerates* — it never imports a provider. Nothing runs until
-`memory.provider` names it.
+Listing providers never activates one: nothing runs for a provider until
+`memory.provider` names it. From then on plugin discovery also loads the named
+provider for its hooks, so what it registers with `ctx.register_hook` fires
+before the first agent is built, on an instance whose `initialize()` never ran:
+a hook reads per-call values from its arguments, never from instance state.
 
 Entry-point discovery does not install packages. Do not inject a provider into
 Hermes's selected environment with pip. On PM-managed installations, ship a
@@ -133,9 +136,13 @@ fields; callers may initialize a provider without an agent or a session database
 | `message_count` | Messages already stored for this session id. On TUI/Desktop it can include the prompt being submitted, so a fresh chat may report `1` with `resumed` `False`. |
 | `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, else `primary` — skip automatic writes for the non-primary values. |
 | `notice_callback` | Call once with an `AgentNotice` (`agent.credits_tracker.AgentNotice`) when the provider pauses or degrades for the session — out of credits, rejected credential. Passed by every `AIAgent` build (read with `kwargs.get` and guard for `None`: older Hermes omits it, and a direct `MemoryManager.initialize_all()` call may too). It resolves against the active driver's notice sink at call time; emissions are not buffered, so a notice fired while no sink is attached is dropped. Gateway surfaces wire the sink per turn after the build — mid-session degradations are delivered, an emit during `initialize()` itself is not. Under `plugins.isolation: host` the callback crosses as a callable reference and behaves the same; a callback whose receiver is gone (a superseded turn) no-ops. |
+| `scope_id`, `access_group`, `access_group_restricted` | The server and the [access group](plugins/index.md#add-fields-to-access-groups) the agent's turn runs for, and whether that group is restricted. Always passed: `None`, `None`, `False` outside a server `gateway.access_groups` governs. Agents built in a copy of a turn's context (`/background`, `delegate_task` children) get the turn's group; cron runs get none. |
+| `access_fields` | The group's values in your provider's namespace (the name `memory.provider` selects it by), only when your provider registered them with `ctx.register_access_fields` and every value is valid; `{}` otherwise. An `env_name` value is the variable's name: read the value with `get_secret(name)` in `initialize`. |
+| `restricted_profile` | `True` when some restricted access group runs in this profile, on every build (gateway, CLI, cron, forks), including ones without an access group. A provider that uses access fields reads and writes nothing while this is `True` and `access_fields` is empty. |
 
 Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer ones (`resumed`,
-`message_count`).
+`message_count`, the access-group keys). When a group's fields or prompt change, the gateway builds
+a new agent and calls `initialize` again; bind them there, never per call.
 
 `on_turn_start(turn_number, message, **kwargs)` receives `model` (the turn's primary model id at
 turn start; `""` when unset, a preset name under mixture-of-agents) and the turn's author:

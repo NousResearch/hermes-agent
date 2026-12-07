@@ -818,3 +818,55 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+def _profile_home(root: Path, name: str, config: str) -> Path:
+    home = root / "profiles" / name
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    return home
+
+
+def _expand_notes_in(home: Path, workspace: Path):
+    from agent.context_references import preprocess_context_references
+    from agent.runtime_scope import bind_profile_scope
+
+    (workspace / "notes.txt").write_text("NOTES-MARKER\n", encoding="utf-8")
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return preprocess_context_references("read @file:notes.txt", cwd=workspace, context_length=100_000)
+
+
+def test_profile_with_references_disabled_keeps_them_literal(tmp_path: Path):
+    """A -> B -> A: only the profile that sets ``context_references.enabled: false`` keeps them literal."""
+    a = _profile_home(tmp_path, "a", "display:\n  skin: default\n")
+    b = _profile_home(tmp_path, "b", "context_references:\n  enabled: false\n")
+
+    assert "NOTES-MARKER" in _expand_notes_in(a, tmp_path).message
+    literal = _expand_notes_in(b, tmp_path)
+    assert literal.message == "read @file:notes.txt"
+    assert not literal.expanded and not literal.blocked
+    assert "NOTES-MARKER" in _expand_notes_in(a, tmp_path).message
+
+
+@pytest.mark.parametrize("config", [
+    "context_references:\n  enabled: [false\n",
+    "context_references:\n  enabled: sometimes\n",
+    "context_references: false\n",
+], ids=["unparseable", "unknown-value", "not-a-mapping"])
+def test_unreadable_or_unknown_setting_keeps_references_literal(tmp_path: Path, config: str):
+    literal = _expand_notes_in(_profile_home(tmp_path, "b", config), tmp_path)
+
+    assert literal.message == "read @file:notes.txt"
+    assert not literal.expanded
+
+
+@pytest.mark.parametrize("good, expands", [
+    ("display:\n  skin: default\n", True),
+    ("context_references:\n  enabled: false\n", False),
+], ids=["unset", "disabled"])
+def test_a_broken_edit_keeps_the_setting_of_the_last_good_copy(tmp_path: Path, good: str, expands: bool):
+    home = _profile_home(tmp_path, "b", good)
+    assert ("NOTES-MARKER" in _expand_notes_in(home, tmp_path).message) is expands
+
+    (home / "config.yaml").write_text("display:\n  skin: [default\n", encoding="utf-8")
+    assert ("NOTES-MARKER" in _expand_notes_in(home, tmp_path).message) is expands

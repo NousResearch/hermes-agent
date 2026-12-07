@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
@@ -100,6 +101,7 @@ _TOPLEVEL_BRIDGE: tuple = (
     ("multiplex_profiles", "multiplex_profiles", "gwdata", None, None),
     *_presence("room_link_url"),
     ("profile_routes", "profile_routes", "none", lambda v: isinstance(v, list), None),
+    ("require_profile_route", "require_profile_route", "none", None, None),
     *_presence("max_concurrent_sessions"),
     ("systemd_watchdog_seconds", "systemd_watchdog_seconds", "nested", None, None),
     ("streaming", "streaming", "dict", None, None),
@@ -544,6 +546,85 @@ def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[],
             Path(home) / "config.yaml", e,
         )
         return fallback()
+
+
+def with_required_routes(home: Path, gw_data: dict) -> dict:
+    """*gw_data* plus ``gateway.require_profile_route`` from a config.yaml the loader could not process:
+    the file itself when it still parses, else its last good copy (``load_user_config_effective``). The
+    gateway.json fallback drops the whole YAML layer, and with it the routes, but must not drop the
+    refusal of unrouted messages. A file that does not parse yet sets the key (:func:`_names_required_routes`),
+    with no copy that holds it, reads as every platform, as a value Hermes cannot read does; a file that
+    does not set it, or cannot be read at all, leaves *gw_data* as it is."""
+    from hermes_cli.config_effective import load_user_config_effective
+    path = Path(home) / "config.yaml"
+    parsed = True
+    try:
+        raw = load_user_config_effective(path, fail_closed=True)
+    except Exception:  # whatever stops the file itself, its last good copy answers
+        logger.debug("Reading %s for gateway.require_profile_route failed", path, exc_info=True)
+        parsed = False
+        try:
+            raw = load_user_config_effective(path)  # the last good copy, else {}
+        except Exception:
+            logger.warning("Could not re-read %s for gateway.require_profile_route", path, exc_info=True)
+            raw = {}
+    found, value = _bridge_lookup(raw, raw.get("gateway"), gw_data, "require_profile_route", "none")
+    if found:
+        return {**gw_data, "require_profile_route": value}
+    if not parsed and _names_required_routes(path):
+        from gateway.profile_routing import EVERY_PLATFORM
+        logger.warning("%s does not parse and sets gateway.require_profile_route, which no good copy of it "
+                       "holds: read as every platform", path)
+        return {**gw_data, "require_profile_route": [EVERY_PLATFORM]}
+    return gw_data
+
+
+# ``require_profile_route`` where a key stands: at the start of a line, or after ``{`` or ``,`` in a flow mapping.
+_ROUTE_KEY = re.compile(r"""(?:^|[{,])\s*(["']?)require_profile_route\1\s*:""")
+
+
+def _names_required_routes(path: Path) -> bool:
+    """Whether the text of *path*, a config.yaml that does not parse, sets ``require_profile_route``: the
+    key outside a comment (the shipped template carries it commented out), on a line that does not set
+    it to an explicit none (``[]``, ``false``, an empty text). Only the file backend's own file has text
+    to look at; any error reads as no."""
+    from hermes_cli.config_backend import FileBackend, get_config_backend
+    try:
+        if type(get_config_backend()) is not FileBackend:
+            return False
+        data = path.read_bytes()  # config-reader: ok — the file backend's own file, which does not parse
+        text = data.decode("utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else data.decode("utf-8-sig", errors="replace")
+    except Exception:
+        logger.debug("Looking at %s for gateway.require_profile_route failed", path, exc_info=True)
+        return False
+    lines = (_uncommented(line) for line in text.splitlines())
+    return any(_ROUTE_KEY.search(line) and not _sets_none(line) for line in lines)
+
+
+def _uncommented(line: str) -> str:
+    """*line* up to its YAML comment: a ``#`` at its start or after whitespace, outside quotes."""
+    quote = None
+    for i, char in enumerate(line):
+        if quote is not None:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
+
+
+def _sets_none(line: str) -> bool:
+    """*line* is the key alone with an explicit none (``require_profile_route: []``). A key whose value
+    follows on later lines (a block list) is not."""
+    import hermes_yaml as yaml
+    from agent.skill_utils import parse_platform_names
+    try:
+        entry = yaml.safe_load(line.strip())
+    except yaml.YAMLError:
+        return False
+    value = entry.get("require_profile_route") if isinstance(entry, dict) and len(entry) == 1 else None
+    return value is not None and parse_platform_names(value) == frozenset()
 
 
 def load_yaml_layer(home: Path, gw_data: dict) -> None:

@@ -26,7 +26,7 @@ narrower routes (`hermes_cli/gateway_chat_commands.py`).
 setting to this local session (its next turn and `config.get`), saving config.yaml only where the
 handler does; `client-local (cli_only)` commands are terminal/UI features of a client.
 
-91 registry commands: 26 control, 18 read, 47 refused.
+92 registry commands: 26 control, 18 read, 48 refused.
 
 | Command | Gateway (`slash.exec`) | Classic CLI | Ink | Desktop | ACP | Notes |
 |---|---|---|---|---|---|---|
@@ -82,6 +82,7 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/plan` | control | HermesCLI._handle_plan_command | slash.exec | slash.exec | slash.exec |  |
 | `/platforms` | read | HermesCLI._cmd_platforms | slash.exec | unavailable: terminal | slash.exec |  |
 | `/plugins` | refused | HermesCLI._cmd_plugins | slash.exec | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
+| `/policy` | refused | HermesCLI._handle_policy_command | slash.exec: refused | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
 | `/profile` | read | HermesCLI._handle_profile_command | slash.exec | action: profile | slash.exec |  |
 | `/prompt` (/compose) | refused | HermesCLI._handle_prompt_compose_command | local | unavailable: terminal | slash.exec: refused | client-local (cli_only) |
 | `/queue` (/q) | refused | HermesCLI._cmd_queue | local | action: queue | prompt.submit |  |

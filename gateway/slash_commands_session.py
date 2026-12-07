@@ -322,7 +322,10 @@ class GatewaySessionCommandsMixin:
             from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
-        _reset_process_scoped_tool_state()
+        # Shared by every session of the process: a governed server's admin resets only their own session.
+        from gateway.slash_access import acts_on_host
+        if acts_on_host(self, source):
+            _reset_process_scoped_tool_state()
 
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock

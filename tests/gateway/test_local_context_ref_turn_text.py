@@ -123,6 +123,19 @@ async def test_a_refused_local_turn_answers_with_its_refusal(project, monkeypatc
     assert isinstance(reply, str) and 'refused' in reply
 
 
+@pytest.mark.asyncio
+async def test_a_profile_with_references_disabled_keeps_the_cli_text_literal(project, monkeypatch):
+    from gateway.session_cli_turn import cli_turn, cli_turn_scope
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / 'config.yaml').write_text('context_references:\n  enabled: false\n', encoding='utf-8')
+    api_text = _API_ONLY_PREFIXES['voice']('read @file:notes.txt')
+    with cli_turn_scope('adm-1', {'api_text': api_text}):
+        prepared = await _prepare(_runner(monkeypatch, 128_000), _event('read @file:notes.txt'))
+        sent = cli_turn('adm-1').get('api_text')
+    assert prepared == 'read @file:notes.txt' and sent == api_text
+
+
 async def _history():
     return []
 

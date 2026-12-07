@@ -293,6 +293,18 @@ for key, value in (("group_allowed_chats_env", "MY_CHAT_GROUP_ALLOWED_CHATS"),
 ctx.register_platform(**kwargs)
 ```
 
+### Access groups
+
+A platform whose servers `gateway.access_groups` can govern (groups per server that admit senders by user id or role and choose the profile a message runs in) declares three more fields:
+
+| Field | Type / default | Effect |
+|---|---|---|
+| `access_groups` | `bool = False` | The adapter asks the runner at intake and passes the sender's roles to `build_source`. A listed server of a platform without it refuses every message. |
+| `restricted_profile_values` | `dict = {}` | `{dotted config key: value}` a profile that a restricted group of the platform runs in must hold, for settings the adapter reads (Discord: `{"discord.history_backfill": False}`). The baseline check fails a platform that declares none. |
+| `restricted_forbidden_tools` | `tuple = ()` | Tool names such a profile must not resolve to: the platform's own tools that reach past the turn's channel (Discord: `discord`, `discord_admin`). The baseline check fails a platform that declares none. |
+
+The adapter reaches access groups only through the gateway runner, feature-detected like the fields above (`getattr(runner, "_access_group_intake", None)`). Before it builds a source, `_access_group_intake(adapter, scope_id=..., user_id=..., role_ids=..., is_bot=...)` returns `None` for a server that is not governed (the adapter's own allowlist decides), else `(admitted, via_role)`; the adapter then passes the roles it read to `build_source(..., sender_role_ids=frozenset(...))`, and the group resolves on them. When the adapter re-checks a queued message's roles, `_access_group_recheck(source, role_ids)` returns `None` for a server that is not governed, else whether a group still admits the sender. Both refuse on an error. The Discord adapter (`plugins/platforms/discord/adapter_authorization.py`) is the reference.
+
 ## Public helpers for platform plugins
 
 A platform adapter needs more of core than a tool plugin does. These names are public: `hermes plugins

@@ -741,6 +741,7 @@ gateway:
     disabled_for_platform: "**{name}** 技能在 {platform} 上已停用。\n啟用方式：`hermes skills config`"
     stacked_disabled: "此堆疊呼叫中的 **{names}** 技能在 {platform} 上已停用。\n啟用方式：`hermes skills config`"
     stacked_load_failed: "無法載入 /{command} 的堆疊技能。"
+    restricted_group: "⛔ 在此伺服器上，你的存取群組無法使用 /{command} 等技能與技能組合指令。"
     gate_off: "技能寫入批准已關閉（skills.write_approval）。請用 /skills approval on 啟用，再用 /skills pending 在此檢視暫存的寫入。"
     unknown_subcommand: "此平台不支援這個 /skills 子指令。可用：pending、approve <id>、reject <id>、diff <id>、approval <on|off>。（搜尋／安裝僅限 CLI。）"
     diff_truncated: "\n…（已截斷 — 完整差異見 ~/.hermes/pending/skills/{pending_id}.json）"
@@ -1565,6 +1566,8 @@ slash:
     description: "中斷執行中的回合，並停止此工作階段的背景子代理與程序"
   discard:
     description: "捨棄 Hermes 重新啟動時遺失的回合，讓此聊天的佇列繼續執行"
+  policy:
+    description: "管理伺服器的存取群組 (gateway.access_groups)"
   pause:
     description: "全域暫停新工作（緊急停止）；'/pause off' 恢復"
   deny:

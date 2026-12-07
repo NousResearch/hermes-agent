@@ -156,6 +156,17 @@ class PlatformEntry:
     # True: a configured env allowlist turns the unauthorized-DM default from "pair" into "ignore"
     # (the owner restricted access; unknown senders get no pairing code).
     allowlist_suppresses_pairing: bool = False
+    # True: this platform's servers can be governed by ``gateway.access_groups`` (the adapter passes
+    # the sender's roles to ``build_source``). A platform without it whose servers are listed there
+    # refuses every message from them.
+    access_groups: bool = False
+    # ``{dotted config key: value}`` a profile that a restricted access group of this platform runs in
+    # must set (Discord: ``{"discord.history_backfill": False}``); checked by ``gateway.access_check``.
+    restricted_profile_values: dict = field(default_factory=dict)
+    # Tool names a profile that a restricted access group of this platform runs in must not resolve to:
+    # the platform's own tools that reach past the turn's channel (Discord: ``discord``, ``discord_admin``
+    # take any channel, server or member id). Checked by ``gateway.access_check``; none declared fails.
+    restricted_forbidden_tools: tuple = ()
     # --- send ---
     # send_message native target syntax, see ``gateway.platforms.send_targets``. A hint, not an
     # authority like ``parse_target_ref_fn``: None / NOT_EXPLICIT fall back to core's generic id

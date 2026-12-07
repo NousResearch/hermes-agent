@@ -519,6 +519,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if diff and not stat_only:
             self._print_diff_body(diff, _t("diff.stat_hint"))
 
+    # ---- /policy --------------------------------------------------------------------------
+    def _handle_policy_command(self, command: str):
+        """Handle /policy — the access groups of a server (``gateway.access_groups``), as a bot owner."""
+        from gateway.slash_commands_policy import run_cli
+        print(run_cli(command.strip().partition(" ")[2]))
+
     def _print_diff_body(self, diff: str, stat_hint: str, limit: int = 400, total: int = 0) -> None:
         """Print a diff, capped at ``limit`` lines (of ``total`` when its sender cut it) with a pointer to the --stat form."""
         print()

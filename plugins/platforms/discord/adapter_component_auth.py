@@ -21,17 +21,21 @@ def component_chat_context(interaction, thread_cls) -> tuple[str, Optional[str],
 def _component_check_auth(
     interaction, allowed_user_ids: Optional[set], allowed_role_ids: Optional[set],
     live_auth: Optional[Callable[[Any], Optional[bool]]] = None,
+    access: Optional[Callable[[Any], Optional[bool]]] = None,
 ) -> bool:
     """Shared user-or-role OR authorization for component button clicks.
     Allow on: DISCORD/GATEWAY_ALLOW_ALL_USERS, user in DISCORD/GATEWAY_ALLOWED_USERS, a role in the
     role allowlist, or pairing-store approval. Role allowlist with no ``roles`` (DM) rejects (fail closed).
     ``allowed_user_ids`` is the adapter's connect-time snapshot: a user (or ``*``) admitted only there is confirmed
     with ``live_auth`` (the gateway's per-call check), and an explicit False falls through to the role
-    and pairing grants.
+    and pairing grants. ``access`` is the adapter's access-group verdict for the click: in a governed
+    server (not ``None``) it alone decides, and allow-all, the allowlists and pairing admit nobody.
     """
     user = getattr(interaction, "user", None)
     if user is None or getattr(user, "id", None) is None:
         return False
+    if access is not None and (verdict := access(interaction)) is not None:
+        return verdict is True
     # Scope-aware reads: interaction tasks inherit the owning profile's secret-scope contextvar;
     # under multiplex a raw os.getenv could return ANOTHER profile's allow-all flag.
     # Scope-aware reads (issue #72348): component interactions are dispatched from discord.py tasks

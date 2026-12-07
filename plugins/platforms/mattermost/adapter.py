@@ -10,19 +10,23 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import mimetypes
 import os
 import re
+import secrets
+import time
 from pathlib import Path
 from urllib.parse import unquote as _unquote
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task
-from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
+from gateway.platforms.helpers import bounded_put, cancel_task
+from gateway.platforms.base import ExecApprovalPrompt, gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
@@ -48,6 +52,24 @@ _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
 
+# --- Interactive button layer (exec-approval cards) ---
+_CALLBACK_PATH = "/mm-callback/"   # route prefix; the trailing path component is the per-startup secret
+_CALLBACK_MAX_BODY = 16 * 1024     # callback JSON is tiny; larger bodies are not ours
+_CALLBACK_PENDING_CAP = 200        # bounded card registry; bounded_put evicts the oldest
+_CALLBACK_TTL_SECONDS = 3600       # registry entry lifetime; the approval gate's own timeout settles first
+_EXPIRED_NOTICE = "⌛ Approval expired — no command was waiting."  # mirrors gateway/relay/prompt_resolvers.py
+_ALREADY_RESOLVED_NOTICE = "This approval was already answered."  # a concurrent tap claimed the card first
+_SETTLED_ELSEWHERE_NOTICE = "✅ Answered elsewhere — this card is settled."  # typed answer or another surface
+_PICKER_PROVIDER_PAGE = 8  # provider buttons per picker card page
+_PICKER_MODEL_PAGE = 8     # model buttons per picker card page
+_PICKER_CAP = 50           # bounded model-picker registry (post_id → state)
+_PICKER_EXPIRED_NOTICE = "⌛ This picker expired — run /model again."
+_CLARIFY_EXPIRED_NOTICE = "⌛ This question expired — no answer was waiting."
+_CONFIRM_EXPIRED_NOTICE = "⌛ This confirmation expired — the command is no longer waiting."
+_SLASH_BRIDGE_PLUGIN_ID = "com.hermes-agent.slash-bridge"  # native autocomplete bridge plugin
+_SLASH_BRIDGE_MAX_COMMANDS = 80       # registration cap (registry is ~60; keeps the payload sane)
+_RESOLUTION_WORDS = {"once": "once", "session": "for this session", "always": "permanently"}
+
 
 def _with_mentions_disabled(payload: dict[str, Any]) -> dict[str, Any]:
     """Return a post payload that prevents Mattermost from firing mentions."""
@@ -60,6 +82,43 @@ def _channel_id_set(raw: Any) -> set:
     """Parse a list or comma-separated string of channel IDs into a stripped set."""
     items = raw if isinstance(raw, list) else str(raw).split(",")
     return {str(c).strip() for c in items if str(c).strip()}
+
+
+_SLASH_COMMAND_NAMES: Optional[frozenset] = None
+
+
+def _is_registered_slash_command(text: str) -> bool:
+    """True when *text* starts with '/' and names a Hermes command (canonical or alias).
+
+    Slash-bridge posts arrive exactly as typed ("/model …") and carry no @mention, so the channel
+    mention gate must not discard them. Mattermost clients intercept "/" before the server, so a
+    "/" prefix reaching a channel at all is an explicit invocation routed through the bridge —
+    never ambient chatter. Unknown names stay gated."""
+    global _SLASH_COMMAND_NAMES
+    stripped = (text or "").lstrip()
+    if len(stripped) < 2 or stripped[0] != "/":
+        return False
+    head = stripped[1:].split(None, 1)[0].lower()
+    if not head:
+        return False
+    if _SLASH_COMMAND_NAMES is None:
+        try:
+            from hermes_cli.commands import COMMAND_REGISTRY
+            names = set()
+            for cmd in COMMAND_REGISTRY:
+                names.add(cmd.name.lower())
+                names.update(str(alias).lower() for alias in cmd.aliases)
+            _SLASH_COMMAND_NAMES = frozenset(names)
+        except Exception:  # health: allow BLE001 -- registry introspection is defensive; empty name set is the safe fallback
+            _SLASH_COMMAND_NAMES = frozenset()
+    return head in _SLASH_COMMAND_NAMES
+
+
+def _consume_cb_task_result(task: Any) -> None:
+    """A retire edit's own failure is debug noise, never a crash: the approval already settled and
+    nothing in the callback layer may raise into the event loop's unhandled-task handler."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("Mattermost: card retire task failed", exc_info=task.exception())
 
 
 def _post_result(data: dict[str, Any], error: str) -> SendResult:
@@ -106,6 +165,8 @@ class MattermostAdapter(BasePlatformAdapter):
 
     splits_long_messages = True  # send() chunks via truncate_message(MAX_POST_LENGTH)
     serial_receive_loop = True  # the WebSocket loop awaits each event before reading the next
+    # NOTE: no _EA_ACTION_STYLES override — the base mapping {"once": "primary", "deny": "danger"}
+    # is already valid Mattermost vocabulary (default/primary/danger); "good" is Slack-only.
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.MATTERMOST)
@@ -123,6 +184,23 @@ class MattermostAdapter(BasePlatformAdapter):
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
         self._dedup = MessageDeduplicator()
+        # Interactive-button callback layer: listener config (env-over-YAML via the shared readers,
+        # never os.getenv), the per-startup secret path component, and the bounded pending-card
+        # registry (request_id → card state) that callback taps are matched against.
+        self._cb_bind = str(_extra_or_secret(config.extra, "callback_bind", "MATTERMOST_CALLBACK_BIND", "0.0.0.0") or "0.0.0.0")
+        try:
+            self._cb_port = int(_extra_or_secret(config.extra, "callback_port", "MATTERMOST_CALLBACK_PORT", "18766"))
+        except (TypeError, ValueError):
+            self._cb_port = 18766
+        self._cb_host = str(_extra_or_secret(config.extra, "callback_host", "MATTERMOST_CALLBACK_HOST", "127.0.0.1") or "127.0.0.1")
+        self._cb_secret = str(_get_scoped_secret("MATTERMOST_CALLBACK_SECRET", "") or secrets.token_urlsafe(16))
+        self._cb_runner: Any = None  # aiohttp.web.AppRunner serving the callback route
+        self._cb_pending: dict[str, Any] = {}  # request_id → {post_id, channel_id, session_key, created}
+        self._cb_settle_tasks: set = set()  # in-flight retire edits (approval-wait observers)
+        self._mm_pickers: dict[str, Any] = {}  # post_id → model-picker state (bounded by _PICKER_CAP)
+        self._mm_clarifies: dict[str, Any] = {}  # post_id → clarify card state
+        self._mm_confirms: dict[str, Any] = {}  # post_id → slash-confirm card state
+        self._slash_register_task: Any = None  # in-flight native-autocomplete registration pass
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
         """Whether an inbound Mattermost sender is an explicitly configured peer bot.
@@ -179,6 +257,71 @@ class MattermostAdapter(BasePlatformAdapter):
 
     async def _api_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._api("POST", path, payload)
+
+    # --- Native slash-command registration (Hermes Slash Bridge plugin) ---
+
+    async def _api_plugin(self, method: str, path: str,
+                          payload: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+        """{method} {base_url}/plugins/{path}. Returns None — not {} — when the plugin is absent,
+        so callers can distinguish 'not installed' from 'installed, empty response'."""
+        import aiohttp
+        url = f"{self._base_url}/plugins/{path.lstrip('/')}"
+        try:
+            async with getattr(self._session, method.lower())(
+                    url, headers=self._headers(), json=payload,
+                    timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status >= 400:
+                    return None
+                return await resp.json()
+        except (TimeoutError, aiohttp.ClientError, TypeError, AttributeError):
+            return None
+
+    async def _register_slash_commands(self) -> None:
+        """Register Hermes's slash commands with the Slash Bridge plugin so Mattermost's native
+        "/" autocomplete lists them. Team-scoped: Mattermost has no global command scope outside
+        team channels, so there is one registration per team the bot belongs to. Idempotent
+        (re-registering updates in place) and strictly non-fatal: without the plugin the typed
+        " /cmd" fallback stays in place and this logs one info line per connect."""
+        try:
+            from hermes_cli.commands import COMMAND_REGISTRY
+            raw_teams = await self._api_get("users/me/teams")
+            teams = raw_teams if isinstance(raw_teams, list) else []  # endpoint returns a list
+            labels = {str(t.get("id")): str(t.get("name") or t.get("id"))
+                      for t in teams if isinstance(t, dict) and t.get("id")}
+            team_ids = list(labels)
+            # A bot may belong to no team at all (DMs don't require one) — registration is
+            # user-side scoped, so an explicit team id keeps autocomplete working regardless.
+            extra_ids = (_extra_or_secret(self.config.extra, "slash_team_id",
+                                          "MATTERMOST_SLASH_TEAM_ID", "") or "")
+            for tid in (part.strip() for part in extra_ids.split(",")):
+                if tid and tid not in team_ids:
+                    team_ids.append(tid)
+                    labels[tid] = tid
+            if not team_ids:
+                return
+            defs = [c for c in COMMAND_REGISTRY if not c.cli_only][:_SLASH_BRIDGE_MAX_COMMANDS]
+            if not defs:
+                return
+            for team_id in team_ids:
+                data = await self._api_plugin("POST", f"{_SLASH_BRIDGE_PLUGIN_ID}/register", {
+                    "commands": [{
+                        "trigger": c.name,
+                        "display_name": "/" + c.name,
+                        "description": (c.description or "")[:120],
+                        "auto_complete": True,
+                        "hint": c.args_hint or "",
+                        "team_id": team_id,
+                    } for c in defs]})
+                if data is None:
+                    logger.info(
+                        "Mattermost: Slash Bridge plugin not installed — native autocomplete inactive")
+                    return
+                logger.info(
+                    "Mattermost: slash commands registered (team=%s, registered=%d, skipped=%d)",
+                    labels.get(team_id, team_id),
+                    len(data.get("registered") or []), len(data.get("skipped") or []))
+        except Exception:
+            logger.debug("Mattermost: slash-command registration failed", exc_info=True)
 
     def _last_post_failure_is_broken_thread_root(self) -> bool:
         """Return True only for clear invalid/missing Mattermost thread roots."""
@@ -256,14 +399,23 @@ class MattermostAdapter(BasePlatformAdapter):
         self._bot_user_id, self._bot_username = me["id"], me.get("username", "")
         logger.info(
             "Mattermost: authenticated as @%s (%s) on %s", self._bot_username, self._bot_user_id, self._base_url)
+        await self._start_callback_listener()
         self._ws_task = asyncio.create_task(self._ws_loop())
         self._mark_connected()
         self._wire_plugin_handlers(None)  # plugin-registered native handlers
+        # Native "/" autocomplete: hand the command list to the Slash Bridge plugin (non-fatal,
+        # no-op without the plugin). Runs in the background so connect() is never delayed.
+        self._slash_register_task = asyncio.create_task(self._register_slash_commands())
         return True
 
     async def disconnect(self) -> None:
         self._closing = True
+        await self._stop_callback_listener()
         await cancel_task(self._ws_task)
+        for task in list(self._cb_settle_tasks):
+            task.cancel()
+        if self._slash_register_task is not None:
+            self._slash_register_task.cancel()
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
         if self._ws:
@@ -540,6 +692,12 @@ class MattermostAdapter(BasePlatformAdapter):
         mention_patterns = [f"@{self._bot_username}", f"@{self._bot_user_id}"]
         has_mention = any(pattern.lower() in message_text.lower() for pattern in mention_patterns)
         if require_mention and channel_id not in free_channels and not has_mention:
+            if _is_registered_slash_command(message_text):
+                # Slash-bridge posts arrive exactly as typed ("/model …") with no @mention. A "/"
+                # prefix reaching a channel at all means the client routed a registered command
+                # through the bridge — that is an explicit invocation, not ambient chatter.
+                logger.debug("Mattermost: slash command accepted without @mention (channel=%s)", channel_id)
+                return message_text
             logger.debug("Mattermost: skipping non-DM message without @mention (channel=%s)", channel_id)
             return None
         if has_mention:  # strip the @mention so the agent sees clean input
@@ -634,6 +792,641 @@ class MattermostAdapter(BasePlatformAdapter):
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,
             media_urls=media_urls, media_types=media_types,
             channel_prompt=resolve_channel_prompt(self.config.extra, channel_id, None)))
+
+    # --- Interactive buttons (exec-approval cards) ---
+    #
+    # Mattermost renders legacy ``props.attachments[].actions[]`` buttons (proven on client v11.7;
+    # ``mm_blocks`` does not render there, and a JSON-*string* attachment is server-stripped to
+    # null). The integration callback does NOT echo the action ``id`` back (verified 2026-12-06 tap
+    # log), so everything a tap needs to route rides in ``integration.context``. Taps resolve through
+    # the SAME gateway gate typed ``/approve`` uses (``approval.gate.resolve_gateway_approval_card``)
+    # with the tapping user's own identity as the actor — no new trust path.
+
+    _CALLBACK_CHOICES = frozenset({"once", "session", "always", "deny"})
+
+    async def _start_callback_listener(self) -> None:
+        """Serve the button-callback route (idempotent: a reconnect keeps the running listener).
+
+        A bind failure leaves the listener down and ``_send_exec_approval_prompt`` fails, so the
+        runner's button→text fallback keeps typed ``/approve`` working — dead buttons never go out.
+        """
+        import aiohttp.web
+        if self._cb_runner is not None:
+            return
+        app = aiohttp.web.Application(client_max_size=_CALLBACK_MAX_BODY)
+        app.router.add_post(_CALLBACK_PATH + "{secret}", self._handle_mm_callback)
+        runner = aiohttp.web.AppRunner(app, access_log=None)
+        try:
+            await runner.setup()
+            await aiohttp.web.TCPSite(runner, self._cb_bind, self._cb_port).start()
+        except Exception as exc:  # health: allow BLE001 -- listener bind failure degrades to typed /approve; already logged with context
+            logger.warning("Mattermost: callback listener failed on %s:%s — %s "
+                           "(approval cards fall back to typed /approve)", self._cb_bind, self._cb_port, exc)
+            await runner.cleanup()
+            return
+        self._cb_runner = runner
+        logger.info("Mattermost: button-callback listener on %s:%s", self._cb_bind, self._cb_port)
+
+    async def _stop_callback_listener(self) -> None:
+        runner, self._cb_runner = self._cb_runner, None
+        if runner is not None:
+            try:
+                await runner.cleanup()
+            except Exception:
+                logger.debug("Mattermost: callback listener cleanup failed", exc_info=True)
+
+    @staticmethod
+    def _mm_update_response(message: str) -> dict[str, Any]:
+        """Native settlement: Mattermost's server replaces the tapped card in place via the
+        ``update`` field (verified live 2026-12-06, TAP-U probe: message swapped, props and
+        attachments cleared — no separate PUT needed). ``props: {}`` strips the buttons so a
+        settled card never keeps dead widgets."""
+        return {"update": {"message": message, "props": {}}}
+
+    @staticmethod
+    def _mm_error_response(message: str) -> dict[str, Any]:
+        """MM v10.5+ renders ``error.message`` below the interactive content — the right vehicle
+        for refusals and late taps, where the card must stay untouched (no update → no settlement,
+        so an approved card is never overwritten by a second tap)."""
+        return {"error": {"message": message}}
+
+    @staticmethod
+    def _hash_user_id(user_id: Any) -> str:
+        """Log-safe user identity (full ids and callback bodies stay out of INFO)."""
+        return hashlib.sha256(str(user_id or "").encode()).hexdigest()[:8]
+
+    def _mm_callback_url(self) -> str:
+        return f"http://{self._cb_host}:{self._cb_port}{_CALLBACK_PATH}{self._cb_secret}"
+
+    async def _retire_callback_card(self, post_id: str, reason: str) -> None:
+        """Settle a card the tap handler never touched — the approval wait ended by a typed answer,
+        another surface, timeout, session close, or interrupt. ``edit_message`` PATCHes the message
+        only, which leaves the buttons alive, so this PATCHes ``props: {}`` instead (verified live
+        2026-12-06: attachments cleared, message untouched). Only a typed answer needs a new header;
+        a timeout already had its body rewritten by the runner's own notice, preserved as-is."""
+        if not post_id:
+            return
+        payload: dict[str, Any] = {"props": {}}
+        if reason == "resolved":
+            current = await self._api_get(f"posts/{post_id}")
+            body = str(current.get("message") or "")
+            payload["message"] = f"{_SETTLED_ELSEWHERE_NOTICE}\n\n{body}".strip()
+        data = await self._api("PUT", f"posts/{post_id}/patch", payload)
+        if data:
+            logger.info("Mattermost: card retired without a tap (post=%s reason=%s)", post_id, reason)
+        else:
+            logger.debug("Mattermost: card retire failed (post=%s reason=%s)", post_id, reason)
+
+    async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
+        """Render ``prompt`` as a legacy-attachment button card. The base template method built the
+        shared text and the ``(label, choice, style)`` rows; this only maps them to widgets.
+
+        Action ids are sanitized to ``appr<request_id><choice>``: Mattermost's do-action route
+        only matches ``[A-Za-z0-9]+`` — colons, dashes, and underscores 404 at the router before
+        the action is ever found (verified live 2026-12-06). The id never round-trips anyway: the
+        routing payload (``rid``/``ch``) rides in the integration context; the session key stays
+        server-side in the pending registry.
+        ``success=False`` on any failure so the runner falls back to the typed ``/approve`` prompt.
+        The approval wait is observed before the card is posted (``observe_gateway_settle``): a wait
+        that ends without a tap — typed ``/approve`` / ``/deny``, timeout, session close, interrupt —
+        retires the card's buttons so no dead widgets survive the outcome.
+        """
+        if self._cb_runner is None or not prompt.request_id:
+            return SendResult(success=False, error="Mattermost callback listener unavailable")
+        request_id = str(prompt.request_id)  # narrowed for the settle closures (Pyright: no Optional)
+        # Observe the wait before the card exists (Discord's ordering). The tap handler settles via
+        # its response and marks its registry entry ``settled``; this observer stands down then, and
+        # owns the card only when the wait ended by another path. ``armed`` gates on the registry
+        # entry existing, so a settle that lands while the post is in flight is not lost.
+        loop = asyncio.get_running_loop()
+        settle_state: dict[str, Any] = {"reason": None, "armed": False, "done": False}
+
+        def _retire_after_settle() -> None:
+            if settle_state["done"] or not settle_state["armed"] or settle_state["reason"] is None:
+                return
+            settle_state["done"] = True
+            entry = self._cb_pending.get(request_id)
+            if entry is None or entry.get("settled"):
+                return  # the tap handler owns this card (its response settles it in place)
+            self._cb_pending.pop(request_id, None)  # claim: exactly one settle
+            task = loop.create_task(
+                self._retire_callback_card(str(entry.get("post_id") or ""), settle_state["reason"]))
+            self._cb_settle_tasks.add(task)
+            task.add_done_callback(self._cb_settle_tasks.discard)
+            task.add_done_callback(_consume_cb_task_result)
+
+        def _on_settle(reason: str) -> None:
+            settle_state["reason"] = reason
+            loop.call_soon_threadsafe(_retire_after_settle)
+
+        from approval.gate import observe_gateway_settle
+        if not observe_gateway_settle(prompt.session_key, request_id, _on_settle):
+            # Already gone before the card existed: taps answer the ⌛ notice themselves.
+            logger.debug("Mattermost: approval card request already settled (request=%s)",
+                         request_id[:24])
+        safe_rid = "".join(ch for ch in str(prompt.request_id) if ch.isalnum())
+        actions = [{
+            "id": f"appr{safe_rid}{choice}",
+            "name": str(label)[:100] or choice,
+            "type": "button",
+            "style": style or "default",
+            "integration": {"url": self._mm_callback_url(),
+                            "context": {"rid": prompt.request_id, "ch": choice}},
+        } for label, choice, style in prompt.actions]
+        # truncate_message returns Markdown-safe CHUNKS; the card is one post — first chunk only
+        # (a split preview means the base already sent the full command ahead of the card).
+        chunks = self.truncate_message(self.format_message(prompt.text), MAX_POST_LENGTH)
+        text = chunks[0] if chunks else ""
+        payload = _with_mentions_disabled({
+            "channel_id": prompt.chat_id, "message": text,
+            "props": {"attachments": [{"text": "", "actions": actions}]},
+        })
+        data = await self._api_post("posts", payload)
+        if not data or "id" not in data:
+            return SendResult(success=False, error=self._last_post_error or "Failed to post approval card")
+        bounded_put(self._cb_pending, prompt.request_id,
+                    {"post_id": data["id"], "channel_id": prompt.chat_id,
+                     "session_key": prompt.session_key, "request_id": prompt.request_id,
+                     "created": time.monotonic()}, _CALLBACK_PENDING_CAP)
+        logger.info("Mattermost: approval card posted (request_id=%s, post_id=%s)", prompt.request_id, data["id"])
+        settle_state["armed"] = True
+        _retire_after_settle()  # a settle that landed while the card was in flight
+        return SendResult(success=True, message_id=data["id"])
+
+    async def _handle_mm_callback(self, request: Any) -> Any:
+        """One button tap. Defense in depth (the listener is LAN-reachable): secret path →
+        pending-card match → sender authorization gate → the card's own authority recheck inside
+        ``resolve_gateway_approval_card`` (one critical section, same as typed ``/approve``).
+        Settled outcomes answer with the native ``update`` field (the card is replaced in place,
+        buttons stripped, then tombstoned so late taps get an error instead of an overwrite);
+        refusals and unknown cards answer with ``error`` and leave the card untouched. Payload
+        bodies are never logged; user ids are hashed at INFO."""
+        import aiohttp.web
+        secret = request.match_info.get("secret", "")
+        if not secret or not hmac.compare_digest(secret, self._cb_secret):
+            logger.warning("Mattermost: callback rejected — unknown secret path (peer %s)", request.remote)
+            return aiohttp.web.json_response({"id": "mm-callback-rejected"}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:  # health: allow BLE001 -- malformed callback body is a 400 boundary, not adapter failure
+            return aiohttp.web.json_response({"id": "mm-callback-bad-request"}, status=400)
+        if not isinstance(payload, dict):
+            return aiohttp.web.json_response({"id": "mm-callback-bad-request"}, status=400)
+        user_id = str(payload.get("user_id") or "")
+        user_name = str(payload.get("user_name") or "").lstrip("@")
+        raw_context = payload.get("context")
+        context = raw_context if isinstance(raw_context, dict) else {}
+        rid, choice = str(context.get("rid") or ""), str(context.get("ch") or "")
+        # channel_id is only a fallback; the pending registry's own post_id/channel are authoritative.
+        channel_id = str(payload.get("channel_id") or "")
+        logger.info("Mattermost: button callback user=%s choice=%s request=%s",
+                    self._hash_user_id(user_id), choice[:24], rid[:24])
+        entry = self._cb_pending.get(rid)
+        pick_kind = str(context.get("pk") or "")
+        if pick_kind:  # interactive-layer taps: model picker, clarify, slash confirm
+            tapped = str(payload.get("post_id") or "")
+            token = str(context.get("v") or "")
+            if pick_kind == "cl":
+                return await self._handle_mm_clarify_tap(tapped, token, user_id, user_name)
+            if pick_kind == "sc":
+                return await self._handle_mm_confirm_tap(tapped, token, user_id, user_name)
+            return await self._handle_mm_picker_tap(tapped, pick_kind, token, user_id, user_name)
+        if entry is not None:
+            if entry.get("settled"):
+                # Settled (or claimed by a concurrent tap): inform, never overwrite the outcome.
+                return aiohttp.web.json_response(self._mm_error_response(_ALREADY_RESOLVED_NOTICE))
+            if time.monotonic() - float(entry.get("created") or 0.0) > _CALLBACK_TTL_SECONDS:
+                self._cb_pending.pop(rid, None)
+                logger.debug("Mattermost: callback for TTL-expired card (request=%s)", rid[:24])
+                return aiohttp.web.json_response(self._mm_update_response(_EXPIRED_NOTICE))
+        else:
+            # Unknown rid (gateway restarted, or tombstone long gone): touch nothing — an update
+            # here could overwrite a card that was already settled.
+            logger.debug("Mattermost: callback for unknown card (request=%s)", rid[:24])
+            return aiohttp.web.json_response(self._mm_error_response(_EXPIRED_NOTICE))
+        if choice not in self._CALLBACK_CHOICES:
+            return aiohttp.web.json_response(self._mm_error_response(_EXPIRED_NOTICE))
+        chat_id = str(entry.get("channel_id") or channel_id)
+        session_key = str(entry.get("session_key") or "")
+        text = ""
+        try:
+            from approval.gate import resolve_gateway_approval_card
+            from gateway.approval_actor import approval_refusal, refusal_text
+            # Chat type for a faithful authorization check (best effort; identity is what gates see).
+            chat_type = "dm"
+            ch = await self._api_get(f"channels/{chat_id}") if chat_id else {}
+            if ch.get("type"):
+                chat_type = _CHANNEL_TYPE_MAP.get(ch["type"], "channel")
+            # Platform gate: a sender the adapter would never admit cannot answer approvals.
+            # None ("no check registered") is NOT a refusal — the approval gate's own authority
+            # check below is the authority, exactly as for typed /approve.
+            if self._is_sender_authorized(user_id, chat_type, chat_id) is False:
+                # Refuse WITHOUT claiming: the card stays answerable by an authorized user.
+                text = "You are not authorized to answer this approval."
+                return aiohttp.web.json_response(self._mm_error_response(text))
+            # Approval authority gate (the relay's own check): "only X can answer this approval".
+            # extra carries the platform admin list; request_id + choice scope the check to THIS
+            # card's request and its slash floor — the canonical Telegram button pattern.
+            if requester := approval_refusal(session_key, user_id, extra=self.config.extra,
+                                             request_id=rid, choice=choice):
+                text = refusal_text(requester)
+                return aiohttp.web.json_response(self._mm_error_response(text))
+            # Claim before resolve (Telegram's concurrent-tap guard): a second tap finds nothing
+            # and gets the already-resolved notice instead of re-settling a settled card.
+            claimed = self._cb_pending.pop(rid, None)
+            if claimed is None:
+                text = _ALREADY_RESOLVED_NOTICE
+                return aiohttp.web.json_response(self._mm_error_response(text))
+            # Resolve FIRST, render after: a tap after the wait timed out (count == 0) is not
+            # "Approved" (the #63501 lesson). The gate rechecks this card's own request, the
+            # Deny-only mark, and the clicker's authority in one critical section.
+            count = resolve_gateway_approval_card(session_key, choice, rid,
+                                                  actor_id=user_id, extra=self.config.extra)
+            if count:
+                who = f" — @{user_name}" if user_name else ""
+                text = (f"❌ Denied{who}" if choice == "deny"
+                        else f"✅ Approved {_RESOLUTION_WORDS.get(choice, choice)}{who}")
+            else:
+                text = _EXPIRED_NOTICE
+            # Native settlement: the update field in the response replaces this card in place and
+            # strips its buttons (TAP-U probe, verified 2026-12-06). Tombstone it afterwards so a
+            # late tap gets "already answered" instead of an update that overwrites the outcome.
+            claimed["settled"] = True
+            claimed["created"] = time.monotonic()
+            bounded_put(self._cb_pending, rid, claimed, _CALLBACK_PENDING_CAP)
+            return aiohttp.web.json_response(self._mm_update_response(text))
+        except Exception:
+            logger.exception("Mattermost: callback handling failed (request=%s)", rid[:24])
+            # A raised gate must not leave dead buttons: settle with the best known text. No
+            # tombstone — an unknown-rid re-tap answers with an error and touches nothing.
+            return aiohttp.web.json_response(self._mm_update_response(text or _EXPIRED_NOTICE))
+
+    # --- Model picker (native card; taps drill provider → model) ---
+
+    def _picker_action(self, label: str, kind: str, value: Any = "") -> dict[str, Any]:
+        """One picker button. The action id is alnum-only (MM's do-action route charset); the real
+        routing value rides in the integration context, exactly like approval-card taps."""
+        safe = "".join(ch for ch in str(value) if ch.isalnum())[:40]
+        return {"id": f"pick{kind}{safe}", "name": str(label)[:100] or kind, "type": "button",
+                "integration": {"url": self._mm_callback_url(), "context": {"pk": kind, "v": str(value)}}}
+
+    @staticmethod
+    def _page_slice(items: list, page: int, size: int) -> tuple[list, int, int]:
+        """``(page_items, page, total_pages)`` with the page clamped into range."""
+        total_pages = max(1, (len(items) + size - 1) // size)
+        page = min(max(page, 0), total_pages - 1)
+        start = page * size
+        return items[start:start + size], page, total_pages
+
+    def _provider_buttons(self, state: dict[str, Any], page: int) -> tuple[list, int, int]:
+        """Paginated provider buttons (``mp:<slug>``), a page counter, and Cancel."""
+        page_items, page, total_pages = self._page_slice(
+            state.get("providers") or [], page, _PICKER_PROVIDER_PAGE)
+        actions = []
+        for p in page_items:
+            slug = str(p.get("slug") or "")
+            count = p.get("total_models") or len(p.get("models") or [])
+            label = f"{p.get('name') or slug} ({count})"
+            if p.get("is_current"):
+                label = f"✓ {label}"
+            actions.append(self._picker_action(label, "mp", slug))
+        if total_pages > 1:
+            if page > 0:
+                actions.append(self._picker_action("◀ Prev", "mpv", page - 1))
+            actions.append(self._picker_action(f"{page + 1}/{total_pages}", "noop"))
+            if page + 1 < total_pages:
+                actions.append(self._picker_action("Next ▶", "mpv", page + 1))
+        actions.append(self._picker_action("Cancel", "mx"))
+        state["provider_page"] = page
+        return actions, page, total_pages
+
+    def _model_buttons(self, state: dict[str, Any], page: int) -> tuple[list, int, int]:
+        """Paginated model buttons (``mm:<global index>``), paging, Back, and Cancel."""
+        models = state.get("model_list") or []
+        page_items, page, total_pages = self._page_slice(models, page, _PICKER_MODEL_PAGE)
+        base = page * _PICKER_MODEL_PAGE
+        actions = []
+        for offset, model_id in enumerate(page_items):
+            label = str(model_id)
+            if str(model_id) == str(state.get("current_model") or ""):
+                label = f"✓ {label}"
+            actions.append(self._picker_action(label, "mm", base + offset))
+        if total_pages > 1:
+            if page > 0:
+                actions.append(self._picker_action("◀ Prev", "mg", page - 1))
+            actions.append(self._picker_action(f"{page + 1}/{total_pages}", "noop"))
+            if page + 1 < total_pages:
+                actions.append(self._picker_action("Next ▶", "mg", page + 1))
+        actions.append(self._picker_action("◀ Back", "mb"))
+        actions.append(self._picker_action("Cancel", "mx"))
+        state["model_page"] = page
+        return actions, page, total_pages
+
+    def _picker_text(self, state: dict[str, Any], page: int, total_pages: int) -> str:
+        page_note = f" — page {page + 1}/{total_pages}" if total_pages > 1 else ""
+        if state.get("stage") == "models":
+            pname = state.get("selected_provider_name") or state.get("selected_provider") or ""
+            total = int(state.get("selected_total") or len(state.get("model_list") or []))
+            shown = len(state.get("model_list") or [])
+            more = f"\n\n_{total - shown} more available (provider list capped)._ " if total > shown else ""
+            return f"⚙ **Model**{page_note}\n\nProvider: **{pname}**\nSelect a model:{more}"
+        return (f"⚙ **Model**{page_note}\n\nCurrent: `{state.get('current_model') or '?'}` "
+                f"({state.get('current_provider') or '?'})\n\nSelect a provider:")
+
+    async def _patch_card(self, post_id: str, message: str, actions: Optional[list] = None) -> bool:
+        """PATCH a card in place: the message plus, when given, a fresh actions row; no *actions*
+        clears the buttons (``props: {}``). Verified live 2026-12-06 — props clear, message
+        replaced — and this is the one update primitive that works outside a tap response."""
+        if not post_id:
+            return False
+        payload: dict[str, Any] = {"message": message, "props": {}}
+        if actions:
+            payload["props"] = {"attachments": [{"text": "", "actions": actions}]}
+        return bool(await self._api("PUT", f"posts/{post_id}/patch", payload))
+
+    async def _picker_render(self, state: dict[str, Any], stage: str, page: int = 0) -> bool:
+        """Re-render the picker card for *stage* (``providers`` / ``models``) at *page*."""
+        state["stage"] = stage
+        actions, page, total_pages = (
+            self._model_buttons(state, page) if stage == "models"
+            else self._provider_buttons(state, page))
+        return await self._patch_card(str(state.get("post_id") or ""),
+                                      self._picker_text(state, page, total_pages), actions)
+
+    async def send_model_picker(self, chat_id: str, providers: list, current_model: str,
+                                current_provider: str, session_key: str, on_model_selected: Any,
+                                metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Native ``/model`` picker: a paginated provider card whose taps drill down to that
+        provider's models; a selection runs *on_model_selected* (the gateway's switch callback) and
+        the card settles with the text it returns. One picker per chat — a new card drops the old
+        one's state. ``SendResult(success=False)`` leaves the text listing to the caller."""
+        if self._cb_runner is None or not providers:
+            return SendResult(success=False, error="Mattermost model picker unavailable")
+        for stale in [pid for pid, st in self._mm_pickers.items() if st.get("chat_id") == chat_id]:
+            self._mm_pickers.pop(stale, None)
+        state: dict[str, Any] = {
+            "post_id": "", "chat_id": chat_id, "providers": list(providers),
+            "session_key": session_key, "on_model_selected": on_model_selected,
+            "current_model": str(current_model or ""), "current_provider": str(current_provider or ""),
+            "stage": "providers", "provider_page": 0, "model_page": 0,
+            "selected_provider": "", "selected_provider_name": "", "model_list": [],
+            "selected_total": 0, "created": time.monotonic()}
+        actions, page, total_pages = self._provider_buttons(state, 0)
+        payload = _with_mentions_disabled({
+            "channel_id": chat_id, "message": self._picker_text(state, page, total_pages),
+            "props": {"attachments": [{"text": "", "actions": actions}]}})
+        data = await self._api_post("posts", payload)
+        if not data or "id" not in data:
+            return SendResult(success=False, error=self._last_post_error or "Failed to post model picker")
+        state["post_id"] = str(data["id"])
+        bounded_put(self._mm_pickers, state["post_id"], state, _PICKER_CAP)
+        logger.info("Mattermost: model picker posted (post_id=%s, providers=%d)",
+                    state["post_id"], len(providers))
+        return SendResult(success=True, message_id=state["post_id"])
+
+    @staticmethod
+    def _to_int(raw: Any, default: int = 0) -> int:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    async def _selection_warning(model_id: str, provider_slug: str) -> Any:
+        """The gateway's expensive-selection warning (pricing/capability guard), or None."""
+        try:
+            from hermes_cli.model_selection_guards import combined_selection_warning
+            return await asyncio.to_thread(combined_selection_warning, model_id, provider=provider_slug)
+        except Exception:  # health: allow BLE001 -- selection-warning helper is optional; None means no warning
+            return None
+
+    async def _picker_switch(self, state: dict[str, Any], model_id: str) -> None:
+        """Run the gateway's switch callback and settle the card with its result text."""
+        post_id = str(state.get("post_id") or "")
+        callback = state.get("on_model_selected")
+        if not callable(callback):
+            self._mm_pickers.pop(post_id, None)
+            await self._patch_card(post_id, "⌛ This picker expired — run /model again.")
+            return
+        try:
+            switch = cast(Any, callback)
+            result_text = await switch(str(state.get("chat_id") or ""), model_id,
+                                       str(state.get("selected_provider") or ""))
+        except Exception:
+            logger.exception("Mattermost: model picker switch failed")
+            result_text = "❌ Model switch failed — see the gateway log."
+        self._mm_pickers.pop(post_id, None)
+        await self._patch_card(post_id, str(result_text or "Model switched."))
+
+    async def _handle_mm_picker_tap(self, post_id: str, kind: str, value: str,
+                                    user_id: str, user_name: str) -> Any:
+        """One picker tap. Authority is the card's opener (or an admin) via ``picker_refusal`` on
+        the switch callback the gateway attached its opener authority to — same rule as Telegram."""
+        import aiohttp.web
+        from gateway.approval_actor import picker_refusal, refusal_text
+        state = self._mm_pickers.get(post_id)
+        if state is None:
+            return aiohttp.web.json_response(self._mm_error_response(_PICKER_EXPIRED_NOTICE))
+        if requester := picker_refusal(state.get("on_model_selected"), user_id, extra=self.config.extra):
+            logger.info("Mattermost: picker tap refused user=%s", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
+        if kind == "noop":  # page-counter button
+            return aiohttp.web.json_response({})
+        if kind == "mx":
+            self._mm_pickers.pop(post_id, None)
+            await self._patch_card(post_id, "⚙ Model picker closed.")
+            return aiohttp.web.json_response({})
+        if kind == "mpv":
+            await self._picker_render(state, "providers", self._to_int(value))
+            return aiohttp.web.json_response({})
+        if kind == "mp":
+            provider = next((p for p in state.get("providers") or []
+                             if str(p.get("slug") or "") == value), None)
+            if provider is None:
+                return aiohttp.web.json_response(self._mm_error_response(_PICKER_EXPIRED_NOTICE))
+            state["selected_provider"] = str(provider.get("slug") or value)
+            state["selected_provider_name"] = str(provider.get("name") or value)
+            state["model_list"] = list(provider.get("models") or [])
+            state["selected_total"] = int(provider.get("total_models") or len(state["model_list"]))
+            await self._picker_render(state, "models", 0)
+            return aiohttp.web.json_response({})
+        if kind == "mg":
+            await self._picker_render(state, "models", self._to_int(value))
+            return aiohttp.web.json_response({})
+        if kind == "mb":
+            await self._picker_render(state, "providers", self._to_int(state.get("provider_page") or 0))
+            return aiohttp.web.json_response({})
+        if kind in ("mm", "mc"):
+            idx = self._to_int(value, -1)
+            models = state.get("model_list") or []
+            if idx < 0 or idx >= len(models):
+                return aiohttp.web.json_response(self._mm_error_response(_PICKER_EXPIRED_NOTICE))
+            model_id = str(models[idx])
+            if kind == "mm":  # first tap: warn on expensive/capability-guarded selections
+                warning = await self._selection_warning(model_id, str(state.get("selected_provider") or ""))
+                if warning is not None:
+                    actions = [self._picker_action("Switch anyway", "mc", idx),
+                               self._picker_action("Cancel", "mx")]
+                    await self._patch_card(post_id, f"⚠️ **{warning.title}**\n\n{warning.message}", actions)
+                    return aiohttp.web.json_response({})
+            await self._picker_switch(state, model_id)
+            return aiohttp.web.json_response({})
+        return aiohttp.web.json_response({})
+
+    # --- Clarify + slash-confirm cards ---
+
+    async def send_clarify(self, chat_id: str, question: str, choices: Optional[list],
+                           clarify_id: str, session_key: str,
+                           metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Native clarify card: numbered buttons (one per choice) plus "✏️ Other (type answer)",
+        which flips the entry to text capture. Open-ended questions, multi-select clarifications,
+        and oversized option lists fall back to the base text prompt (numbered list + the
+        gateway's text intercept) — no half-working cards."""
+        async def _text_fallback() -> SendResult:
+            return await super(MattermostAdapter, self).send_clarify(
+                chat_id, question, choices, clarify_id, session_key, metadata)
+
+        if not choices or self._cb_runner is None:
+            return await _text_fallback()
+        options = [str(c) for c in choices]
+        try:
+            from approval.clarify_gateway import get_pending
+            pending = get_pending(clarify_id)
+            if pending is None or getattr(pending, "multi_select", False):
+                return await _text_fallback()
+            if pending.choices:
+                options = [str(c) for c in pending.choices]
+        except Exception:  # health: allow BLE001 -- choices are best-effort; text fallback covers registry gaps
+            logger.debug("[mattermost] clarify choices unavailable", exc_info=True)
+        if not options or len(options) > 8:
+            return await _text_fallback()
+        body = "❓ " + str(question) + "\n\n" + "\n".join(
+            f"{i + 1}. {c}" for i, c in enumerate(options))
+        actions = [self._picker_action(str(i + 1), "cl", i) for i in range(len(options))]
+        actions.append(self._picker_action("✏️ Other (type answer)", "cl", "other"))
+        payload = _with_mentions_disabled({
+            "channel_id": chat_id, "message": body[:MAX_POST_LENGTH],
+            "props": {"attachments": [{"text": "", "actions": actions}]}})
+        data = await self._api_post("posts", payload)
+        if not data or "id" not in data:
+            return await _text_fallback()
+        bounded_put(self._mm_clarifies, str(data["id"]),
+                    {"post_id": str(data["id"]), "chat_id": chat_id, "clarify_id": clarify_id,
+                     "session_key": session_key, "choices": options, "created": time.monotonic()},
+                    _PICKER_CAP)
+        logger.info("Mattermost: clarify card posted (clarify_id=%s, post_id=%s)", clarify_id, data["id"])
+        return SendResult(success=True, message_id=str(data["id"]))
+
+    async def retire_clarify_card(self, clarify_id: str, notice: str) -> None:
+        """The gateway calls this when a clarify ends without a tap (timeout, session reset,
+        superseding prose): strip the card's buttons and show *notice* — no dead widgets."""
+        for pid, entry in list(self._mm_clarifies.items()):
+            if str(entry.get("clarify_id") or "") == str(clarify_id):
+                self._mm_clarifies.pop(pid, None)
+                await self._patch_card(pid, str(notice or _CLARIFY_EXPIRED_NOTICE))
+                return
+
+    async def send_slash_confirm(self, chat_id: str, title: str, message: str, session_key: str,
+                                 confirm_id: str, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        """Three-button slash-command confirmation: Approve Once / Always Approve / Cancel, resolved
+        through ``approval.slash_confirm.resolve`` (the runner's stored handler runs there)."""
+        if self._cb_runner is None:
+            return SendResult(success=False, error="Mattermost callback listener unavailable")
+        heading = f"⚠️ **{title}**\n\n" if title else ""
+        body = f"{heading}{message}"[:MAX_POST_LENGTH]
+        actions = [self._picker_action("Approve Once", "sc", "once"),
+                   self._picker_action("Always Approve", "sc", "always"),
+                   self._picker_action("Cancel", "sc", "cancel")]
+        payload = _with_mentions_disabled({
+            "channel_id": chat_id, "message": body,
+            "props": {"attachments": [{"text": "", "actions": actions}]}})
+        data = await self._api_post("posts", payload)
+        if not data or "id" not in data:
+            return SendResult(success=False, error=self._last_post_error or "Failed to post confirmation")
+        bounded_put(self._mm_confirms, str(data["id"]),
+                    {"post_id": str(data["id"]), "chat_id": chat_id, "confirm_id": confirm_id,
+                     "session_key": session_key, "created": time.monotonic()}, _PICKER_CAP)
+        logger.info("Mattermost: slash-confirm card posted (confirm_id=%s, post_id=%s)",
+                    confirm_id, data["id"])
+        return SendResult(success=True, message_id=str(data["id"]))
+
+    async def _handle_mm_clarify_tap(self, post_id: str, token: str,
+                                     user_id: str, user_name: str) -> Any:
+        """One clarify tap: an option resolves the open question with that choice's text; "Other"
+        flips the entry to text capture and strips the buttons (the next message answers)."""
+        import aiohttp.web
+        from gateway.approval_actor import clarify_refusal, refusal_text
+        entry = self._mm_clarifies.get(post_id)
+        if entry is None:
+            return aiohttp.web.json_response(self._mm_error_response(_CLARIFY_EXPIRED_NOTICE))
+        clarify_id = str(entry.get("clarify_id") or "")
+        if requester := clarify_refusal(clarify_id, user_id, extra=self.config.extra):
+            return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
+        if token == "other":
+            flipped = False
+            try:
+                from approval.clarify_gateway import mark_awaiting_text
+                flipped = mark_awaiting_text(clarify_id)
+            except Exception:
+                logger.debug("Mattermost: mark_awaiting_text failed", exc_info=True)
+            if not flipped:
+                self._mm_clarifies.pop(post_id, None)
+                return aiohttp.web.json_response(self._mm_update_response(_CLARIFY_EXPIRED_NOTICE))
+            await self._patch_card(post_id, "❓ Go ahead — type your answer in the next message.")
+            return aiohttp.web.json_response({})
+        idx = self._to_int(token, -1)
+        options = list(entry.get("choices") or [])
+        try:
+            from approval.clarify_gateway import get_pending
+            pending = get_pending(clarify_id)
+            if pending is not None and pending.choices:
+                options = [str(c) for c in pending.choices]
+        except Exception:  # health: allow BLE001 -- choices are best-effort; text fallback covers registry gaps
+            logger.debug("[mattermost] clarify choices unavailable", exc_info=True)
+        if idx < 0 or idx >= len(options):
+            return aiohttp.web.json_response(self._mm_error_response(_CLARIFY_EXPIRED_NOTICE))
+        answer = str(options[idx])
+        try:
+            from approval.clarify_gateway import resolve_gateway_clarify
+            resolved = resolve_gateway_clarify(clarify_id, answer)
+        except Exception:
+            logger.exception("Mattermost: clarify resolve failed")
+            resolved = False
+        self._mm_clarifies.pop(post_id, None)
+        who = f" — @{user_name}" if user_name else ""
+        text = f"✅ Answered: {answer}{who}" if resolved else _CLARIFY_EXPIRED_NOTICE
+        return aiohttp.web.json_response(self._mm_update_response(text))
+
+    async def _handle_mm_confirm_tap(self, post_id: str, choice: str,
+                                     user_id: str, user_name: str) -> Any:
+        """One slash-confirm tap: once/always/cancel → ``approval.slash_confirm.resolve`` (which
+        pops before running, so a double tap cannot run the handler twice); the card settles with
+        the handler's output text when it returns one."""
+        import aiohttp.web
+        from gateway.approval_actor import slash_confirm_refusal, refusal_text
+        entry = self._mm_confirms.get(post_id)
+        if entry is None:
+            return aiohttp.web.json_response(self._mm_error_response(_CONFIRM_EXPIRED_NOTICE))
+        session_key = str(entry.get("session_key") or "")
+        confirm_id = str(entry.get("confirm_id") or "")
+        if requester := slash_confirm_refusal(session_key, confirm_id, user_id, extra=self.config.extra):
+            return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
+        if choice not in ("once", "always", "cancel"):
+            return aiohttp.web.json_response(self._mm_error_response(_CONFIRM_EXPIRED_NOTICE))
+        self._mm_confirms.pop(post_id, None)  # claim first: exactly one resolve
+        result_text = None
+        try:
+            from approval import slash_confirm as slash_confirm_mod
+            result_text = await slash_confirm_mod.resolve(session_key, confirm_id, choice)
+        except Exception:
+            logger.exception("Mattermost: slash-confirm resolve failed")
+        labels = {"once": "✅ Approved once", "always": "✅ Approved permanently", "cancel": "✖️ Cancelled"}
+        who = f" — @{user_name}" if user_name else ""
+        text = f"{labels[choice]}{who}"
+        if result_text:
+            text = f"{text}\n\n{result_text}"
+        await self._patch_card(post_id, text[:MAX_POST_LENGTH])
+        return aiohttp.web.json_response({})
 
 
 # --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---

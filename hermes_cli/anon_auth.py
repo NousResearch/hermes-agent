@@ -883,7 +883,7 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
                 f"it's free, or try again in {wait}. {signin}").rstrip()
     if reason == "rate_limited":
         provider = (_PROVIDER_CHAT if in_chat else _PROVIDER_TERMINAL) if door else ""
-        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, signin, provider) if part)
+        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
 
 

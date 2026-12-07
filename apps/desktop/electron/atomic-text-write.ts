@@ -5,9 +5,8 @@
  * hits a full disk (ENOSPC), a quota, or a crash mid-write leaves the user's
  * file empty or cut short. Here the new text goes to a sibling temp file,
  * is fsynced, then renamed over the target: the target holds either the old
- * text or the new text, never neither. (Claude Desktop changelog v18.19841.1
- * fixed "a Files pane save emptying the file on a full disk"; Hermes' REST
- * twin `POST /api/fs/write-text` already saves this way via
+ * text or the new text, never neither. (Hermes' REST twin
+ * `POST /api/fs/write-text` already saves this way via
  * `utils/files.py::atomic_write_text`.)
  *
  * `target` must already be the real path (callers resolve symlinks), so a
@@ -34,11 +33,10 @@ export interface AtomicTextWriteOptions {
 const errorCode = (error: unknown) =>
   error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code) : ''
 
+// A fixed-size name: copying the target's basename in would overflow the
+// 255-byte name limit for a long (but valid) file name and fail every save.
 const tempPathFor = (target: string) =>
-  path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.hermes-save-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`
-  )
+  path.join(path.dirname(target), `.hermes-save-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`)
 
 async function renameOver(temp: string, target: string, text: string, platform: NodeJS.Platform) {
   for (let attempt = 1; ; attempt += 1) {
@@ -85,17 +83,13 @@ export async function writeTextFileAtomic(target: string, text: string, options:
     try {
       await options.checkTemp?.(temp)
       await handle.writeFile(text, 'utf8')
+      // Through the open handle, never by path: a temp name swapped for a link
+      // after the check must not hand these bits to some other file. A new file
+      // gets what a plain write would have given it (0666 minus umask).
+      await handle.chmod(mode ?? 0o666 & ~process.umask())
       await handle.sync()
     } finally {
       await handle.close()
-    }
-
-    if (mode !== undefined) {
-      await fs.promises.chmod(temp, mode)
-    } else {
-      // A new file gets what a plain write would have given it (0666 minus umask).
-      const umask = process.umask()
-      await fs.promises.chmod(temp, 0o666 & ~umask)
     }
 
     await renameOver(temp, target, text, options.platform ?? process.platform)
@@ -107,15 +101,33 @@ export async function writeTextFileAtomic(target: string, text: string, options:
   }
 }
 
-/** The real path a save should replace: a symlink's final target, or `filePath` when nothing is there yet. */
-export async function realSaveTarget(filePath: string) {
+// Linux and macOS give up on a link chain after 40 / 32 hops (ELOOP).
+const MAX_LINK_HOPS = 40
+
+/** The real path a save should replace: a symlink's final target, or `filePath`
+ *  when nothing is there yet. A dangling link resolves to the file it names, so
+ *  the save creates that file (as a plain write would) instead of replacing the
+ *  link itself with a regular file. */
+export async function realSaveTarget(filePath: string, hops = 0): Promise<string> {
   try {
     return await fs.promises.realpath(filePath)
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') {
-      return filePath
+    if (errorCode(error) !== 'ENOENT') {
+      throw error
     }
-
-    throw error
   }
+
+  const link = await fs.promises.lstat(filePath).catch(() => null)
+
+  if (!link?.isSymbolicLink()) {
+    return filePath
+  }
+
+  if (hops >= MAX_LINK_HOPS) {
+    throw Object.assign(new Error(`Too many symbolic links: ${filePath}`), { code: 'ELOOP' })
+  }
+
+  const named = path.resolve(path.dirname(filePath), await fs.promises.readlink(filePath))
+
+  return realSaveTarget(named, hops + 1)
 }

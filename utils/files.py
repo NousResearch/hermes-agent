@@ -864,11 +864,10 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
         # is what keeps the comments on an entry edited in place. Walks backwards because del and
         # insert renumber the entries after them, and those are already done.
         survivors = [(-1, -1), *_seq_survivors(dst, src, _unchanged)]
-        # The lines after the last entry (the next section's comments) stay after whichever entry
-        # ends up last. That node changes exactly when the gaps after the last survivor differ.
-        last_old, last_new = survivors[-1]
-        moved = len(dst) - last_old != len(src) - last_new
-        rest = _take_following(dst, len(dst) - 1) if moved else ""
+        # The lines after the last entry are the next section's banner, and they sit on whichever
+        # entry ends up last: take them off the old tail and give them to the new one. Both helpers
+        # do nothing when the old entry carries no following lines.
+        rest = _take_following(dst, len(dst) - 1)
         old_end, new_end = len(dst), len(src)
         for old_at, new_at in reversed(survivors):
             at, new_start = old_at + 1, new_at + 1

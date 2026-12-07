@@ -383,3 +383,47 @@ model:
         assert client is not None
         host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
         assert host == "opencode.ai", f"expected the provider default host, got {host!r}"
+
+    @pytest.mark.parametrize("rt_base,expected_url", [
+        ("https://api.z.ai/api/anthropic", "https://api.z.ai/api/paas/v4"),
+        ("https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/paas/v4"),
+        ("https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/coding/paas/v4"),
+    ])
+    def test_zai_anthropic_wire_main_session_keeps_openai_vision_endpoint(
+        self, isolated_home, monkeypatch, rt_base, expected_url
+    ):
+        _write_config(isolated_home, "model:\n  provider: zai\n  default: glm-5\n")
+        monkeypatch.setenv("GLM_API_KEY", "sk-zai-test")
+        _seed_models_dev(monkeypatch, {"zai": {"id": "zai", "models": {"glm-5.3-flash": {
+            "id": "glm-5.3-flash", "attachment": True,
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+        }}}})
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        prov, client, model = resolve_vision_provider_client(main_runtime={
+            "provider": "zai", "model": "glm-5", "base_url": rt_base,
+            "api_key": "sk-zai-test", "api_mode": "anthropic_messages",
+        })
+        assert (prov, model) == ("zai", "glm-5.3-flash")
+        assert type(client).__name__ == "OpenAI"
+        assert str(getattr(client, "base_url", "")).rstrip("/") == expected_url
+
+    @pytest.mark.parametrize("rt_base,expected_key", [
+        ("https://opencode.ai/zen/go/v1", "sk-test"),
+        ("https://runtime.example.com/v1", "no-key-required"),
+    ])
+    def test_named_provider_no_key_placeholder_on_builtin_origin_resolves_env_key(
+        self, isolated_home, monkeypatch, rt_base, expected_key
+    ):
+        _write_config(isolated_home, "model:\n  provider: opencode-go\n  default: kimi-k3.1-pro\n")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        _prov, client, _model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go", "model": "kimi-k3.1-pro", "base_url": rt_base,
+            "api_key": "no-key-required", "api_mode": "chat_completions",
+        })
+        assert client is not None
+        assert client.api_key == expected_key

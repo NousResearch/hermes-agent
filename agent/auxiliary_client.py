@@ -131,7 +131,7 @@ def aux_probe_mode():
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
 from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
-from agent.custom_entry_pool import custom_runtime_name, entry_scoped_pool, pool_for_aux_provider
+from agent.custom_entry_pool import builtin_pool_address, custom_runtime_name, entry_scoped_pool, pool_for_aux_provider
 from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from tools.connectors.data_use import bind_session_data_use, session_data_use
@@ -5365,15 +5365,15 @@ def _vision_main_provider_client(
             main_provider,
         )
         return None, None
-    # Use the live main endpoint from set_runtime_main() (custom: else the configured one). A named
-    # provider keeps its identity, but the session key is only valid at the endpoint it was issued
-    # for, never at the provider's built-in default (same as _try_main_provider_route).
     is_custom = main_provider == "custom" or main_provider.startswith("custom:")
     live_base, live_key, live_mode = runtime.get("base_url"), runtime.get("api_key") or None, runtime.get("api_mode")
     if not live_base and is_custom:
         live_base, live_key, live_mode = _resolve_custom_runtime()
+    if main_provider == "zai" and live_base and (h := base_url_hostname(live_base)) in ("api.z.ai", "open.bigmodel.cn") and urlparse(live_base).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
+        live_base = f"https://{h}/api/paas/v4"
+    if not is_custom and live_key == "no-key-required" and live_base and (b := builtin_pool_address(main_provider)) and base_url_origin(live_base) == base_url_origin(b):
+        live_key = None
     rpc_base_url, rpc_api_key = (live_base, live_key) if live_base else (None, None)
-    # The runtime wire belongs to the chat model; a provider vision default can use another one.
     pin_mode = live_base and (is_custom or vision_model == main_model)
     rpc_api_mode = (resolved_api_mode or live_mode or None) if pin_mode else resolved_api_mode
     rpc_client, rpc_model = resolve_provider_client(

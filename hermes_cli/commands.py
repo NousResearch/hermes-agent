@@ -309,7 +309,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("usage", "Show token usage and rate limits; `reset` redeems a banked Codex limit reset", "Info",
                args_hint="[reset [--force]]"),
     CommandDef("login", "Sign in with a Nous account (keeps your connectors)", "Info",
-               busy_policy="dispatch", desktop="settings"),
+               args_hint="[plugin]", busy_policy="dispatch", desktop="settings"),
     CommandDef("billing", "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan", "Info",
                args_hint="[topup|upgrade]", subcommands=("topup", "upgrade")),
     CommandDef("insights", "Show usage insights and analytics", "Info",

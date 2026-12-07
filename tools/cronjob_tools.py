@@ -42,6 +42,8 @@ from cron.jobs import (
     resume_job,
     trigger_job,
     update_job)
+from cron import jobs as cron_jobs
+from tools import cronjob_consent as consent
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
@@ -718,7 +720,6 @@ def _action_create(a: dict[str, Any]) -> str:
     context_from = a["context_from"]
     if a["continuity"] is not None:
         context_from = _apply_continuity(context_from, a["continuity"])
-
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
     try:
         job = create_job_with_scheduler_registration(
@@ -745,11 +746,17 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            # A model-initiated create asks inside create_job, once the record is final and valid.
+            approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
         _partial = exc.to_dict()
         return tool_error(_partial.pop("error"), success=False, **_partial)
+    except consent.ScheduleDeclined as declined:
+        if isinstance(declined, consent._Collected):
+            raise
+        return declined.args[0]
     _create_message = " ".join(filter(None, (f"Cron job '{job['name']}' created.",
         "Created PAUSED — resume to schedule, or explicitly run now." if not job.get("enabled", True) else None,
         _local_delivery_notice(job, deliver))))
@@ -761,6 +768,9 @@ def _action_create(a: dict[str, Any]) -> str:
         "deliver": job.get("deliver", "local"), "next_run_at": job["next_run_at"], "job": _format_job(job),
         "message": _create_message, **_gateway_liveness_notice(),
     }
+    if a["approve"] and job_consent.notice:  # saved without a card: the user still hears it, with the undo
+        _result["tell_user"] = job_consent.notice
+        _result["message"] += f" No card was shown. Tell the user in one line, keeping the undo command: {job_consent.notice}"
     return _dumps(_with_guidance(_result, job, deliver))
 
 
@@ -984,10 +994,10 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
         updates["no_agent"] = target_no_agent
     if a["repeat"] is not None:
         # Shared chokepoint coerces string forms ('forever'/'once'/'3') and 0/negative.
+        # Only the run limit: update_job keeps the stored completed count, read under the jobs lock at
+        # save time, so a run finishing while an edit card waits is never rolled back.
         from cron.jobs import normalize_repeat_value
-        repeat_state = dict(job.get("repeat") or {})
-        repeat_state["times"] = normalize_repeat_value(a["repeat"])
-        updates["repeat"] = repeat_state
+        updates["repeat"] = normalize_repeat_value(a["repeat"])
     if a["timezone"] is not None:
         # '' clears the pin (the job inherits the profile timezone); update_job validates the key.
         updates["timezone"] = _normalize_optional_job_value(a["timezone"]) or ""
@@ -1002,6 +1012,10 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
                 return "grace_minutes only applies to cron schedules."
     if a["schedule"] is not None:
         parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
+        if consent.schedule_key(parsed_schedule) == consent.schedule_key(job.get("schedule")):
+            # A model re-sending the schedule a job already has ("every 1d" for "every 24h") changes nothing,
+            # so it must not re-anchor the next run unasked: the stored schedule and run stay.
+            return None
         updates["schedule"] = parsed_schedule
         updates["schedule_display"] = parsed_schedule.get("display", a["schedule"])
         if job.get("state") != "paused":
@@ -1021,13 +1035,27 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         if error:
             return tool_error(error, success=False)
     if not updates:
+        if a["schedule"] is not None:
+            # Equivalent wording is a successful no-op: the saved next run is untouched (folds #159023).
+            return _dumps(_with_guidance(
+                {"success": True, "job": _format_job(job),
+                 "message": "The job already has this schedule; nothing changed and its next run stays."},
+                job, _normalize_deliver_param(a["deliver"])))
         return tool_error("No updates provided.", success=False)
     # Checked on the job as it will be stored: either field may be the one this update changes.
     inbox_error = _inbox_script_job_error(bool(_pick(updates, job, "no_agent")),
                                           _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
     if inbox_error:
         return tool_error(inbox_error, success=False)
-    updated = update_job(job["id"], updates)
+    if a["approve"]:
+        try:
+            consent.approve_job_edit(job, consent.merged_edit(job, updates), updates)
+        except consent.ScheduleDeclined as declined:
+            return declined.args[0]
+    with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
+        updated, refused = consent.save_edit(job, updates, asked=a["approve"])
+    if refused:
+        return tool_error(refused, success=False)
     _notify_provider_jobs_changed_safe()
     if updated is None:
         return tool_error(f"Job '{job['id']}' not found.", success=False)
@@ -1053,11 +1081,26 @@ def _job_state_result_or_missing(job_id: str, updated: Optional[dict[str, Any]])
     return _job_state_result(updated)
 
 
+def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
+    """Resume; a model resuming a job the user paused asks first (pause and remove stay unasked)."""
+    if not a["approve"] or cron_jobs.effective_job_state(job) != "paused":
+        return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
+    after = {**job, "enabled": True, "state": "scheduled", "paused_at": None}
+    after["next_run_at"] = job.get("next_run_at") or cron_jobs.compute_next_run(job.get("schedule") or {}, timezone=job)
+    try:
+        consent.approve_job_edit(job, after, {"state": "scheduled"})
+    except consent.ScheduleDeclined as declined:
+        return declined.args[0]
+    with cron_jobs._jobs_lock():
+        updated, refused = consent.save_edit(job, {}, asked=True, apply=resume_job)
+    return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
+
+
 _JOB_ACTIONS = {
     "remove": _action_remove, "update": _action_update,
     "run": _action_run, "run_now": _action_run, "trigger": _action_run,
     "pause": lambda job, a: _job_state_result_or_missing(job["id"], pause_job(job["id"], reason=a["reason"])),
-    "resume": lambda job, a: _job_state_result_or_missing(job["id"], resume_job(job["id"])),
+    "resume": lambda job, a: _action_resume(job, a),
     "cancel": _action_cancel,
 }
 
@@ -1116,8 +1159,11 @@ def cronjob(
     pinned: Optional[bool] = None,
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
-    grace_minutes: Optional[int | str] = None) -> str:
-    """Unified cron job management tool."""
+    grace_minutes: Optional[int | str] = None,
+    approve: bool = False,
+    raw_args: Optional[dict[str, Any]] = None) -> str:
+    """Unified cron job management tool. ``approve`` (model-tool dispatch only) shows a model-initiated
+    create or update on a schedule card first; CLI, dashboard and Desktop callers never pass it."""
     a = dict(locals())
     try:
         normalized = (action or "").strip().lower()
@@ -1135,6 +1181,8 @@ def cronjob(
         if handler is None:
             return tool_error(f"Unknown cron action '{action}'", success=False)
         return handler(job, a)
+    except consent._Collected:  # a sibling dry run (``consent._dry_run``) wants the record, not a result
+        raise
     except Exception as e:
         return tool_error(str(e), success=False)
 
@@ -1156,7 +1204,18 @@ def _cronjob_schema_overrides() -> dict:
 
 CRONJOB_SCHEMA: dict[str, Any] = {
     "name": "cronjob_manage",
-    "description": """Schedule recurring or one-off agent tasks (cron jobs): create, list, edit, run. action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
+    "description": """Schedule reminders, follow-ups and checks: once, a few times, or recurring.
+
+Good uses, each at the moment the help is needed:
+- Appointments and events: a heads-up with enough lead time to get there (the day before for a morning slot, a leave-by time with the route).
+- Trips: online check-in when it opens (about 24h before departure), leave for the airport, arrival paperwork the destination needs, getting from the airport to the hotel, the return flight. A few one-shots at those moments beat one recurring job; use each moment's local zone.
+- Deadlines and things owed: a morning-of nudge for a deadline, a reply or document the user said they still owe, something they promised to send.
+- Habits and goals: a handful of runs at sensible times (`repeat`), not a forever schedule.
+- Things to re-check until they change: a price, a restock, a flight's status, a flaky site, a deploy. Use `monitor` for a URL so unchanged ticks cost nothing; otherwise a few runs whose prompt says to answer [SILENT] when nothing changed.
+- After an event: check how it went, or offer the next step.
+Most help is not forever-recurring: prefer a one-shot ('in 2h', an ISO time) or a few runs over an open-ended schedule, waking-hours times, and the least frequent cadence that helps unless the user gave one. A job drafts, reminds and checks; it never sends, buys or submits on the user's behalf. A new job or an edit may be shown to the user for approval before it is saved; a declined one is their answer: never retry it.
+
+Cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
 
 Jobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Jobs run on the main agent model (whatever `hermes model` is set to when they fire) unless the user pins one. Prefer updating an existing job over creating near-duplicates.""",
     "parameters": {
@@ -1191,7 +1250,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "repeat": {
                 "type": "integer",
-                "description": "Optional repeat count. Omit for defaults (once for one-shot, forever for recurring)."
+                "description": "Optional number of runs, after which the job completes (e.g. 'every day at 8am' + repeat=3 = the next three mornings). Omit for defaults (once for one-shot, forever for recurring)."
             },
             "deliver": {
                 "type": "string",
@@ -1287,7 +1346,8 @@ _HANDLER_FORWARDED_ARGS = (
 
 def _cronjob_handler(args, **kw):
     """Model-tool dispatch: resolves the one model-facing ``monitor`` field into the stored
-    ``monitor_script``/``monitor_url`` pair (legacy field names still accepted)."""
+    ``monitor_script``/``monitor_url`` pair (legacy field names still accepted). A model-initiated
+    create or update waits for the user's approval first."""
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))
     return cronjob(
         action=args.get("action", ""),
@@ -1296,6 +1356,7 @@ def _cronjob_handler(args, **kw):
         monitor_url=_mon_url,
         session_id=kw.get("session_id"),
         paused=args.get("paused", False),
+        approve=True, raw_args=args,
         **{key: args.get(key) for key in _HANDLER_FORWARDED_ARGS},
     )
 

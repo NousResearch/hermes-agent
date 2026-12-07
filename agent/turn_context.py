@@ -1335,6 +1335,10 @@ def build_turn_context(
 
     # Preserve the original user message (no nudge injection).
     original_user_message = persist_user_message if persist_user_message is not None else user_message
+    # What the person typed, for the job tool's "you asked for this" tier (tools/cronjob_consent.py);
+    # None on a synthesized turn (background result, relayed or bot-authored message).
+    agent._turn_user_request = (
+        None if persist_user_display_kind or (turn_author or {}).get("is_bot") else original_user_message)
     should_review_memory = _tick_memory_nudge(agent)
     _emit_reaction(agent, original_user_message, persist_user_display_kind)
 

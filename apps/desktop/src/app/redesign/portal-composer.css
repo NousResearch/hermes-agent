@@ -456,6 +456,26 @@
   border-bottom-color: transparent;
 }
 
+/* The tray and the simplified card are ONE outline (HADESK-465): the tray spans the card's own
+   edges (the composer root's 5px grab margin, not classic's 8px inset, which stepped in and left a
+   notch at both top corners of the card), the card squares its top corners while the tray sits on
+   it, and the card's top hairline is the single divider between them. A folded drawer hands the
+   card its rounded corners back. */
+:root[data-shell='portal']
+  [data-redesigned-composer]:has(> [data-portal-composer])
+  [data-slot='composer-status-stack']
+  > div {
+  margin-inline: 5px;
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]:has(.status-drawer:not([data-collapsed]) [data-slot='composer-status-stack'])
+  > [data-portal-composer]
+  [data-slot='composer-surface'] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
 /* Open Portal status drawers need no idle transform layer; collapse still
    transitions smoothly from `none` to `translateY(0.5rem)`. Classic keeps its
    shared drawer.css rule untouched. */
@@ -824,13 +844,19 @@
   color: var(--ui-text-primary);
 }
 
-/* A menu trigger's trailing chevron points down while closed and up while its menu is open. */
+/* A menu trigger's trailing chevron points down while closed and up while its menu is open. Only a
+   glyph that FOLLOWS a label is a chevron: an icon-only trigger (`+`, `…`) keeps its glyph still, or
+   the plus spun half a turn on every open. */
 :root[data-shell='portal']
   [data-portal-composer]
   .portal-composer-body
   [aria-expanded='true']
   > .codicon-chevron-down,
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-body [aria-expanded='true'] > svg:last-child {
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-body
+  [aria-expanded='true']
+  > svg:last-child:not(:only-child) {
   transform: rotate(180deg);
   transition: transform var(--portal-motion-fast) var(--portal-ease);
 }
@@ -917,6 +943,18 @@
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-attach .codicon-add {
   scale: calc(20 / 14);
+}
+
+/* The card's row is clipped to its content box (the fade layer is `overflow: hidden`), so the
+   shared outset focus ring lost its top, bottom and left sides and `+` showed a lone stripe down
+   its right edge. Every row control draws its ring inside its own box instead, and `+` gives up
+   the older card's -2px nudge, which pushed its left edge under the clip. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body {
+  --portal-focus-ring-offset: var(--portal-focus-ring-inset);
+}
+
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-leading-actions'] .portal-composer-attach {
+  margin-inline-start: 0;
 }
 
 /* The editor: one clean 36px line, aligned with every control beside it. */

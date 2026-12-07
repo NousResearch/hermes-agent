@@ -362,6 +362,23 @@ def test_continuation_turn_records_attempt_and_original_prompt(
     assert "_auto_continue_prompt" not in session
 
 
+def test_continuation_turn_keeps_corrections_for_a_second_crash(emits, turn_env, marker_home):
+    seen: list = []
+
+    def _run(message, **kwargs):
+        seen.append(read_turn_marker(marker_home, "session-key"))
+        return {"final_response": "done"}
+
+    agent = types.SimpleNamespace(session_id="session-key", run_conversation=_run, clear_interrupt=lambda: None)
+    session = _session(agent=agent, running=True, _auto_continue_attempt=1,
+                       _auto_continue_prompt="original", _auto_continue_corrections=["fix"])
+
+    server._run_prompt_submit("rid", "sid", session, server._auto_continue_note("original"))
+
+    assert [(m["prompt"], m.get("corrections")) for m in seen] == [("original", ["fix"])]
+    assert "_auto_continue_corrections" not in session
+
+
 def test_older_agent_still_gets_the_post_turn_stamp(emits, turn_env, marker_home):
     """An agent whose run_conversation predates turn-start typing keeps the
     original behavior — the row is typed once the turn concludes."""
@@ -424,6 +441,28 @@ def test_fresh_marker_schedules_continuation(emits, schedule_env, marker_home):
     assert "fix the flaky test" in text
     assert kwargs["display_kind"] == "auto_continue"
     assert ("message.start", "sid", None) in [(e, s, p) for e, s, p in emits]
+
+
+def test_accepted_corrections_are_continued_after_a_crash(emits, schedule_env, marker_home):
+    """Both correction routes must preserve accepted input in order across a backend crash."""
+    original, steer, redirect = "make a video", "use Google Flow", "use Chrome instead of Firefox"
+    record_turn_start(marker_home, "session-key", original)
+    agent = types.SimpleNamespace(steer=lambda text: True, redirect=lambda text: True)
+    live = _session(
+        agent=agent,
+        running=True,
+        _active_turn_marker_key="session-key",
+        inflight_turn={"user": original, "assistant": ""},
+    )
+    assert server._ac_try_correction("rid", live, agent, "steer", steer, "steered")["result"]["status"] == "steered"
+    assert server._apply_correction("rid", live, "redirect", redirect, "redirected")["result"]["status"] == "redirected"
+
+    session = _session()
+    server._maybe_schedule_auto_continue("sid", session, "session-key")
+
+    (text, _kwargs), = schedule_env
+    assert text.index(original) < text.index(steer) < text.index(redirect)
+    assert session["_auto_continue_corrections"] == [steer, redirect]
 
 
 def test_hosted_room_marker_is_left_to_the_driver(schedule_env, marker_home):

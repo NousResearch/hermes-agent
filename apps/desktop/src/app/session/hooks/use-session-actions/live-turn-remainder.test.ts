@@ -144,3 +144,39 @@ it('pairs only the queue projection, preserving equal corrections and different 
     expect(new Set(current.map(row => row.id)).size).toBe(current.length)
   }
 })
+
+it('resumes a live turn with a typed steer and redirects without re-adding the opening prompt', () => {
+  const prompt = 'Read the latest message'
+  const corrections = ['Also check the script', 'It came by email', 'Use Chrome']
+  const hidden = { role: 'assistant', content: '', display_kind: 'hidden' } as const
+
+  const rows: SessionMessage[] = [
+    { id: 1, role: 'user', content: prompt },
+    { id: 2, role: 'assistant', content: '', tool_calls: [{ id: 't1', function: { name: 'terminal', arguments: '{}' } }] },
+    { id: 3, role: 'tool', content: '{}', tool_call_id: 't1', tool_name: 'terminal' },
+    // A steer row stores the model-facing wrapper; the typed words arrive as display_content.
+    {
+      id: 4,
+      role: 'user',
+      content: `[OUT-OF-BAND USER MESSAGE]\n${corrections[0]}`,
+      display_kind: 'steer',
+      display_content: corrections[0]
+    },
+    { id: 5, ...hidden },
+    { id: 6, role: 'user', content: corrections[1] },
+    { id: 7, ...hidden },
+    { id: 8, role: 'user', content: corrections[2] }
+  ] as SessionMessage[]
+
+  const projection: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'> = {
+    session_id: 'runtime',
+    inflight: { user: prompt, assistant: '', corrections, correction_offsets: [0, 0, 0], streaming: true }
+  }
+
+  let current: ChatMessage[] = []
+
+  for (let resume = 0; resume < 3; resume++) {
+    current = reconcilePersistedLiveTurn(toChatMessages(rows), current, rows, projection)!
+    expect(current.filter(row => row.role === 'user').map(chatMessageText)).toEqual([prompt, ...corrections])
+  }
+})

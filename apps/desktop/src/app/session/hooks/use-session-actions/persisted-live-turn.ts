@@ -16,6 +16,12 @@ import { reconcileDurableHistory } from './utils'
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
 const userText = (text: string) => textWithoutReferenceLines(text).trim()
 const hasTools = (row: SessionMessage) => Array.isArray(row.tool_calls) && row.tool_calls.length > 0
+// A steer row stores the model-facing wrapper; the backend projects the typed words as display text.
+const userRowText = (row: SessionMessage) =>
+  userText(typeof row.display_content === 'string' ? row.display_content : String(row.content ?? ''))
+// A redirect's interrupted placeholder renders nothing and carries no snapshot text.
+const isRedirectPlaceholder = (row: SessionMessage) =>
+  row.display_kind === 'hidden' && !hasTools(row) && !String(row.content ?? '').trim()
 
 const renderedText = (raw: string) => {
   const part = assistantTextPart(raw)
@@ -49,7 +55,7 @@ function candidateTurn(
 
   for (const row of rows.slice(start + 1)) {
     if (row.role === 'user') {
-      if (userText(String(row.content ?? '')) !== userText(corrections[intervals.length - 1] ?? '')) {
+      if (userRowText(row) !== userText(corrections[intervals.length - 1] ?? '')) {
         return null
       }
 
@@ -61,6 +67,10 @@ function candidateTurn(
 
       intervals.push([])
     } else if (row.role === 'assistant') {
+      if (isRedirectPlaceholder(row)) {
+        continue
+      }
+
       if (!hasTools(row) || typeof row.content !== 'string' || row.display_kind === 'hidden') {
         return null
       }

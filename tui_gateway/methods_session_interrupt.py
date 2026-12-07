@@ -139,6 +139,9 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
             # restart the pre-correction prompt.
             _drop_queued_duplicates_of_inflight_user(session)
             session["last_active"] = time.time()
+            marker_key = str(session.get("_active_turn_marker_key") or "")
+        # A crash after this point must auto-continue the corrected turn, not the original prompt alone.
+        record_turn_correction(_session_home(session), marker_key, text)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text})
 
 

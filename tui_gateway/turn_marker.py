@@ -1,11 +1,10 @@
-"""Durable interrupted-turn markers for the desktop/TUI auto-continue path. A running turn's progress
-lives only in process memory (the agent flushes to SQLite at turn end), so a marker is written at turn
-start and cleared on any conclusion — only a process death leaves one behind, and ``session.resume``
-reads it (``_maybe_schedule_auto_continue``). Stored per ``HERMES_HOME`` (profile-aware); writes prune
-entries older than ``_MAX_AGE_SECS`` and cap the count so a crash streak can't grow the file. Every
-function is best-effort — marker bookkeeping must never break a turn — so I/O errors degrade to "no
-marker" instead of raising. A marker also carries its writer's pid + start time (``marker_writer_state``): "a
-marker exists" only implies the writer died when no live sibling backend wrote it (#94778)."""
+"""Durable interrupted-turn markers for Desktop/TUI auto-continue. The agent flushes to SQLite at
+turn end, so a marker records the opening prompt and accepted mid-turn corrections while it runs.
+It is cleared on conclusion — only a process death leaves one behind for ``session.resume`` to read.
+Stored per ``HERMES_HOME`` (profile-aware); writes prune entries older than ``_MAX_AGE_SECS`` and cap
+the entry count. I/O is best-effort: marker bookkeeping must never break a turn. A marker also carries
+its writer's pid + start time (``marker_writer_state``) to distinguish a dead writer from a live sibling
+backend sharing the same home (#94778)."""
 
 from __future__ import annotations
 
@@ -122,7 +121,8 @@ def _update(home: Path | str, session_key: str, mutate, what: str) -> None:
 
 
 def record_turn_start(home: Path | str, session_key: str, prompt: str, *, attempts: int = 0,
-                      auto_continue: bool = True, notification_category: str | None = None) -> None:
+                      auto_continue: bool = True, notification_category: str | None = None,
+                      corrections: list[str] | None = None) -> None:
     """Persist the marker for a turn that is about to run. ``attempts`` = how many auto-continues led to
     this run (0 for a user-initiated turn); the crash-loop breaker reads it back on the next resume."""
     if not session_key or not prompt:
@@ -130,11 +130,27 @@ def record_turn_start(home: Path | str, session_key: str, prompt: str, *, attemp
     now = time.time()
     entry = {"attempts": max(0, int(attempts)), "prompt": prompt[:_MAX_PROMPT_CHARS], "started_at": now,
              "auto_continue": bool(auto_continue), **_writer_identity()}
+    if corrections:
+        entry["corrections"] = [str(c)[:_MAX_PROMPT_CHARS] for c in corrections]
     if notification_category == "diagnostic":
         entry["notification_category"] = notification_category
     # Identity only — never the prompt: this log is read on crash triage and must not carry turn content.
     logger.debug("turn marker recorded for session %s by writer pid %s", session_key, entry["writer_pid"])
     _update(home, session_key, lambda entries: {**_prune(entries, now), session_key: entry}, "record")
+
+
+def record_turn_correction(home: Path | str, session_key: str, correction: str) -> None:
+    """Append an accepted mid-turn steer/redirect to the live marker so a crash-resume continues the corrected turn."""
+    if not session_key or not correction:
+        return
+
+    def mutate(entries: dict[str, dict]) -> dict[str, dict] | None:
+        if not isinstance(entry := entries.get(session_key), dict):
+            return None
+        entry["corrections"] = [*(entry.get("corrections") or []), correction[:_MAX_PROMPT_CHARS]]
+        return entries
+
+    _update(home, session_key, mutate, "correct")
 
 
 def clear_turn_marker(home: Path | str, session_key: str) -> None:
@@ -157,6 +173,7 @@ def read_turn_marker(home: Path | str, session_key: str) -> dict[str, Any] | Non
             return None
         return {"attempts": max(0, int(entry.get("attempts") or 0)), "prompt": prompt, "started_at": _started_at(entry),
                 "auto_continue": bool(entry.get("auto_continue", True)),
+                "corrections": [str(c) for c in entry.get("corrections") or [] if str(c).strip()],
                 # Writer identity when present: extra keys only, so a marker written by an older build still reads.
                 **{k: entry[k] for k in ("writer_pid", "writer_start_time") if entry.get(k) is not None},
                 **({"notification_category": "diagnostic"}

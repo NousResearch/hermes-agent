@@ -5723,6 +5723,8 @@ export const deOverrides = {
     openImage: 'Bild öffnen',
     downloadImage: 'Bild herunterladen',
     savingImage: 'Speichert Bild',
+    previousImage: 'Vorheriges Bild',
+    nextImage: 'Nächstes Bild',
     imagePreviewFailed: 'Bildvorschau fehlgeschlagen',
     imageAttach: 'Bild anhängen',
     imageWriteFailed: 'Bild konnte nicht auf die Festplatte geschrieben werden.',

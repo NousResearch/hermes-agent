@@ -256,6 +256,9 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * Webapp links open in a browser tab by default because sites often reject
  * embedded pages. Keep that handoff synchronous so it retains the click gesture.
  *
+ * The pane lives beside the chat, so a link clicked on any other page (Plugins,
+ * Connections, Settings) opens in the OS browser, where the user can see it.
+ *
  * Everything that ISN'T a web page — `mailto:`, `file:`, a custom scheme — has
  * no business in the webview and always hands off to the OS. The HUD has no
  * browser pane, so it always takes the OS path. The "Always open links in
@@ -285,9 +288,18 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void import('@/store/preview').then(({ openPreview }) =>
+  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview }, { appViewForPath }]) => {
+    // The in-app browser is the chat's side pane. From any other page
+    // (Plugins, Connections, Settings) it would load out of sight, so the
+    // click looked dead: hand those links to the OS browser instead.
+    if (appViewForPath(window.location.hash.replace(/^#/, '') || '/') !== 'chat') {
+      openExternalLink(target)
+
+      return
+    }
+
     openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
-  )
+  })
 }
 
 interface ExternalLinkProps extends Omit<ComponentProps<'a'>, 'href' | 'target'> {

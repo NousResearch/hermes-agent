@@ -269,6 +269,88 @@ describe('ZoomableImage lightbox', () => {
     expect(scaleOf(img)).toBeCloseTo(1.25, 5)
     expect(translateX(img)).toBeCloseTo(60, 5)
   })
+
+  // The toolbar buttons zoom about the stage centre, and a click on the part of
+  // the image box a zoomed-out image no longer covers closes the viewer.
+  it('keeps the image centred across button zooms and closes on a click beside a zoomed-out image', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 400, 300))
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    for (const name of [/zoom in/i, /zoom in/i, /zoom out/i, /zoom out/i, /zoom out/i]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }))
+      })
+    }
+
+    expect(scaleOf(img)).toBeCloseTo(0.8, 5)
+    expect(img.style.transform).toMatch(/^translate\(0px, 0px\)/)
+
+    await act(async () => {
+      fireEvent.click(img.parentElement!)
+    })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    vi.restoreAllMocks()
+  })
+})
+
+describe('ZoomableImage gallery', () => {
+  afterEach(() => {
+    cleanup()
+    resetTranscriptLightbox()
+  })
+
+  const shown = () => (within(screen.getByRole('dialog')).getByRole('img') as HTMLImageElement).src
+
+  // A plugin's screenshots: the open viewer steps to the neighbouring images
+  // of its own gallery; an image outside any gallery gets no step arrows.
+  it('steps through the images of its gallery with the arrows, keys and a sideways swipe', async () => {
+    await renderWithI18n(
+      <>
+        <section data-lightbox-gallery="">
+          <ZoomableImage alt="first" src="https://e.x/a.png" />
+          <ZoomableImage alt="second" src="https://e.x/b.png" />
+          <ZoomableImage alt="third" src="https://e.x/c.png" />
+        </section>
+        <ZoomableImage alt="alone" src="https://e.x/z.png" />
+      </>
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('first').closest('button')!)
+    })
+    expect(shown()).toBe('https://e.x/a.png')
+    expect((screen.getByRole('button', { name: 'Previous image' }) as HTMLButtonElement).disabled).toBe(true)
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/b.png')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+    })
+    expect(shown()).toBe('https://e.x/c.png')
+    expect((screen.getByRole('button', { name: 'Next image' }) as HTMLButtonElement).disabled).toBe(true)
+
+    await act(async () => {
+      within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
+      )
+    })
+    expect(shown()).toBe('https://e.x/b.png')
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('alone').closest('button')!)
+    })
+    expect(shown()).toBe('https://e.x/z.png')
+    expect(screen.queryByRole('button', { name: 'Next image' })).toBeNull()
+  })
 })
 
 async function renderWithI18n(ui: ReactNode) {

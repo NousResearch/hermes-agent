@@ -61,7 +61,10 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
       expect(composeSchedule(pickForSchedule({ expr, kind: 'cron' }, expr, NOW))).toBe(expr)
     }
 
-    expect(pickForSchedule({ expr: '0 16 * * 7', kind: 'cron' }, '', NOW)).toMatchObject({ frequency: 'weekly', weekday: '0' })
+    expect(pickForSchedule({ expr: '0 16 * * 7', kind: 'cron' }, '', NOW)).toMatchObject({
+      frequency: 'weekly',
+      weekday: '0'
+    })
     expect(pickForSchedule({ kind: 'once', run_at: '2026-11-14T08:15:00-06:00' }, '', NOW)).toMatchObject({
       date: '2026-11-14',
       frequency: 'once',
@@ -86,7 +89,9 @@ describe('the plain-words read-back', () => {
   it('says each preset in words', () => {
     expect(describePick(pick({ frequency: 'daily', time: '07:00' }), words)).toBe('Every day at 7:00 AM')
     expect(describePick(pick({ frequency: 'weekdays', time: '07:00' }), words)).toBe('Monday to Friday at 7:00 AM')
-    expect(describePick(pick({ frequency: 'weekly', time: '16:00', weekday: '5' }), words)).toBe('Every Friday at 4:00 PM')
+    expect(describePick(pick({ frequency: 'weekly', time: '16:00', weekday: '5' }), words)).toBe(
+      'Every Friday at 4:00 PM'
+    )
     expect(describePick(pick({ frequency: 'monthly', monthday: '1', time: '09:00' }), words)).toBe(
       'Day 1 of every month at 9:00 AM'
     )

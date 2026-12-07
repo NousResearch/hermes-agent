@@ -367,8 +367,73 @@ def test_a_pass_refused_before_the_first_listing_still_shows_on_the_card(gateway
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     server.exchange_refusal = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
     assert http.post("/api/cloud/agents/m1/token").status_code == 403
+    assert http.post("/api/cloud/agents/m1/token").status_code == 403
+    assert len([s for s in server.seen if s["path"] == "/api/oauth/token"]) == 1
     [card] = http.get("/api/cloud/machines").json()["accounts"]
     assert card["errorCode"] == "cloud_scope_required"
+
+
+def test_a_refused_machine_pass_is_not_re_asked_until_a_new_sign_in(gateway, portal):
+    """Once the portal refuses a grant for missing Cloud scope, neither background polls, other
+    machines on the same account, the token route, nor a same-grant token refresh hits
+    ``/api/oauth/token`` again until a new consented sign-in replaces the grant."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    _install_login(home, INSTALL, scope="inference:invoke", grant_obtained_at="2026-01-01T00:00:00+00:00")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"),
+        _machine("m2", "https://two.example.test"),
+    ]})
+    _refresh(http)
+    rows = {r["cloudMachineId"]: r for r in _rows(home).values()}
+    server.exchange_refusal = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"}, None)
+
+    exchanges = lambda: [s for s in server.seen if s["path"] == "/api/oauth/token" and s["form"].get("audience")]
+
+    with pytest.raises(relay.SignInRequired) as first:
+        asyncio.run(relay.resolve_target(rows["m1"]["id"], background=True))
+    assert first.value.reason == "insufficient_scope"
+    assert len(exchanges()) == 1
+
+    # Repeated background polls, foreground opens, sibling machines, and the token route all stay local.
+    for _ in range(5):
+        with pytest.raises(relay.SignInRequired) as exc_info:
+            asyncio.run(relay.resolve_target(rows["m1"]["id"], background=True))
+        assert exc_info.value.reason == "insufficient_scope"
+    with pytest.raises(relay.SignInRequired) as exc_info:
+        asyncio.run(relay.resolve_target(rows["m1"]["id"]))
+    assert exc_info.value.reason == "insufficient_scope"
+    with pytest.raises(relay.SignInRequired) as exc_info:
+        asyncio.run(relay.resolve_target(rows["m2"]["id"], background=True))
+    assert exc_info.value.reason == "insufficient_scope"
+    for _ in range(2):
+        res = http.post("/api/cloud/agents/m1/token?account=user-1:o1")
+        assert res.status_code == 403 and res.json()["detail"]["code"] == "insufficient_scope"
+    assert len(exchanges()) == 1
+
+    [card] = http.get("/api/cloud/machines").json()["accounts"]
+    assert card["errorCode"] == "cloud_scope_required"
+
+    # A same-grant refresh rotates the token without gaining scope: still no exchange hit.
+    refreshed = _jwt({"sub": "user-1", "email": "me@example.test", "v": 1})
+    server.listings[refreshed] = server.listings[INSTALL]
+    _install_login(home, refreshed, scope="inference:invoke")
+    with pytest.raises(relay.SignInRequired):
+        asyncio.run(relay.resolve_target(rows["m1"]["id"], background=True))
+    assert len(exchanges()) == 1
+
+    # A new sign-in (new grant_obtained_at) clears the refusal and mints cleanly.
+    fresh = _jwt({"sub": "user-1", "email": "me@example.test", "v": 2})
+    server.listings[fresh] = server.listings[INSTALL]
+    server.exchange_refusal = None
+    _install_login(home, fresh, scope="inference:invoke cloud_agents:manage",
+                   grant_obtained_at="2026-06-01T00:00:00+00:00")
+    target = asyncio.run(relay.resolve_target(rows["m1"]["id"], background=True))
+    assert target.bearer.startswith("pass-agent:m1")
+    assert len(exchanges()) == 2
+    [card] = http.get("/api/cloud/machines").json()["accounts"]
+    assert card["errorCode"] is None
 
 
 def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awake(gateway, portal):

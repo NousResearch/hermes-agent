@@ -87,11 +87,14 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
 
 def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> _Pass:
     """The held pass for the machine unless it is near expiry or *rejected*; else one portal mint.
-    Raises :class:`CloudAgentsError` (the refusal noted on the account's listing)."""
+    Short-circuits without calling the portal once this login grant has been refused for missing
+    Cloud scope (:func:`machines.pass_refused`). Raises :class:`CloudAgentsError`."""
     key = (account_id, machine_id)
     with _lock:
         flight = _minting.setdefault(key, threading.Lock())
     with flight:
+        if machines.pass_refused(account_id, session):
+            raise CloudAgentsError(machines._SCOPE_MESSAGE, 403, machines.SCOPE_REFUSED)
         with _lock:
             held = _passes.get(key)
         if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():

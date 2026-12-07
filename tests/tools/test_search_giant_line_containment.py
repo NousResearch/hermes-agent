@@ -130,3 +130,14 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     (tmp_path / "bundle.js").write_text("a" * 2000 + "!needle\n", encoding="utf-8")
     hostile = ops.search(r"(a+)+$|needle", path=str(tmp_path / "bundle.js"), target="content")
     assert "needle" in hostile.matches[0].content
+
+
+def test_long_line_preview_window_for_a_dash_named_file(tmp_path, monkeypatch):
+    """A relative ``-name`` path must reach ``tail`` as a file, not an option."""
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    (tmp_path / "-data.txt").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    ops, _env = _ops(tmp_path, "rg")
+    result = ops.search("needle", path="-data.txt", target="content")
+    assert [m.content.count("needle") for m in result.matches] == [1], result

@@ -5,10 +5,10 @@ word. As a URL blocklist an over-match refuses a public page: a news slug such a
 ``/sk-hynix-to-build-new-fab`` reads as an ``sk-`` key (#164266). The guard runs main's check on
 the whole URL string (scheme, userinfo, host, port, query and fragment included) and excuses
 exactly one kind of match: one of the built-in generic ``sk-`` pattern that sits inside a single
-path segment (it crosses no ``/`` or ``.``), whose body reads as separated lowercase words,
-overlaps no match of any other pattern (built-in or plugin-registered, glued by ``-``/``_``
-included) and carries no secret value the active profile holds (see ``_HeldSecrets``). Every other
-match blocks, as before.
+path segment (it crosses no ``/``, and a ``.`` only for one trailing file extension), whose body
+reads as separated lowercase words, overlaps no match of any other pattern (built-in or
+plugin-registered, glued by ``-``/``_`` included) and carries no secret value the active profile
+holds (see ``_HeldSecrets``). Every other match blocks, as before.
 """
 
 import bisect
@@ -28,6 +28,7 @@ from agent import redact_vault_values as _vault
 _URL_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)[^?#]*")
 _WORD_CHUNK_RE = re.compile(r"[a-z]{2,20}|[0-9]{2,4}")
 _SEPARATORS_RE = re.compile(r"[-_.]")
+_EXTENSION_RE = re.compile(r"[a-z0-9]{1,5}")
 # A held value shorter than this (after separators are dropped) is too common a string to match on.
 _MIN_HELD_CHARS = 8
 # A longer held value matches on any run of this many of its chars, so a slug carrying only part of
@@ -48,6 +49,16 @@ def _reads_as_words(token: str) -> bool:
     chunks = [c for c in re.split(r"[-_.]", token[3:]) if c]
     return (len(chunks) >= 2 and any(len(c) >= 3 and c.isalpha() for c in chunks)
             and all(_WORD_CHUNK_RE.fullmatch(c) for c in chunks))
+
+
+def _slug_body(token: str, after: str) -> bool:
+    """True when ``token`` is a word slug confined to one path segment: no ``.`` at all, or one
+    trailing file extension (``….html``, 1-5 lowercase letters/digits) that ends the segment."""
+    base, dot, ext = token.rpartition(".")
+    if not dot:
+        return _reads_as_words(token)
+    return ("." not in base and after in ("", "/", "?", "#")
+            and _EXTENSION_RE.fullmatch(ext) is not None and _reads_as_words(base))
 
 
 def _fold(text: str) -> str:
@@ -130,8 +141,8 @@ def _form_carries_secret(url: str, held: _HeldSecrets) -> bool:
 
     def excused(m: re.Match) -> bool:
         token = m.group(1)
-        if not (lo <= m.start(1) and m.end(1) <= hi and "." not in token
-                and re.fullmatch(redact._GENERIC_SK_PATTERN, token) and _reads_as_words(token)):
+        if not (lo <= m.start(1) and m.end(1) <= hi and _slug_body(token, url[m.end(1):m.end(1) + 1])
+                and re.fullmatch(redact._GENERIC_SK_PATTERN, token)):
             return False
         before_end = bisect.bisect_left(starts, m.end(1))
         return (before_end == 0 or reach[before_end - 1] <= m.start(1)) and not held.found_in(token)

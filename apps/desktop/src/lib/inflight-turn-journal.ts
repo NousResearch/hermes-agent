@@ -1055,7 +1055,7 @@ function maxCommittedTimestamp(baseMessages: ChatMessage[]): number | undefined 
   return newest
 }
 
-function partEffectiveTimestamp(part: ChatMessagePart, message: ChatMessage): number | undefined {
+function partOwnTimestamp(part: ChatMessagePart): number | undefined {
   const partTimes: number[] = []
 
   if ('timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)) {
@@ -1066,11 +1066,7 @@ function partEffectiveTimestamp(part: ChatMessagePart, message: ChatMessage): nu
     partTimes.push(part.completedAt)
   }
 
-  if (partTimes.length > 0) {
-    return Math.max(...partTimes)
-  }
-
-  return typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+  return partTimes.length > 0 ? Math.max(...partTimes) : undefined
 }
 
 function earliestPartTimestamp(parts: ChatMessagePart[], fallback?: number): number | undefined {
@@ -1088,6 +1084,88 @@ function earliestPartTimestamp(parts: ChatMessagePart[], fallback?: number): num
   return partTimes.length > 0 ? Math.min(...partTimes) : fallback
 }
 
+function isNewerUncoveredTool(
+  part: Extract<ChatMessagePart, { type: 'tool-call' }>,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>
+): boolean {
+  const ownTime = partOwnTimestamp(part)
+  const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
+
+  return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
+}
+
+function isPartStale(
+  part: ChatMessagePart,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>
+): boolean {
+  if (part.type === 'tool-call') {
+    return !isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds)
+  }
+
+  const ownTime = partOwnTimestamp(part)
+
+  return newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime < newestCommittedTimestamp
+}
+
+function uncoveredPartsOnStalePrompt(
+  message: ChatMessage,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>,
+  allowUntimedContent: boolean
+): ChatMessagePart[] {
+  const firstToolIndex = message.parts.findIndex(part => part.type === 'tool-call')
+  const lastStalePartIndex = message.parts.findLastIndex(part =>
+    isPartStale(part, newestCommittedTimestamp, committedToolCallIds)
+  )
+  const messageTime =
+    typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+
+  return message.parts.filter((part, index) => {
+    if (part.type === 'tool-call') {
+      return isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds)
+    }
+
+    const ownTime = partOwnTimestamp(part)
+
+    if (ownTime !== undefined) {
+      return newestCommittedTimestamp === undefined || ownTime >= newestCommittedTimestamp
+    }
+
+    if (index <= lastStalePartIndex) {
+      return false
+    }
+
+    // Reserve the post-tool exception for untimed text that actually follows a
+    // tool call; untimed text before the first tool uses the bubble's timestamp.
+    if (firstToolIndex >= 0 && index > firstToolIndex) {
+      return allowUntimedContent
+    }
+
+    return (
+      newestCommittedTimestamp === undefined ||
+      (messageTime !== undefined ? messageTime >= newestCommittedTimestamp : allowUntimedContent)
+    )
+  })
+}
+
+function messageMarksStaleBoundary(
+  message: ChatMessage,
+  newestCommittedTimestamp: number | undefined,
+  committedToolCallIds: ReadonlySet<string>
+): boolean {
+  if (newestCommittedTimestamp === undefined) {
+    return false
+  }
+
+  if (typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) && message.timestamp < newestCommittedTimestamp) {
+    return true
+  }
+
+  return message.parts.some(part => isPartStale(part, newestCommittedTimestamp, committedToolCallIds))
+}
+
 function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistants: ChatMessage[]): ChatMessage[] {
   const newestCommittedTimestamp = maxCommittedTimestamp(baseMessages)
   const committedToolCallIds = new Set(
@@ -1099,10 +1177,13 @@ function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistant
   )
 
   // The journaled prompt predates the loaded page and had no overlapping tool
-  // anchor on REST. Retain any trailing suffix (including newer unpersisted
-  // tool calls whose timing places them at or after the page's latest row, as
-  // well as newer post-tool text/reasoning) while dropping older pre-page work.
+  // anchor on REST. Retain any uncovered suffix: tool calls whose own timing
+  // places them at/after the page's latest row (even when parallel tools finish
+  // out of part order), newer or post-tool text/reasoning, and newer error-only
+  // assistant rows, while carrying stale boundaries across rows for untimed
+  // content and dropping older pre-page or untimestamped tool calls.
   const trailing: ChatMessage[] = []
+  let seenStaleBoundary = false
 
   for (let index = tailAssistants.length - 1; index >= 0; index -= 1) {
     const message = tailAssistants[index]
@@ -1111,51 +1192,45 @@ function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistant
       continue
     }
 
-    const keptParts: ChatMessagePart[] = []
-    let hitBoundary = false
+    const allowUntimedContent = !seenStaleBoundary
+    const messageTime =
+      typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+    const errorPassesAge =
+      newestCommittedTimestamp === undefined ||
+      (messageTime !== undefined ? messageTime >= newestCommittedTimestamp : allowUntimedContent)
 
-    for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
-      const part = message.parts[partIndex]
-      const partTime = partEffectiveTimestamp(part, message)
+    if (message.parts.length === 0) {
+      if (errorPassesAge && !journalTailAlreadyCommitted([message], baseMessages)) {
+        trailing.unshift(message)
+      }
+    } else {
+      const keptParts = uncoveredPartsOnStalePrompt(
+        message,
+        newestCommittedTimestamp,
+        committedToolCallIds,
+        allowUntimedContent
+      )
 
-      if (part.type === 'tool-call') {
-        const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
-        const isNewerThanPage =
-          newestCommittedTimestamp !== undefined && partTime !== undefined && partTime >= newestCommittedTimestamp
+      if (keptParts.length > 0) {
+        const candidate: ChatMessage =
+          keptParts.length === message.parts.length
+            ? message
+            : { ...message, parts: keptParts, timestamp: earliestPartTimestamp(keptParts) }
 
-        if (alreadyCommitted || !isNewerThanPage) {
-          hitBoundary = true
-
-          break
+        if (assistantHasRecoverableContent(candidate) && !journalTailAlreadyCommitted([candidate], baseMessages)) {
+          trailing.unshift(candidate)
         }
+      } else if (Boolean(message.error?.trim()) && errorPassesAge) {
+        const candidate: ChatMessage = { ...message, parts: [] }
 
-        keptParts.unshift(part)
-
-        continue
-      }
-
-      if (newestCommittedTimestamp !== undefined && partTime !== undefined && partTime < newestCommittedTimestamp) {
-        hitBoundary = true
-
-        break
-      }
-
-      keptParts.unshift(part)
-    }
-
-    if (keptParts.length > 0) {
-      const candidate: ChatMessage =
-        keptParts.length === message.parts.length
-          ? message
-          : { ...message, parts: keptParts, timestamp: earliestPartTimestamp(keptParts) }
-
-      if (assistantHasRecoverableContent(candidate) && !journalTailAlreadyCommitted([candidate], baseMessages)) {
-        trailing.unshift(candidate)
+        if (!journalTailAlreadyCommitted([candidate], baseMessages)) {
+          trailing.unshift(candidate)
+        }
       }
     }
 
-    if (hitBoundary) {
-      break
+    if (messageMarksStaleBoundary(message, newestCommittedTimestamp, committedToolCallIds)) {
+      seenStaleBoundary = true
     }
   }
 

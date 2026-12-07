@@ -101,7 +101,7 @@ it("latches a Cloud machine's refused Nous login on the primary and offers the N
   })
 
   const latched = reauth.recordFailure(
-    new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`)
+    new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`)
   )
 
   expect(latched).toMatchObject({ connectionId: 'owl', name: 'CloudSignInRequiredError' })

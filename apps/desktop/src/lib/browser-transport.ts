@@ -59,7 +59,11 @@ export class CloudSignInRequiredError extends BrowserApiError {
 }
 
 const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
-const CLOUD_SIGNIN_BODY = /\{"error": ?"cloud_signin_required"/
+/** Main's own refusal, as an IPC rejection keeps it: the whole message is the bridge's wrapper, then
+ *  main's tag (electron/cloud-auth-errors.ts CLOUD_SIGNIN_TAG), then the body. Anchored, so a remote
+ *  answer that merely mentions the marker never reads as a refusal. */
+const MAIN_CLOUD_SIGNIN =
+  /^(?:Error invoking remote method '[^']+': )?(?:Error: )?hermes-cloud-signin-required (\{.*\})$/s
 
 /** The refusal a `cloud_signin_required` body names, or null for any other body. */
 function refusalFromBody(text: string): CloudSignInRequiredError | null {
@@ -91,18 +95,17 @@ function cloudSignInRefusal(status: number, text: string, announce: boolean): Cl
 
 /**
  * The one reader of a refused Nous login, for both shells: the typed error itself (the Webapp's
- * relay answer), or an error whose message carries the same `cloud_signin_required` body (Desktop's
- * main process raises it there; an IPC rejection keeps only the message). Null for anything else.
+ * relay 409, parsed where its status is known), or Desktop main's own tagged refusal (an IPC
+ * rejection keeps only the message). Null for anything else, whatever text a remote answer carries.
  */
 export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError | null {
   if (error instanceof CloudSignInRequiredError) {
     return error
   }
 
-  const message = error instanceof Error ? error.message : ''
-  const start = message.search(CLOUD_SIGNIN_BODY)
+  const body = error instanceof Error ? MAIN_CLOUD_SIGNIN.exec(error.message)?.[1] : undefined
 
-  return start < 0 ? null : refusalFromBody(message.slice(start))
+  return body ? refusalFromBody(body) : null
 }
 
 /** The refusal *error* carries (`cloudSignInRefusalOf`), offered as the one sign-in prompt: for a

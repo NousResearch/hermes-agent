@@ -18,6 +18,7 @@ export const ruCatalog = {
   newest: 'Новинки',
   recentlyUpdated: 'Недавно обновлённые',
   mostUsed: 'Часто используемые',
+  relevance: 'Релевантность',
   updateAvailable: 'Обновление',
   updatesAvailable: (count: number) => `Обновления · ${count}`,
   alphabetical: 'Название',

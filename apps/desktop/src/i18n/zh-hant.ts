@@ -68,6 +68,7 @@ export const zhHantOverrides = {
     newest: '最新發布',
     recentlyUpdated: '最近更新',
     mostUsed: '最常使用',
+    relevance: '關聯性',
     updateAvailable: '可更新',
     updatesAvailable: (count: number) => `更新 · ${count}`,
     alphabetical: '名稱',

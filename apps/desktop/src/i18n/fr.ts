@@ -40,7 +40,8 @@ export const frOverrides = {
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
     clearSearch: 'Effacer la recherche',
-    showAllCategories: (count: number) => `Afficher les ${count}`
+    showAllCategories: (count: number) => `Afficher les ${count}`,
+    relevance: 'Pertinence'
   },
   githubPrLink: {
     stateMerged: 'Fusionnée',

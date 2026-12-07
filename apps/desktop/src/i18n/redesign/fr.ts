@@ -320,10 +320,6 @@ export const frRedesign: RedesignOverlay = {
       remoteTitle: 'Machine distante',
       remoteAuthHint:
         'Les machines hébergées utilisent OAuth ou un nom d’utilisateur et un mot de passe ; les machines auto-hébergées peuvent utiliser un jeton de session.',
-      cloudSavedTitle: 'Machines Cloud enregistrées',
-      cloudSavedDesc:
-        'Utilisez une machine enregistrée sans modifier celle par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser la machine',
       probing: 'Vérification de la méthode d’authentification de cette machine…',
       probeError:
         "Impossible d'atteindre cet ordinateur pour le moment. Vérifiez l'URL — la méthode d'authentification apparaîtra une fois qu'il répondra.",

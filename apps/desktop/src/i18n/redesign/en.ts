@@ -342,10 +342,6 @@ export const enRedesign: RedesignOverlay = {
       sshDesc: 'Connect to a machine over SSH.',
       remoteTitle: 'Remote machine',
       remoteAuthHint: 'Hosted machines use OAuth or a username and password; self-hosted ones may use a session token.',
-      cloudSavedTitle: 'Saved Cloud machines',
-      cloudSavedDesc:
-        'Use a saved machine without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
-      cloudUseSaved: 'Use machine',
       probing: 'Checking how this machine authenticates…',
       authSignedInPassword:
         'This machine uses a username and password. You are signed in; the session refreshes automatically.',

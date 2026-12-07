@@ -9,7 +9,7 @@ import {
   reconcileDurableHistory
 } from '@/app/session/hooks/use-session-actions/utils'
 import { getOlderSessionMessages } from '@/hermes'
-import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, toChatMessages, toolCallOwnerMessageId, upsertToolPart } from '@/lib/chat-messages'
 import {
   mergeInFlightMessages,
   ownerPendingTurns,
@@ -114,6 +114,94 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
 
       expect(countPrompts(backfilled)).toBe(1)
       expect(backfilled[0].role).toBe('user')
+    })
+
+    it('preserves and settles a running parallel tool from the stored assistant batch without duplicating it', () => {
+      // Stock Hermes persists assistant(tool_calls=[A, B]) before running tools
+      // and writes role="tool" results after the batch finishes.
+      const storedMidBatch: SessionMessage[] = [
+        ...storedToolRound(40, 'call-40'),
+        {
+          id: 42,
+          role: 'assistant',
+          content: '',
+          timestamp: at(42),
+          tool_calls: [
+            { id: 'call-par-a', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+            { id: 'call-par-b', type: 'function', function: { name: 'read_file', arguments: '{"path":"b.ts"}' } }
+          ]
+        } as SessionMessage
+      ]
+      const base = toChatMessages(storedMidBatch)
+      const tail: ChatMessage[] = [
+        { id: 'user-sub-long', role: 'user', parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [
+            liveTool('call-40'),
+            liveTool('call-par-a', { pending: true, timestamp: at(42) }),
+            liveTool('call-par-b', { timestamp: at(42), completedAt: at(43) })
+          ]
+        }
+      ]
+
+      const recovered = mergeInFlightMessages(base, tail, { keepPending: true })
+      const parAParts = recovered.messages.flatMap(message =>
+        message.parts.filter(part => part.type === 'tool-call' && part.toolCallId === 'call-par-a')
+      )
+
+      expect(parAParts).toHaveLength(1)
+      expect(parAParts[0]).not.toHaveProperty('completedAt')
+      expect(parAParts[0]).not.toHaveProperty('result')
+      expect(countPrompts(recovered.messages)).toBe(0)
+
+      // Deliver A's completion through the real owner lookup + part upsert and
+      // confirm the visible card settles in place with its result.
+      const completePayload = { name: 'read_file', result: 'slow-a-done', tool_id: 'call-par-a' }
+      const ownerId = toolCallOwnerMessageId(recovered.messages, completePayload, 'complete')
+
+      expect(ownerId).toBe(recovered.messages[0].id)
+
+      const settledParts = upsertToolPart(recovered.messages[0].parts, completePayload, 'complete', at(44))
+      const settledA = settledParts.find(part => part.type === 'tool-call' && part.toolCallId === 'call-par-a')
+
+      expect(settledA).toMatchObject({ result: 'slow-a-done', completedAt: at(44) })
+    })
+
+    it('does not resurrect an aged-off missed-completion tool before a page-cut unpaired stored tool result', () => {
+      // Page window starts at row 41 (unpaired tool result for B after
+      // assistant([A, B]) and tool(A) aged off the top of the 120-row page).
+      const unpairedPage: SessionMessage[] = [
+        {
+          id: 41,
+          role: 'tool',
+          content: 'ok-b',
+          tool_call_id: 'call-cut-b',
+          tool_name: 'read_file',
+          timestamp: at(41)
+        } as SessionMessage,
+        ...storedToolRound(42, 'call-42')
+      ]
+      const base = toChatMessages(unpairedPage)
+      const tail: ChatMessage[] = [
+        { id: 'user-sub-long', role: 'user', parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+        {
+          id: 'assistant-stream-1',
+          role: 'assistant',
+          pending: true,
+          parts: [liveTool('call-cut-a', { pending: true }), liveTool('call-cut-b')]
+        }
+      ]
+
+      const recovered = mergeInFlightMessages(base, tail, { keepPending: true })
+      const revivedA = recovered.messages.flatMap(message =>
+        message.parts.filter(part => part.type === 'tool-call' && part.toolCallId === 'call-cut-a')
+      )
+
+      expect(revivedA).toHaveLength(0)
+      expect(countPrompts(recovered.messages)).toBe(0)
     })
 
     it('keeps only the unpersisted live suffix without re-appending the prompt when the journal is ahead of REST', () => {
@@ -1181,6 +1269,87 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
       expect(countPrompts(backfilled, PROMPT)).toBe(1)
       expect(countPrompts(backfilled, STEER)).toBe(1)
       expect(backfilled[0].rowId).toBe(1)
+    })
+
+    it('suppresses a duplicate user-inflight bubble when a pre-turn [System: gateway marker sits on a prompt-omitted page', () => {
+      const pageWithSystemMarker = toChatMessages([
+        {
+          id: 39,
+          role: 'user',
+          content: '[System: The active model for this chat has changed to claude-opus.]',
+          timestamp: at(5)
+        } as SessionMessage,
+        ...storedToolRound(40, 'call-40'),
+        ...storedToolRound(42, 'call-41')
+      ])
+      const projected = appendLiveSessionProjection(pageWithSystemMarker, {
+        session_id: 'rt-1',
+        turn_started_at: at(10),
+        inflight: { user: PROMPT, assistant: '', streaming: true }
+      })
+
+      expect(countPrompts(projected)).toBe(0)
+    })
+
+    it('does not let a newer [System: gateway marker alone suppress a genuinely unpersisted new prompt', () => {
+      const pageWithNewerMarker = toChatMessages([
+        storedUser(1, PROMPT, 'sub-1'),
+        { id: 2, role: 'assistant', content: 'Previous reply.', timestamp: at(10) } as SessionMessage,
+        {
+          id: 3,
+          role: 'user',
+          content: '[System: The active model for this chat has changed to claude-opus.]',
+          timestamp: at(50)
+        } as SessionMessage
+      ])
+      const projected = appendLiveSessionProjection(pageWithNewerMarker, {
+        session_id: 'rt-1',
+        turn_started_at: at(45),
+        inflight: { user: 'brand new follow-up', assistant: '', streaming: true }
+      })
+
+      expect(countPrompts(projected, 'brand new follow-up')).toBe(1)
+    })
+
+    it('projects a repeated unpersisted prompt when an intervening committed reply predates turn_started_at before a [System: marker', () => {
+      const pageWithPriorRepeatedPrompt = toChatMessages([
+        storedUser(1, 'retry', 'sub-1'),
+        { id: 2, role: 'assistant', content: 'Done.', timestamp: at(10) } as SessionMessage,
+        {
+          id: 3,
+          role: 'user',
+          content: '[System: The active model for this chat has changed to claude-opus.]',
+          timestamp: at(20)
+        } as SessionMessage
+      ])
+      const projected = appendLiveSessionProjection(pageWithPriorRepeatedPrompt, {
+        session_id: 'rt-1',
+        turn_started_at: at(30),
+        inflight: { user: 'retry', assistant: '', streaming: true }
+      })
+
+      expect(countPrompts(projected, 'retry')).toBe(2)
+      expect(projected.some(message => message.id === 'user-inflight-rt-1')).toBe(true)
+    })
+
+    it('does not attach a previous turn assistant row across a trailing [System: marker', () => {
+      const pageWithTrailingMarker = toChatMessages([
+        storedUser(1, 'prior prompt', 'sub-1'),
+        { id: 2, role: 'assistant', content: 'Done.', timestamp: at(10) } as SessionMessage,
+        {
+          id: 3,
+          role: 'user',
+          content: '[System: The active model for this chat has changed to claude-opus.]',
+          timestamp: at(20)
+        } as SessionMessage
+      ])
+      const projected = appendLiveSessionProjection(pageWithTrailingMarker, {
+        session_id: 'rt-1',
+        turn_started_at: at(5),
+        inflight: { user: 'prior prompt', assistant: 'Done.', streaming: true }
+      })
+
+      expect(projected.some(message => message.id === 'assistant-stream-rt-1')).toBe(true)
     })
   })
 

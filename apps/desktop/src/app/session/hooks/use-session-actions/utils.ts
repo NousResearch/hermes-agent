@@ -76,8 +76,11 @@ import {
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isGatewaySystemMarker,
   isInflightUserAlreadyPersisted,
   isLiveTailRow,
+  isPromptMessage as isPrompt,
+  latestPromptRunOf,
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts
@@ -354,8 +357,6 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
  * row misses its committed copy and is appended a second time at the end of the
  * transcript — the duplicated user bubble of #67603.
  */
-const isGatewaySystemMarker = (message: ChatMessage): boolean =>
-  message.role === 'user' && chatMessageText(message).trimStart().startsWith('[System:')
 
 /**
  * Does the row carry anything a viewer would miss — streamed answer text, or
@@ -517,8 +518,6 @@ const textPartsOf = (message: ChatMessage) =>
 
     return text ? [text] : []
   })
-
-const isPrompt = (message: ChatMessage) => message.role === 'user' && !isGatewaySystemMarker(message)
 
 const isCommittedPrompt = (message: ChatMessage) =>
   isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
@@ -971,32 +970,20 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   // user rows count, live-tail assistant rows are skipped, and a committed
   // assistant reply ends the turn.
   const latestUserIndex = messages.map(message => message.role).lastIndexOf('user')
-  const latestUserRun: ChatMessage[] = []
-
-  for (let index = latestUserIndex; index >= 0; index -= 1) {
-    const candidate = messages[index]
-
-    if (candidate.role === 'user') {
-      latestUserRun.unshift(candidate)
-
-      continue
-    }
-
-    if (candidate.role === 'assistant' && isLiveTailRow(candidate)) {
-      continue
-    }
-
-    break
-  }
+  const { latestPromptIndex, latestPromptRun } = latestPromptRunOf(messages, projection.turn_started_at)
 
   const persistedInLatestRun = (text: string): boolean =>
-    latestUserRun.some(
+    latestPromptRun.some(
       message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(text)
     )
 
   const inflightUserAlreadyPersisted = isInflightUserAlreadyPersisted({
-    inflightUser, latestUserIndex, latestUserRun, messages,
-    safelyPersisted: projection[safelyPersistedInflightUser], turnStartedAt: projection.turn_started_at
+    inflightUser,
+    latestUserIndex: latestPromptIndex,
+    latestUserRun: latestPromptRun,
+    messages,
+    safelyPersisted: projection[safelyPersistedInflightUser],
+    turnStartedAt: projection.turn_started_at
   })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {

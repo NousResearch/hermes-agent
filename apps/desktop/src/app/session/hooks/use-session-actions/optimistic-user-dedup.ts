@@ -14,6 +14,66 @@ export function isLiveTailRow(message: ChatMessage): boolean {
   return message.pending === true || isLiveTailReplyId(message.id) || message.interim === true
 }
 
+export function isGatewaySystemMarker(message: ChatMessage): boolean {
+  return message.role === 'user' && chatMessageText(message).trimStart().startsWith('[System:')
+}
+
+export function isPromptMessage(message: ChatMessage): boolean {
+  return message.role === 'user' && !isGatewaySystemMarker(message)
+}
+
+/** Collect the latest turn's contiguous prompt run, excluding `[System:`
+ *  gateway notices and skipping live-tail assistant rows. When a committed
+ *  assistant reply between `latestPromptIndex` and a later `[System:` marker
+ *  predates `turnStartedAt`, that prompt belongs to an earlier completed turn
+ *  and the run stays empty. */
+export function latestPromptRunOf(
+  messages: ChatMessage[],
+  turnStartedAt?: unknown
+): {
+  latestPromptIndex: number
+  latestPromptRun: ChatMessage[]
+} {
+  const latestPromptIndex = messages.findLastIndex(isPromptMessage)
+  const latestMarkerIndex = messages.findLastIndex(isGatewaySystemMarker)
+  const latestPromptRun: ChatMessage[] = []
+
+  if (
+    latestPromptIndex >= 0 &&
+    latestMarkerIndex > latestPromptIndex &&
+    typeof turnStartedAt === 'number' &&
+    messages.some(
+      (candidate, index) =>
+        index > latestPromptIndex &&
+        index < latestMarkerIndex &&
+        candidate.role === 'assistant' &&
+        !isLiveTailRow(candidate) &&
+        typeof candidate.timestamp === 'number' &&
+        candidate.timestamp < turnStartedAt
+    )
+  ) {
+    return { latestPromptIndex, latestPromptRun }
+  }
+
+  for (let index = latestPromptIndex; index >= 0; index -= 1) {
+    const candidate = messages[index]
+
+    if (isPromptMessage(candidate)) {
+      latestPromptRun.unshift(candidate)
+
+      continue
+    }
+
+    if (isGatewaySystemMarker(candidate) || (candidate.role === 'assistant' && isLiveTailRow(candidate))) {
+      continue
+    }
+
+    break
+  }
+
+  return { latestPromptIndex, latestPromptRun }
+}
+
 /**
  * The contiguous RUN of optimistic `user-*` rows that belong to the live turn.
  *

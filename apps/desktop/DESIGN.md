@@ -1567,8 +1567,10 @@ page components at `--portal-sidebar-*`.
 Phase B unified cards (U1: 2% fill, 5% hairline, r4), page rhythm (U2: 32), page tabs (U3), in-card
 dividers (U4: ink 3, light ink 5), row hover outside the sidebar (U5), danger (U10), display-lg (U11),
 the text ladder outside the sidebar (U12), dialogs and drawers (U13: 24 padding and gap, 44px footer
-actions), page focus rings (U16), brand selection (U17: 25% / light 12%) and control and floating
-states (U18). What remains, one reviewable change per row:
+actions), page focus rings (U16), brand selection (U17: 25% / light 12%), control and floating
+states (U18) and units (U19: the guard finds no px or rem font size, line height or radius and its
+baseline is empty; the agent pages, `agent-settings.css` and `settings-editor.css`, state every
+length in rem or a token, with only strokes in px). What remains, one reviewable change per row:
 
 | # | Role | Today: value · where | Winner |
 |---|---|---|---|
@@ -1578,8 +1580,7 @@ states (U18). What remains, one reviewable change per row:
 | U9 | Keycap | New agent row keycaps (0.5px ink 5 rim, ink 5 fill, `portal-pages.css`) vs `[data-slot=kbd]` field ink 4 + 1px control stroke | ink 4 fill, 1px ink 14, r3, 11px (1038:7401) |
 | U14 | Small text in mixed TSX | 14 sizes between 0.6 and 0.82rem and 0.07–0.2em tracking in the classic/portal branches | caption / micro / meta / ui sizes |
 | U15 | Radius by role | `0.5rem` / `0.375rem` (agent overview menu and items), Tailwind `rounded-*` in redesign TSX (G2 warnings) | the seven `--portal-radius-*` roles |
-| U19 | Units | px font sizes, line heights and radii in `agent-settings.css`, `history.css`, capabilities `page.css` (the guard's baseline lists them) | rem through the type tokens |
-| U20 | Spacing drift | 3/5/7/9/11/13/15/17/22/23px insets (catalog, history, settings editor) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
+| U20 | Spacing drift | off-grid insets: the catalog filter row's 15px gap (`catalog-discovery.css`); the agent sheet's 5px window inset and the agent directory's 35px section gap (`agent-settings.css`, kept exact in rem) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
 | U21 | Status and brand badges | `Badge` success / warn paint Tailwind emerald / amber; default / solid paint the skin's `--dt-primary` (`components/ui/badge.tsx`) | `--portal-status-online` / `--portal-status-pending` and the brand roles in `color.css` |
 | U22 | Alert | the classic card (`rounded-lg`, `bg-card`, `shadow-xs`); warning and success look the same (`components/ui/alert.tsx`) | the redesign card (ink 2 fill, ink 5 hairline, r4) with one status ink per variant |
 | U23 | Field sizes and invalid | Input xs / sm / default render at one height in the redesign; `aria-invalid` has no visible treatment (`components/ui/control.ts`) | one height per size; a danger stroke on an invalid field |

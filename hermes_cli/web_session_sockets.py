@@ -51,6 +51,8 @@ RELAY_SOCKET = "relay"
 PLUGIN_SOCKET = "plugin"
 #: Sockets that open only with a ticket minted for them, never with a standing credential.
 OWN_TICKET_SOCKETS = frozenset({HOST_TERMINAL_SOCKET, RELAY_SOCKET, PLUGIN_SOCKET})
+#: Maximum tickets one batched ``POST /api/webapp/socket-ticket`` request may mint.
+MAX_BATCH_TICKETS = 64
 #: What a signed-out tab's sockets are closed with: the same code a refused credential gets.
 SIGNED_OUT_CODE = 4401
 _PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")

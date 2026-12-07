@@ -101,6 +101,12 @@ function cloudSignInRefusal(response: Response, text: string, announce: boolean)
  */
 const parkedSignIns = new Map<string, CloudSignInRequiredError>()
 
+/** *basePath* now names another target (its saved connection was edited or removed): its refusal
+ *  was for the old one, so its background reads go out again. */
+export function forgetParkedSignIn(basePath: string): void {
+  parkedSignIns.delete(basePath)
+}
+
 /** Desktop main's structured refusal, typed once per rejection (its `announced` state sticks). */
 const typedIpcRefusals = new WeakMap<object, CloudSignInRequiredError>()
 

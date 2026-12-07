@@ -112,10 +112,17 @@ class _HeldSecrets:
 
 
 @functools.lru_cache(maxsize=4)
-def _strict_starts_matcher(patterns: tuple) -> re.Pattern[str]:
-    """Zero-width matcher at every position a strict pattern match begins (group 1 = that match),
-    so one scan finds matches nested inside or overlapping one another."""
-    return re.compile(f"(?=({redact._compile_prefix_sub_matcher(list(patterns)).pattern}))")
+def _strict_matchers(patterns: tuple) -> tuple[re.Pattern[str], dict[str, tuple[re.Pattern[str], ...]]]:
+    """A zero-width matcher at every position a strict pattern match begins (group 1 = that
+    match), so one scan finds matches nested inside or overlapping one another, plus each pattern
+    compiled alone and grouped by its literal first char. The alternation reports only the first
+    pattern matching at a start, so a shorter one would hide a longer one there; re-matching that
+    start's group alone yields the furthest end."""
+    alone: dict[str, list[re.Pattern[str]]] = {}
+    for pattern in patterns:
+        alone.setdefault(pattern[0], []).append(redact._compile_prefix_sub_matcher([pattern]))
+    starts = re.compile(f"(?=({redact._compile_prefix_sub_matcher(list(patterns)).pattern}))")
+    return starts, {c: tuple(group) for c, group in alone.items()}
 
 
 def _strict_patterns() -> tuple:
@@ -137,9 +144,12 @@ def _form_carries_secret(url: str, held: _HeldSecrets) -> bool:
     # Starts come out ascending; reach[i] is the furthest end among the first i + 1 matches, so
     # one bisect answers "does any strict match overlap this one" however long a glued match is.
     starts, reach = [], []
-    for sm in _strict_starts_matcher(_strict_patterns()).finditer(url):
-        starts.append(sm.start(1))
-        reach.append(max(sm.end(1), reach[-1] if reach else 0))
+    scan, alone = _strict_matchers(_strict_patterns())
+    for sm in scan.finditer(url):
+        start = sm.start(1)
+        ends = (m.end(1) for m in (p.match(url, start) for p in alone.get(url[start], ())) if m)
+        starts.append(start)
+        reach.append(max(sm.end(1), *ends, reach[-1] if reach else 0))
 
     def excused(m: re.Match) -> bool:
         token = m.group(1)

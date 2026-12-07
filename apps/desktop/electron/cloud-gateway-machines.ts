@@ -259,8 +259,9 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     }
 
     // Listed stopped (the user may have started it since): the gateway asks the Portal afresh before
-    // the user is told so; its cached listing could keep saying stopped for a minute.
-    if (machine && call && NOT_STARTABLE.has(machine.status.toUpperCase())) {
+    // the USER is told so; its cached listing could keep saying stopped for a minute. A background
+    // dial never asks the Portal for it (it keeps the cached answer).
+    if (machine && call && !deps.background?.() && NOT_STARTABLE.has(machine.status.toUpperCase())) {
       machine = await confirmedFresh(call, ids, baseUrl)
     }
 

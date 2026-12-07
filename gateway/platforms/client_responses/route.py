@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from aiohttp import web
+from openai import OpenAIError
 
 from gateway.platforms.client_responses.input import parse_client_request
 
@@ -109,7 +110,7 @@ async def _respond(adapter, request, body, client_input, route, overrides) -> we
             response = await compute()
     except AuthorityRefusal as exc:
         return store_error_response(_openai_error, exc)
-    except Exception:
+    except (ValueError, RuntimeError, OpenAIError):
         return _error_response("Client-owned Responses inference failed", 502, err_type="server_error")
     if not _coerce_request_bool(body.get("stream"), default=False):
         return web.json_response(response)

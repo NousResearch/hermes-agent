@@ -1067,8 +1067,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # @mssteuer.)
         self._direct_model_requests: bool = _coerce_request_bool(
             extra.get("direct_model_requests"), default=False)
-        self._responses_client_tools: bool = _coerce_request_bool(
-            extra.get("responses_client_tools"), default=False)
         # ``platforms.api_server.tool_progress_events: false`` drops the custom
         # ``hermes.tool.progress`` SSE frames from Chat Completions streams for strict OpenAI
         # clients that choke on named events (#12020). Default on.

@@ -1377,9 +1377,7 @@ class OpenAICompatRoutesMixin:
     async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
-            ThreadSafeAsyncQueue, _api_request_profile, _coerce_request_bool, _names_launch_profile,
-            _error_response, _invalid_request, _redact_api_error_text,
-            _resolve_media_to_data_urls, _responses_usage_payload)
+            _api_request_profile, _coerce_request_bool, _error_response, _invalid_request, _names_launch_profile)
         # Bound total in-flight agent runs (configurable; #7483).
         limited = self._concurrency_limited_response()
         if limited is not None:
@@ -1397,10 +1395,18 @@ class OpenAICompatRoutesMixin:
         if raw_input is None:
             return _error_response("Missing 'input' field", 400)
         target_profile = _api_request_profile.get()
-        if self._responses_client_tools and (not target_profile or _names_launch_profile(target_profile)):
+        enabled = _coerce_request_bool((self.config.extra or {}).get("responses_client_tools"), default=False)
+        if enabled and (not target_profile or _names_launch_profile(target_profile)):
             from gateway.platforms.client_responses.route import handle_client_responses
 
             return await handle_client_responses(self, request, body)
+        return await self._handle_native_responses(request, body, raw_input, gateway_session_key)
+
+    async def _handle_native_responses(self, request, body, raw_input, gateway_session_key) -> web.StreamResponse:
+        from gateway.platforms.api_server import (
+            ThreadSafeAsyncQueue, _coerce_request_bool, _error_response, _invalid_request,
+            _redact_api_error_text, _resolve_media_to_data_urls, _responses_usage_payload)
+
         instructions = body.get("instructions")
         previous_response_id = body.get("previous_response_id")
         conversation = body.get("conversation")

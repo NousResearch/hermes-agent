@@ -1006,60 +1006,13 @@ before the relaunch it is verifying has even started (#107002).
 """
 
 
-def _restart_argv_is_host_gateway(argv: list[str]) -> bool:
-    """True when *argv* relaunches the host multiplexer, not a named profile's own gateway.
-
-    ``--profile <name>`` (other than default) is that profile. A selector-less argv is
-    decided by ALREADY-SETTLED identity, never ambient coordinates alone (#93943):
-
-    1. this process's own settled multiplex verdict (``is_multiplex_active`` — set by
-       boot after ``resolve_multiplex_mode``; the gateway replaying its own restart);
-    2. the live host gateway's published rendezvous record (proof the RUNNING owner
-       settled multiplex — the update/fleet process replaying a foreign gateway's
-       captured argv has no settled flag of its own);
-    3. only then the compatibility default-root comparison.
-    """
-    if not argv or "gateway" not in argv:
-        return False
-    for flag in ("--profile", "-p"):
-        if flag in argv:
-            idx = argv.index(flag)
-            name = argv[idx + 1] if idx + 1 < len(argv) else ""
-            return name == "default"
-    if any(part == "--profile=default" for part in argv):
-        return True
-    if any(part.startswith("--profile=") and not part.endswith("=default") for part in argv):
-        return False
-    try:
-        from agent.secret_scope import is_multiplex_active
-        if is_multiplex_active():
-            return True
-    except Exception:
-        pass
-    # The publishing gateway's SETTLED served set, not this process's ambient home:
-    # a host launched from a named profile must be replayed as the host even though
-    # the replaying process (the updater) sits on the named profile's home.
-    try:
-        from gateway import host_rendezvous as hr
-        record = hr.read_record(hr.ROLE_GATEWAY)
-        if record is not None and hr.record_names_live_owner(record) and (len(record.profiles) > 1 or tuple(record.profiles) == ("default",)):
-            return True
-    except Exception:
-        pass
-    try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        return get_hermes_home().resolve() == get_default_hermes_root().resolve()
-    except Exception:
-        return False
-
-
 def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: bool | None = None, home: str | None = None) -> bool:
     """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits. Watcher and respawn
     both need platform-appropriate detach: POSIX setsid; on Windows ``start_new_session`` does NOT detach
     (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
     if old_pid <= 0 or not run_argv:
         return False
-    run_argv, host = settle_host_respawn(run_argv, host, _restart_argv_is_host_gateway)
+    run_argv, host = settle_host_respawn(run_argv, host, pid=old_pid, home=home)
     from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
 
     # Windows: ``run_argv`` leads with the venv's console ``python.exe`` — the interpreter we want:

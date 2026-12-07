@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import logging
+import re
 from typing import Callable
 
 from hermes_cli import goals
@@ -78,11 +79,20 @@ def _wait(mgr, arg):
     return GoalCommandResult(f"⏳ Goal parked on pid {pid}{suffix}. Loop pauses until it exits.")
 
 
+_FREEZE_FLAG = re.compile(r"--freeze(?:=|\s+)(\S+)\s*")
+
+
 def _gate_add(mgr, arg):
-    gate = mgr.add_gate(arg)
+    # Leading ``--freeze <path>[,<path>]`` flags (repeatable); everything after them is the command.
+    freeze: list[str] = []
+    while match := _FREEZE_FLAG.match(arg):
+        freeze.extend(p for p in match.group(1).split(",") if p)
+        arg = arg[match.end():]
+    gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
+    frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if gate.frozen else "")
     return GoalCommandResult(f"⚿ Gate added: $ {gate.command} "
                              f"({gate.max_retries} retries, {gate.timeout_seconds}s timeout). "
-                             "It must pass before the goal can complete.")
+                             f"It must pass before the goal can complete.{frozen}")
 
 
 def _gate_remove(mgr, arg):
@@ -157,7 +167,8 @@ def _gate(mgr, arg, authorize_gate):
     verb, rest = tokens[0].lower(), tokens[1].strip() if len(tokens) > 1 else ""
     handler = _GATE_HANDLERS.get(verb)
     if handler is None or (verb == "clear" and rest) or (verb != "clear" and not rest):
-        return GoalCommandResult("Usage: /goal gate [list | add <command> | remove <N> | clear]", error=True)
+        return GoalCommandResult("Usage: /goal gate [list | add [--freeze <path>] <command> | remove <N> | clear]",
+                                 error=True)
     # Gates run shell commands without a later approval. The adapter must explicitly
     # authorize creation; recovery commands remain available to non-admin senders.
     if verb == "add" and (denial := authorize_gate()):

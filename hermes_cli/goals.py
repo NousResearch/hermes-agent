@@ -9,6 +9,7 @@ failures are fail-OPEN (``continue``); the turn budget is the backstop.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -55,6 +56,11 @@ DEFAULT_GATE_MAX_RETRIES = 3
 _MAX_BARRIER_WAIT_S = 30 * 60
 # Bounded tail of a failed gate's combined stdout/stderr fed back to the agent.
 _GATE_OUTPUT_TAIL_CHARS = 3000
+# ``/goal gate add --freeze <path>``: caches the gate's own run writes inside a frozen tree, so they
+# never count as an edit; the file cap keeps one hash pass bounded at every turn boundary.
+_FREEZE_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+_FREEZE_SKIP_SUFFIXES = (".pyc", ".pyo")
+_FREEZE_MAX_FILES = 10_000
 
 
 CONTINUATION_PROMPT_TEMPLATE = (
@@ -353,6 +359,9 @@ class GoalGate:
     attempts: int = 0
     last_exit_code: Optional[int] = None
     last_output_tail: str = ""
+    # Path (relative to the gate workspace) -> digest taken when the gate was added. The agent can
+    # make any test pass by editing the test; a frozen path that no longer matches fails the gate.
+    frozen: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -361,6 +370,7 @@ class GoalGate:
     def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
         if not isinstance(data, dict):
             return cls(command="")
+        frozen = data.get("frozen")
         return cls(
             command=str(data.get("command") or ""),
             timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
@@ -368,7 +378,51 @@ class GoalGate:
             attempts=int(data.get("attempts") or 0),
             last_exit_code=(int(data["last_exit_code"]) if data.get("last_exit_code") is not None else None),
             last_output_tail=str(data.get("last_output_tail") or ""),
+            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
         )
+
+    def changed_frozen_paths(self, cwd: Optional[str]) -> list[str]:
+        """Frozen paths whose content differs from the add-time digest (a vanished one included)."""
+        changed = []
+        for path, digest in self.frozen.items():
+            try:
+                now = freeze_digest(path, cwd)
+            except (OSError, ValueError):
+                now = None
+            if now != digest:
+                changed.append(path)
+        return changed
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def freeze_digest(path: str, cwd: Optional[str]) -> str:
+    """SHA-256 of a file, or of a directory's sorted ``(relative path, file digest)`` list, so an
+    added, removed or edited file anywhere under it changes the digest. Raises ``FileNotFoundError``
+    for a missing path and ``ValueError`` past ``_FREEZE_MAX_FILES``."""
+    root = Path(cwd or ".") / Path(path).expanduser()
+    if root.is_file():
+        return _file_sha256(root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"no such file or directory: {path}")
+    h, count = hashlib.sha256(), 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _FREEZE_SKIP_DIRS)
+        for name in sorted(filenames):
+            if name.endswith(_FREEZE_SKIP_SUFFIXES):
+                continue
+            count += 1
+            if count > _FREEZE_MAX_FILES:
+                raise ValueError(f"{path} holds more than {_FREEZE_MAX_FILES} files; freeze a narrower path")
+            file_path = Path(dirpath) / name
+            h.update(f"{file_path.relative_to(root).as_posix()}\0{_file_sha256(file_path)}\n".encode())
+    return h.hexdigest()
 
 
 def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
@@ -1256,16 +1310,29 @@ class GoalManager:
 
     # --- /goal gate quality gates ---------------------------------------
 
-    def add_gate(self, command: str, *, timeout_seconds: Optional[int] = None, max_retries: Optional[int] = None) -> GoalGate:
-        """Append a quality-gate command; raises ``RuntimeError`` without ``has_goal()``."""
+    def add_gate(self, command: str, *, timeout_seconds: Optional[int] = None, max_retries: Optional[int] = None,
+                 freeze: Optional[list[str]] = None) -> GoalGate:
+        """Append a quality-gate command; raises ``RuntimeError`` without ``has_goal()``. ``freeze``
+        paths are hashed now, in the workspace the gate runs in; a later change fails the gate."""
         state = self._require_goal()
         command = (command or "").strip()
         if not command:
             raise ValueError("gate command is empty")
+        frozen: dict[str, str] = {}
+        if freeze:
+            cwd, refusal = _gate_workspace()
+            if refusal:
+                raise ValueError(f"cannot freeze: {refusal}")
+            for path in freeze:
+                try:
+                    frozen[path] = freeze_digest(path, cwd)
+                except OSError as exc:
+                    raise ValueError(f"cannot freeze {path}: {exc}") from exc
         gate = GoalGate(
             command=command,
             timeout_seconds=int(timeout_seconds) if timeout_seconds else DEFAULT_GATE_TIMEOUT_SECONDS,
             max_retries=int(max_retries) if max_retries else DEFAULT_GATE_MAX_RETRIES,
+            frozen=frozen,
         )
         state.gates.append(gate)
         self._save()
@@ -1292,7 +1359,8 @@ class GoalManager:
                 status = " ✓ passing"
             elif g.last_exit_code is not None:
                 status = f" ✗ failing (exit {g.last_exit_code}, attempt {g.attempts}/{g.max_retries})"
-            lines.append(f"- {i}. $ {g.command}{status}")
+            lock = f" (frozen: {', '.join(g.frozen)})" if g.frozen else ""
+            lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
     def _check_gates(self) -> Optional[dict[str, Any]]:
@@ -1316,7 +1384,15 @@ class GoalManager:
                 f"/goal gate remove the gates, then /goal resume.",
             )
         for gate in state.gates:
-            passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
+            changed = gate.changed_frozen_paths(gate_cwd)
+            if changed:
+                # Not run: whatever it printed would be judging a test the agent rewrote.
+                passed, exit_code, tail = False, -1, (
+                    f"[gate not run: frozen path(s) changed since the gate was added: {', '.join(changed)}. "
+                    "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
+                    "while a file it freezes differs. Fix the code under test, not the check.]")
+            else:
+                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
             gate.last_exit_code = exit_code
             gate.last_output_tail = tail
             if passed:
@@ -1324,14 +1400,14 @@ class GoalManager:
                 continue
 
             gate.attempts += 1
-
+            failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
             if gate.attempts > gate.max_retries:
                 return self._pause_decision(
                     f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}",
                     "gate_failed", f"gate exhausted retries: $ {gate.command}",
                     f"⏸ Goal paused — quality gate still failing after "
                     f"{gate.max_retries} retries: $ {gate.command} "
-                    f"(exit {exit_code}). Fix it manually or /goal gate remove it, "
+                    f"({failure}). Fix it manually or /goal gate remove it, "
                     f"then /goal resume.",
                 )
 
@@ -1342,8 +1418,8 @@ class GoalManager:
             )
             return _decision(
                 "active", True, prompt, "gate_failed",
-                f"gate failed (exit {exit_code}): $ {gate.command}",
-                f"✗ Quality gate failed ({state.turns_used}/{state.max_turns} turns, "
+                f"gate failed ({failure}): $ {gate.command}",
+                f"✗ Quality gate failed ({failure}; {state.turns_used}/{state.max_turns} turns, "
                 f"attempt {gate.attempts}/{gate.max_retries}): $ {gate.command}",
             )
 

@@ -68,6 +68,7 @@ What you'll see:
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
 | `/goal gate add <command>` | Add a **quality gate**: a shell command that must pass before the goal can be judged done. See [Quality gates](#quality-gates). |
+| `/goal gate add --freeze <path> <command>` | Add a gate and freeze the files it checks, so the agent cannot pass it by editing them. See [Freezing what a gate checks](#freezing-what-a-gate-checks). |
 | `/goal gate` or `/goal gate list` | List the goal's gates and their pass/fail state. |
 | `/goal gate remove <N>` | Remove the Nth gate (1-based). |
 | `/goal gate clear` | Remove all gates. |
@@ -152,6 +153,25 @@ How it works, each turn:
 Gates persist with the goal in the session store's `state_meta` (they survive `/resume` and context compression), and gate management (`/goal gate …`) is safe mid-run on the gateway — gates only run at turn boundary.
 
 Gates and contracts compose: use a contract to shape *what the agent aims for*, and gates to make *"done" mechanically checkable*. When both are set, gates run first.
+
+### Freezing what a gate checks
+
+A gate proves the goal is done only if the agent can't change the check itself. Without a freeze, an agent stuck on a failing test can edit the test until it passes (an assert weakened, the expectation rewritten to match the bug, a `conftest.py` that skips the file), and the gate goes green.
+
+`--freeze <path>` hashes the named files or directories when you add the gate:
+
+```
+/goal gate add --freeze tests/test_auth.py --freeze tests/fixtures scripts/run_tests.sh tests/test_auth.py
+/goal gate add --freeze tests,conftest.py pytest tests
+```
+
+At each turn boundary the gate first re-hashes its frozen paths. If any byte changed, or a file was added, removed or renamed under a frozen directory, the gate fails *without running*. The agent is told which paths changed and asked to restore them, and the attempt counts toward the gate's retries like any other failure. Once the files match again, the gate runs normally.
+
+- Paths are relative to the directory the gate runs in. A missing path, or a directory with more than 10,000 files, is refused when you add the gate.
+- Caches that running the check itself writes (`__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.git`) are ignored, so a passing run never counts as tampering.
+- Freezing is opt-in per gate. A goal that legitimately adds tests should freeze only the files that must not change.
+- To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
+- `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.
 
 ## Parking on a background process: automatic, with a manual override
 

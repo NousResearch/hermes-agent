@@ -41,6 +41,7 @@ _DRIVER = "cua-driver"
 _SHOT_MAX_BYTES = 32 * 1024 * 1024
 _START_TIMEOUT_S = 60
 _SOCKET_DIR_MAX = 80
+_IDLE_EXIT_MIN = 10  # a daemon no call touched for this long stops itself
 # Tools whose screenshot is routed to a file on the user's computer (a PNG inline in the exec output
 # would ride the app's output cap).
 _SHOT_TOOLS = frozenset({"get_window_state", "get_desktop_state"})
@@ -67,6 +68,19 @@ class _DeviceCuaSession(_CuaDriverSession):
         return self._env_for_call().execute(script, cwd=self._temp_dir, timeout=max(1, int(timeout)),
                                             stdin_data=stdin, rewrite_compound_background=False)
 
+    @property
+    def _heartbeat(self) -> str:
+        return shlex.quote(self._socket + ".alive")
+
+    def _watched_serve(self) -> str:
+        """The daemon, under a watchdog that stops it once no call touched its heartbeat for
+        ``_IDLE_EXIT_MIN`` minutes: nothing on this side can reach it after the app quits, the chat's
+        grant ended or the gateway went away, so it must not outlive its use on the user's computer."""
+        serve = self._driver("serve", "--no-permissions-gate", "--permission-mode", self._permission_mode)
+        return (f"{serve} & d=$!; while kill -0 $d 2>/dev/null; do sleep 30; "
+                f"if [ ! -e {self._heartbeat} ] || [ -n \"$(find {self._heartbeat} -mmin +{_IDLE_EXIT_MIN} 2>/dev/null)\" ]; "
+                f"then {self._driver('stop')} >/dev/null 2>&1; kill $d 2>/dev/null; fi; done; rm -f {self._heartbeat}")
+
     def _driver(self, *args: str) -> str:
         return " ".join(shlex.quote(a) for a in (_DRIVER, *args, "--socket", self._socket))
 
@@ -74,8 +88,8 @@ class _DeviceCuaSession(_CuaDriverSession):
         with self._lock:
             if self._started:
                 return
-            serve = (f"{self._driver('status')} >/dev/null 2>&1 || "
-                     f"{{ nohup {self._driver('serve', '--no-permissions-gate', '--permission-mode', self._permission_mode)}"
+            serve = (f"touch {self._heartbeat}; {self._driver('status')} >/dev/null 2>&1 || "
+                     f"{{ nohup sh -c {shlex.quote(self._watched_serve())}"
                      f" >{shlex.quote(self._socket + '.log')} 2>&1 </dev/null & }}\n"
                      f"for _ in $(seq 1 60); do {self._driver('status')} >/dev/null 2>&1 && exit 0; sleep 0.5; done\n"
                      f"echo 'cua-driver did not start on this computer'; tail -5 {shlex.quote(self._socket + '.log')}; exit 1")
@@ -87,15 +101,19 @@ class _DeviceCuaSession(_CuaDriverSession):
             self._record_tool_list(_listed_tools(str(listed.get("output") or "")))
             self._started = True
             self._transport_generation += 1
+            if self._transport_generation > 1:
+                self._notify_transport_reset()  # a restarted daemon: every token the last one minted is void
 
     def stop(self) -> None:
         with self._lock:
             if not self._started:
                 return
             self._started = False
+            if not self._env_for_call().can_run_unasked():
+                return  # no grant left to stop it with (asking the user at chat close is wrong): its watchdog will
             with contextlib.suppress(Exception):  # the app or its connection may already be gone
-                self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {shlex.quote(self._socket + '.log')}",
-                          timeout=15)
+                self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {self._heartbeat} "
+                          f"{shlex.quote(self._socket + '.log')}", timeout=15)
 
     def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         if not self._started:
@@ -111,9 +129,14 @@ class _DeviceCuaSession(_CuaDriverSession):
                                     or self.supports_input_property(name, "screenshot_out_file")):
             remote_shot = call_args.setdefault("screenshot_out_file",
                                                f"{self._temp_dir}/hermes-cua-shot-{uuid.uuid4().hex[:12]}.png")
-        ran = self._run(self._driver("call", name, json.dumps(call_args)), timeout=max(15.0, timeout))
+        ran = self._run(f"touch {self._heartbeat}; {self._driver('call', name, json.dumps(call_args))}",
+                        timeout=max(15.0, timeout))
         output = str(ran.get("output") or "").strip()
-        parsed = cli_json(output, "", name)
+        try:
+            parsed = cli_json(output, "", name)
+        except RuntimeError:
+            self._started = False  # the daemon died: the next call starts (and redeclares) a fresh one; this one
+            raise                  # is not replayed, its outcome is unknown
         if parsed is _NO_JSON:
             raise RuntimeError(f"cua-driver {name} on the user's computer printed no JSON: {output[-300:]}")
         shot = (parsed.get("screenshot_file_path") or remote_shot) if isinstance(parsed, dict) else None

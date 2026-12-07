@@ -12,7 +12,7 @@ import pytest
 
 from agent import terminal_env_registry as reg
 from agent.terminal_env_provider import TerminalEnvironmentProvider
-from tests.tools._child_env_fixtures import child_env, observe_child
+from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
 from terminal_backends import local
 
 STRIP_KEYS = ("PLUGIN_TERMINAL_TOKEN", "PLUGIN_TERMINAL_TRAIL")
@@ -63,6 +63,28 @@ def test_foreground_child_env_keeps_operator_vars_without_a_provider(child_env):
     observed = observe_child(local._make_run_env(source), [*STRIP_KEYS, KEPT_KEY, "HERMES_HOME"])
     assert observed == {**{key: "value-" + key for key in (*STRIP_KEYS, KEPT_KEY)},
                         "HERMES_HOME": str(child_env / "hermes")}
+
+
+def test_a_terminal_opened_before_registration_drops_the_key_it_captured(child_env):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """A provider registering after a terminal captured the key (lazy discovery, plugin reload)
+    must not have it restored from that terminal's session snapshot on the next command."""
+    import os
+
+    reg._reset_for_tests()
+    lower = STRIP_KEYS[1].lower()  # a strip key matches in any case, here and in the run env
+    env = None
+    try:
+        os.environ.update({key: "value-" + key for key in (*STRIP_KEYS, KEPT_KEY, lower)})
+        env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
+        assert observe_terminal(env, [STRIP_KEYS[0], lower]) == {
+            STRIP_KEYS[0]: "value-" + STRIP_KEYS[0], lower: "value-" + lower}
+        reg.register_provider(_StripOnlyProvider())
+        assert observe_terminal(env, [*STRIP_KEYS, lower, KEPT_KEY]) == {
+            **dict.fromkeys((*STRIP_KEYS, lower)), KEPT_KEY: "value-" + KEPT_KEY}
+    finally:
+        if env is not None:
+            env.cleanup()
+        reg._reset_for_tests()
 
 
 def test_a_scoped_passthrough_name_in_another_case_is_still_stripped(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name

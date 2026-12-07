@@ -1448,9 +1448,14 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders: a key the snapshot captured before its declaration stays out."""
+        config-declared key holders and plugin strip keys: a key the snapshot captured before its
+        declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
-        declared = (n for n in _home_declared_key_env() if _SHELL_ENV_NAME_RE.fullmatch(n))
+        # Strip keys match in any case (``_filter_secret_env``), so exclude the env's own spellings too.
+        folded = {k.upper() for k in _plugin_terminal_env_strip_keys()}
+        live = {n for n in (os.environ | self.env) if isinstance(n, str) and n.upper() in folded}
+        declared = (n for n in _home_declared_key_env() | folded | live
+                    if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):

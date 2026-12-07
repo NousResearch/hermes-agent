@@ -3,15 +3,12 @@
 Only counts, closed enums (terminal backend, bundled memory provider, shipped locale), the main
 provider id and the profile's age are read out; server names, plugin names, skill names, job
 prompts and profile names stay local (the contract buckets every count).
-The snapshot also counts the profile's group chats (``shared_metrics_group_chats``), and
-:func:`off_default_settings` names the shipped setting paths the user changed (never their values).
+The snapshot also counts the profile's group chats (``shared_metrics_group_chats``).
 """
 
 from __future__ import annotations
 
 import contextlib
-import copy
-import functools
 import json
 import time
 from itertools import islice
@@ -151,59 +148,6 @@ def install_snapshot_fields(
         "skill_count_bucket": size_bucket(skills),
         "terminal_backend": backend if backend in contract.TERMINAL_BACKENDS else "other",
     }
-
-
-_ABSENT = object()
-
-
-@functools.cache
-def _default_leaves() -> dict[str, Any]:
-    """Every shipped ``DEFAULT_CONFIG`` leaf by dotted path (an empty mapping is a leaf), plus each
-    non-empty mapping's own path, which only ever reports a user value that replaced the mapping."""
-    from hermes_cli.config import DEFAULT_CONFIG
-
-    leaves: dict[str, Any] = {}
-
-    def walk(node: dict, prefix: str) -> None:
-        for key, value in node.items():
-            path = f"{prefix}{key}"
-            if not isinstance(key, str) or key.startswith("_") or contract._metric_identifier(
-                path, max_length=contract.DESKTOP_SETTING_KEY_MAX_LENGTH,
-            ) != path:
-                continue
-            leaves[path] = value
-            if isinstance(value, dict) and value:
-                walk(value, f"{path}.")
-
-    walk({k: v for k, v in copy.deepcopy(DEFAULT_CONFIG).items() if k != "telemetry"}, "")  # every reporter opted in
-    return leaves
-
-
-def _is_default(value: Any, default: Any) -> bool:
-    if isinstance(default, bool):
-        return value is default or (isinstance(value, str) and value.strip().lower() == str(default).lower())
-    if default in (None, "", [], {}) and value in (None, "", [], {}):
-        return True
-    return value == default or (isinstance(value, str) and isinstance(default, str) and value.strip() == default)
-
-
-def off_default_settings(config: Any) -> list[str]:
-    """``DEFAULT_CONFIG`` paths the user's own ``config.yaml`` sets to something other than the shipped
-    default. Only shipped key paths leave; values, and keys Hermes does not ship, never do. A ``${VAR}``
-    template is skipped: its value is unknown here."""
-    found: list[str] = []
-    for path, default in _default_leaves().items():
-        node: Any = config
-        for part in path.split("."):
-            node = node.get(part, _ABSENT) if isinstance(node, dict) else _ABSENT
-        if node is _ABSENT or (isinstance(node, str) and "${" in node):
-            continue
-        if isinstance(default, dict) and default:
-            if node is not None and not isinstance(node, dict):
-                found.append(path)  # the whole section replaced by a scalar or list
-        elif not _is_default(node, default):
-            found.append(path)
-    return found
 
 
 def collect_install_snapshot(config: dict[str, Any]) -> dict[str, str]:

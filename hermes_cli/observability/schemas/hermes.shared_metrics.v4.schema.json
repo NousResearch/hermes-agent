@@ -5889,9 +5889,16 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "origin",
             "setting"
           ],
           "properties": {
+            "origin": {
+              "enum": [
+                "custom",
+                "former_default"
+              ]
+            },
             "setting": {
               "type": "string",
               "minLength": 1,
@@ -5899,7 +5906,7 @@
               "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
             }
           },
-          "description": "A shipped DEFAULT_CONFIG key path the profile's config.yaml sets to a non-default value (never the value), from the daily install snapshot. At most once per setting per day."
+          "description": "A shipped DEFAULT_CONFIG key path the profile's config.yaml sets to a non-default value (never the value), from the daily install snapshot. origin: former_default when the value is one Hermes itself once wrote there (an older build's dumped default, the install template), else custom. At most once per (origin, setting) per day."
         },
         "value": {
           "const": 1

@@ -194,6 +194,17 @@ class TestKeyPrefixedUrlSlugs:
             redact._reset_plugin_redaction_patterns()
         assert _refusals("https://www.example-news.com/sk-hynix-to-build-new-fab") == (False, False)
 
+    def test_shorter_plugin_pattern_does_not_hide_a_longer_one(self):
+        """Two registered patterns matching at one start: the longer one, which overlaps the
+        ``sk-`` slug, still refuses it."""
+        from agent import redact
+
+        assert redact.register_redaction_patterns(["acmetok-[a-z-]{10,}", "acmetok-[a-z.-]{10,}"], source="t") == 2
+        try:
+            assert _refusals("https://e.example/x-acmetok-abcdefghij.sk-release-notes") == (True, True)
+        finally:
+            redact._reset_plugin_redaction_patterns()
+
 
 class TestWebExtractSecretExfil:
     """Verify web_extract_tool blocks URLs containing secrets."""

@@ -887,11 +887,11 @@ class AuthorityConnection:
         submission = self.submission(ref, params)  # an attached viewer's well-formed input only
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
-        consumed_staged = (
-            list(submission.payload['attachments'])
-            if not explicit_attachments and 'attachments' in submission.payload and staged_key not in self._admitted_staged
-            else None
-        )
+        # A plain send's first success records its attachment choice (even none), so its retry
+        # replays that choice instead of picking up images staged after it.
+        records_staged = (not explicit_attachments and not self.explicit_attachments_client()
+                          and staged_key not in self._admitted_staged)
+        consumed_staged = list(submission.payload.get('attachments') or ()) if records_staged else []
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
@@ -901,9 +901,9 @@ class AuthorityConnection:
                                               resumes_hold=True)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
-        elif consumed_staged:
+        elif records_staged:
             current = self.staged_images.get(ref.session_id)
-            if current:
+            if consumed_staged and current:
                 del current[:len(consumed_staged)]
                 if not current:
                     self.staged_images.pop(ref.session_id, None)
@@ -984,8 +984,9 @@ class AuthorityConnection:
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
         elif use_staged_images and not self.explicit_attachments_client():
-            if (replayed := self._admitted_staged.get((ref.session_id, request_id))):
-                payload['attachments'] = list(replayed)
+            if (ref.session_id, request_id) in self._admitted_staged:
+                if (replayed := self._admitted_staged[(ref.session_id, request_id)]):
+                    payload['attachments'] = list(replayed)
             elif (staged := self.staged_images.get(ref.session_id)):
                 payload['attachments'] = list(staged)
         if self.client is not None:

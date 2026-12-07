@@ -47,6 +47,15 @@ def test_silent_or_empty_cron_run_reaches_no_provider_hook(reply):
     assert _cron_run(reply) == []
 
 
+def test_cron_run_whose_reply_is_only_the_no_reply_explainer_reaches_no_provider_hook():
+    """After empty-response retries the finalizer syncs its explainer; the scheduler delivers nothing."""
+    from agent.turn_explainers import TurnExplainersMixin
+
+    explainer = TurnExplainersMixin._format_turn_completion_explanation("empty_response_exhausted", model="m")
+    assert explainer
+    assert _cron_run(explainer) == []
+
+
 def test_delivered_cron_run_and_silent_chat_reply_still_reach_the_provider():
     delivered = _cron_run("2 new messages: invoice from ACME, lunch moved to 1pm.")
     assert [hook for hook, *_ in delivered] == ["sync_turn", "prefetch", "session_end"]

@@ -300,6 +300,25 @@ describe('switch assurances follow the send owner', () => {
 })
 
 describe('retry belongs to its fresh-draft intent', () => {
+  // HADESK-560: the saved default must not undo a switcher pick that landed.
+  it('keeps generic New Session in a switched-to profile ahead of the saved default', async () => {
+    fixture.activeProfile = 'personal'
+    $activeGatewayProfile.set('personal')
+    setConnection(connection('personal') as never)
+    $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+    const actions = mountActions()
+    await act(async () => selectProfile('ops'))
+    await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops'))
+    await act(async () => {})
+    expect($profileSwitchPending.get()).toBeNull()
+
+    act(() => actions.result.current.selectSidebarItem({ action: 'new-session' } as never))
+    expect($newChatProfile.get()).toBe('ops')
+    const request = vi.fn(async () => created as never)
+    await act(async () => { await sendDraft(request) })
+    expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'ops' }))
+  })
+
   it('invalidates a failed ops retry when generic New Session selects already-active legacy personal', async () => {
     fixture.activeProfile = 'personal'
     $activeGatewayProfile.set('personal')

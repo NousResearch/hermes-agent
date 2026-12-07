@@ -41,7 +41,8 @@ import {
   ensureGatewayProfile,
   invalidateNewChatIntent,
   normalizeProfileKey,
-  pinNewChatProfile
+  pinNewChatProfile,
+  pinNewChatRoute
 } from '@/store/profile'
 import {
   $connection,
@@ -56,6 +57,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -668,7 +670,19 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
-          prepareDefaultNewSession()
+          // `/new` typed in a chat starts the next chat with that chat's agent,
+          // like the sidebar's New chat on a viewed chat; only an ownerless
+          // composer (a blank draft) falls back to the generic default.
+          const owner = destination.owner
+
+          if (isSessionOwnerRoute(owner)) {
+            pinNewChatRoute(owner)
+          } else if (typeof owner === 'string' && owner) {
+            pinNewChatProfile(owner)
+          } else {
+            prepareDefaultNewSession()
+          }
+
           startFreshSessionDraft({ title: arg })
         },
         branch: async () => {

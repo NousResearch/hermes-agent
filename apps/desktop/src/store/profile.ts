@@ -19,6 +19,7 @@ import {
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
+import { noteProfilePick } from '@/store/default-profile'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -1124,6 +1125,10 @@ export function selectProfile(name: string): void {
   const shouldRememberStartupProfile = remembersProfilePick(target)
 
   runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
+    // Only a switch that landed moves this window: a failed one leaves the
+    // user on the previous profile, which generic New session keeps serving.
+    noteProfilePick()
+
     if (await shouldRememberStartupProfile) {
       await window.hermesDesktop?.profile?.remember(target)
     }
@@ -1214,6 +1219,7 @@ function leaveForeignProjectScope(profile: string, connectionId: null | string =
 // $activeGatewayProfile holds once an in-flight profile swap settles (#79005).
 export function pinNewChatProfile(name: string): string {
   const target = normalizeProfileKey(name)
+  noteProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   captureNewChatSource(profilePickConnectionId(target))
@@ -1248,6 +1254,7 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
     throw new Error('Agent profile route is missing connectionId')
   }
 
+  noteProfilePick()
   $newChatProfile.set(captured.profile)
   $newChatRoute.set(captured)
   captureNewChatSource(captured.connectionId)

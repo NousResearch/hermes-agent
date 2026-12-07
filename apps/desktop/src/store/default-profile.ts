@@ -8,6 +8,24 @@ import { withTimeout } from '@/lib/with-timeout'
 export const $defaultProfileRoute = atom<DesktopProfileRoute | null>(null)
 let revision = 0
 
+// The saved default is the startup profile, and the target of a generic New
+// session only until this window picks an owner itself (a profile switch, an
+// agent's New chat, `/profile`). After that pick, generic New session follows
+// the window's own selection instead of yanking it back to the default. The
+// pick remembers the default it overrode, so a newer default (saved here or in
+// another window) is the newest choice and applies again.
+let pickedOver: DesktopProfileRoute | null | undefined
+
+/** This window explicitly chose a new-chat owner. */
+export function noteProfilePick(): void {
+  pickedOver = $defaultProfileRoute.get()
+}
+
+/** Whether this window picked a new-chat owner since the current default was set. */
+export function profilePickedInWindow(): boolean {
+  return pickedOver !== undefined && pickedOver === $defaultProfileRoute.get()
+}
+
 function publish(route: DesktopProfileRoute | null): void {
   const current = $defaultProfileRoute.get()
 

@@ -1229,6 +1229,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-pin-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-chat-row` | `2.5rem` | ″ |  |
 | `--portal-sidebar-row-gap` | `0px` | ″ |  |
+| `--portal-sidebar-chat-fill-gap` | `0.25rem` | ″ | HADESK-467: 4px of background between two lit chat fills. The fills inset by half of it on each edge; the rows keep their pitch, so the hit areas stay edge to edge. |
 | `--portal-sidebar-section-gap` | `0.5rem` | ″ |  |
 | `--portal-sidebar-label-top` | `0.625rem` | ″ |  |
 | `--portal-sidebar-label-bottom` | `0.5rem` | ″ |  |

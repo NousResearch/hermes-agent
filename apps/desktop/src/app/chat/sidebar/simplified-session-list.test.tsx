@@ -969,3 +969,42 @@ describe('the full-title tooltip on truncated chat rows', () => {
     expect(screen.getByRole('menu')).toBeTruthy()
   })
 })
+
+describe("HADESK-467: a chat's … menu opens beside its button", () => {
+  function openRowMenu(trigger: HTMLElement, by: 'keyboard' | 'pointer') {
+    if (by === 'pointer') {
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    } else {
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+    }
+
+    return screen.getByRole('menu')
+  }
+
+  function mountTrigger() {
+    const session = makeCwdSession('/www/app', { connection_id: 'local', id: 'beside', profile: 'default', title: 'Beside' })
+
+    $sessions.set([session])
+
+    return mount([session]).container.querySelector<HTMLElement>('.portal-row-action')!
+  }
+
+  it.each(['pointer', 'keyboard'] as const)('opens to the right, top-aligned, from the %s', by => {
+    const menu = openRowMenu(mountTrigger(), by)
+
+    expect([menu.getAttribute('data-side'), menu.getAttribute('data-align')]).toEqual(['right', 'start'])
+  })
+
+  it('drops below, end-aligned, when the window has no room to the right', () => {
+    const trigger = mountTrigger()
+
+    Object.defineProperty(trigger, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ bottom: 40, height: 28, left: 0, right: window.innerWidth - 40, top: 12, width: 28, x: 0, y: 12 }) as DOMRect
+    })
+
+    const menu = openRowMenu(trigger, 'pointer')
+
+    expect([menu.getAttribute('data-side'), menu.getAttribute('data-align')]).toEqual(['bottom', 'end'])
+  })
+})

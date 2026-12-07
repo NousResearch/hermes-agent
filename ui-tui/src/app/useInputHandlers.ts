@@ -159,6 +159,11 @@ function runDoubleEsc(o: {
   }
 
   if (escAction === 'clear') {
+    // Esc Esc peels the most recent image off first; the text is only discarded once none is left.
+    if (cActions.dropLastImage()) {
+      return true
+    }
+
     if (cState.input.trim()) {
       cActions.pushHistory(cState.input)
     }
@@ -942,6 +947,11 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       })
 
       if (ctrlC === 'clear') {
+        // An image first: Ctrl+C peels off the most recent one and leaves the typed draft alone.
+        if (cActions.dropLastImage()) {
+          return
+        }
+
         cancelPendingRewind(actions.sys)
 
         return cActions.discardDraft()

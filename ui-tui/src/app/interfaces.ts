@@ -435,6 +435,8 @@ export interface ComposerActions {
   clearIn: () => void
   /** Clear the composer, releasing any pending images at the gateway first. */
   discardDraft: () => void
+  /** Drop only the most recent image chip; false when the draft holds none. */
+  dropLastImage: () => boolean
   stage?: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem
   dequeue: (retry?: boolean) => QueueItem | undefined
   enqueue: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem | void

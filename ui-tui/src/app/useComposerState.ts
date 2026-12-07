@@ -13,7 +13,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
-import { droppedTokens, imageToken, nextImageIndex } from '../domain/attachments.js'
+import { droppedTokens, imageToken, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 import { useInputHistory } from '../hooks/useInputHistory.js'
@@ -353,6 +353,32 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     },
     [gw, setComposerTokens]
   )
+
+  /**
+   * Drop the most recently attached image — its chip, its label, and the gateway's staged copy —
+   * and leave the rest of the draft alone. Ctrl+C / Esc Esc take this step before they clear
+   * anything, so a paste you regret costs one image, not the message you had already typed.
+   * Returns false when the draft holds no image.
+   */
+  const dropLastImage = useCallback((): boolean => {
+    const images = tokensRef.current.filter(token => token.kind === 'image')
+    const token = images[images.length - 1]
+
+    if (!token) {
+      return false
+    }
+
+    const sid = getUiState().sid
+
+    if (sid) {
+      void gw.request('image.detach', { path: token.path, session_id: sid }).catch(() => {})
+    }
+
+    setComposerTokens(prev => prev.filter(candidate => candidate !== token))
+    setInput(prev => stripImageLabels(prev, [token]))
+
+    return true
+  }, [gw, setComposerTokens, setInput])
 
   /**
    * Abandon the draft AND release what it was holding. Ctrl+C / Esc Esc / a cancelled queue edit
@@ -972,6 +998,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       clearIn,
       collapsePaste,
       discardDraft,
+      dropLastImage,
       stage,
       dequeue,
       enqueue,
@@ -1000,6 +1027,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       attachImagePaths,
       clearIn,
       discardDraft,
+      dropLastImage,
       stage,
       dequeue,
       enqueue,

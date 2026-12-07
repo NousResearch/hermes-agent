@@ -282,7 +282,8 @@ def read_header_bytes_preopen(path: Path | str, *, length: int = 100, force: boo
         try:
             with open(path, "rb") as handle:
                 return handle.read(length)
-        except OSError:
+        except OSError as exc:
+            logger.debug("Header pre-read of %s failed: %s", path, exc)
             return None
 
 

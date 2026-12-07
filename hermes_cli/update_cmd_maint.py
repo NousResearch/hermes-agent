@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.update_cmd_common import _best_effort
-from datetime import UTC
+from datetime import UTC, datetime
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.update_cmd")
@@ -589,6 +589,15 @@ def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     return True
 
 
+def _snapshot_created_at(snap_id: str) -> Optional[str]:
+    """Read the UTC timestamp in the quick snapshot directory name."""
+    try:
+        stamp = datetime.strptime(snap_id[:15], "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+    return stamp.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def _restore_if_still_damaged(state_path: Path, snap_state: Path, *, label: str, snapshot_id: str) -> None:
     """Re-verify state.db under the maintenance reservation, and restore only if it is still bad.
 
@@ -609,7 +618,9 @@ def _restore_if_still_damaged(state_path: Path, snap_state: Path, *, label: str,
                 print(f"  ⚠ state.db verification deferred ({label}): {now.get('message', 'unknown error')}")
                 return
             if _restore_state_db_from_snapshot(state_path, snap_state):
-                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
+                created_at = _snapshot_created_at(snapshot_id)
+                when = f" — snapshot taken {created_at}" if created_at else ""
+                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label}){when}")
             else:
                 print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
     except OwnershipConflict as exc:

@@ -479,3 +479,45 @@ def test_short_main_file_served_by_a_large_wal_keeps_the_scan_limit(live_db_with
     check = verify_sqlite_integrity(live_db_with_hot_wal, max_bytes=4096)
 
     assert check["valid"] is True and "skipped PRAGMA integrity_check" in check["message"], check
+
+
+def test_restore_line_carries_the_snapshot_timestamp(tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_cmd
+
+    home = tmp_path / "stamp-home"
+    home.mkdir()
+    _make_valid_db(home / "state.db", 3)
+    state = home / "state.db"
+    with sqlite3.connect(state) as conn:
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    with state.open("r+b") as stream:
+        stream.seek((page - 1) * page_size)
+        stream.write(b"\x00")
+
+    _make_valid_snapshot(home, "20261129-121530-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    update_cmd._verify_and_restore_state_dbs_post_update("20261129-121530-pre-update")
+
+    out = capsys.readouterr().out
+    assert "✓ Auto-restored from snapshot 20261129-121530-pre-update" in out
+    assert "snapshot taken 2026-11-29 12:15:30 UTC" in out
+
+
+def test_oversized_state_db_warns_it_wont_be_auto_restored(tmp_path, capsys):
+    from hermes_cli.backup import create_quick_snapshot
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model:\n  provider: openrouter\n")
+    (home / "cron").mkdir()
+    (home / "cron" / "jobs.json").write_text('{"jobs": []}\n')
+    with sqlite3.connect(str(home / "state.db")) as conn:
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, data TEXT)")
+        conn.execute("INSERT INTO sessions VALUES ('a', ?)", ("x" * 4096,))
+
+    snap_id = create_quick_snapshot(label="oversized-warn", hermes_home=home, max_file_size=1024, keep=2)
+    assert snap_id is not None
+    out = capsys.readouterr().out
+    assert "state.db is not in this snapshot" in out
+    assert "`hermes backup`" in out

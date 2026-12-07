@@ -2105,7 +2105,7 @@ export interface CanonicalClientIdentity {
 /** The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when its "Execution on this computer" setting is on and the connection reaches a backend on ANOTHER machine. The backend offers ``device="user"`` on its device-capable tools and describes this computer in the system prompt; every action then crosses the ``device.*`` server requests to this connection only. Electron is the authority: it refuses ``device.exec`` without a grant it minted itself. */
 export interface UserDeviceDescriptor {
   device_id: string
-  mode: 'ask' | 'always'
+  mode: 'ask' | 'always' | 'off'
   os: 'windows' | 'macos' | 'linux'
   os_version: string
   arch: string

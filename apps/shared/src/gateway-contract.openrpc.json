@@ -50607,7 +50607,8 @@
           "mode": {
             "enum": [
               "ask",
-              "always"
+              "always",
+              "off"
             ],
             "title": "Mode",
             "type": "string"

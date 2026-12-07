@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
+import { $confirmRequest } from '@/store/confirm'
 
 import { ProfileRail } from './profile-switcher'
 
@@ -213,7 +215,12 @@ function armFleet() {
 }
 
 async function renderFleet() {
-  const view = render(<ProfileRail />)
+  const view = render(
+    <>
+      <ProfileRail />
+      <ConfirmHost />
+    </>
+  )
 
   // The roster arrives asynchronously via the Electron bridge.
   await act(async () => {
@@ -236,6 +243,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $confirmRequest.set(null)
   $profileOrder.set([])
   vi.clearAllMocks()
   vi.restoreAllMocks()

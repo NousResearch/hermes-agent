@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { SessionInfo } from '@/hermes'
+import { $confirmRequest } from '@/store/confirm'
 import { $dismissedWorktreeIds, $sidebarShowAllSessions, dismissWorktree, restoreWorktree } from '@/store/layout'
 import { listRepoBranches, removeWorktreePath, switchBranchInRepo } from '@/store/projects'
 
@@ -153,19 +155,25 @@ function commitLatestDrag() {
 
 function renderEnteredProjectWithLiveWorktree() {
   return render(
-    <EnteredProjectContent
-      project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
-      renderRows={() => null}
-      repoWorktrees={{
-        '/repo': [
-          { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
-        ]
-      }}
-    />
+    <>
+      <EnteredProjectContent
+        project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
+        renderRows={() => null}
+        repoWorktrees={{
+          '/repo': [
+            { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
+          ]
+        }}
+      />
+      <ConfirmHost />
+    </>
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $confirmRequest.set(null)
+})
 
 beforeEach(() => {
   $dismissedWorktreeIds.set([])

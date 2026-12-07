@@ -360,6 +360,11 @@ _DRAIN_TIMEOUT = 15.0
 # — stop (_UPDATER_STOP_TIMEOUT) + drain (2x_DRAIN_TIMEOUT) + start (_UPDATER_START_TIMEOUT) + max backoff
 # (60s) is ~135s, so 300s is unambiguously stuck. See #66377.
 _POLLING_ERROR_TASK_STUCK_TIMEOUT = 300.0
+# Slow-cadence re-probe once the reconnect ladder is exhausted. The ladder proves fast retries are
+# useless (the route is down); handing the adapter to the supervisor costs a full gateway restart and
+# an operator. Re-probing every 5 minutes recovers the adapter on its own: stop, drain, restart polling,
+# and let the normal progress recorder log the single "recovered" line.
+_NETWORK_REPROBE_INTERVAL = 300.0
 _POLLING_PROGRESS_TIMEOUT = 60.0  # generation unhealthy until getUpdates returns; exceeds one idle long-poll
 # Telegram answers a long-poll within ~50s; no round-trip for ~3x that while get_me() is healthy and
 # nothing is queued means a consumer wedged on a socket that never raises (CLOSE-WAIT behind a route flip).
@@ -548,6 +553,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._held_inbound_events: list[MessageEvent] = []
         self._held_inbound_redispatch_task: Optional[asyncio.Task] = None
         self._polling_error_task: Optional[asyncio.Task] = None
+        self._polling_reprobe_task: Optional[asyncio.Task] = None
         self._polling_progress_verifier_task: Optional[asyncio.Task] = None
         self._polling_heartbeat_task: Optional[asyncio.Task] = None
         self._bot_identity_refresh_task: Optional[asyncio.Task] = None
@@ -1724,6 +1730,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._polling_error_task.add_done_callback(self._background_tasks.discard)
 
     def _recovery_in_flight(self) -> bool:
+        # The slow re-probe loop owns recovery once the ladder is exhausted; every other watchdog
+        # (heartbeat, stall, ingress) must stay quiet while it works, or it would spawn a competing ladder.
+        reprobe = getattr(self, "_polling_reprobe_task", None)
+        if reprobe is not None and not reprobe.done():
+            return True
         return bool(self._polling_error_task and not self._polling_error_task.done())
 
     def _schedule_polling_recovery(self, error: Exception, *, reason: str) -> None:
@@ -1930,9 +1941,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._send_path_degraded = True
         attempt = self._polling_network_error_count
         if attempt > MAX_NETWORK_RETRIES:
-            message = (
-                f'Telegram polling could not reconnect after {MAX_NETWORK_RETRIES:d} network error retries. Escalating to gateway recovery.')
-            await self._go_fatal_network(message, "[%s] %s Last error: %s", self.name, message, _redact_telegram_error_text(error, self._ptb_proxy_url))
+            # The ladder proved fast retries are useless. Do not hand the adapter to the supervisor
+            # (that is a full gateway restart and an operator); keep it and re-probe on a slow cadence
+            # until getUpdates genuinely progresses again.
+            logger.warning(
+                "[%s] Telegram polling could not reconnect after %d network error retries; re-probing every %ds "
+                "until it recovers (no gateway restart). Last error: %s", self.name, MAX_NETWORK_RETRIES,
+                int(_NETWORK_REPROBE_INTERVAL), _redact_telegram_error_text(error, self._ptb_proxy_url))
+            self._start_polling_reprobe()
             return
         delay = min(BASE_DELAY * (2 ** (attempt - 1)), MAX_DELAY)
         logger.warning(
@@ -1975,6 +1991,76 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 task.add_done_callback(self._background_tasks.discard)
                 # The chained retry IS the in-flight recovery: it must replace the reentrancy guard.
                 self._polling_error_task = task
+
+    def _start_polling_reprobe(self) -> None:
+        """Start the single slow-cadence re-probe loop (idempotent: one owner at a time)."""
+        if self._teardown_started or self.has_fatal_error:
+            return
+        existing = getattr(self, "_polling_reprobe_task", None)
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.get_running_loop().create_task(self._reprobe_polling_until_recovered())
+        self._polling_reprobe_task = task
+        self._background_tasks.add(task)
+
+        def _clear(finished: asyncio.Task) -> None:
+            self._background_tasks.discard(finished)
+            if self._polling_reprobe_task is finished:
+                self._polling_reprobe_task = None
+
+        task.add_done_callback(_clear)
+
+    async def _reprobe_polling_until_recovered(self) -> None:
+        """Re-probe Telegram polling every ``_NETWORK_REPROBE_INTERVAL`` seconds until getUpdates
+        completes a real round-trip, instead of escalating to a gateway restart.
+
+        The ladder already proved fast retries are useless, so each probe does the same bounded
+        stop/drain/start the ladder does, then waits ``_POLLING_PROGRESS_TIMEOUT`` for proven progress.
+        The existing progress recorder emits the single recovery line ("polling recovered: getUpdates
+        progressing") and clears the degraded send path, so this loop logs only its own failures at
+        debug level and never duplicates the recovery event.
+        """
+        probe = 0
+        while True:
+            await asyncio.sleep(_NETWORK_REPROBE_INTERVAL)
+            if self._teardown_started or self.has_fatal_error:
+                return
+            probe += 1
+            app = self._app
+            if app is None:
+                continue
+            try:
+                if not await self._stop_updater_or_go_fatal(app, "network-reprobe", skip_read_receipt_cleanup=True):
+                    return
+                if self._teardown_started:
+                    return
+                await self._drain_polling_connections()
+                if self._teardown_started:
+                    return
+                app = self._app
+                if app is None:
+                    continue
+                generation, progress = await self._start_polling_once(
+                    app, drop_pending_updates=False, error_callback=self._polling_error_callback_ref,
+                    schedule_verifier=False)
+                try:
+                    await asyncio.wait_for(progress.wait(), timeout=_POLLING_PROGRESS_TIMEOUT)
+                except TimeoutError:
+                    logger.debug(
+                        "[%s] Telegram polling re-probe %d made no getUpdates progress; re-probing in %ds",
+                        self.name, probe, int(_NETWORK_REPROBE_INTERVAL))
+                    continue
+                logger.debug(
+                    "[%s] Telegram polling re-probe %d restored polling (generation %d)", self.name, probe, generation)
+                return
+            except _PollingLifecycleAbort:
+                return
+            except Exception as probe_err:
+                if self._teardown_started:
+                    return
+                logger.debug(
+                    "[%s] Telegram polling re-probe %d failed: %s; re-probing in %ds", self.name, probe,
+                    _redact_telegram_error_text(probe_err, self._ptb_proxy_url), int(_NETWORK_REPROBE_INTERVAL))
 
     async def _polling_heartbeat_loop(self) -> None:
         """Detect dead Telegram TCP sockets (CLOSE-WAIT) by periodic probing.
@@ -3058,6 +3144,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 *self._media_group_tasks.values(), *self._pending_photo_batch_tasks.values(), *self._pending_text_batch_tasks.values(),
                 *getattr(self, "_committed_flush_tasks", {}).values(),
                 getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
+                getattr(self, "_polling_reprobe_task", None),
                 # Hold-queue redispatch must be cancellable+awaitable on teardown too.
                 getattr(self, "_held_inbound_redispatch_task", None),
            ],
@@ -3083,7 +3170,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._pending_photo_batches, self._pending_text_batch_tasks, self._pending_text_batches):
             d.clear()
         self._clear_task_attrs_except(
-            current_task, "_polling_error_task", "_polling_progress_verifier_task", "_held_inbound_redispatch_task")
+            current_task, "_polling_error_task", "_polling_progress_verifier_task", "_polling_reprobe_task",
+            "_held_inbound_redispatch_task")
 
     async def _await_disconnect_step(self, awaitable, timeout: float, step: str) -> bool:
         """Await one disconnect step; detach on timeout so teardown advances (``wait_for`` would wait for a
@@ -3141,14 +3229,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # await lets them start a new generation.
         current_task = asyncio.current_task()
         lifecycle_tasks = self._collect_live_tasks(
-            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None)], current_task)
+            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
+             getattr(self, "_polling_reprobe_task", None)], current_task)
         for task in lifecycle_tasks:
             task.cancel()
         lifecycle_tasks = [t for t in lifecycle_tasks if asyncio.isfuture(t) or asyncio.iscoroutine(t)]
         if lifecycle_tasks:
             await self._await_disconnect_step(
                 asyncio.gather(*lifecycle_tasks, return_exceptions=True), _DISCONNECT_STEP_TIMEOUT, "lifecycle-task cancel")
-        self._clear_task_attrs_except(current_task, "_polling_error_task", "_polling_progress_verifier_task")
+        self._clear_task_attrs_except(current_task, "_polling_error_task", "_polling_progress_verifier_task", "_polling_reprobe_task")
         # Cancellation callbacks may have run while awaited; the fence stays authoritative.
         self._polling_progress_accepting = False
         self._send_path_degraded = True

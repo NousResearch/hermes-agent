@@ -170,10 +170,13 @@ def describe_dropped_fallback_entries(config: dict[str, Any] | None) -> list[str
 
 
 def _warn_dropped_once(dropped: list[str]) -> None:
-    """Warn about dropped entries once per distinct declared value (see
-    ``_WARNED_DROPPED_FINGERPRINTS``). The fingerprint hashes the already-redacted descriptions,
-    so no credential is retained in the module-level set."""
-    fingerprint = hashlib.sha256("\n".join(dropped).encode()).hexdigest()
+    """Warn about dropped entries once per profile home per distinct declared value (see
+    ``_WARNED_DROPPED_FINGERPRINTS``): one process serving several profiles warns each of them.
+    The fingerprint hashes the already-redacted descriptions, so no credential is retained in the
+    module-level set."""
+    from hermes_constants import hermes_home_key
+
+    fingerprint = hashlib.sha256("\n".join([hermes_home_key(), *dropped]).encode()).hexdigest()
     if fingerprint in _WARNED_DROPPED_FINGERPRINTS:
         return
     _WARNED_DROPPED_FINGERPRINTS.add(fingerprint)

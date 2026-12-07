@@ -25,15 +25,18 @@ def _reset_warned():
     fallback_config._WARNED_DROPPED_FINGERPRINTS.clear()
 
 
-def test_dropped_entries_warn_once_per_value_redacted_and_blank_declares_nothing(caplog):
+def test_dropped_entries_warn_once_per_value_and_profile_redacted_and_blank_declares_nothing(caplog, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "default"))
     with caplog.at_level(logging.WARNING, logger="hermes_cli.fallback_config"):
         for declared in ([_MISSING_PROVIDER], [_MISSING_MODEL], [_STRING_ENTRY]):
             assert get_fallback_chain({"fallback_providers": declared}) == []
             assert get_fallback_chain({"fallback_providers": declared}) == []  # deduped
         for blank in ({}, "", [{}], None):
             assert get_fallback_chain({"fallback_providers": blank, "fallback_model": blank}) == []
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "other"))  # same entry, another profile: its own warning
+        assert get_fallback_chain({"fallback_providers": [_MISSING_PROVIDER]}) == []
     messages = [r.getMessage() for r in caplog.records if r.name == "hermes_cli.fallback_config"]
-    assert len(messages) == 3, messages
+    assert len(messages) == 4, messages
     joined = "\n".join(messages)
     assert "missing 'provider'" in joined and "missing 'model'" in joined and "{provider, model}" in joined
     assert _SECRET not in joined and _PASSWORD not in joined

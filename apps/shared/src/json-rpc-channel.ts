@@ -249,8 +249,12 @@ export class JsonRpcRequestChannel {
   private heartbeatSequence = 0
   private readonly outstandingPings = new Set<string>()
   private lastLivenessAt = 0
-  /** Stall probe: a probe request is currently in flight (never two at once). */
-  private stallProbeInFlight = false
+  /** Stall probe: id of the probe request currently in flight, or null when idle (never two at once). */
+  private activeStallProbe: number | null = null
+  /** Stall probe: monotonic id sequence for active probe requests. */
+  private stallProbeSeq = 0
+  /** Stall probe: silence-episode token bumped whenever inbound liveness or heartbeat teardown ends an episode. */
+  private stallProbeEpisode = 0
   /** Stall probe: the CURRENT silence episode already started a probe cycle. */
   private stallProbeEpisodeProbed = false
   /** Stall probe: consecutive unanswered failures within the current episode. */
@@ -557,17 +561,22 @@ export class JsonRpcRequestChannel {
     }
   }
 
-  /** Record inbound liveness and cancel any armed deferred stall re-probe. */
-  private recordLiveness(): void {
-    this.lastLivenessAt = Date.now()
-
+  /** End the current silence episode: cancel any armed re-probe and invalidate any in-flight probe's episode. */
+  private endStallProbeEpisode(): void {
     if (this.stallProbeTimer !== null) {
       clearTimeout(this.stallProbeTimer)
       this.stallProbeTimer = null
     }
 
+    this.stallProbeEpisode += 1
+    this.stallProbeEpisodeProbed = false
     this.stallProbeFailures = 0
-    this.stallProbeEpisodeProbed = this.stallProbeInFlight
+  }
+
+  /** Record inbound liveness and cancel any armed deferred stall re-probe. */
+  private recordLiveness(): void {
+    this.lastLivenessAt = Date.now()
+    this.endStallProbeEpisode()
   }
 
   /** Settle the ping or pending call this response answers; an unknown id is ignored. */
@@ -737,13 +746,7 @@ export class JsonRpcRequestChannel {
         graceProbeSent = false
         // Inbound is flowing again: the silence episode is over. A later
         // episode may probe afresh, and its failure streak starts clean.
-        if (this.stallProbeTimer !== null) {
-          clearTimeout(this.stallProbeTimer)
-          this.stallProbeTimer = null
-        }
-
-        this.stallProbeEpisodeProbed = this.stallProbeInFlight
-        this.stallProbeFailures = 0
+        this.endStallProbeEpisode()
       }
 
       if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
@@ -769,7 +772,7 @@ export class JsonRpcRequestChannel {
         this.options.workingSessionCount !== undefined &&
         unanswered &&
         this.pending.size > 0 &&
-        !this.stallProbeInFlight &&
+        this.activeStallProbe === null &&
         !this.stallProbeEpisodeProbed &&
         now - this.lastLivenessAt >= this.options.heartbeatIntervalMs
       ) {
@@ -810,14 +813,8 @@ export class JsonRpcRequestChannel {
 
     // A generation (or a failed transport) never carries stall-probe state
     // into the next: no re-probe outlives the socket it was probing.
-    if (this.stallProbeTimer !== null) {
-      clearTimeout(this.stallProbeTimer)
-      this.stallProbeTimer = null
-    }
-
-    this.stallProbeInFlight = false
-    this.stallProbeEpisodeProbed = false
-    this.stallProbeFailures = 0
+    this.endStallProbeEpisode()
+    this.activeStallProbe = null
   }
 
   /**
@@ -836,25 +833,36 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    this.stallProbeInFlight = true
+    const episode = this.stallProbeEpisode
+    const probeId = ++this.stallProbeSeq
+    this.activeStallProbe = probeId
     this.stallProbeEpisodeProbed = true
 
     probeGatewayLiveness(this).then(
       () => {
-        if (this.transport !== transport) {
+        if (this.transport !== transport || this.activeStallProbe !== probeId) {
           return
         }
 
-        this.stallProbeInFlight = false
+        this.activeStallProbe = null
+
+        if (episode !== this.stallProbeEpisode) {
+          return
+        }
+
         this.stallProbeFailures = 0
         this.stallProbeEpisodeProbed = false
       },
       (error: unknown) => {
-        if (this.transport !== transport) {
+        if (this.transport !== transport || this.activeStallProbe !== probeId) {
           return
         }
 
-        this.stallProbeInFlight = false
+        this.activeStallProbe = null
+
+        if (episode !== this.stallProbeEpisode) {
+          return
+        }
 
         if (error instanceof JsonRpcGatewayError && error.code === -32601) {
           // Older backend: every probe site counts it alive. The heartbeat
@@ -876,7 +884,7 @@ export class JsonRpcRequestChannel {
           const timer = setTimeout(() => {
             this.stallProbeTimer = null
 
-            if (this.transport === transport && !this.stallProbeInFlight) {
+            if (this.transport === transport && this.activeStallProbe === null && episode === this.stallProbeEpisode) {
               this.runStallProbe()
             }
           }, LIVENESS_REPROBE_DELAY_MS)

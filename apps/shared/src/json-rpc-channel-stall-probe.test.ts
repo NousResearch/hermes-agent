@@ -25,13 +25,18 @@ const spyTransport = () => {
   }
 }
 
-const makeChannel = (options: { workingSessionCount?: () => number; heartbeatIntervalMs?: number; heartbeatDeadlineMs?: number }) => {
+const makeChannel = (options: {
+  workingSessionCount?: () => number
+  heartbeatIntervalMs?: number
+  heartbeatDeadlineMs?: number
+  heartbeatLiveness?: 'any-inbound' | 'response'
+}) => {
   const failures: string[] = []
 
   const channel = new JsonRpcRequestChannel({
     heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? 45_000,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
-    heartbeatLiveness: 'any-inbound',
+    heartbeatLiveness: options.heartbeatLiveness ?? 'any-inbound',
     onHeartbeatFailure: e => void failures.push(e.message),
     workingSessionCount: options.workingSessionCount
   })
@@ -287,6 +292,110 @@ describe('JsonRpcRequestChannel stall probe', () => {
       await vi.advanceTimersByTimeAsync(8_000)
       expect(socket.probes()).toHaveLength(3)
       expect(failures).toHaveLength(1)
+
+      await settledNothing(channel)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('inbound response while a stall probe is in flight ignores the stale probe timeout; a later dead episode still drops', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { channel, failures, socket } = makeChannel({
+        heartbeatDeadlineMs: 120_000,
+        heartbeatIntervalMs: 15_000,
+        workingSessionCount: () => 0
+      })
+
+      const req1 = channel.request('prompt.submit', { text: 'first' }, 120_000)
+      const req1Id = (JSON.parse(socket.sent.at(-1)!) as { id: string }).id
+      let req2Rejected = false
+      const req2 = channel.request('prompt.submit', { text: 'second' }, 120_000).catch(() => {
+        req2Rejected = true
+      })
+
+      // t = 30 s: Probe #1 starts (5 s timeout -> t = 35 s).
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(socket.probes()).toHaveLength(1)
+      expect(failures).toEqual([])
+
+      // t = 32 s: Inbound response for req1 arrives WHILE Probe #1 is still in flight.
+      await vi.advanceTimersByTimeAsync(2_000)
+      channel.handleFrame(JSON.stringify({ id: req1Id, jsonrpc: '2.0', result: { ok: true } }))
+      await req1
+
+      // t = 35 s: Stale Probe #1 times out. With workingSessionCount === 0 the
+      // recovered socket must NOT fail and remaining calls stay live.
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(failures).toEqual([])
+      expect(socket.probes()).toHaveLength(1)
+      expect(req2Rejected).toBe(false)
+
+      // t = 45 s: Next heartbeat ping arrives and is answered — no spurious probe or close.
+      await vi.advanceTimersByTimeAsync(10_000)
+      const ping3Id = (JSON.parse(socket.heartbeatPings().at(-1)!) as { id: string }).id
+      channel.handleFrame(JSON.stringify({ id: ping3Id, jsonrpc: '2.0', result: { ok: true } }))
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(socket.probes()).toHaveLength(1)
+      expect(failures).toEqual([])
+      expect(req2Rejected).toBe(false)
+
+      // t = 60 s ping goes unanswered -> t = 75 s Probe #2 fires -> t = 80 s genuinely dead socket drops.
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(socket.probes()).toHaveLength(2)
+      expect(failures).toEqual([])
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toContain('stalled')
+
+      await settledNothing(channel)
+      await req2
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('heartbeat pong while a stall probe is in flight ignores the stale probe timeout under response liveness', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { channel, failures, socket } = makeChannel({
+        heartbeatDeadlineMs: 45_000,
+        heartbeatIntervalMs: 1_000,
+        heartbeatLiveness: 'response',
+        workingSessionCount: () => 0
+      })
+
+      void pendingRequest(channel)
+
+      // t = 2 s: Probe #1 starts (5 s timeout -> t = 7 s).
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(socket.probes()).toHaveLength(1)
+      expect(failures).toEqual([])
+
+      // t = 3 s .. 7 s: Heartbeat pongs arrive while Probe #1 stays pending and then times out.
+      for (let i = 0; i < 5; i++) {
+        const latestPingId = (JSON.parse(socket.heartbeatPings().at(-1)!) as { id: string }).id
+        channel.handleFrame(JSON.stringify({ id: latestPingId, jsonrpc: '2.0', result: { ok: true } }))
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+
+      // Stale Probe #1 timed out at t = 7 s: recovered socket stays up with no extra probe.
+      expect(failures).toEqual([])
+      expect(socket.probes()).toHaveLength(1)
+
+      // Socket genuinely goes silent: t = 8 s tick sees unanswered ping from t = 7 s -> Probe #2 fires.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(socket.probes()).toHaveLength(2)
+      expect(failures).toEqual([])
+
+      // t = 13 s: Probe #2 times out -> drops the genuinely dead socket.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toContain('stalled')
 
       await settledNothing(channel)
     } finally {

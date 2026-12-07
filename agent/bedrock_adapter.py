@@ -15,7 +15,6 @@ import re
 import threading
 import time
 import traceback
-import threading
 from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -230,12 +229,20 @@ def sigv4_sign_httpx_request(request, region: str, service: str = "bedrock") -> 
     request.headers.update(dict(aws_request.headers.items()))
 
 
-def bedrock_runtime_base_url(region: str) -> str:
-    """Runtime URL for SDK-built clients: a served profile's own AWS_ENDPOINT_URL_BEDROCK_RUNTIME,
-    else the regional AWS host. Never the launch env's ANTHROPIC_BEDROCK_BASE_URL."""
+def bedrock_runtime_base_url(region: str) -> Optional[str]:
+    """Runtime URL for SDK-built clients.
+
+    A key_cmd bearer targets the user's own gateway, so it always needs the active context's
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME. A served profile otherwise gets its own endpoint or the
+    regional AWS host, never the launch env's ANTHROPIC_BEDROCK_BASE_URL. Unscoped, None leaves
+    the choice to the SDK (ANTHROPIC_BEDROCK_BASE_URL, else the regional host)."""
     from agent.secret_scope import current_secret_scope
     scope = current_secret_scope()
-    endpoint = _scoped_bedrock_endpoint(scope, "bedrock-runtime", required=False) if scope is not None else None
+    if _bedrock_command_token_source() is not None:
+        return _scoped_bedrock_endpoint(os.environ if scope is None else scope, "bedrock-runtime", required=True)
+    if scope is None:
+        return None
+    endpoint = _scoped_bedrock_endpoint(scope, "bedrock-runtime", required=False)
     return endpoint or f"https://bedrock-runtime.{region}.amazonaws.com"
 
 
@@ -360,13 +367,15 @@ def reset_client_cache():
 def invalidate_runtime_client(region: str) -> bool:
     """Evict one region's cached ``bedrock-runtime`` clients, every read timeout (stale HTTP pool);
     True if any was evicted."""
-    from hermes_constants import hermes_home_key
+    from hermes_constants import get_hermes_home_override, hermes_home_key
     with _bedrock_cache_lock:
         prefix = (hermes_home_key(), "bedrock-runtime", region)
         stale = [key for key in _bedrock_clients_by_home if key[:3] == prefix]
         for key in stale:
             _bedrock_clients_by_home.pop(key, None)
-        legacy = [key for key in _bedrock_runtime_client_cache if key[0] == region]
+        # The legacy cache belongs to the launch context; a served profile must not evict it.
+        legacy = ([key for key in _bedrock_runtime_client_cache if key[0] == region]
+                  if get_hermes_home_override() is None else [])
         for key in legacy:
             _bedrock_runtime_client_cache.pop(key, None)
     return bool(stale or legacy)

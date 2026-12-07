@@ -245,6 +245,10 @@ export const en: ConnectionsCopy = {
       name: 'Model providers',
       subtitle: 'Sign in to an AI subscription and use its models in Hermes.'
     },
+    business: {
+      name: 'Business',
+      subtitle: 'Books, payroll, email and customers for running a small business.'
+    },
     'customers-growth': {
       name: 'Customers & growth',
       subtitle: 'Marketing, sales and support.'
@@ -268,6 +272,10 @@ export const en: ConnectionsCopy = {
     reference: {
       name: 'Reference',
       subtitle: 'Look things up without leaving the chat.'
+    },
+    social: {
+      name: 'Social media',
+      subtitle: 'Post, reply and keep an eye on your channels.'
     },
     'travel-fitness': {
       name: 'Travel & fitness',
@@ -408,15 +416,18 @@ export const en: ConnectionsCopy = {
   subgroups: {
     'google-workspace': 'Google Workspace',
     'ai-subscriptions': 'AI subscriptions',
+    'accounting-payroll': 'Accounting & payroll',
     'ai-media-presentations': 'AI, media & presentations',
     'automation-ai-apis': 'Automation, AI & APIs',
     'bi-search-warehouses': 'BI, search & warehouses',
     'code-review-ci': 'Code review & CI',
     communication: 'Communication',
+    'crm-contracts': 'CRM & contracts',
     'customer-support': 'Customer support',
     'design-whiteboards': 'Design & whiteboards',
     'docs-files': 'Docs & files',
     'docs-knowledge': 'Docs & knowledge',
+    'email-calendar': 'Email & calendar',
     'hiring-people': 'Hiring & people',
     'hosting-databases': 'Hosting & databases',
     'marketing-seo': 'Marketing & SEO',
@@ -427,8 +438,10 @@ export const en: ConnectionsCopy = {
     'product-analytics': 'Product analytics',
     'projects-tasks': 'Projects & tasks',
     'sales-crm': 'Sales & CRM',
+    'social-networks': 'Social networks',
     'spend-investing-crypto': 'Spending, investing & crypto',
     travel: 'Travel',
+    'video-streaming': 'Video & streaming',
     'websites-assets': 'Websites & assets'
   },
   toast: {

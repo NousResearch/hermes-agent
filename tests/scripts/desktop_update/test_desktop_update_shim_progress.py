@@ -14,7 +14,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -56,6 +57,16 @@ def progress(tmp_path):
 
             def corrupt(self) -> None:
                 status.write_text("}not json{")
+
+            def fetch(self, path: str, range_header: str | None = None):
+                req = Request(f"http://127.0.0.1:{port}{path}")
+                if range_header:
+                    req.add_header("Range", range_header)
+                try:
+                    with urlopen(req, timeout=5) as r:
+                        return r.status, dict(r.headers), r.read()
+                except HTTPError as e:
+                    return e.code, dict(e.headers), b""
 
             def poll(self) -> dict:
                 with urlopen(f"http://127.0.0.1:{port}/progress", timeout=5) as r:
@@ -198,3 +209,53 @@ def test_retry_gate_publishes_a_distinct_stage(tmp_path):
         "Updating code and dependencies",
         "Retrying update",
     ]
+
+
+# ── the looping clip the page plays ────────────────────────────────────────
+
+
+def test_clip_is_served_in_ranges_a_looping_video_can_follow(progress):
+    """Chromium seeks a looping <video> back to 0 with Range requests."""
+    size = (SHIM_DIR / "updating.webm").stat().st_size
+
+    status, headers, body = progress.fetch("/updating.webm", "bytes=0-")
+    assert status == 206
+    assert headers["Content-Type"] == "video/webm"
+    assert headers["Content-Range"] == f"bytes 0-{len(body) - 1}/{size}"
+    assert 0 < len(body) <= size
+
+    status, headers, tail = progress.fetch("/updating.webm", f"bytes={size - 100}-")
+    assert status == 206 and len(tail) == 100
+
+    status, headers, whole = progress.fetch("/updating.webm")
+    assert status == 200 and len(whole) == size
+    assert headers["Accept-Ranges"] == "bytes"
+
+
+def test_poster_is_served(progress):
+    status, headers, body = progress.fetch("/updating-poster.jpg")
+
+    assert status == 200
+    assert headers["Content-Type"] == "image/jpeg"
+    assert body.startswith(b"\xff\xd8")
+
+
+def test_page_without_its_clip_still_serves(tmp_path):
+    """The clip is decoration: no file next to the page is a 404, not a crash."""
+    html = tmp_path / "ui.html"
+    html.write_bytes((SHIM_DIR / "ui.html").read_bytes())
+    proc = subprocess.Popen(
+        [sys.executable, str(SHIM_DIR / "serve-ui.py"), str(html), str(tmp_path / "status"), str(time.time())],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        port = int(proc.stdout.readline().strip())
+        with pytest.raises(HTTPError) as missing:
+            urlopen(f"http://127.0.0.1:{port}/updating.webm", timeout=5)
+        assert missing.value.code == 404
+        with urlopen(f"http://127.0.0.1:{port}/progress", timeout=5) as r:
+            assert json.loads(r.read())["status"] == "running"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)

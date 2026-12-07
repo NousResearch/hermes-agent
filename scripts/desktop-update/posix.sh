@@ -492,7 +492,7 @@ start_ui() {
   # Throwaway profile: new window/process we own; user's browser untouched.
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
     "$browser" --app="http://127.0.0.1:$port/" --user-data-dir="$UI_PROFILE_DIR" \
-    --no-first-run --no-default-browser-check --window-size=280,320 >/dev/null 2>&1 &
+    --no-first-run --no-default-browser-check --window-size=280,400 >/dev/null 2>&1 &
   UI_BROWSER_PID=$!
   log "shim: app window on 127.0.0.1:$port"
 }

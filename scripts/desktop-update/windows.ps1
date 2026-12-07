@@ -360,6 +360,14 @@ function Start-UiServer([string]$HtmlPath) {
         $rs.SessionStateProxy.SetVariable("Listener", $listener)
         $rs.SessionStateProxy.SetVariable("State", $script:UiState)
         $rs.SessionStateProxy.SetVariable("HtmlBytes", [System.IO.File]::ReadAllBytes($HtmlPath))
+        # The page's decorative clip, served from next to it. A file that is
+        # absent is simply not a route (404) and the page drops the clip.
+        $media = @{}
+        foreach ($name in @("updating.webm", "updating-poster.jpg")) {
+            $mediaPath = Join-Path (Split-Path -Parent $HtmlPath) $name
+            if (Test-Path -LiteralPath $mediaPath) { $media["/$name"] = [System.IO.File]::ReadAllBytes($mediaPath) }
+        }
+        $rs.SessionStateProxy.SetVariable("Media", $media)
 
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
@@ -371,15 +379,53 @@ function Start-UiServer([string]$HtmlPath) {
                 $Stream.Write($Body, 0, $Body.Length)
                 $Stream.Flush()
             }
+            # Media reply for the page's clip. Chromium reads it with Range
+            # requests (a looping <video> seeks back to 0); an open-ended
+            # range is answered in 512 KiB pieces it follows up, so a browser
+            # that stops reading never leaves this single-threaded loop stuck
+            # in a write (SendTimeout below is the backstop).
+            function Send-Media($Stream, [string]$ContentType, [byte[]]$Body, [string]$From, [string]$To) {
+                $size = $Body.Length
+                $start = 0
+                $end = $size - 1
+                $partial = $false
+                if ($From) {
+                    $start = [int]$From
+                    if ($To) { $end = [Math]::Min([int]$To, $size - 1) }
+                    $end = [Math]::Min($end, $start + 524287)
+                    $partial = $true
+                } elseif ($To) {
+                    $start = [Math]::Max(0, $size - [int]$To)
+                    $partial = $true
+                }
+                if ($partial -and ($start -gt $end)) { $start = 0; $end = $size - 1; $partial = $false }
+                $count = $end - $start + 1
+                $status = if ($partial) { "206 Partial Content" } else { "200 OK" }
+                $head = "HTTP/1.1 $status`r`nContent-Type: $ContentType`r`nContent-Length: $count`r`nAccept-Ranges: bytes`r`n"
+                if ($partial) { $head += "Content-Range: bytes ${start}-${end}/${size}`r`n" }
+                $head += "Cache-Control: private, max-age=3600`r`nConnection: close`r`n`r`n"
+                $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+                $Stream.Write($headBytes, 0, $headBytes.Length)
+                $Stream.Write($Body, $start, $count)
+                $Stream.Flush()
+            }
             while ($true) {
                 try { $client = $Listener.AcceptTcpClient() } catch { break }  # Stop() ends the loop
                 try {
                     $client.ReceiveTimeout = 2000
+                    $client.SendTimeout = 3000
                     $stream = $client.GetStream()
                     $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::ASCII, $false, 1024, $true)
                     $request = $reader.ReadLine()
-                    # Drain headers so the client doesn't see a reset mid-send.
-                    while ($true) { $h = $reader.ReadLine(); if ($null -eq $h -or $h -eq "") { break } }
+                    # Drain headers so the client doesn't see a reset mid-send;
+                    # keep a single `Range: bytes=a-b` for the media routes.
+                    $rangeFrom = ""
+                    $rangeTo = ""
+                    while ($true) {
+                        $h = $reader.ReadLine()
+                        if ($null -eq $h -or $h -eq "") { break }
+                        if ($h -match "^Range:\s*bytes=(\d*)-(\d*)\s*$") { $rangeFrom = $Matches[1]; $rangeTo = $Matches[2] }
+                    }
                     if ($request -match "^GET /progress HTTP/1\.[01]$") {
                         $elapsed = [Math]::Floor($State.clock.Elapsed.TotalSeconds)
                         $snapshot = @{
@@ -399,6 +445,10 @@ function Start-UiServer([string]$HtmlPath) {
                         } else {
                             Send-Response $stream "409 Conflict" "text/plain" ([System.Text.Encoding]::ASCII.GetBytes("unknown terminal receipt"))
                         }
+                    } elseif ($request -match "^GET (/updating(?:\.webm|-poster\.jpg)) HTTP/1\.[01]$" -and $Media.ContainsKey($Matches[1])) {
+                        $mediaPath = $Matches[1]
+                        $mediaType = if ($mediaPath.EndsWith(".webm")) { "video/webm" } else { "image/jpeg" }
+                        Send-Media $stream $mediaType $Media[$mediaPath] $rangeFrom $rangeTo
                     } elseif ($request -match "^GET / HTTP/1\.[01]$") {
                         Send-Response $stream "200 OK" "text/html; charset=utf-8" $HtmlBytes
                     } else {
@@ -554,8 +604,9 @@ function Show-ProgressWindow {
     if ($NoUi) { return }
 
     # ── Primary: the HTML shim in a chromeless default-browser app window ──
-    # Same footprint as the card (280x320), spawned as a normal window: it
-    # claims attention once by appearing, then competes with nothing.
+    # Card width, taller (280x400) to leave room for the looping clip above
+    # the loader. Spawned as a normal window: it claims attention once by
+    # appearing, then competes with nothing.
     $htmlPath = Get-UiHtmlPath
     $browser = Get-DefaultBrowserExe
     if ($htmlPath -and $browser) {
@@ -572,7 +623,7 @@ function Show-ProgressWindow {
                     "--user-data-dir=$browserProfile",
                     "--no-first-run", "--no-default-browser-check",
                     "--disable-features=msImplicitSignin",
-                    "--window-size=280,320"
+                    "--window-size=280,400"
                 )
                 $server.BrowserProc = Start-Process -FilePath $browser -ArgumentList $browserArgs -PassThru
                 $server.Profile = $browserProfile

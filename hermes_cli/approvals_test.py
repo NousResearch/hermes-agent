@@ -28,12 +28,25 @@ _VERDICT_EXIT = {
 
 
 def _docker_host_access(env_type: str) -> bool:
-    """True when *env_type* is the configured Docker backend and it exposes host paths (bind mounts,
-    or the cwd mounted at /workspace): the runtime guard then takes the normal flow."""
+    """True when *env_type* is Docker and the configured Docker settings expose host paths (bind
+    mounts, or the cwd mounted at /workspace): the runtime guard then takes the normal flow.
+
+    Read from the Docker settings themselves, not from the active backend's resolved config, so
+    ``--env-type docker`` answers for Docker even when the configured backend is another one."""
     if env_type != "docker":
         return False
-    from tools.terminal_tool import _docker_has_host_access, _get_env_config
-    return _docker_has_host_access(_get_env_config())
+    from tools.terminal_tool import (
+        _docker_has_host_access, _ensure_terminal_env_bridged, _parse_env_var, _tenv_bool,
+    )
+    _ensure_terminal_env_bridged()
+    try:
+        volumes = _parse_env_var("TERMINAL_DOCKER_VOLUMES", "[]", json.loads, "valid JSON")
+    except ValueError:
+        return True  # unreadable mounts: never claim isolation the runtime could not confirm
+    return _docker_has_host_access({
+        "env_type": "docker", "docker_volumes": volumes,
+        "docker_mount_cwd_to_workspace": _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false"),
+    })
 
 
 def evaluate_command(command: str, env_type: str = "local") -> dict:

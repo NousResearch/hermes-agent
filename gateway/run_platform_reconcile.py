@@ -61,7 +61,9 @@ _RECOVERY_HEAD_START_SECS = 5.0
 @dataclass(frozen=True)
 class BuildPrint:
     """Log-safe hashes of what one adapter build read: ``config`` = the platform's typed settings and
-    ``extra`` plus whether a plugin registers it; ``env`` = the profile ``.env`` values the platform owns
+    ``extra`` plus whether a plugin registers it and which plugin that is, by its plugin key (two plugins
+    can share a manifest name; it used to be the registration alone, so a platform another plugin took
+    over kept its old adapter); ``env`` = the profile ``.env`` values the platform owns
     (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
     config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt)."""
     config: str
@@ -85,6 +87,26 @@ def _runner_read_env(entry: Any) -> frozenset:
     return frozenset(n for n in names if n)
 
 
+def _platform_owner(name: str) -> str:
+    """The plugin that owns platform ``name``'s registration: the plugin key (path-derived, so two plugins
+    with one manifest name differ) of the newest active platform registration this scope's plugin manager
+    holds for the name, the same record before and after a not-yet-imported platform loads. When that
+    manager holds none (a platform core registers itself, or a registration made outside this scope), the
+    registered entry's ``plugin_name``, "" without one. Never loads or resolves the entry. Call inside
+    ``settled_plugin_registrations()``."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import get_plugin_manager
+    held = next((r for r in reversed(get_plugin_manager()._registration_order)
+                 if r.active and r.kind == "platform" and r.key == name), None)
+    if held is not None and held.plugin_key:
+        return held.plugin_key
+    entry, loader = platform_registry.snapshot_registration(name, scope=platform_registry.current_scope_key())
+    if entry is None and loader is not None and name in platform_registry.pending_names():
+        return ""
+    entry = entry or platform_registry.snapshot_registration(name)[0]
+    return str(getattr(entry, "plugin_name", "") or "")
+
+
 def platform_build_print(platform: Any, platform_config: Any, home: Optional[Path]) -> BuildPrint:
     """The :class:`BuildPrint` of building ``platform`` from ``platform_config`` with ``home``'s ``.env``
     (None: config only). Blocking (reads ``.env``, may resolve a deferred plugin entry): run off-loop."""
@@ -95,10 +117,11 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     with settled_plugin_registrations():
         registered = platform.value in platform_registry.registered_names()  # no load, no probe side effects
         entry = platform_registry.get(platform.value) if registered and home is not None else None
+        owner = _platform_owner(platform.value) if registered else ""
     settings = {f.name: getattr(platform_config, f.name) for f in fields(platform_config)
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
-    config = _digest([settings, registered])
+    config = _digest([settings, registered, owner])
     if home is None:
         return BuildPrint(config)
     from agent.secret_scope import load_env_file
@@ -415,6 +438,9 @@ class GatewayPlatformReconcileMixin:
         primary = getattr(self, "_primary_profile_name", None) or "default"
         if not getattr(self, "_running", False):
             return {"applied": False, "pending": True, "error": "gateway is not running yet"}
+        from gateway.run_sessions_only import SESSIONS_ONLY_RECONCILE_ERROR, runner_sessions_only
+        if runner_sessions_only(self):
+            return {"applied": False, "error": SESSIONS_ONLY_RECONCILE_ERROR}
         if profile_name not in (None, primary):
             if (self._served_profile_homes or {}).get(profile_name) is None:
                 return {"applied": False, "error": f"profile '{profile_name}' is not served by this gateway"}
@@ -920,12 +946,15 @@ def _recover_beside_start() -> asyncio.Future:
     return future
 
 
-async def recover_plugins_for_start() -> tuple:
+async def recover_plugins_for_start(*, skip: bool = False) -> tuple:
     """Gateway start: run the plugin recovery beside the start instead of ahead of it, so an install (or a
     wait on another installer's lock) never holds back the platforms that are ready. ``(installed, rest)``:
     ``installed`` True when it finished within :data:`_RECOVERY_HEAD_START_SECS` and installed a platform
     plugin (the runner's config must be re-read); ``rest`` the recovery still running, else None (hand it
-    to :func:`start_recovered_platforms`)."""
+    to :func:`start_recovered_platforms`). ``skip``: a ``--sessions-only`` boot connects no platform, so it
+    installs no platform plugin either."""
+    if skip:
+        return False, None
     recovery = _recover_beside_start()
     done, _pending = await asyncio.wait({recovery}, timeout=_RECOVERY_HEAD_START_SECS)
     if done:

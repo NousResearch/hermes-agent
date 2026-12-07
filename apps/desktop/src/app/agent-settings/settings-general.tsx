@@ -407,7 +407,7 @@ function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
 }
 
 /** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
-function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
   const { connectionId, profile } = owner
   const storedAvatars = useStore($portalAgentAvatars)
   useStore($portalAgentPhotos)

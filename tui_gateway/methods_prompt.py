@@ -4,8 +4,14 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
+
+if TYPE_CHECKING:
+    _metadata_mirror: Any
+    _stage_session_file_attachment: Any
+    _err: Any
+    _ok: Any
 
 from agent.native_media_refs import stage_native_media_candidate
 
@@ -704,7 +710,7 @@ def _run_after_agent_ready(
         # the only way resume shows this to a disconnected client.
         _emit_terminal_turn_error(
             sid, session, (err.get("error") or {}).get("message", "agent initialization failed"),
-            error_surface={"layer": "runtime", "code": "agent_init_failed", "retryable": True})
+            error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
         with session["history_lock"]:
             session["running"] = False
             session["last_active"] = time.time()
@@ -1115,10 +1121,13 @@ def _session_supports_native_pdf(session: dict) -> bool:
             requested_provider = str(getattr(agent, "requested_provider", "") or "").strip()
             api_mode = str(getattr(agent, "api_mode", "") or "").strip()
         else:
-            pending = session.get("pending_model_switch") if isinstance(session.get("pending_model_switch"), dict) else {}
+            raw_pending = session.get("pending_model_switch")
+            pending: dict[str, Any] = raw_pending if isinstance(raw_pending, dict) else {}
             mirror = _metadata_mirror(session)
-            override = session.get("model_override") if isinstance(session.get("model_override"), dict) else {}
-            model_cfg = cfg.get("model") if isinstance(cfg, dict) and isinstance(cfg.get("model"), dict) else {}
+            raw_override = session.get("model_override")
+            override: dict[str, Any] = raw_override if isinstance(raw_override, dict) else {}
+            raw_model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+            model_cfg: dict[str, Any] = raw_model_cfg if isinstance(raw_model_cfg, dict) else {}
             model = str(
                 pending.get("display_model") or pending.get("model")
                 or mirror.get("model")

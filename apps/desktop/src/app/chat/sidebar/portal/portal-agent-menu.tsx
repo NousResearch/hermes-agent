@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { Tip } from '@/components/ui/tooltip'
@@ -121,7 +121,7 @@ function PortalAgentMenuItems({
           {t.sidebar.row.newWindow}
         </kit.Item>
       )}
-      <kit.Item onSelect={() => void runExportProfileFlow(owner.profile)}>
+      <kit.Item onSelect={() => void runExportProfileFlow(owner.profile, { connectionId: owner.connectionId })}>
         <Codicon aria-hidden name="cloud-upload" size="1rem" />
         {t.profiles.exportProfile}
       </kit.Item>
@@ -194,56 +194,6 @@ export function PortalAgentContextMenu({ children, ...props }: PortalAgentMenuPr
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent className="portal-agent-menu">
         <PortalAgentMenuItems {...props} kit={CONTEXT_AGENT_MENU_KIT} />
-      </ContextMenuContent>
-    </ContextMenu>
-  )
-}
-
-interface PortalMachineContextMenuProps {
-  children: ReactNode
-  moveDownDisabled: boolean
-  moveUpDisabled: boolean
-  /** Absent when there is only one machine to order. */
-  onMove?: (delta: -1 | 1) => void
-}
-
-/** Right-click context menu on a machine row/group: reorder the machine among
- *  its peers (HADESK-226). With one machine there is nothing to order, so the
- *  trigger stays a plain wrapper. */
-export function PortalMachineContextMenu({
-  children,
-  moveDownDisabled,
-  moveUpDisabled,
-  onMove
-}: PortalMachineContextMenuProps) {
-  const { t } = useI18n()
-
-  if (!onMove) {
-    return <>{children}</>
-  }
-
-  return (
-    <ContextMenu>
-      <ContextMenuTrigger
-        asChild
-        // A chat row or an agent card owns its own context menu. Radix's
-        // composeEventHandlers skips its open when the event is defaultPrevented,
-        // so guarding here keeps the machine menu from opening on top of it.
-        onContextMenu={event => {
-          if ((event.target as HTMLElement).closest('[data-session-key], [data-slot="agent-heading"]')) {
-            event.preventDefault()
-          }
-        }}
-      >
-        {children}
-      </ContextMenuTrigger>
-      <ContextMenuContent className="portal-agent-menu">
-        <ContextMenuItem disabled={moveUpDisabled} onSelect={() => onMove(-1)}>
-          {t.sidebar.gatewayGroups.moveUp}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={moveDownDisabled} onSelect={() => onMove(1)}>
-          {t.sidebar.gatewayGroups.moveDown}
-        </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   )

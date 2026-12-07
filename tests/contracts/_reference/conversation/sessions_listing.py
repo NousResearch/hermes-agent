@@ -274,6 +274,7 @@ class SessionListingMixin:
     def _entry(
         self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], *,
         project: bool = False, compact: bool = False, heads: Optional[Mapping[str, list[str]]] = None,
+        include_preview: bool = True,
     ) -> SessionListEntry:
         """One listing row; ``project`` projects a compression root to its tip, ``heads`` names a local lineage's segments on its head row."""
         record = self._listed_record(scope, row)
@@ -295,7 +296,7 @@ class SessionListingMixin:
         last_active = self._last_active(scope, surfaced)
         return SessionListEntry(
             session=record,
-            preview=self._preview(scope, surfaced["session_id"]),
+            preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
             # Unread: activity (else ``started_at``) postdates the lineage-stamped ``last_read_at`` watermark (unset reads as read).
             unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
             last_active=last_active,
@@ -328,6 +329,7 @@ class SessionListingMixin:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         scope = self._backend.scope
         table = self._table(scope)
@@ -356,7 +358,19 @@ class SessionListingMixin:
             pins = [row for row in admitted(dataclasses.replace(query, include_archived=True, archived_only=False)) if row["pinned"] and row["session_id"] not in seen]
             rows += sorted(pins, key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         project = query.project_compression_tips and exclude_children
-        return tuple(self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads) for row in rows)
+        return tuple(
+            self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads, include_preview=include_preview)
+            for row in rows
+        )
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        scope = self._backend.scope
+        table = self._table(scope)
+        return {
+            SessionId(sid): self._preview(scope, sid)
+            for sid in dict.fromkeys(str(s) for s in session_ids if s)
+            if sid in table
+        }
 
     def search_by_id(
         self,

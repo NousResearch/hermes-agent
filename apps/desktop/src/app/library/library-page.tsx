@@ -417,7 +417,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           />
         ) : (
           <>
-            <PageHeader title={t.simplifiedAgents.library} />
+            <PageHeader description={t.pageDescriptions.library} title={t.simplifiedAgents.library} />
             <PageHeaderSentinel ref={setSentinelNode} />
             <PageStickyBar
               showTitle={stickyPinned}

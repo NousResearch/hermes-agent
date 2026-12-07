@@ -125,8 +125,22 @@ def _delete_unreferenced_system_prompts(conn) -> None:
     )
 
 
+def row_dict(row) -> dict[str, Any]:
+    """``dict(row)`` in one pass. ``sqlite3.Row`` finds a column by name with a linear,
+    case-insensitive scan, so ``dict(row)`` (keys, then a lookup per key) is quadratic in the column
+    count: ~33 us for a 67-column sessions row against ~5 us here. Names that repeat in the SELECT,
+    even differing only in case (``Row`` matches them case-insensitively), fall back to ``dict(row)``
+    so each still gets the first such column's value."""
+    if not isinstance(row, sqlite3.Row):
+        return dict(row)
+    keys = row.keys()
+    if len({key.lower() for key in keys}) != len(keys):
+        return dict(row)
+    return dict(zip(keys, row))
+
+
 def _session_row_dict(row: sqlite3.Row) -> dict[str, Any]:
-    data = dict(row)
+    data = row_dict(row)
     for column in ("system_prompt", "tool_names"):
         if f"_{column}_resolved" in data:
             resolved = data.pop(f"_{column}_resolved")

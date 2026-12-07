@@ -172,6 +172,12 @@ type CreatedAgentRequest = <T>(method: string, params?: Record<string, unknown>,
 
 type CapabilityKind = 'mcp' | 'plugins' | 'skills' | 'toolsets'
 
+/** A failed create's text for the dialog: a proxy's HTML error page as one sentence, never its
+ *  markup. The box shows it selectable (the body is not), so it can be copied into a report. */
+function createErrorText(err: unknown): string {
+  return sdk.errorPageText(err) ?? (err instanceof Error ? err.message : String(err))
+}
+
 /** Gateway RPC on a create target: `target` is a registry connection id (its
  *  default backend, no gateway switch) or '' for the active gateway. */
 function requestOnTarget<T>(
@@ -1044,7 +1050,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }
     } catch (err) {
       setBusy(false)
-      setError(err instanceof Error ? err.message : String(err))
+      setError(createErrorText(err))
     }
   }
 
@@ -1296,7 +1302,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             </div>
           ) : null}
           {error ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm text-(--ui-accent)">
+            <div className="max-h-40 select-text overflow-y-auto rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm wrap-anywhere text-(--ui-accent)">
               {error}
             </div>
           ) : null}

@@ -1,10 +1,13 @@
-"""Inbound attachment re-homing for multiplexed gateways (moved out of ``gateway/run_inbound.py``)."""
+"""Inbound attachment re-homing for multiplexed gateways and the durable form of an image turn
+(moved out of ``gateway/run_inbound.py``)."""
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 from gateway.platforms.event import MessageEvent
 
@@ -56,3 +59,35 @@ def rehome_inbound_media(event: MessageEvent) -> None:
         if pending and old_agent_path in pending:
             event._gateway_pending_stt_text = pending.replace(old_agent_path, agent_path)
     event.media_urls = rewritten
+
+
+def record_vision_note(event: Any, message_text: str, enriched: str, image_paths: list[str]) -> str:
+    """``enriched``, remembering on *event* the exact text-mode vision note it put ahead of
+    *message_text* (a description plus the host cache path, written for the model) so
+    ``durable_user_text`` can swap it for image refs. Native routing adds no note."""
+    noted = isinstance(enriched, str) and enriched != message_text and enriched.endswith(message_text)
+    event._gateway_vision_note = (
+        (enriched[:len(enriched) - len(message_text)], list(image_paths)) if noted else None)
+    return enriched
+
+
+def durable_user_text(event: Any, message_text: Any) -> Any:
+    """Authored text for the durable user row: the Discord note peeled off
+    (``strip_discord_triggering_note``) and this event's vision note swapped for
+    ``@image:<path>`` refs, the form Desktop and Mobile render as a thumbnail under the typed
+    text. Both notes keep riding ``message_text`` and so the replay-only ``api_content`` sidecar."""
+    from gateway.run_inbound import strip_discord_triggering_note
+    text = strip_discord_triggering_note(event, message_text)
+    vision = getattr(event, "_gateway_vision_note", None)
+    if not vision or not isinstance(text, str) or vision[0] not in text:
+        return text
+    from agent.context_references import format_reference_value
+    note, image_paths = vision
+    authored = text.replace(note, "", 1).rstrip("\n")
+    present = set(authored.splitlines())
+    refs = "\n".join(dict.fromkeys(
+        ref for ref in (f"@image:{format_reference_value(p)}" for p in image_paths if os.path.exists(p))
+        if ref not in present))
+    if not refs:
+        return authored or text
+    return f"{authored}\n{refs}" if authored else refs

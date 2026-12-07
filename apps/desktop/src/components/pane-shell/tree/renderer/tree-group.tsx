@@ -45,7 +45,6 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
-import { $connection } from '@/store/session'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -436,6 +435,13 @@ function computeTopHeaderHeight(opts: {
   return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
 }
 
+/** The redesign's zone header is its window-drag band; classic's band is only
+ *  the tab strip plus the trailing handle, so its header must not claim a
+ *  region. styles.css carves the controls of a marked header out. */
+function portalDragRegion(portal: boolean) {
+  return portal ? ({ 'data-window-drag': '' } as const) : undefined
+}
+
 function shouldRenderPanelHeader(opts: {
   headerVisible: boolean
   portal: boolean
@@ -477,12 +483,6 @@ function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolea
   return portal && (Boolean(headerStripless) || Boolean(page))
 }
 
-/** Reserves trailing width for Windows/Linux native caption buttons on the top-right Portal bar. */
-function PortalWcoSpacer() {
-  const width = useStore($connection)?.nativeOverlayWidth ?? 0
-
-  return width > 0 ? <div aria-hidden="true" className="shrink-0" style={{ width }} /> : null
-}
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -514,10 +514,6 @@ function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
   return pinFirstPaneId && shown.includes(pinFirstPaneId)
     ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
     : shown
-}
-
-function portalTabTooltip(portal: boolean, conversationBar: boolean, title: string): string | undefined {
-  return portal && conversationBar ? title : undefined
 }
 
 function tabCursorStyle(pinned: boolean): CSSProperties {
@@ -885,7 +881,7 @@ export function TreeGroup({
             'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
             portal && '[-webkit-app-region:drag]'
           )}
-          data-panel-header=""
+          data-panel-header="" {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
           style={topEdge ? { height: topHeaderHeight } : undefined}
         >
@@ -1041,7 +1037,6 @@ export function TreeGroup({
                       role="tab"
                       selected={isSelected}
                       style={tabCursorStyle(isPinnedFirst)}
-                      title={portalTabTooltip(portal, conversationBar, title)}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">
@@ -1087,13 +1082,8 @@ export function TreeGroup({
           ) : null}
           {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
           {conversationBar && conversationHeader}
-          {/* Tabs sharing the titlebar band are all `no-drag` and the strip's
-              list scrolls, so a crowded strip can cover every draggable pixel
-              (#112964). Keep one fixed handle OUTSIDE the list. When the tabs
-              drop below the controls the band above them is free — the handle
-              stays flexible and the whole row moves the window. The redesign
-              has no window controls in this row: the bar itself is the handle. */}
-          {topEdge && rightEdge && portal && <PortalWcoSpacer />}
+          {/* Keep a fixed drag handle outside scrolling Classic tabs (#112964);
+              Portal drags on the bar and reserves WCO via portal-shell.css padding. */}
           {topEdge && !portal && (
             <ClassicTitlebarTrailing
               headerVisible={headerVisible}

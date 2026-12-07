@@ -54,6 +54,7 @@ import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
   fetchPortalProjectSessions,
+  loadMorePortalProjectSessions,
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
@@ -67,8 +68,13 @@ import {
 } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
 
+import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import {
+  newChatOpensNewTab,
+  newSessionSplitTarget,
+  startSimplifiedAgentSession
+} from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -101,12 +107,18 @@ interface ProjectRowProps {
   searching: boolean
   sessions: SessionInfo[]
   open: boolean
+  /** Create the project's New chat as its own tab when main already holds a chat (classic's
+   *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
+  onNewSessionSplit?: NewSessionSplitHandler
   renderChats: (sessions: SessionInfo[]) => ReactNode
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
+  hasMore?: boolean
+  loadingMore?: boolean
   moveDownDisabled?: boolean
   moveUpDisabled?: boolean
+  onLoadOlder?: () => void
   onDragEnd?: (event: DragEvent<HTMLDivElement>) => void
   onDragLeave?: (event: DragEvent<HTMLDivElement>) => void
   onDragOver?: (event: DragEvent<HTMLDivElement>) => void
@@ -123,7 +135,7 @@ interface PortalProjectMenuProps {
   onMove?: (delta: -1 | 1) => void
   onRequestDelete: () => void
   onRequestRename: () => void
-  onStartChat: () => void
+  onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   owner: AgentSidebarOwner
   project: PortalProject
 }
@@ -161,7 +173,7 @@ function PortalProjectMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onStartChat}>
+        <DropdownMenuItem onSelect={() => onStartChat()}>
           <Plus aria-hidden className="size-3.5" />
           {copy.newChat}
         </DropdownMenuItem>
@@ -337,10 +349,14 @@ function ProjectRowHeader({
 
 interface ProjectChatsProps {
   hasDraftHere: boolean
+  hasMore?: boolean
   loading: boolean
   loadingLabel: string
+  loadingMore?: boolean
+  loadOlderLabel: string
   newChatLabel: string
-  onStartChat: () => void
+  onLoadOlder?: () => void
+  onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
   sessions: SessionInfo[]
@@ -349,9 +365,13 @@ interface ProjectChatsProps {
 /** The expanded project's chats, or its loading/empty states. */
 function ProjectChats({
   hasDraftHere,
+  hasMore = false,
   loading,
   loadingLabel,
+  loadingMore = false,
+  loadOlderLabel,
   newChatLabel,
+  onLoadOlder,
   onStartChat,
   open,
   renderChats,
@@ -381,11 +401,34 @@ function ProjectChats({
         </div>
       )}
       {sessions.length > 0 ? (
-        renderChats(sessions)
+        <>
+          {renderChats(sessions)}
+          {hasMore && onLoadOlder && (
+            <button
+              className="portal-session-more w-full justify-start"
+              data-slot="portal-project-load-older"
+              disabled={loadingMore}
+              onClick={onLoadOlder}
+              type="button"
+            >
+              {loadingMore ? loadingLabel : loadOlderLabel}
+            </button>
+          )}
+        </>
       ) : loading && !hasDraftHere ? (
         <div className="portal-project-loading" data-slot="portal-project-loading">
           {loadingLabel}
         </div>
+      ) : hasMore && onLoadOlder ? (
+        <button
+          className="portal-session-more w-full justify-start"
+          data-slot="portal-project-load-older"
+          disabled={loadingMore}
+          onClick={onLoadOlder}
+          type="button"
+        >
+          {loadingMore ? loadingLabel : loadOlderLabel}
+        </button>
       ) : !hasDraftHere ? (
         <button className="portal-project-empty-new" onClick={onStartChat} type="button">
           <Plus aria-hidden className="size-3.5" />
@@ -402,14 +445,17 @@ function PortalProjectRow({
   count,
   failed,
   gatewayOpen,
+  hasMore = false,
   hydrated,
   loading,
+  loadingMore = false,
   open,
   owner,
   project,
   renderChats,
   searching,
   sessions,
+  onNewSessionSplit,
   dragging = false,
   dropHover = false,
   moveDownDisabled = false,
@@ -419,6 +465,7 @@ function PortalProjectRow({
   onDragOver,
   onDragStart,
   onDrop,
+  onLoadOlder,
   onMove
 }: ProjectRowProps) {
   const { t } = useI18n()
@@ -456,12 +503,21 @@ function PortalProjectRow({
     }
   }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
 
-  const startChatInProject = () => {
+  const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
       backend: Boolean(project.backend)
     })
 
-    if (project.path) {
+    // Classic's rule: once main holds a chat, a project's New chat stacks a fresh tab instead of
+    // replacing it; ⌘/⌃-click always stacks (HADESK-437). The tab create claims the armed project
+    // so the chat still lands in this project.
+    if (newChatOpensNewTab(event) && onNewSessionSplit) {
+      onNewSessionSplit('center', {
+        ...(project.path ? { cwd: project.path } : {}),
+        ...newSessionSplitTarget(agent),
+        claimPendingProject: true
+      })
+    } else if (project.path) {
       requestStartWorkSession(project.path, undefined, {
         owner: {
           connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',
@@ -560,7 +616,7 @@ function PortalProjectRow({
                 className="portal-project-action-btn"
                 onClick={event => {
                   event.stopPropagation()
-                  startChatInProject()
+                  startChatInProject(event)
                 }}
                 size="icon-xs"
                 variant="ghost"
@@ -596,9 +652,13 @@ function PortalProjectRow({
 
       <ProjectChats
         hasDraftHere={hasDraftHere}
+        hasMore={hasMore}
         loading={loading}
         loadingLabel={t.common.loading}
+        loadingMore={loadingMore}
+        loadOlderLabel={t.sidebar.loadOlder}
         newChatLabel={copy.newChat}
+        onLoadOlder={onLoadOlder}
         onStartChat={startChatInProject}
         open={open}
         renderChats={renderChats}
@@ -612,12 +672,17 @@ export interface PortalAgentProjectsProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
   gatewayOpen: boolean
+  onLoadOlderProject?: (projectId: string) => void
+  /** Create a new chat as its own tab (classic's occupied-"+" rule; ⌘/⌃ always). */
+  onNewSessionSplit?: NewSessionSplitHandler
   owner: AgentSidebarOwner
   projects: readonly PortalProject[]
   projectCounts?: ReadonlyMap<string, number>
   projectFailed?: ReadonlyMap<string, boolean>
+  projectHasMore?: ReadonlyMap<string, boolean>
   projectHydrated?: ReadonlyMap<string, boolean>
   projectLoading?: ReadonlyMap<string, boolean>
+  projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
@@ -628,11 +693,15 @@ export function PortalAgentProjects({
   agent,
   allAgentSessionIds,
   gatewayOpen,
+  onLoadOlderProject,
+  onNewSessionSplit,
   owner,
   projectCounts,
   projectFailed,
+  projectHasMore,
   projectHydrated,
   projectLoading,
+  projectLoadingMore,
   projects,
   renderChats,
   searching,
@@ -765,8 +834,9 @@ export function PortalAgentProjects({
       {ordered.map((project, index) => {
         const chats = sessionsByProject.get(project.id) ?? []
         const count = projectCounts?.get(project.id) ?? chats.length
+        const hasMore = projectHasMore?.get(project.id) ?? false
 
-        if (searching && chats.length === 0) {
+        if (searching && chats.length === 0 && !hasMore) {
           return null
         }
 
@@ -782,9 +852,11 @@ export function PortalAgentProjects({
             dropHover={order.dropHover}
             failed={projectFailed?.get(project.id) ?? false}
             gatewayOpen={gatewayOpen}
+            hasMore={hasMore}
             hydrated={projectHydrated?.get(project.id) ?? !project.backend}
             key={project.id}
             loading={projectLoading?.get(project.id) ?? false}
+            loadingMore={projectLoadingMore?.get(project.id) ?? false}
             moveDownDisabled={order.moveDownDisabled}
             moveUpDisabled={order.moveUpDisabled}
             onDragEnd={reorderable ? order.onDragEnd : undefined}
@@ -792,7 +864,15 @@ export function PortalAgentProjects({
             onDragOver={reorderable ? order.onDragOver : undefined}
             onDragStart={reorderable ? order.onDragStart : undefined}
             onDrop={reorderable ? order.onDrop : undefined}
+            onLoadOlder={() => {
+              if (onLoadOlderProject) {
+                onLoadOlderProject(project.id)
+              } else {
+                void loadMorePortalProjectSessions(owner, project.id)
+              }
+            }}
             onMove={order.onMove}
+            onNewSessionSplit={onNewSessionSplit}
             open={open}
             owner={owner}
             project={project}

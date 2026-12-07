@@ -220,8 +220,8 @@ def _convert_content_part_to_anthropic(part: Any) -> Optional[dict[str, Any]]:
             block = _text_block("[document omitted — unsupported by Anthropic]")
     else:
         block = dict(part)
-    if (cache_control := _cache_control_of(part)) is not None:
-        block.setdefault("cache_control", dict(cache_control))
+    if (cache_control := _cache_control_of(part)) is not None and "cache_control" not in block:
+        block = {**block, "cache_control": dict(cache_control)}
     return block
 
 

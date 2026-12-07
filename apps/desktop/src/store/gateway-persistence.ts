@@ -2,7 +2,9 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { gatewayRouteState, openGatewayForAgent } from '@/store/gateway'
 import { keepRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -30,7 +32,11 @@ function servedByPrimary(connection: DesktopRegistryConnection, primary: Primary
 
 /** The registry connections that need their own kept socket. */
 function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, primary: PrimaryGatewayRoute): string[] {
-  return (registry?.connections ?? []).filter(connection => !servedByPrimary(connection, primary)).map(c => c.id)
+  // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
+  // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
+  return (registry?.connections ?? [])
+    .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
+    .map(c => c.id)
 }
 
 /** A published route names the gateway the primary socket serves. Until one is
@@ -165,12 +171,14 @@ export function startPersistentGateways(): () => void {
 
   const offRegistry = $connectionsRegistry.subscribe(recheckLocalAndReconcile)
   const offPrimary = $primaryGatewayRoute.listen(onPrimaryRoute)
+  const offRoster = $fleetRoster.listen(reconcile)
   const timer = setInterval(reconcile, REDIAL_INTERVAL_MS)
 
   return () => {
     clearInterval(timer)
     offRegistry()
     offPrimary()
+    offRoster()
 
     for (const release of pins.values()) {
       release()

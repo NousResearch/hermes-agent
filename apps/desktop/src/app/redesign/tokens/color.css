@@ -31,6 +31,10 @@
     )
   );
   --portal-composer-prompt-ink: var(--portal-text-tertiary);
+  /* The composer's high-contrast CTA circle: Talk, Stop and the dictation strip's insert. Ink at .9
+     carrying the card's own colour — black-on-white in light, white-on-navy in dark (HADESK-378). */
+  --portal-composer-cta-fill: var(--portal-raw-ink-90);
+  --portal-composer-cta-ink: var(--portal-composer-fill);
   /* Brand selection: selected destinations, segments, scope chips, choice tiles and the DEFAULT /
      RUNNING chips (856:3444, 1036:7318). */
   --portal-surface-brand-selected: var(--portal-raw-brand-25);
@@ -45,6 +49,12 @@
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 70%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 64%, transparent);
   --portal-text-quaternary: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined
+     under the pointer, the current page plain text at the trail's own ink. */
+  --portal-breadcrumb-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  --portal-breadcrumb-link-ink: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. */
+  --portal-page-description-ink: color-mix(in srgb, var(--ui-base) 72%, transparent);
   /* The floor as a layer opacity, for a live line that dims as a whole: full-ink regular text quieted
      by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17).
      Never below 60%: a dimmer line stops being readable (LB-08). */
@@ -271,6 +281,25 @@
   --portal-status-pending: var(--portal-raw-orange);
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
+  /* GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green,
+     closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. */
+  --portal-pr-merged-ink: var(--portal-raw-violet-ink-dark);
+  --portal-pr-open-ink: var(--portal-raw-green-ink-dark);
+  --portal-pr-closed-ink: var(--portal-raw-red-ink-dark);
+  --portal-pr-draft-ink: var(--portal-text-tertiary);
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668). */
+  --msg-chip-good-fill: var(--portal-raw-msg-chip-good-fill);
+  --msg-chip-good-ink: var(--portal-raw-msg-chip-good-ink);
+  --msg-chip-warn-fill: var(--portal-raw-msg-chip-warn-fill);
+  --msg-chip-warn-ink: var(--portal-raw-msg-chip-warn-ink);
+  --msg-chip-attention-fill: var(--portal-raw-msg-chip-attention-fill);
+  --msg-chip-attention-ink: var(--portal-raw-msg-chip-attention-ink);
+  --msg-chip-danger-fill: var(--portal-raw-msg-chip-danger-fill);
+  --msg-chip-danger-ink: var(--portal-raw-msg-chip-danger-ink);
+  --msg-chip-neutral-fill: var(--portal-raw-msg-chip-neutral-fill);
+  --msg-chip-neutral-ink: var(--portal-raw-msg-chip-neutral-ink);
+  --msg-chip-brand-fill: var(--portal-surface-brand);
+  --msg-chip-brand-ink: var(--portal-text-on-brand);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
   --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
@@ -320,6 +349,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 72%, transparent);
@@ -391,6 +421,22 @@
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-attention: var(--portal-raw-badge-amber);
   --portal-status-error-ink: var(--portal-raw-danger);
+  --portal-pr-merged-ink: var(--portal-raw-violet);
+  --portal-pr-open-ink: var(--portal-raw-green-deep);
+  --portal-pr-closed-ink: var(--portal-raw-red-ink-light);
+  /* Messaging chips on light: the same roles at tint strength, ink deepened for AA. */
+  --msg-chip-good-fill: var(--portal-raw-badge-green-tint);
+  --msg-chip-good-ink: var(--portal-raw-badge-green);
+  --msg-chip-warn-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-warn-ink: var(--portal-raw-badge-amber);
+  --msg-chip-attention-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-attention-ink: var(--portal-raw-badge-amber);
+  --msg-chip-danger-fill: var(--portal-raw-badge-red-tint);
+  --msg-chip-danger-ink: var(--portal-raw-badge-red);
+  --msg-chip-neutral-fill: var(--portal-raw-badge-neutral-tint);
+  --msg-chip-neutral-ink: var(--portal-raw-badge-neutral-ink-strong);
+  --msg-chip-brand-fill: var(--portal-raw-brand-12);
+  --msg-chip-brand-ink: var(--portal-raw-accent-ink-light);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
   /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */
   --portal-orb-mask-yellow: var(--portal-raw-orb-yellow-light);

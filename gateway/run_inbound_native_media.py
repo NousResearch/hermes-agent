@@ -6,7 +6,7 @@ import inspect
 import logging
 import mimetypes
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent.image_routing import (
     decide_audio_input_mode,
@@ -302,8 +302,14 @@ def materialize_native_media_parts(items: list[dict[str, str]]) -> list[dict[str
 class GatewayInboundNativeMediaMixin:
     """Mixin binding native inbound audio/video/PDF helpers onto ``GatewayInboundMixin``."""
 
-    def _consume_pending_native_media_attachments(self, session_key: str) -> list[dict[str, str]]:
+    if TYPE_CHECKING:
+        def _peek_session_state(self, session_key: str) -> Any: ...
+        def _session_state(self, session_key: str) -> Any: ...
+
+    def _consume_pending_native_media_attachments(self, session_key: str | None) -> list[dict[str, str]]:
         """Consume one-shot native audio/video/document attachments queued for *session_key*."""
+        if not session_key:
+            return []
         state = self._peek_session_state(session_key)
         items = list(state.persistent.native_media_attachments or []) if state is not None else []
         if state is not None:

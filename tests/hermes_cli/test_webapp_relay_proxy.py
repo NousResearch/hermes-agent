@@ -100,6 +100,28 @@ def test_a_saved_connection_is_reached_with_its_saved_credential_and_never_the_b
     assert "set-cookie" not in reached.headers
 
 
+def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):
+    """``X-Hermes-Background: 1`` is the Webapp's roster marking a read no user asked for. The relay
+    answers ``machine_asleep`` instead of waking a sleeping Cloud machine for it; every other request
+    is relayed, the marker stripped; and this gateway's own routes ignore it (served as on main)."""
+    from hermes_cli.cloud_agents import passes
+
+    def asleep(_entry, background=False):
+        if background:
+            raise passes.MachineAsleep('"Other" is asleep; it wakes when you open it.')
+
+    monkeypatch.setattr(passes, "check_dialable", asleep)
+    marked = {"X-Hermes-Background": "1"}
+    skipped = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers=marked)
+    assert skipped.status_code == 409 and skipped.json()["error"] == "machine_asleep"
+    assert not webapp.seen.get("requests")  # nothing reached the sleeping machine
+    reached = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert reached.status_code == 200, reached.text
+    assert "x-hermes-background" not in webapp.seen["requests"][-1]
+    own = webapp.browser.get("/api/status", headers=marked)
+    assert own.status_code == 200 and set(own.json()) == set(webapp.browser.get("/api/status").json())
+
+
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):
     assert webapp.browser.get("/api/relay/nope/api/profiles").status_code == 404
     assert webapp.browser.get("/api/relay/local/api/profiles").status_code == 404

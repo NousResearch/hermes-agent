@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Spanish wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const esRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Cuando termina una rutina, su resultado llega aquí.',
+    emptyDesc:
+      'Esta bandeja de entrada muestra los resultados que las rutinas de este agente envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {
@@ -274,10 +275,6 @@ export const esRedesign: RedesignOverlay = {
       remoteTitle: 'Máquina remota',
       remoteAuthHint:
         'Las máquinas alojadas usan OAuth o usuario y contraseña; las autoalojadas pueden usar un token de sesión.',
-      cloudSavedTitle: 'Máquinas de Cloud guardadas',
-      cloudSavedDesc:
-        'Usa una máquina guardada sin cambiar la predeterminada. Inicia sesión abajo para añadir instancias. Gestiona los nombres y el inicio de sesión en la lista de conexiones guardadas.',
-      cloudUseSaved: 'Usar máquina',
       probing: 'Comprobando cómo se autentica esta máquina…',
       authSignedInPassword:
         'Esta máquina usa usuario y contraseña. Ya iniciaste sesión; la sesión se actualiza automáticamente.',

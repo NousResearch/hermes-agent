@@ -265,75 +265,71 @@ def _decode_pdf_hex_string(hex_bytes: bytes) -> str:
     return _decode_pdf_string_bytes(raw)
 
 
+def _scan_pdf_literal_string(buf: bytes, start: int) -> tuple[Optional[str], int, bool]:
+    """Scan a PDF literal ``(...)`` string starting at *start*; return ``(text, next_pos, exhausted)``."""
+    n = len(buf)
+    i = start + 1
+    while i < n:
+        close_idx = buf.find(b")", i)
+        if close_idx == -1:
+            return None, start + 1, True
+        bs = close_idx - 1
+        while bs >= i and buf[bs] == 0x5C:
+            bs -= 1
+        if (close_idx - 1 - bs) % 2 == 0:
+            text = _decode_pdf_string_bytes(_unescape_pdf_literal(buf[start + 1 : close_idx]))
+            return (text or None), close_idx + 1, False
+        i = close_idx + 1
+    return None, start + 1, True
+
+
+def _scan_pdf_hex_string(buf: bytes, start: int) -> tuple[Optional[str], int]:
+    """Scan a PDF hex ``<...>`` string starting at *start*; return ``(text, next_pos)``."""
+    n = len(buf)
+    if start + 1 < n and buf[start + 1] == 0x3C:
+        return None, start + 2
+    if start > 0 and buf[start - 1] == 0x3C:
+        return None, start + 1
+    i = start + 1
+    while i < n and buf[i] in _PDF_HEX_WS_BYTES:
+        i += 1
+    if i > start + 1 and i < n and buf[i] == 0x3E:
+        if i + 1 < n and buf[i + 1] == 0x3E:
+            return None, i + 2
+        text = _decode_pdf_hex_string(buf[start + 1 : i])
+        return (text or None), i + 1
+    return None, max(start + 1, i)
+
+
 def _extract_pdf_strings(buf: bytes) -> list[str]:
     """Extract decoded literal ``(...)`` and hex ``<...>`` PDF strings in linear O(N) time."""
     out: list[str] = []
     n = len(buf)
     pos = 0
-    no_more_parens = False
-    no_more_lts = False
     next_paren = buf.find(b"(", 0)
-    if next_paren == -1:
-        no_more_parens = True
     next_lt = buf.find(b"<", 0)
-    if next_lt == -1:
-        no_more_lts = True
+    no_more_parens = next_paren == -1
+    no_more_lts = next_lt == -1
 
     while pos < n:
         if not no_more_parens and next_paren < pos:
             next_paren = buf.find(b"(", pos)
-            if next_paren == -1:
-                no_more_parens = True
+            no_more_parens = next_paren == -1
         if not no_more_lts and next_lt < pos:
             next_lt = buf.find(b"<", pos)
-            if next_lt == -1:
-                no_more_lts = True
+            no_more_lts = next_lt == -1
         if no_more_parens and no_more_lts:
             break
         if not no_more_parens and (no_more_lts or next_paren < next_lt):
-            start = next_paren
-            i = start + 1
-            while i < n:
-                close_idx = buf.find(b")", i)
-                if close_idx == -1:
-                    no_more_parens = True
-                    pos = start + 1
-                    break
-                bs = close_idx - 1
-                while bs >= i and buf[bs] == 0x5C:
-                    bs -= 1
-                if (close_idx - 1 - bs) % 2 == 0:
-                    text = _decode_pdf_string_bytes(_unescape_pdf_literal(buf[start + 1 : close_idx]))
-                    if text:
-                        out.append(text)
-                    pos = close_idx + 1
-                    break
-                i = close_idx + 1
-            else:
+            text, pos, exhausted = _scan_pdf_literal_string(buf, next_paren)
+            if exhausted:
                 no_more_parens = True
-                pos = start + 1
         else:
-            start = next_lt
-            if start + 1 < n and buf[start + 1] == 0x3C:
-                pos = start + 2
-                continue
-            if start > 0 and buf[start - 1] == 0x3C:
-                pos = start + 1
-                continue
-            i = start + 1
-            while i < n and buf[i] in _PDF_HEX_WS_BYTES:
-                i += 1
-            if i > start + 1 and i < n and buf[i] == 0x3E:
-                if i + 1 < n and buf[i + 1] == 0x3E:
-                    pos = i + 2
-                    continue
-                text = _decode_pdf_hex_string(buf[start + 1 : i])
-                if text:
-                    out.append(text)
-                pos = i + 1
-            else:
-                pos = max(start + 1, i)
+            text, pos = _scan_pdf_hex_string(buf, next_lt)
+        if text:
+            out.append(text)
     return out
+
 
 def _text_triggers_redaction(text: str, redactor: Callable[[str], str]) -> bool:
     if not text:

@@ -910,7 +910,7 @@ def _live_partners(marker: _Marker) -> list[int]:
     partners = []
     if marker.owner_live():
         partners.append(marker.pid)
-    if marker.delegate_live():
+    if marker.delegate_live() and marker.delegate_pid is not None:
         partners.append(marker.delegate_pid)
     return partners
 
@@ -1661,7 +1661,7 @@ class UpdateLock:
 
     @staticmethod
     def _is_partner(pid: int) -> bool:
-        return pid == os.getpid() or (pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
+        return pid == os.getpid() or bool(pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
 
     def _adopt_or_refuse(self, existing: _Marker) -> bool:
         """C1 rule 4: a LIVE claim by us, an ancestor or the hand-off partner is run under.

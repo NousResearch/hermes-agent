@@ -30,7 +30,15 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
-.library-stage > :not(.portal-page-header) + * {
+/* The tab bar takes the header's own 24 with no extra top margin (HADESK-387); the first row under
+   the bar, and every row after another, stacks 20 apart. */
+.library-stage > .portal-page-sticky-bar + * {
+  margin-top: 1.25rem;
+}
+
+.library-stage
+  > :not(.portal-page-header, .portal-page-header-sentinel, .portal-page-sticky-bar)
+  + :not(.portal-page-header-sentinel, .portal-page-sticky-bar) {
   margin-top: 1.25rem;
 }
 
@@ -97,14 +105,14 @@
   padding: 0.5rem 0.5rem 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-tile);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
   text-align: start;
 }
 
 .library-card:hover {
   background:
     linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
-    var(--ui-bg-card);
+    var(--portal-surface-card);
 }
 
 .library-card:focus-visible,
@@ -424,7 +432,7 @@
   padding: 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-image {
@@ -464,7 +472,7 @@
   padding: 0.75rem 1rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-meta dl {
@@ -689,7 +697,7 @@
   padding: 1.5rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-markdown-skeleton {

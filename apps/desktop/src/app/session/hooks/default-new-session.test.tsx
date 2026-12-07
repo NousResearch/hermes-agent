@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { newSessionSplitTarget } from '@/app/chat/sidebar/simplified-new-session-model'
 import type { DesktopProfileRoute } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
@@ -28,6 +29,7 @@ import {
   setSessionOwnerHint,
   setSessions
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 import { useSlashCommand } from './use-prompt-actions/slash'
 import { useSessionActions } from './use-session-actions'
@@ -137,6 +139,7 @@ afterEach(() => {
   setActiveSessionId(null)
   setConnection(null)
   setSessions([])
+  $sessionTiles.set([])
   vi.clearAllMocks()
 })
 
@@ -216,6 +219,21 @@ describe('generic new session default routing', () => {
     await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
     await act(() => result.current.openNewSessionTile('right', { profile: 'chosen', route: null }))
     expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'chosen' }))
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
+  it('keeps a connectionless local agent split target off a stale remote new-chat route', async () => {
+    const { result, requestGateway } = mountActions()
+    $newChatRoute.set({ connectionId: 'mini', profile: 'default' })
+    $newChatConnectionId.set('mini')
+    $newChatProfile.set('default')
+
+    await act(() =>
+      result.current.openNewSessionTile('center', newSessionSplitTarget({ connectionId: null, profile: 'default' }))
+    )
+
+    expect(ensureGatewayProfile).toHaveBeenCalledWith('default', { forceLegacyRoute: true })
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'default' }))
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
   })
 

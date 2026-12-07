@@ -35,6 +35,22 @@ describe('runDeviceExec on a real bash child', () => {
     expect(outcome.output.endsWith('20000\nEND\n')).toBe(true)
   })
 
+  it('returns when the shell exits and leaves a backgrounded job running', async () => {
+    const started = Date.now()
+    const outcome = await runDeviceExec({ ...base, command: 'sleep 30 & echo "bg=$!"; echo ok' }).done
+    const pid = Number(/bg=(\d+)/.exec(outcome.output)?.[1])
+
+    try {
+      expect(Date.now() - started).toBeLessThan(3000)
+      expect(outcome.exit_code).toBe(0)
+      expect(outcome.output).toContain('ok\n')
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(() => process.kill(pid, 0)).not.toThrow()
+    } finally {
+      process.kill(pid, 'SIGKILL')
+    }
+  })
+
   it('kills the whole process tree on timeout', async () => {
     const started = Date.now()
     // The grandchild would print after 5s if only the shell were killed.

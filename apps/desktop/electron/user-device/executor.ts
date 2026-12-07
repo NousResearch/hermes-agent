@@ -1,7 +1,9 @@
 // Runs one `device.exec` script on this computer: `bash -c` (`-lc` for a login
 // shell), stdin piped in, stdout+stderr combined into one tail-capped buffer, a
 // hard timeout, and a cancel that ends the whole process tree (POSIX: the
-// child's process group; Windows: `taskkill /T /F`).
+// child's process group; Windows: `taskkill /T /F`). The tree is killed only on
+// timeout or cancel: a script that backgrounds a job (`server &`, a nohup wrapper)
+// returns when the shell exits, and the job keeps running.
 import { execFile, spawn } from 'node:child_process'
 
 /** The last this many bytes of output are kept; earlier output is dropped and `truncated` set. */
@@ -9,6 +11,12 @@ export const DEVICE_EXEC_OUTPUT_CAP = 1024 * 1024
 
 export const DEVICE_EXEC_TIMEOUT_EXIT = 124
 export const DEVICE_EXEC_CANCEL_EXIT = 130
+
+/**
+ * After the shell exits, how long output is still collected before the answer goes back. A
+ * backgrounded job inherits the stdout pipe, so 'close' would wait for that job to end.
+ */
+export const DEVICE_EXEC_DRAIN_MS = 250
 
 export interface DeviceExecSpec {
   shell: string
@@ -114,9 +122,10 @@ export function runDeviceExec(spec: DeviceExecSpec): RunningDeviceExec {
   })
 
   let ended: null | { code: number; note: string } = null
+  let settled = false
 
   const stop = (code: number, note: string) => {
-    if (ended) {
+    if (ended || settled) {
       return
     }
 
@@ -130,20 +139,42 @@ export function runDeviceExec(spec: DeviceExecSpec): RunningDeviceExec {
       spec.timeoutMs
     )
 
-    child.stdout.on('data', chunk => output.push(chunk))
-    child.stderr.on('data', chunk => output.push(chunk))
-    child.on('error', error => {
+    let collect = (chunk: Buffer) => output.push(chunk)
+
+    const settle = (outcome: DeviceExecOutcome) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
       clearTimeout(timer)
-      resolve({ exit_code: 127, output: `${output.text()}${error.message}`, truncated: output.truncated })
-    })
-    child.on('close', code => {
-      clearTimeout(timer)
+      // A background job may still write to the inherited pipe: keep draining it, so the job never
+      // blocks on a full pipe or dies of SIGPIPE, but drop what it says.
+      collect = () => undefined
+      resolve(outcome)
+    }
+
+    const finish = (code: null | number) => {
       const stopped = ended as null | { code: number; note: string }
 
-      resolve({
+      settle({
         exit_code: stopped ? stopped.code : (code ?? 1),
         output: stopped ? `${output.text()}${stopped.note}` : output.text(),
         truncated: output.truncated
+      })
+    }
+
+    child.stdout.on('data', chunk => collect(chunk))
+    child.stderr.on('data', chunk => collect(chunk))
+    child.on('error', error =>
+      settle({ exit_code: 127, output: `${output.text()}${error.message}`, truncated: output.truncated })
+    )
+    child.on('exit', code => {
+      const drain = setTimeout(() => finish(code), DEVICE_EXEC_DRAIN_MS)
+
+      child.once('close', () => {
+        clearTimeout(drain)
+        finish(code)
       })
     })
   })

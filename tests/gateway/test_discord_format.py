@@ -2,11 +2,32 @@
 
 import types
 import sys
+from unittest import mock
 
 
 def _make_discord_adapter():
     """Construct a DiscordAdapter with discord.py stubbed out."""
-    fake_discord = types.ModuleType("discord")
+    # discord.py is stubbed so these tests run without the real package (as in CI/Docker).
+    # The adapter and its submodules subclass several discord symbols and evaluate
+    # ``discord.*`` annotations at import time, so the stub must (a) provide REAL classes for
+    # everything that is subclassed (discord.ui.View/Modal/Button/Select, discord.AudioSource)
+    # plus a decorator factory for @discord.ui.button/select, and (b) auto-vivify every other
+    # symbol (discord.Interaction, discord.Color, discord.ButtonStyle.*, discord.SelectOption,
+    # ...) via MagicMock so new references never reintroduce an AttributeError at import.
+    fake_discord = mock.MagicMock(name="discord")
+    fake_ui = types.ModuleType("discord.ui")
+    for _cls in ("View", "Modal", "Button", "Select", "TextInput"):
+        setattr(fake_ui, _cls, type(_cls, (), {}))
+
+    def _ui_decorator(*args, **kwargs):
+        def _decorator(func):
+            return func
+        return _decorator
+
+    fake_ui.button = _ui_decorator
+    fake_ui.select = _ui_decorator
+    fake_discord.ui = fake_ui
+    fake_discord.AudioSource = type("AudioSource", (), {})
     fake_discord.Intents = type("Intents", (), {"default": classmethod(lambda cls: cls())})
     fake_discord.Message = object
     fake_ext = types.ModuleType("discord.ext")
@@ -14,6 +35,7 @@ def _make_discord_adapter():
     fake_ext.commands = fake_commands
     fake_discord.ext = fake_ext
     sys.modules.setdefault("discord", fake_discord)
+    sys.modules.setdefault("discord.ui", fake_ui)
     sys.modules.setdefault("discord.ext", fake_ext)
     sys.modules.setdefault("discord.ext.commands", fake_commands)
 

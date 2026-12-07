@@ -53,11 +53,15 @@ export function cloudLoginRequiredError(message: string, cause?: unknown): Cloud
 /**
  * The local gateway will not mint a Cloud machine's pass for this Hermes's Nous login (a login made
  * before the Cloud consent, an expired one, one without a team): only a new Nous sign-in helps. It
- * stays a needsCloudLogin verdict for main's classifiers, and its message is the Webapp relay's 409
- * body (`cloud_signin_required`, the row's id, the portal's `reason`), so the renderer reads the
- * refusal through the one parser both shells share (lib/cloud-signin.ts) whichever side raised it.
+ * stays a needsCloudLogin verdict for main's classifiers, and its message is CLOUD_SIGNIN_TAG + the
+ * Webapp relay's 409 body (`cloud_signin_required`, the row's id, the portal's `reason`), so the
+ * renderer reads it through the one parser both shells share, whichever side raised it.
  */
 export const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+/** Heads main's own refusal message, and only it (remote failures are `<status>: <body>`): the
+ *  renderer's `cloudSignInRefusalOf` (src/lib/browser-transport.ts) reads a refusal across IPC only
+ *  from a message that begins with it, never from marker text inside a remote answer. */
+export const CLOUD_SIGNIN_TAG = 'hermes-cloud-signin-required '
 
 export type CloudSignInRequiredError = CloudLoginRequiredError & { cloudSignInRequired: true }
 
@@ -68,7 +72,7 @@ export function cloudSignInRequiredError(
   cause?: unknown
 ): CloudSignInRequiredError {
   const body = { error: CLOUD_SIGNIN_REQUIRED, connection_id: connectionId, detail, reason }
-  const error = cloudLoginRequiredError(`409: ${JSON.stringify(body)}`, cause) as CloudSignInRequiredError
+  const error = cloudLoginRequiredError(`${CLOUD_SIGNIN_TAG}${JSON.stringify(body)}`, cause) as CloudSignInRequiredError
   error.cloudSignInRequired = true
 
   return error

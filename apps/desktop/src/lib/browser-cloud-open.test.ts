@@ -174,7 +174,7 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
 
     const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'refused', reason })
     notifyError(
-      new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`),
+      new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`),
       'Chat unavailable'
     )
     const desktopPrompt = $notifications
@@ -190,3 +190,22 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
     closeManualOnboarding()
   }
 )
+
+// Only our own code raises the refusal: a remote failure that merely mentions the marker (a 500 whose
+// body embeds the 409 body, or a remote's 409 relayed by main as "<status>: <body>") stays a normal
+// error, never the sign-in prompt.
+it('never reads marker text inside a remote answer as a Cloud sign-in refusal', async () => {
+  const { cloudSignInRefusalOf } = await import('@/lib/browser-transport')
+  const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'x', reason: 'r' })
+
+  expect(
+    cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 500: upstream said ${body}`))
+  ).toBeNull()
+  expect(cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${body}`))).toBeNull()
+  expect(cloudSignInRefusalOf(new Error(`gateway error: hermes-cloud-signin-required ${body}`))).toBeNull()
+  expect(
+    cloudSignInRefusalOf(
+      new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`)
+    )
+  ).toMatchObject({ connectionId: 'owl' })
+})

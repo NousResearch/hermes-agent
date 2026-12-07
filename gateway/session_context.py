@@ -227,6 +227,12 @@ def _bound_session_value(name: str) -> Any:
     return _UNSET if var is None else var.get()
 
 
+def bound_transport_profile() -> str | None:
+    """The receiving bot of this turn, when a multiplexed gateway established its identity."""
+    from gateway.session_identity import transport_profile_of
+    return transport_profile_of(getattr(_SESSION_TURN_EVENT.get(), "source", None))
+
+
 def bound_turn_origin() -> str | None:
     """``MessageEvent.turn_origin`` of the turn this context runs, ``None`` with no turn bound (a
     managed worker, cron, the CLI or a plugin's slash command bind no event)."""

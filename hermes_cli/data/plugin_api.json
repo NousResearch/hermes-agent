@@ -207,6 +207,14 @@
       ]
     },
     {
+      "source": "plugins/index.md § Deliver a background result to a private chat",
+      "entries": [
+        "gateway.platforms.plugin_delivery:PrivateDelivery",
+        "gateway.platforms.plugin_delivery:capture_private_origin",
+        "gateway.platforms.plugin_delivery:resolve_private_delivery"
+      ]
+    },
+    {
       "source": "plugins/index.md § platform plugins: read session identity through the task-local context",
       "entries": [
         "gateway.session_context:get_session_env"

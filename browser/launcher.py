@@ -121,10 +121,11 @@ def running_in_docker() -> bool:
         return False
 
 
-# Chromium's namespace sandbox clones a new user, PID and network namespace. The child exits 0 when the
-# kernel allows it, else 100 + errno.
-_USERNS_PROBE = ("import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); sys.exit(0 if libc.unshare("
-                 "0x10000000 | 0x20000000 | 0x40000000) == 0 else 100 + ctypes.get_errno())")
+# The question Chromium itself asks before 'No usable sandbox!' (credentials.cc CanCreateProcessInNewUserNS):
+# may this user create a user namespace? Its PID/network layers are not part of that verdict, so the probe
+# does not ask for them. The child exits 0 when the kernel allows it, else 100 + errno.
+_USERNS_PROBE = ("import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); "
+                 "sys.exit(0 if libc.unshare(0x10000000) == 0 else 100 + ctypes.get_errno())")
 _EXIT_EPERM, _EXIT_ENOSPC = 100 + 1, 100 + 28
 _userns_blocked: Optional[bool] = None
 

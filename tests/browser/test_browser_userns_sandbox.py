@@ -47,7 +47,7 @@ def test_kernel_verdict_reaches_agent_and_dock_argv(monkeypatch, probe, bypass):
 def test_real_probe_agrees_with_util_linux(monkeypatch):
     """The shipped probe, run for real, answers what util-linux's unshare(1) says about the same namespaces."""
     monkeypatch.setattr(launcher, "_userns_blocked", None)
-    util = subprocess.run(["unshare", "--user", "--pid", "--net", "--fork", "true"],
+    util = subprocess.run(["unshare", "--user", "true"],
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
     err = util.stderr.decode("utf-8", "replace")
     if util.returncode == 0:

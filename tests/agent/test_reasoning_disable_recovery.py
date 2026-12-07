@@ -196,3 +196,16 @@ def test_rejection_listing_levels_retries_at_the_nearest_listed_level():
     agent.reasoning_config = {"enabled": True, "effort": "medium"}
     reset_route_verdicts(agent)  # another route: the listed levels were that route's, not this one's
     assert (agent._reasoning_effort_levels, _wire_reasoning_config(agent)) == ((), {"enabled": True, "effort": "medium"})
+
+
+def test_listed_level_is_one_the_entry_clamp_keeps(monkeypatch):
+    """A model whose own level list (managed catalog; a declared one on #164699) lacks a listed level
+    retries at a level both accept: the entry clamp would remap ``low`` back to the rejected ``medium``."""
+    from agent.reasoning_effort import clamp_chat_reasoning
+    monkeypatch.setattr("hermes_cli.local_runtime.capabilities.managed_reasoning_efforts",
+                        lambda provider, base_url, model: ("medium", "high"))
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert clamp_chat_reasoning(_wire_reasoning_config(agent), agent.model, agent.base_url)["effort"] == "medium"  # 400s
+    _recover(agent, _LLAMACPP_TEMPLATE_400.replace("low, high, xhigh", "low, high"))
+    assert clamp_chat_reasoning(_wire_reasoning_config(agent), agent.model, agent.base_url) == {"enabled": True, "effort": "high"}
+

@@ -14,7 +14,7 @@ Hermes 可以选择将 `openai/*` 和 `openai-codex/*` 的轮次交由 [Codex CL
 - 通过 Codex CLI 使用的相同认证流程，使用你的 **ChatGPT 订阅**运行 OpenAI agent 轮次（无需 API 密钥）。
 - 使用 **Codex 自带的工具集和沙箱**——`shell` 用于终端/读/写/搜索，`apply_patch` 用于结构化编辑，`update_plan` 用于规划，全部在 seatbelt/landlock 沙箱内运行。
 - **原生 Codex 插件**——Linear、GitHub、Gmail、Calendar、Canva 等——通过 `codex plugin` 安装后，会自动迁移并在你的 Hermes 会话中激活。
-- **Hermes 的丰富工具一并可用**——web_search、web_extract、浏览器自动化、视觉、图像生成、技能和 TTS 通过 MCP 回调提供。Codex 会回调 Hermes 获取其自身没有内置的工具。
+- **Hermes 的丰富工具一并可用**——web_search、web_extract、视觉、图像生成、技能和 TTS 通过 MCP 回调提供。Codex 会回调 Hermes 获取其自身没有内置的工具。
 - **记忆与技能提示持续生效**——Codex 的事件被投影为 Hermes 的消息格式，使自我改进循环看到正常的对话记录。
 
 ## 模型实际拥有哪些工具
@@ -56,17 +56,16 @@ Hermes 可以选择将 `openai/*` 和 `openai-codex/*` 的轮次交由 [Codex CL
 Hermes 将自身注册为 MCP server，以便 Codex 能够回调获取 Codex 自身未内置的工具。通过回调可用的工具：
 
 - **`web_search`** / **`web_extract`** — 基于 Firecrawl；对于结构化内容，通常比直接抓取更干净。
-- **`browser_navigate` / `browser_click` / `browser_type` / `browser_press` / `browser_snapshot` / `browser_scroll` / `browser_back` / `browser_get_images` / `browser_console` / `browser_vision`** — 通过 Camofox 或 Browserbase 实现完整的浏览器自动化。
 - **`vision_analyze`** — 调用独立的视觉模型检查图像（与 Codex 的 `view_image` 不同，后者是将图像加载到对话中）。
 - **`image_generate`** — 通过 Hermes 的 image_gen 插件链生成图像。
 - **`skill_view` / `skills_list`** — 读取 Hermes 的技能库。
 - **`text_to_speech`** — 通过 Hermes 配置的提供商进行 TTS。
 
-当模型需要其中某个工具时，Codex 通过 stdio MCP 生成 `hermes_tools_mcp_server` 子进程，调用通过 `model_tools.handle_function_call()` 分发（与 Hermes 默认运行时的代码路径相同），结果像其他 MCP 响应一样返回给 Codex。
+当模型需要其中某个工具时，Codex 通过 stdio MCP 生成 `hermes_tools_mcp_server` 子进程，调用通过 `tools.calls.handle_function_call()` 分发（与 Hermes 默认运行时的代码路径相同），结果像其他 MCP 响应一样返回给 Codex。
 
 ### 此运行时上不可用的工具
 
-以下四个 Hermes 工具需要运行中的 AIAgent 上下文（循环中间状态）才能分发，无状态的 MCP 回调无法驱动它们。需要这些工具时，请切换回默认运行时（`/codex-runtime auto`）：
+以下四个 Hermes 工具需要运行中的 AIAgent 上下文（循环中间状态）才能分发，无状态的 MCP 回调无法驱动它们。需要这些工具时，请切换回默认运行时（`/model --runtime auto`）：
 
 - **`delegate_task`** — 生成子 agent
 - **`memory`** — Hermes 的持久记忆存储
@@ -88,7 +87,7 @@ Hermes 将自身注册为 MCP server，以便 Codex 能够回调获取 Codex 自
 Codex 运行时 worker 内可用的功能：
 - Codex 完整工具集（shell、apply_patch、update_plan、view_image、web_search）——worker 原生完成实际任务
 - 已迁移的 Codex 插件——Linear、GitHub 等
-- 用于 browser_*、vision、image_gen、技能、TTS 的 Hermes 工具回调
+- 用于网页、vision、image_gen、技能、TTS 的 Hermes 工具回调
 
 通过 MCP 回调同样可用的功能：
 - **`kanban_complete` / `kanban_block` / `kanban_comment` / `kanban_heartbeat`** — worker 交接工具。这些工具从环境变量中读取 `HERMES_KANBAN_TASK`（由分发器设置），正确进行访问控制，并写入由 `HERMES_KANBAN_DB` 固定的每个看板 SQLite 数据库。若回调中没有这些工具，此运行时上的 worker 可以完成任务但无法汇报，会一直挂起直到分发器超时。
@@ -108,7 +107,7 @@ Kanban 工具通过分发器设置的 `HERMES_KANBAN_TASK` 环境变量进行访
 | `delegate_task` 子 agent | 是 | 不可用——需要 agent 循环上下文 |
 | `memory`、`session_search`、`todo` | 是 | 不可用——需要 agent 循环上下文 |
 | `web_search`、`web_extract` | 是 | 是（通过 MCP 回调） |
-| 浏览器自动化（Camofox/Browserbase） | 是 | 是（通过 MCP 回调） |
+| 浏览器自动化（`browser_exec`、`browser_cdp`、`browser_dialog`、`browser_vault`） | 是 | 不可用——未通过 MCP 回调暴露 |
 | `vision_analyze`、`image_generate` | 是 | 是（通过 MCP 回调） |
 | `skill_view`、`skills_list` | 是 | 是（通过 MCP 回调） |
 | `text_to_speech` | 是 | 是（通过 MCP 回调） |
@@ -153,7 +152,7 @@ Kanban 工具通过分发器设置的 `HERMES_KANBAN_TASK` 环境变量进行访
 在 Hermes 会话中：
 
 ```
-/codex-runtime codex_app_server
+/model --runtime codex_app_server
 ```
 
 该命令会：
@@ -165,11 +164,11 @@ Kanban 工具通过分发器设置的 `HERMES_KANBAN_TASK` 环境变量进行访
 - **写入 `default_permissions = ":workspace"`**，使沙箱允许在工作区内写入，无需对每次操作进行提示。
 - 告知你迁移了哪些内容。在**下一个**会话生效——当前缓存的 agent 保持之前的运行时，以保持 prompt 缓存有效。
 
-同义命令：`/codex-runtime on`、`/codex-runtime off`、`/codex-runtime auto`。
+同义命令：`/model --runtime on`、`/model --runtime off`、`/model --runtime auto`。
 
 查看当前状态而不做任何更改：
 ```
-/codex-runtime
+/model --runtime
 ```
 
 你也可以在 `~/.hermes/config.yaml` 中手动设置：
@@ -280,7 +279,7 @@ default_permissions = ":workspace"
 # end hermes-agent managed section
 ```
 
-该块**之外**的内容归你所有。重新运行迁移（通过 `/codex-runtime codex_app_server` 或每次切换运行时时）会原地替换管理块，但完整保留其上下方的用户内容。这意味着你可以：
+该块**之外**的内容归你所有。重新运行迁移（通过 `/model --runtime codex_app_server` 或每次切换运行时时）会原地替换管理块，但完整保留其上下方的用户内容。这意味着你可以：
 
 - 添加 Hermes 不知道的自定义 MCP server
 - 将 `default_permissions` 覆盖为 `:read-only`（如果你希望被提示）
@@ -344,7 +343,7 @@ Hermes 的 `mcp_servers` 配置会自动转换为 Codex 所需的 TOML 格式。
 
 ## Hermes 工具回调（新 MCP server）
 
-Codex 的内置工具集涵盖 shell/文件操作/patch，但没有网络搜索、浏览器自动化、视觉、图像生成等功能。为了在 Codex 轮次中保持这些工具可用，Hermes 在 `~/.codex/config.toml` 中将自身注册为 MCP server：
+Codex 的内置工具集涵盖 shell/文件操作/patch，但没有网络搜索、视觉、图像生成等功能。为了在 Codex 轮次中保持这些工具可用，Hermes 在 `~/.codex/config.toml` 中将自身注册为 MCP server：
 
 ```toml
 [mcp_servers.hermes-tools]
@@ -355,18 +354,18 @@ startup_timeout_sec = 30.0
 tool_timeout_sec = 600.0
 ```
 
-当模型调用 `web_search`（或其他暴露的 Hermes 工具）时，Codex 通过 stdio 生成 `hermes_tools_mcp_server` 子进程，请求通过 `model_tools.handle_function_call()` 分发，结果像其他 MCP 响应一样投影回 Codex。
+当模型调用 `web_search`（或其他暴露的 Hermes 工具）时，Codex 通过 stdio 生成 `hermes_tools_mcp_server` 子进程，请求通过 `tools.calls.handle_function_call()` 分发，结果像其他 MCP 响应一样投影回 Codex。
 
-**通过回调可用的工具：** `web_search`、`web_extract`、`browser_navigate`、`browser_click`、`browser_type`、`browser_press`、`browser_snapshot`、`browser_scroll`、`browser_back`、`browser_get_images`、`browser_console`、`browser_vision`、`vision_analyze`、`image_generate`、`skill_view`、`skills_list`、`text_to_speech`。
+**通过回调可用的工具：** `web_search`、`web_extract`、`vision_analyze`、`image_generate`、`skill_view`、`skills_list`、`text_to_speech`。
 
-**不可用的工具：** `delegate_task`、`memory`、`session_search`、`todo`。这些工具需要运行中的 AIAgent 上下文（循环中间状态）才能分发，无状态的 MCP 回调无法驱动它们。需要这些工具时，请使用默认 Hermes 运行时（`/codex-runtime auto`）。
+**不可用的工具：** `delegate_task`、`memory`、`session_search`、`todo`。这些工具需要运行中的 AIAgent 上下文（循环中间状态）才能分发，无状态的 MCP 回调无法驱动它们。需要这些工具时，请使用默认 Hermes 运行时（`/model --runtime auto`）。
 
 ## 禁用
 
 随时切换回来：
 
 ```
-/codex-runtime auto
+/model --runtime auto
 ```
 
 在下一个会话生效。Codex 管理块保留在 `~/.codex/config.toml` 中，以便你之后重新启用时不会丢失配置——如果你希望，也可以手动删除它。
@@ -387,7 +386,7 @@ tool_timeout_sec = 600.0
 已知限制：
 
 - **Hermes 认证和 Codex 认证是独立的会话。** 为获得最佳体验，你需要同时运行 `codex login` 和 `hermes auth login codex`（运行时使用 Codex 的会话进行 LLM 调用）。这是 Hermes `_import_codex_cli_tokens` 中的有意设计——Hermes 不会与 Codex CLI 共享 OAuth 状态，以避免在 token 刷新时相互覆盖。
-- **`delegate_task`、`memory`、`session_search`、`todo` 在此运行时上不可用。** 它们需要运行中的 AIAgent 上下文，无状态的 MCP 回调无法提供。需要这些工具时，请使用 `/codex-runtime auto`。
+- **`delegate_task`、`memory`、`session_search`、`todo` 在此运行时上不可用。** 它们需要运行中的 AIAgent 上下文，无状态的 MCP 回调无法提供。需要这些工具时，请使用 `/model --runtime auto`。
 - **当 Codex 未跟踪变更集时，审批提示中没有内联 patch 预览。** Codex 的 `fileChange` 审批参数并不总是携带变更集。Hermes 会尽可能从对应的 `item/started` 通知中缓存数据，但如果审批在事件项流式传输完成之前到达，提示会回退到 Codex 提供的 `reason`。
 - **亚秒级取消无法保证。** 流式传输中途的中断（Codex 响应时按 Ctrl+C）通过 `turn/interrupt` 发送，但如果 Codex 已经刷新了最终消息，你仍会收到该响应。
 
@@ -433,7 +432,7 @@ tool_timeout_sec = 600.0
                                                         ▼
         ┌──────────────────────────────────────────────────────────┐
         │  hermes_tools_mcp_server.py (subprocess on demand)        │
-        │   web_search, web_extract, browser_*, vision_analyze,    │
+        │   web_search, web_extract, vision_analyze,               │
         │   image_generate, skill_view, skills_list, text_to_speech│
         └──────────────────────────────────────────────────────────┘
 ```

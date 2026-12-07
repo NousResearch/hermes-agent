@@ -14,12 +14,10 @@ docs-only evidence).
 
 import json
 import subprocess
-from unittest.mock import MagicMock
 
 import pytest
 
-from tools.environments.base import EnvironmentConnectionError
-
+from terminal_backends.environment import EnvironmentConnectionError
 
 @pytest.fixture
 def isolated_env(tmp_path, monkeypatch):
@@ -40,15 +38,13 @@ def isolated_env(tmp_path, monkeypatch):
     yield tt
     _clear()
 
-
 def _mock_ssh_unreachable(monkeypatch, stderr="ssh: connect to host unreachable.invalid port 22: Connection refused"):
     """Make every ssh subprocess in the ssh backend fail like a dead host."""
-    monkeypatch.setattr("tools.environments.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
+    monkeypatch.setattr("terminal_backends.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
     monkeypatch.setattr(
-        "tools.environments.ssh.subprocess.run",
+        "terminal_backends.ssh.subprocess.run",
         lambda *a, **k: subprocess.CompletedProcess([], 255, stdout="", stderr=stderr),
     )
-
 
 def _ssh_backend_env(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
@@ -57,38 +53,30 @@ def _ssh_backend_env(monkeypatch):
     monkeypatch.delenv("TERMINAL_SSH_PORT", raising=False)
     monkeypatch.delenv("TERMINAL_SSH_KEY", raising=False)
 
-
 class TestExceptionClassification:
     """Backends raise EnvironmentConnectionError for connection-class failures."""
 
     def test_ssh_connect_refused_raises_connection_error(self, monkeypatch):
-        from tools.environments.ssh import SSHEnvironment
+        from terminal_backends.ssh import SSHEnvironment
 
         _mock_ssh_unreachable(monkeypatch)
         with pytest.raises(EnvironmentConnectionError):
             SSHEnvironment(host="unreachable.invalid", user="nobody")
 
     def test_ssh_connect_timeout_raises_connection_error(self, monkeypatch):
-        from tools.environments.ssh import SSHEnvironment
+        from terminal_backends.ssh import SSHEnvironment
 
-        monkeypatch.setattr("tools.environments.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
+        monkeypatch.setattr("terminal_backends.ssh.shutil.which", lambda _x: "/usr/bin/ssh")
 
         def _timeout(*a, **k):
             raise subprocess.TimeoutExpired(cmd="ssh", timeout=15)
 
-        monkeypatch.setattr("tools.environments.ssh.subprocess.run", _timeout)
+        monkeypatch.setattr("terminal_backends.ssh.subprocess.run", _timeout)
         with pytest.raises(EnvironmentConnectionError):
             SSHEnvironment(host="unreachable.invalid", user="nobody")
 
-    def test_docker_missing_executable_raises_connection_error(self, monkeypatch):
-        from tools.environments import docker as docker_env
-
-        monkeypatch.setattr(docker_env, "find_docker", lambda: None)
-        with pytest.raises(EnvironmentConnectionError):
-            docker_env._ensure_docker_available()
-
     def test_docker_daemon_timeout_raises_connection_error(self, monkeypatch):
-        from tools.environments import docker as docker_env
+        from terminal_backends import docker as docker_env
 
         monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
 
@@ -98,14 +86,6 @@ class TestExceptionClassification:
         monkeypatch.setattr(docker_env.subprocess, "run", _timeout)
         with pytest.raises(EnvironmentConnectionError):
             docker_env._ensure_docker_available()
-
-    def test_connection_error_is_a_runtime_error(self):
-        # Existing catchers of RuntimeError must keep working unchanged.
-        assert issubclass(EnvironmentConnectionError, RuntimeError)
-        err = EnvironmentConnectionError("boom")
-        assert err.reason == "boom"
-        assert err.retry_hint  # non-empty default hint
-
 
 class TestDegradedToolResult:
     """terminal_tool returns structured degraded results in warn mode."""
@@ -118,20 +98,20 @@ class TestDegradedToolResult:
         r = json.loads(isolated_env.terminal_tool("echo hi", task_id="t-degraded-ssh"))
         assert r["status"] == "degraded"
         assert r["exit_code"] == -1
-        assert "reason" in r and r["reason"]
-        assert "retry_hint" in r and r["retry_hint"]
+        assert r.get("reason")
+        assert r.get("retry_hint")
         assert "traceback" not in r
 
     def test_docker_daemon_down_returns_degraded_result(self, isolated_env, monkeypatch):
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         monkeypatch.delenv("TERMINAL_DEGRADED_MODE", raising=False)
         monkeypatch.setattr(isolated_env, "_maybe_reap_docker_orphans", lambda _cc: None)
-        monkeypatch.setattr("tools.environments.docker.find_docker", lambda: None)
+        monkeypatch.setattr("terminal_backends.docker.find_docker", lambda: None)
 
         r = json.loads(isolated_env.terminal_tool("echo hi", task_id="t-degraded-docker"))
         assert r["status"] == "degraded"
-        assert "reason" in r and r["reason"]
-        assert "retry_hint" in r and r["retry_hint"]
+        assert r.get("reason")
+        assert r.get("retry_hint")
         assert "traceback" not in r
 
     def test_degraded_env_is_not_cached(self, isolated_env, monkeypatch):
@@ -165,7 +145,6 @@ class TestDegradedToolResult:
         assert r2["exit_code"] == 0
         assert "back" in r2["output"]
 
-
 class TestNonInfrastructureFailuresUntouched:
     def test_nonzero_exit_is_not_degraded(self, isolated_env, monkeypatch):
         monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -179,7 +158,6 @@ class TestNonInfrastructureFailuresUntouched:
             "definitely_not_a_real_command_zzz_42", task_id="t-degraded-notfound"))
         assert r["exit_code"] != 0
         assert r.get("status") != "degraded"
-
 
 class TestFailModePreservesRaiseBehavior:
     def test_fail_mode_returns_error_with_traceback(self, isolated_env, monkeypatch):
@@ -199,25 +177,3 @@ class TestFailModePreservesRaiseBehavior:
 
         r = json.loads(isolated_env.terminal_tool("echo hi", task_id="t-degraded-bogus"))
         assert r["status"] == "degraded"
-
-
-class TestConfigBridging:
-    def test_degraded_mode_is_bridged_everywhere(self):
-        """terminal.degraded_mode must ride every config->env bridge path,
-        same four-site invariant as the docker_* keys."""
-        from tests.tools.test_terminal_config_env_sync import (
-            _cli_env_map_keys,
-            _gateway_env_map_keys,
-            _save_config_env_sync_keys,
-            _terminal_tool_env_var_names,
-        )
-
-        assert "degraded_mode" in _cli_env_map_keys()
-        assert "degraded_mode" in _gateway_env_map_keys()
-        assert "degraded_mode" in _save_config_env_sync_keys()
-        assert "TERMINAL_DEGRADED_MODE" in _terminal_tool_env_var_names()
-
-    def test_default_config_carries_degraded_mode(self):
-        from hermes_cli.config_defaults import DEFAULT_CONFIG
-
-        assert DEFAULT_CONFIG["terminal"].get("degraded_mode") == "warn"

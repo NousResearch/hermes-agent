@@ -29,7 +29,7 @@ _QUEUE_MAX = 256
 
 
 class WsPublisherTransport:
-    __slots__ = ("_url", "_lock", "_ws", "_dead", "_q", "_worker")
+    __slots__ = ("_dead", "_lock", "_q", "_url", "_worker", "_ws")
 
     def __init__(self, url: str, *, connect_timeout: float = 2.0) -> None:
         self._url = url
@@ -38,7 +38,7 @@ class WsPublisherTransport:
         self._dead = ws_connect is None
         self._q: queue.Queue[object] = queue.Queue(maxsize=_QUEUE_MAX)
         self._worker: Optional[threading.Thread] = None
-        if self._dead:
+        if ws_connect is None or self._dead:
             return
         try:
             self._ws = ws_connect(url, open_timeout=connect_timeout, max_size=None)

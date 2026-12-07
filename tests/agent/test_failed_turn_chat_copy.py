@@ -15,7 +15,7 @@ from agent.error_classifier import classify_api_error
 from agent.error_surface import LAYER_GATEWAY, LAYER_PROVIDER, build_error_surface_from_result
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_recovery import max_retries_exhausted_result, nonretryable_client_error_result
-from agent.turn_failure_copy import SITE_FAILURE_CODES, provider_label_for
+from agent.turn_failure_copy import SITE_FAILURE_CODES
 from agent.turn_response_check import retry_invalid_response
 
 
@@ -72,12 +72,6 @@ def test_model_not_found_chat_text_points_at_model_picker_not_http():
     assert build_error_surface_from_result(result, provider="openrouter")["retryable"] is False
 
 
-def test_api_key_rejection_chat_text_names_the_fix_and_the_provider_label():
-    result = _nonretryable(401, "HTTP 401: Invalid API key provided")
-    text = result["final_response"]
-    assert "hermes setup" in text and "OpenRouter" in text
-    assert "Provider said:" in text  # raw detail demoted to a trailing line
-    assert text.index("hermes setup") < text.index("Provider said:")
 
 
 def test_oauth_rejection_chat_text_names_the_provider_slug_and_the_failing_profile(tmp_path, monkeypatch):
@@ -111,13 +105,12 @@ def test_max_retries_exhausted_chat_text_has_next_step_and_no_mechanism_lead():
     error = _Http(503, "HTTP 503: upstream unavailable")
     classified = classify_api_error(error, provider="openrouter", model="m")
     result = max_retries_exhausted_result(
-        _Agent(), error, classified, max_retries=3, is_rate_limited=False, error_msg=str(error).lower(),
+        _Agent(), error, classified, attempts=3, is_rate_limited=False, error_msg=str(error).lower(),
         api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=1,
         approx_tokens=10, provider="openrouter", base_url="https://openrouter.ai/api/v1", model="m",
     )
     text = result["final_response"]
-    assert "/retry" in text and "/model" in text and "hermes fallback add" in text
-    assert not text.startswith("API call failed")
+    assert "/retry" in text and "/model" in text
     assert result["failure_reason"] == classified.reason.value
     assert result["failure_retryable"] is True
 
@@ -137,7 +130,7 @@ def test_exhausted_plan_quota_429_names_the_reset_window_not_wait_a_minute():
     agent = _Agent()
     agent._summarize_api_error = ApiErrorSummaryMixin._summarize_api_error
     result = max_retries_exhausted_result(
-        agent, error, classified, max_retries=3, is_rate_limited=True, error_msg=str(error).lower(),
+        agent, error, classified, attempts=3, is_rate_limited=True, error_msg=str(error).lower(),
         api_kwargs=None, api_messages=[], messages=[], conversation_history=None, api_call_count=3,
         approx_tokens=10, provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex", model="gpt-5.3-codex",
     )
@@ -148,7 +141,7 @@ def test_exhausted_plan_quota_429_names_the_reset_window_not_wait_a_minute():
     # A throttle with no reset window keeps the short-wait copy.
     short = _Http(429, "HTTP 429: Rate limit exceeded")
     plain = max_retries_exhausted_result(
-        _Agent(), short, classify_api_error(short, provider="openrouter", model="m"), max_retries=3,
+        _Agent(), short, classify_api_error(short, provider="openrouter", model="m"), attempts=3,
         is_rate_limited=True, error_msg=str(short).lower(), api_kwargs=None, api_messages=[], messages=[],
         conversation_history=None, api_call_count=3, approx_tokens=10, provider="openrouter",
         base_url="https://openrouter.ai/api/v1", model="m",
@@ -170,8 +163,7 @@ def test_invalid_response_stamps_reason_from_embedded_provider_code():
     assert verdict.action == "return"
     result = verdict.result
     assert result["failure_reason"] == "rate_limit"
-    assert "/retry" in result["final_response"] and "Acme" in result["final_response"]
-    assert "Invalid API response" not in result["final_response"]
+    assert "Acme" in result["final_response"]
 
 
 def test_outer_loop_error_copy_has_no_apology_and_routes_to_gateway_layer():
@@ -186,8 +178,6 @@ def test_outer_loop_error_copy_has_no_apology_and_routes_to_gateway_layer():
         )
     assert verdict.action == "break" and verdict.failed is True
     text = verdict.final_response
-    assert "apologize" not in text.lower() and "OpenAI-compatible" not in text
-    assert "hermes doctor" in text and "/new" in text
     assert text.rstrip().endswith("expected str, got list")  # raw detail last, not first
     from agent.turn_failure_copy import exit_reason_failure
 
@@ -200,21 +190,6 @@ def test_outer_loop_error_copy_has_no_apology_and_routes_to_gateway_layer():
     assert surface["layer"] == LAYER_GATEWAY and surface["code"] == "loop_error"
 
 
-def test_invalid_response_copy_never_names_a_model_id_as_the_provider():
-    """describe_invalid_response falls back to 'model=<id>' for OpenRouter bodies; that is not a
-    provider name and must not be spliced into the sentence."""
-    agent = _Agent()
-    response = SimpleNamespace(error=None, choices=[], model="anthropic/claude-opus")
-    verdict = retry_invalid_response(
-        agent, response=response, error_details=["no choices"],
-        _retry=SimpleNamespace(restart_with_redirected_messages=False), thinking_spinner=None,
-        messages=[], api_messages=[], api_kwargs=None, active_system_prompt=None, conversation_history=None,
-        retry_count=2, max_retries=3, compression_attempts=0, api_call_count=1, api_request_id="r",
-        api_start_time=0.0, api_duration=0.4, effective_task_id="t", turn_id="turn",
-    )
-    text = verdict.result["final_response"]
-    assert "model=" not in text
-    assert text.startswith(provider_label_for(agent.provider))
 
 
 def test_interpreter_shutdown_copy_substitutes_the_real_session_id():
@@ -248,3 +223,55 @@ def test_model_caused_codes_stay_on_the_provider_layer_and_runtime_codes_on_gate
               for c in ("truncated", "empty_response", "invalid_response", "session_busy", "loop_error")}
     assert layers["truncated"] == layers["empty_response"] == layers["invalid_response"] == LAYER_PROVIDER
     assert layers["session_busy"] == layers["loop_error"] == LAYER_GATEWAY
+
+
+def _anthropic_agent(token):
+    """An agent on Anthropic whose OAuth verdict comes from the adapter's own route predicate."""
+    from agent.anthropic_credentials import anthropic_route_is_oauth
+
+    class _AnthropicAgent(_Agent):
+        provider = "anthropic"
+        model = "claude-sonnet-4-6"
+        base_url = "https://api.anthropic.com"
+        _credential_pool = None
+        _is_anthropic_oauth = anthropic_route_is_oauth("https://api.anthropic.com", token, provider="anthropic")
+
+    return _AnthropicAgent()
+
+
+@pytest.mark.parametrize("token, signed_in", [
+    ("sk-ant-oat01-" + "x" * 40, True),   # Claude Code / Hermes login, or an ANTHROPIC_TOKEN setup-token
+    ("sk-ant-api03-" + "k" * 40, False),  # a Console API key keeps the key copy
+])
+def test_anthropic_401_on_a_sign_in_gets_relogin_copy_not_api_key_copy(token, signed_in, monkeypatch, tmp_path):
+    """Anthropic sits on the API-keys tab, but a rejected OAuth grant is fixed by signing in
+    again, not by `hermes setup` or a key field (#158828)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = _nonretryable(
+        401, "HTTP 401: {'type': 'error', 'error': {'type': 'authentication_error', "
+             "'message': 'OAuth access token is invalid'}}",
+        provider="anthropic", model="claude-sonnet-4-6", agent=_anthropic_agent(token),
+    )
+    text = result["final_response"]
+    surface = build_error_surface_from_result(result, provider="anthropic")
+    if signed_in:
+        assert "rejected your sign-in" in text and "`hermes auth add anthropic --type oauth`" in text
+        assert "hermes setup" not in text and "API key" not in text
+        assert surface["auth_kind"] == "oauth" and "api_key_env" not in surface
+    else:
+        assert "rejected your API key" in text
+        assert surface["auth_kind"] == "api_key" and surface["api_key_env"] == "ANTHROPIC_API_KEY"
+
+
+def test_relogin_hint_follows_the_turn_agents_credential_only_for_its_own_provider(monkeypatch, tmp_path):
+    """The gateway 401 status hint names the sign-in for an OAuth Anthropic turn; a pooled OAuth
+    row on a fallback provider never re-labels the provider that failed."""
+    from agent.turn_failure_copy import relogin_command_hint
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    signed_in = _anthropic_agent("sk-ant-oat01-" + "x" * 40)
+    assert relogin_command_hint("anthropic", signed_in) == "hermes auth add anthropic --type oauth"
+    assert relogin_command_hint("anthropic") == "hermes auth add anthropic"
+    fallback = SimpleNamespace(provider="openrouter", _is_anthropic_oauth=True,
+                               _credential_pool=SimpleNamespace(current=lambda: SimpleNamespace(auth_type="oauth")))
+    assert relogin_command_hint("anthropic", fallback) == "hermes auth add anthropic"

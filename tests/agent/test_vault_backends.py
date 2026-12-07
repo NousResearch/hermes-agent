@@ -50,37 +50,8 @@ if argv[:2] == ["get", "password"]:
 sys.exit(2)
 '''
 
-_FAKE_OP = r'''#!/usr/bin/env python3
-import json, os, sys
-argv = sys.argv[1:]
-log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log")
-with open(log_path, "a", encoding="utf-8") as log:
-    log.write(json.dumps({
-        "argv": argv,
-        "stdin": sys.stdin.read(),
-        "account": os.environ.get("OP_ACCOUNT"),
-        "connect_host": os.environ.get("OP_CONNECT_HOST"),
-        "connect_token": os.environ.get("OP_CONNECT_TOKEN"),
-        "service_token": os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"),
-    }) + "\n")
-if argv[:2] == ["item", "list"]:
-    print(json.dumps([{
-        "id": "fedfit", "title": "Fed & Fit", "vault": {"id": "worker-vault"},
-        "urls": [{"href": "https://fedandfit.com/wp-admin"}],
-        "additional_information": "robin",
-    }]))
-    sys.exit(0)
-if argv[:2] == ["item", "get"]:
-    if "--vault" not in argv or argv[argv.index("--vault") + 1] != "worker-vault":
-        sys.stderr.write("a vault query must be provided when this command is called by a service account\n")
-        sys.exit(1)
-    print("246810" if "--otp" in argv else "password-canary")
-    sys.exit(0)
-sys.exit(2)
-'''
 
-
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="fake bw is a shebang script; the backend under test is host-agnostic")
+pytestmark = pytest.mark.platforms("posix")  # fake bw is a shebang script; the backend under test is host-agnostic
 
 
 @pytest.fixture
@@ -141,24 +112,25 @@ def test_unlock_uses_vendor_passwordenv_contract_then_fill_routes_by_prefix(fake
              patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps([
                  {"tag": "input", "type": "password", "name": "password", "id": "pw", "autocomplete": "current-password",
                   "visible": True}])}), \
-             patch("tools.browser_vault_tool._eval_js_secret", return_value={"success": True, "result": json.dumps(
-                 {"filled": 1})}) as secret_eval:
+             patch("tools.browser_vault_tool._eval_js_secret", side_effect=lambda task_id, expr: {
+                 "success": True, "result": json.dumps(
+                     {"landed": 1, "reverted": 0, "missing": []} if "reverted" in expr else {"filled": 1})}) as secret_eval:
             out = json.loads(browser_vault_fill("bw:abc", task_id="t"))
             out.pop("next")
             assert out == {"success": True, "filled_fields": 1, "backend": "bitwarden", "kind": "login",
-                           "origin": "https://example.com"}
+                           "origin": "https://example.com", "identifier_filled": False}
             assert prompts == [("bitwarden", "Bitwarden")]
             # Now unlocked: listing exposes metadata only, never the password.
             listed = json.loads(browser_vault_list())
             assert listed["items"][0]["handle"] == "bw:abc"
             assert listed["items"][0]["identifier"] == "jane@example.com"
             assert "plain sentence nobody would flag 7" not in json.dumps(listed)
-            # The password reached the fill script, and only there.
-            assert "plain sentence nobody would flag 7" in secret_eval.call_args.args[1]
+            # The password reached the fill script (and its read-back), never a listing.
+            assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
     finally:
         unlock_mod.set_unlock_prompt_callback(None)
 
-    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()]
     unlock_calls = [c for c in calls if c["argv"][:2] == ["unlock", "--raw"]]
     assert len(unlock_calls) == 1 and unlock_calls[0]["pw"] == "correct horse" and unlock_calls[0]["stdin"] == ""
     assert all("correct horse" not in " ".join(c["argv"]) for c in calls), "master password must never be argv"
@@ -262,86 +234,66 @@ def test_onepassword_backend_env_forwards_config_directory(monkeypatch):
     assert backend._env(None)["OP_CONFIG_DIR"] == "/tmp/op-config"
 
 
-@pytest.mark.parametrize("wrapper_auth", [False, True])
-def test_onepassword_headless_auth_scopes_password_and_otp_reads(tmp_path, monkeypatch, wrapper_auth):
-    """Both token auth and a pinned auth wrapper carry the list result's vault into item reads."""
+# A stand-in `op` holding the real CLI's service-account rule: `item get` without a vault query exits 1
+# with op's own message (op 2.32 checks this client-side, before it even decodes the token).
+_FAKE_OP = r'''#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "op.log"), "a") as log:
+    log.write(json.dumps(argv) + "\n")
+if argv[:2] == ["item", "list"]:
+    print(json.dumps([{"id": i, "title": i, "vault": {"id": "vault-" + i[-1]},
+                       "urls": [{"href": "https://example.com/login"}]} for i in ("item-a", "item-b", "item-c")])); sys.exit(0)
+if argv[:2] == ["item", "get"]:
+    if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") and "--vault" not in argv:
+        sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
+    if "item-c" in argv:  # a revoked/garbled token: op's own wording mentions a session
+        sys.stderr.write("error initializing client: Validation: (failed to session.DecodeSACredentials)\n"); sys.exit(1)
+    if "--format=json" in argv:
+        print(json.dumps({"id":argv[2], "category":"LOGIN", "vault":{"id":argv[4]},
+                          "fields":[{"type":"OTP","value":"fixture"}]})); sys.exit(0)
+    print("123456" if "--otp" in argv else "dummy-password"); sys.exit(0)
+sys.exit(2)
+'''
+
+
+@pytest.fixture
+def fake_op_service_account(tmp_path):
     from agent.vault_backends.onepassword import OnePasswordLoginBackend
 
-    exe = tmp_path / "op-wrapper"
+    exe = tmp_path / "op"
     exe.write_text(_FAKE_OP, encoding="utf-8")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
-    log = tmp_path / "op.log"
-    monkeypatch.setenv("OP_ACCOUNT", "ambient-account")
-    monkeypatch.setenv("OP_CONNECT_HOST", "https://ambient-connect.invalid")
-    monkeypatch.setenv("OP_CONNECT_TOKEN", "ambient-connect-token")
-
-    def secret(name, default=""):
-        if wrapper_auth:
-            raise AssertionError(f"authenticated wrapper must not read scoped secret {name}")
-        if name == "OP_SERVICE_ACCOUNT_TOKEN":
-            return "ambient-service-token"
-        return default
-
-    cfg = (
-        {"authenticated_wrapper_path": str(exe), "binary_path": "/does/not/exist"}
-        if wrapper_auth
-        else {"binary_path": str(exe)}
-    )
-    with patch("agent.secret_scope.get_secret", side_effect=secret):
-        backend = OnePasswordLoginBackend(cfg)
-        [meta] = backend.list_items()
-        assert meta.id == "op:fedfit"
-        assert backend.resolve_password(meta.id) == "password-canary"
-
-        # OTP can be requested after a page transition without a prior metadata lookup
-        # on this backend instance; it must refresh the item-to-vault mapping itself.
-        fresh_backend = OnePasswordLoginBackend(cfg)
-        assert fresh_backend.resolve_otp(meta.id) == "246810"
-
-    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    get_calls = [call for call in calls if call["argv"][:2] == ["item", "get"]]
-    assert len(get_calls) == 2
-    assert all(call["argv"][call["argv"].index("--vault") + 1] == "worker-vault" for call in get_calls)
-    assert all(call["connect_host"] is None and call["connect_token"] is None for call in calls)
-    assert all(call["stdin"] == "" for call in calls)
-    assert not any(call["argv"] and call["argv"][0] == "signin" for call in calls)
-    if wrapper_auth:
-        assert all(call["service_token"] is None and call["account"] is None for call in calls)
-    else:
-        assert all(call["service_token"] == "ambient-service-token" for call in calls)
-    assert "password-canary" not in log.read_text(encoding="utf-8")
-    assert "246810" not in log.read_text(encoding="utf-8")
+    token = lambda name, default="": "dummy-sa-token" if name == "OP_SERVICE_ACCOUNT_TOKEN" else default
+    with patch("agent.secret_scope.get_secret", side_effect=token):
+        # a fresh backend per tool call, exactly as backend_for_handle builds one: nothing listed yet
+        yield (lambda: OnePasswordLoginBackend({"binary_path": str(exe)})), tmp_path / "op.log"
 
 
-def test_onepassword_authenticated_wrapper_is_profile_scoped_a_b_a(tmp_path, monkeypatch):
-    """A configured wrapper belongs only to its profile; an invalid sibling never falls back to raw op."""
-    from agent.vault_backends.base import enabled_backends
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+def test_onepassword_service_account_reads_name_the_items_own_vault(fake_op_service_account):
+    """#108335: a service account can list logins but every fill/OTP read failed because
+    `op item get` never named a vault. Each read now carries the vault its listing reported."""
+    new_backend, log = fake_op_service_account
+    fill = new_backend()  # a fill: get_meta proves handle + origin, then the read reuses that listing
+    assert fill.get_meta("op:item-b") is not None
+    assert fill.resolve_password("op:item-b") == "dummy-password"
+    assert new_backend().resolve_otp("op:item-a") == "123456"  # a code read on a fresh backend lists once
+    calls = [a[:2] if a[:2] == ["item", "list"] else a for a in map(json.loads, log.read_text(encoding="utf-8-sig").splitlines())]
+    assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
+                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--format=json"],
+                     ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
 
-    wrapper = tmp_path / "op-agent"
-    wrapper.write_text(_FAKE_OP, encoding="utf-8")
-    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
-    profile_a = tmp_path / "profiles" / "a"
-    profile_b = tmp_path / "profiles" / "b"
-    profile_a.mkdir(parents=True)
-    profile_b.mkdir(parents=True)
-    (profile_a / "config.yaml").write_text(
-        f"vault:\n  onepassword:\n    authenticated_wrapper_path: {wrapper}\n",
-        encoding="utf-8",
-    )
-    (profile_b / "config.yaml").write_text(
-        "vault:\n  onepassword:\n    authenticated_wrapper_path: op-agent\n",
-        encoding="utf-8",
-    )
 
-    def backend_names(home):
-        token = set_hermes_home_override(home)
-        try:
-            return [backend.name for backend in enabled_backends()]
-        finally:
-            reset_hermes_home_override(token)
+def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_service_account):
+    """A handle no listing returned is refused before any secret read, and a token op rejects
+    surfaces op's error rather than an unlock prompt a service account can never satisfy."""
+    from agent.vault_backends.base import LoginBackendUnavailable
 
-    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "must-not-enable-the-invalid-profile")
-    assert backend_names(profile_a) == ["local", "onepassword"]
-    assert backend_names(profile_b) == ["local"]
-    assert backend_names(profile_a) == ["local", "onepassword"]
+    new_backend, log = fake_op_service_account
+    with pytest.raises(RuntimeError, match="not found"):
+        new_backend().resolve_password("op:--help")
+    with pytest.raises(LoginBackendUnavailable):
+        new_backend().resolve_otp("op:ghost")
+    assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
+    with pytest.raises(RuntimeError, match="DecodeSACredentials"):
+        new_backend().resolve_password("op:item-c")

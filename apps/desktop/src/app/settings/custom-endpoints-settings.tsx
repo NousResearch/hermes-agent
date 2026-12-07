@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -17,6 +18,8 @@ import { Check, Globe, Loader2, Plus, Save, Trash2, Zap } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { $settingsRequestProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 import type {
   CustomEndpoint,
   CustomEndpointApiMode,
@@ -24,10 +27,14 @@ import type {
   CustomEndpointUpdate
 } from '@/types/hermes'
 
+import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { ActiveProfileNote } from './profile-scope'
+import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
+import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 
 interface CustomEndpointsSettingsProps {
+  /** The standalone Providers page's sub-view switcher (Portal only). */
+  header?: ReactNode
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
 }
@@ -45,7 +52,6 @@ interface EndpointForm {
 }
 
 // Same choices as `hermes model`'s custom-provider setup; '' = runtime auto-detect.
-// This panel is not internationalized — keep the literals it has.
 const API_MODE_OPTIONS: readonly { id: CustomEndpointApiMode; label: string }[] = [
   { id: '', label: 'Auto-detect' },
   { id: 'chat_completions', label: 'Chat Completions' },
@@ -101,8 +107,243 @@ function toPayload(
   }
 }
 
-export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: CustomEndpointsSettingsProps) {
+interface RedesignCustomEndpointsProps {
+  activating: null | string
+  allModelOptions: string[]
+  apiModeOptions: readonly { id: CustomEndpointApiMode; label: string }[]
+  canSave: boolean
+  deleting: null | string
+  endpoints: CustomEndpoint[]
+  form: EndpointForm
+  header?: ReactNode
+  onActivate: (endpoint: CustomEndpoint) => void
+  onDelete: (endpoint: CustomEndpoint) => void
+  onFormChange: (update: (current: EndpointForm) => EndpointForm) => void
+  onNew: () => void
+  onSave: () => void
+  onSelect: (endpoint: CustomEndpoint) => void
+  onTest: () => void
+  saving: boolean
+  testing: boolean
+}
+
+/** Custom endpoints in the redesign: the saved list and the editor, each on one card. */
+function RedesignCustomEndpoints({
+  activating,
+  allModelOptions,
+  apiModeOptions,
+  canSave,
+  deleting,
+  endpoints,
+  form,
+  header,
+  onActivate,
+  onDelete,
+  onFormChange,
+  onNew,
+  onSave,
+  onSelect,
+  onTest,
+  saving,
+  testing
+}: RedesignCustomEndpointsProps) {
   const { t } = useI18n()
+  const ce = t.settings.customEndpoints
+
+  return (
+    <SettingsContent>
+      {header}
+      <SettingsProfileScope className="mb-5" />
+      <SettingsOverview>
+        <SettingsGroup meta={`${endpoints.length}`} title={ce.title}>
+          <SettingsCard>
+            {endpoints.length ? (
+              endpoints.map(endpoint => (
+                <div
+                  className="grid gap-3 global-settings-card-body py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                  key={endpoint.id}
+                >
+                  <button
+                    className="min-w-0 text-left"
+                    onClick={() => onSelect(endpoint)}
+                    type="button"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium">{endpoint.name}</span>
+                      {endpoint.is_current && (
+                        <Pill tone="primary">
+                          <Check className="size-3" />
+                          {ce.active}
+                        </Pill>
+                      )}
+                      {endpoint.source === 'direct-config' && <Pill>config.yaml</Pill>}
+                    </div>
+                    <div className="mt-1 truncate font-mono text-[0.7rem] text-muted-foreground">
+                      {endpoint.base_url}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                      <span>{endpoint.model}</span>
+                      {endpoint.has_api_key && <span>{endpoint.api_key_preview ?? ce.apiKeySet}</span>}
+                    </div>
+                  </button>
+                  <div className="flex items-center gap-2 sm:justify-end">
+                    <Button
+                      disabled={endpoint.is_current || activating === endpoint.id}
+                      onClick={() => onActivate(endpoint)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      {activating === endpoint.id ? <Loader2 className="animate-spin" /> : <Zap />}
+                      {ce.use}
+                    </Button>
+                    {endpoint.source !== 'direct-config' && (
+                      <Button
+                        aria-label={t.settings.customEndpoints.deleteEndpoint}
+                        className="hover:text-destructive"
+                        disabled={deleting === endpoint.id}
+                        onClick={() => onDelete(endpoint)}
+                        size="icon-sm"
+                        variant="ghost"
+                      >
+                        {deleting === endpoint.id ? <Loader2 className="animate-spin" /> : <Trash2 />}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <EmptyState
+                description={t.settings.customEndpoints.emptyDescription}
+                title={t.settings.customEndpoints.emptyTitle}
+              />
+            )}
+          </SettingsCard>
+        </SettingsGroup>
+
+        <SettingsGroup title={form.id ? ce.editTitle : ce.addTitle}>
+          <SettingsCard>
+            <div className="grid gap-3 global-settings-card-body py-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1.5 text-xs text-muted-foreground">
+                  {ce.fields.name}
+                  <Input
+                    onChange={event => onFormChange(current => ({ ...current, name: event.target.value }))}
+                    placeholder={t.settings.customEndpoints.namePlaceholder}
+                    value={form.name}
+                  />
+                </label>
+                <label className="grid gap-1.5 text-xs text-muted-foreground">
+                  {ce.fields.providerId}
+                  <Input
+                    onChange={event => onFormChange(current => ({ ...current, id: event.target.value }))}
+                    placeholder="axet-proxy"
+                    value={form.id}
+                  />
+                </label>
+              </div>
+              <label className="grid gap-1.5 text-xs text-muted-foreground">
+                {ce.fields.endpointUrl}
+                <Input
+                  onChange={event => onFormChange(current => ({ ...current, baseUrl: event.target.value }))}
+                  placeholder="http://127.0.0.1:8081/v1"
+                  value={form.baseUrl}
+                />
+              </label>
+              <fieldset className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
+                <legend className="mb-1.5">{ce.apiMode}</legend>
+                <SegmentedControl
+                  className="w-full max-w-full"
+                  onChange={apiMode => onFormChange(current => ({ ...current, apiMode }))}
+                  options={apiModeOptions}
+                  value={form.apiMode}
+                />
+              </fieldset>
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+                <label className="grid gap-1.5 text-xs text-muted-foreground">
+                  {ce.fields.defaultModel}
+                  <ComboboxInput
+                    onChange={model => onFormChange(current => ({ ...current, model }))}
+                    options={allModelOptions}
+                    placeholder="gpt-5.4"
+                    value={form.model}
+                  />
+                </label>
+                <label className="grid gap-1.5 text-xs text-muted-foreground">
+                  {ce.fields.context}
+                  <Input
+                    inputMode="numeric"
+                    onChange={event => onFormChange(current => ({ ...current, contextLength: event.target.value }))}
+                    placeholder={t.settings.customEndpoints.contextPlaceholder}
+                    value={form.contextLength}
+                  />
+                </label>
+              </div>
+              <label className="grid gap-1.5 text-xs text-muted-foreground">
+                {ce.fields.apiKey}
+                <Input
+                  onChange={event => onFormChange(current => ({ ...current, apiKey: event.target.value }))}
+                  placeholder={form.id ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
+                  type="password"
+                  value={form.apiKey}
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={form.makeDefault}
+                    onCheckedChange={checked => onFormChange(current => ({ ...current, makeDefault: checked === true }))}
+                  />
+                  {ce.fields.useNewChats}
+                </label>
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={form.discoverModels}
+                    onCheckedChange={checked => onFormChange(current => ({ ...current, discoverModels: checked === true }))}
+                  />
+                  {ce.fields.discoverModels}
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={testing || !form.baseUrl.trim()} onClick={onTest} variant="outline">
+                  {testing ? <Loader2 className="animate-spin" /> : <Zap />}
+                  {ce.test}
+                </Button>
+                <Button disabled={saving || !canSave} onClick={onSave}>
+                  {saving ? <Loader2 className="animate-spin" /> : <Save />}
+                  {ce.save}
+                </Button>
+                <Button className={cn(!form.id && 'hidden')} onClick={onNew} type="button" variant="ghost">
+                  {ce.newEndpoint}
+                </Button>
+              </div>
+            </div>
+          </SettingsCard>
+        </SettingsGroup>
+      </SettingsOverview>
+    </SettingsContent>
+  )
+}
+
+export function CustomEndpointsSettings({
+  header,
+  onConfigSaved,
+  onMainModelChanged
+}: CustomEndpointsSettingsProps) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+  const ce = t.settings.customEndpoints
+  const copyRef = useRef(ce)
+  copyRef.current = ce
+
+  const apiModeOptions = API_MODE_OPTIONS.map(option =>
+    option.id === '' ? { ...option, label: ce.autoDetect } : option
+  )
+
+  // Shared settings "Applies to" scope: read/write this profile's endpoints,
+  // not whichever Bot is active in the left rail. Undefined follows the
+  // active profile (request-shaped — never pass null, which retargets primary).
+  const requestedProfile = useStore($settingsRequestProfile)
+  const scopeProfile = useSettingsRequestScope(requestedProfile)
   const mounted = useRef(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -117,21 +358,26 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   const [discoveredDetails, setDiscoveredDetails] = useState<CustomEndpointModelDetail[]>([])
 
   async function refresh() {
-    const data = await getCustomEndpoints()
+    const data = await getCustomEndpoints(scopeProfile)
 
     if (mounted.current) {
       setEndpoints(data.endpoints)
     }
   }
 
-  // eslint-disable-next-line no-restricted-syntax -- lifecycle guard drops stale async completions; it does not mirror an atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle guard drops stale async completions; it does not mirror an atom
   useEffect(() => {
     let cancelled = false
     mounted.current = true
+    setLoading(true)
+    setForm(EMPTY_FORM)
+    setDiscoveredModels([])
+    setDiscoveredDetails([])
+    setEndpoints([])
 
     async function load() {
       try {
-        const data = await getCustomEndpoints()
+        const data = await getCustomEndpoints(scopeProfile)
 
         if (cancelled) {
           return
@@ -145,7 +391,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
           setDiscoveredModels(current.models)
         }
       } catch (err) {
-        notifyError(err, 'Could not load custom endpoints')
+        notifyError(err, copyRef.current.couldNotLoad)
       } finally {
         if (!cancelled) {
           setLoading(false)
@@ -159,12 +405,12 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
       cancelled = true
       mounted.current = false
     }
-  }, [])
+  }, [scopeProfile])
 
   async function handleSave() {
     try {
       setSaving(true)
-      const response = await saveCustomEndpoint(toPayload(form, discoveredModels, discoveredDetails))
+      const response = await saveCustomEndpoint(toPayload(form, discoveredModels, discoveredDetails), scopeProfile)
 
       if (!mounted.current) {
         return
@@ -184,10 +430,10 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
 
       triggerHaptic('success')
       onConfigSaved?.()
-      notify({ kind: 'success', message: 'Custom endpoint saved.' })
+      notify({ kind: 'success', message: ce.endpointSaved })
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, 'Save failed')
+        notifyError(err, ce.saveFailed)
       }
     } finally {
       if (mounted.current) {
@@ -199,7 +445,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   async function handleValidate() {
     try {
       setTesting(true)
-      const response = await validateCustomEndpoint(toPayload(form))
+      const response = await validateCustomEndpoint(toPayload(form), scopeProfile)
 
       if (!mounted.current) {
         return
@@ -224,21 +470,21 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
 
         // The backend also POSTed the transport the runtime will use; name it so an
         // auto-detected mode is visible before Save (#93622).
-        const transport = API_MODE_OPTIONS.find(option => option.id === response.transport_checked)?.label
-        const reachable = transport ? `Endpoint is reachable (${transport} route served).` : 'Endpoint is reachable.'
+        const transport = apiModeOptions.find(option => option.id === response.transport_checked)?.label
+        const reachable = transport ? ce.endpointReachableTransport(transport) : ce.endpointReachable
         notify({
           kind: 'success',
-          message: response.models.length ? `${reachable} Found ${response.models.length} models.` : reachable
+          message: response.models.length ? ce.endpointReachableModels(reachable, response.models.length) : reachable
         })
       } else {
         notify({
           kind: response.reachable ? 'warning' : 'error',
-          message: response.message || 'Endpoint validation failed.'
+          message: response.message || ce.endpointValidationFailed
         })
       }
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, 'Validation failed')
+        notifyError(err, ce.validationFailed)
       }
     } finally {
       if (mounted.current) {
@@ -250,7 +496,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   async function handleActivate(endpoint: CustomEndpoint) {
     try {
       setActivating(endpoint.id)
-      const response = await activateCustomEndpoint(endpoint.id)
+      const response = await activateCustomEndpoint(endpoint.id, scopeProfile)
 
       if (!mounted.current) {
         return
@@ -267,7 +513,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
       triggerHaptic('success')
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, 'Activation failed')
+        notifyError(err, ce.activationFailed)
       }
     } finally {
       if (mounted.current) {
@@ -277,14 +523,13 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   }
 
   async function handleDelete(endpoint: CustomEndpoint) {
-    // This panel is not internationalized at all — keep the literal it had.
-    if (!(await confirm({ destructive: true, title: `Delete ${endpoint.name}?` }))) {
+    if (!(await confirm({ destructive: true, title: ce.deleteConfirm(endpoint.name) }))) {
       return
     }
 
     try {
       setDeleting(endpoint.id)
-      const response = await deleteCustomEndpoint(endpoint.id)
+      const response = await deleteCustomEndpoint(endpoint.id, scopeProfile)
 
       if (!mounted.current) {
         return
@@ -302,7 +547,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
       triggerHaptic('success')
     } catch (err) {
       if (mounted.current) {
-        notifyError(err, 'Delete failed')
+        notifyError(err, ce.deleteFailed)
       }
     } finally {
       if (mounted.current) {
@@ -312,18 +557,56 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   }
 
   if (loading) {
-    return <SettingsSkeleton sections={[{ heading: true, rows: 3 }]} />
+    return (
+      <SettingsContent>
+        {header}
+        <SettingsProfileScope className="mb-5" />
+        <SettingsSkeleton sections={[{ heading: true, rows: 3 }]} />
+      </SettingsContent>
+    )
   }
 
   const allModelOptions = Array.from(new Set([...discoveredModels, form.model].filter(Boolean)))
-  const canSave = form.name.trim() && form.baseUrl.trim() && form.model.trim()
+  const canSave = Boolean(form.name.trim() && form.baseUrl.trim() && form.model.trim())
+
+  if (redesign) {
+    return (
+      <RedesignCustomEndpoints
+        activating={activating}
+        allModelOptions={allModelOptions}
+        apiModeOptions={apiModeOptions}
+        canSave={canSave}
+        deleting={deleting}
+        endpoints={endpoints}
+        form={form}
+        header={header}
+        onActivate={endpoint => void handleActivate(endpoint)}
+        onDelete={endpoint => void handleDelete(endpoint)}
+        onFormChange={update => setForm(update)}
+        onNew={() => {
+          setForm(EMPTY_FORM)
+          setDiscoveredModels([])
+          setDiscoveredDetails([])
+        }}
+        onSave={() => void handleSave()}
+        onSelect={endpoint => {
+          setForm(formFromEndpoint(endpoint))
+          setDiscoveredModels(endpoint.models)
+          setDiscoveredDetails([])
+        }}
+        onTest={() => void handleValidate()}
+        saving={saving}
+        testing={testing}
+      />
+    )
+  }
 
   return (
     <SettingsContent>
-      <ActiveProfileNote className="mb-5" />
+      <SettingsProfileScope className="mb-5" />
       <div className="space-y-6">
         <section>
-          <SectionHeading icon={Globe} meta={`${endpoints.length}`} title={t.settings.customEndpoints.title} />
+          <SectionHeading icon={Globe} meta={`${endpoints.length}`} page title={t.settings.customEndpoints.title} />
           <div className="divide-y divide-border/40 rounded-md border border-border/50">
             {endpoints.length ? (
               endpoints.map(endpoint => (
@@ -342,7 +625,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                       {endpoint.is_current && (
                         <Pill tone="primary">
                           <Check className="size-3" />
-                          Active
+                          {ce.active}
                         </Pill>
                       )}
                       {endpoint.source === 'direct-config' && <Pill>config.yaml</Pill>}
@@ -352,7 +635,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                     </div>
                     <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
                       <span>{endpoint.model}</span>
-                      {endpoint.has_api_key && <span>{endpoint.api_key_preview ?? 'API key set'}</span>}
+                      {endpoint.has_api_key && <span>{endpoint.api_key_preview ?? ce.apiKeySet}</span>}
                     </div>
                   </button>
                   <div className="flex items-center gap-2 sm:justify-end">
@@ -363,7 +646,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                       variant="outline"
                     >
                       {activating === endpoint.id ? <Loader2 className="animate-spin" /> : <Zap />}
-                      Use
+                      {ce.use}
                     </Button>
                     {endpoint.source !== 'direct-config' && (
                       <Button
@@ -390,11 +673,11 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
         </section>
 
         <section>
-          <SectionHeading icon={Plus} title={form.id ? 'Edit Endpoint' : 'Add Endpoint'} />
+          <SectionHeading icon={Plus} title={form.id ? ce.editTitle : ce.addTitle} />
           <div className="grid gap-3 rounded-md border border-border/50 p-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="grid gap-1.5 text-xs text-muted-foreground">
-                Name
+                {ce.fields.name}
                 <Input
                   onChange={event => setForm(current => ({ ...current, name: event.target.value }))}
                   placeholder={t.settings.customEndpoints.namePlaceholder}
@@ -402,7 +685,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                 />
               </label>
               <label className="grid gap-1.5 text-xs text-muted-foreground">
-                Provider ID
+                {ce.fields.providerId}
                 <Input
                   onChange={event => setForm(current => ({ ...current, id: event.target.value }))}
                   placeholder="axet-proxy"
@@ -411,7 +694,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
               </label>
             </div>
             <label className="grid gap-1.5 text-xs text-muted-foreground">
-              Endpoint URL
+              {ce.fields.endpointUrl}
               <Input
                 onChange={event => setForm(current => ({ ...current, baseUrl: event.target.value }))}
                 placeholder="http://127.0.0.1:8081/v1"
@@ -419,31 +702,26 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
               />
             </label>
             <fieldset className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
-              <legend className="mb-1.5">API Mode</legend>
+              <legend className="mb-1.5">{ce.apiMode}</legend>
               <SegmentedControl
                 className="w-full max-w-full"
                 onChange={apiMode => setForm(current => ({ ...current, apiMode }))}
-                options={API_MODE_OPTIONS}
+                options={apiModeOptions}
                 value={form.apiMode}
               />
             </fieldset>
             <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
               <label className="grid gap-1.5 text-xs text-muted-foreground">
-                Default Model
-                <Input
-                  list="custom-endpoint-models"
-                  onChange={event => setForm(current => ({ ...current, model: event.target.value }))}
+                {ce.fields.defaultModel}
+                <ComboboxInput
+                  onChange={model => setForm(current => ({ ...current, model }))}
+                  options={allModelOptions}
                   placeholder="gpt-5.4"
                   value={form.model}
                 />
-                <datalist id="custom-endpoint-models">
-                  {allModelOptions.map(model => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
               </label>
               <label className="grid gap-1.5 text-xs text-muted-foreground">
-                Context
+                {ce.fields.context}
                 <Input
                   inputMode="numeric"
                   onChange={event => setForm(current => ({ ...current, contextLength: event.target.value }))}
@@ -453,10 +731,10 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
               </label>
             </div>
             <label className="grid gap-1.5 text-xs text-muted-foreground">
-              API Key
+              {ce.fields.apiKey}
               <Input
                 onChange={event => setForm(current => ({ ...current, apiKey: event.target.value }))}
-                placeholder={form.id ? 'Leave blank to keep current key' : 'Optional'}
+                placeholder={form.id ? ce.fields.apiKeyNewPlaceholder : ce.fields.apiKeyPlaceholder}
                 type="password"
                 value={form.apiKey}
               />
@@ -467,14 +745,14 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                   checked={form.makeDefault}
                   onCheckedChange={checked => setForm(current => ({ ...current, makeDefault: checked === true }))}
                 />
-                Use for new chats
+                {ce.fields.useNewChats}
               </label>
               <label className="flex items-center gap-2">
                 <Checkbox
                   checked={form.discoverModels}
                   onCheckedChange={checked => setForm(current => ({ ...current, discoverModels: checked === true }))}
                 />
-                Discover models
+                {ce.fields.discoverModels}
               </label>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -484,11 +762,11 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                 variant="outline"
               >
                 {testing ? <Loader2 className="animate-spin" /> : <Zap />}
-                Test
+                {ce.test}
               </Button>
               <Button disabled={saving || !canSave} onClick={() => void handleSave()}>
                 {saving ? <Loader2 className="animate-spin" /> : <Save />}
-                Save
+                {ce.save}
               </Button>
               <Button
                 className={cn(!form.id && 'hidden')}
@@ -500,7 +778,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
                 type="button"
                 variant="ghost"
               >
-                New endpoint
+                {ce.newEndpoint}
               </Button>
             </div>
           </div>

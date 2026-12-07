@@ -4,15 +4,36 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 
 from __future__ import annotations
 
+import contextlib
+import itertools
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
 
+if TYPE_CHECKING:
+    _served_profile_homes: set[Path]
+
+    def profile_name_for_home(home: Path) -> str | None: ...
+
 _registry = HandlerRegistry()
+_change_notice_log = ChangeNoticeLog()
+_sessions_broadcast_count = itertools.count(1)
+_projects_broadcast_count = itertools.count(1)
 
 
 def resolve_skin() -> dict:
+    return skin_payload(_load_cfg())
+
+
+def skin_payload(config: dict) -> dict:
+    """The ``skin.changed`` / ``gateway.ready`` skin for ``config``'s ``display.skin`` (``{}`` when the
+    skin engine fails). Pure of server state: the shared owner calls it under the profile's scope."""
     try:
         from hermes_cli.skin_engine import init_skin_from_config, get_active_skin
-        init_skin_from_config(_load_cfg())
+        init_skin_from_config(config)
         skin = get_active_skin()
         # light/dark are paired palettes: the TUI prefers the block matching terminal polarity.
         return {
@@ -20,8 +41,10 @@ def resolve_skin() -> dict:
             "light_colors": skin.light_colors, "dark_colors": skin.dark_colors,
             "branding": skin.branding, "banner_logo": skin.banner_logo,
             "banner_hero": skin.banner_hero, "tool_prefix": skin.tool_prefix,
-            "help_header": (skin.branding or {}).get("help_header", "")}
-    except Exception:
+            "help_header": (skin.branding or {}).get("help_header", ""),
+            # Raw user CSS for the desktop GUI's <style> tag (32 KiB cap in the skin engine).
+            "customCSS": skin.custom_css}
+    except Exception:  # health: allow BLE001 -- moved unchanged from resolve_skin (main keeps the same handler): a broken skin file boots the default theme
         return {}
 
 
@@ -53,6 +76,20 @@ def _newest_mtime_ns(paths) -> int | None:
     return max((m for m in map(_watcher_mtime_ns, paths) if m is not None), default=None)
 
 
+def _files_sig(paths) -> tuple:
+    """Sorted ``(path, mtime_ns, size)`` per stat-able file in ``paths``.
+
+    For multi-file signatures, unlike a newest-mtime max: a file added, removed or rewritten in
+    the same timestamp tick as the current newest one (coarse-mtime filesystems) still moves it.
+    """
+    entries = []
+    for path in paths:
+        with contextlib.suppress(OSError):
+            st = path.stat()
+            entries.append((str(path), st.st_mtime_ns, st.st_size))
+    return tuple(sorted(entries))
+
+
 def _skin_sig() -> tuple[str, float | None]:
     """(active skin name, its user-file mtime). Built-ins have no file, so only
     their name moves; a user skin's mtime lets an in-place color edit repaint too."""
@@ -63,23 +100,71 @@ def _skin_sig() -> tuple[str, float | None]:
         return name, None
 
 
+# A multiplexed gateway serves other profiles' TUIs from this one watcher thread (no profile
+# override): their baselines live here, keyed by home, and their repaints go to their own peers only
+# (main ran one gateway per profile, so a work TUI never saw the launch home's skin).
+_skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
+
+
+def _skin_home_for(profile_id) -> str | None:
+    """The profile home a peer's skin follows, or None for the launch home (the ambient scope)."""
+    with contextlib.suppress(Exception):
+        home = Path(str(profile_id))
+        if home.is_absolute() and home.is_dir() and home.resolve() != Path(_hermes_home).resolve():
+            return str(home)
+    return None
+
+
+def _under_home(home: str, fn):
+    token = set_hermes_home_override(home)
+    try:
+        return fn()
+    finally:
+        reset_hermes_home_override(token)
+
+
 def _note_skin_broadcast() -> None:
     """Sync the baseline after the /skin RPC emits so the watcher doesn't re-broadcast it."""
     global _last_skin_sig
     with contextlib.suppress(Exception):
-        _last_skin_sig = _skin_sig()
+        if home := _skin_home_for(get_hermes_home_override()):
+            _skin_sig_by_home[home] = _skin_sig()
+        else:
+            _last_skin_sig = _skin_sig()
+
+
+def _skin_peers_by_home() -> dict[str, list]:
+    with _live_transports_lock:
+        targets = list(_live_transports)
+    peers: dict[str, list] = {}
+    for transport in targets:
+        if home := getattr(transport, "skin_home", None):
+            peers.setdefault(home, []).append(transport)
+    return peers
 
 
 def _broadcast_skin_if_changed() -> None:
     """Emit ``skin.changed`` when the active skin moved, via the SAME live path as
-    ``/skin`` so every surface repaints. The check is a dict lookup + one stat."""
+    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home."""
     global _last_skin_sig
+    by_home = _skin_peers_by_home()
     with contextlib.suppress(Exception):
         sig = _skin_sig()
-        if sig == _last_skin_sig:
-            return
-        _last_skin_sig = sig
-        _broadcast_global_event("skin.changed", resolve_skin())
+        if sig != _last_skin_sig:
+            _last_skin_sig = sig
+            _broadcast_global_event("skin.changed", resolve_skin(),
+                                    skip={peer for peers in by_home.values() for peer in peers})
+    for home, peers in by_home.items():
+        with contextlib.suppress(Exception):
+            sig = _under_home(home, _skin_sig)
+            seen = _skin_sig_by_home.get(home)
+            _skin_sig_by_home[home] = sig
+            if seen is None or sig == seen:
+                continue  # first sight seeds: the attach's runtime.describe already carried this skin
+            frame = _event_frame("skin.changed", "", _under_home(home, resolve_skin))
+            for peer in peers:
+                with contextlib.suppress(Exception):
+                    peer.write(frame)
 
 
 def _active_pet():
@@ -98,7 +183,7 @@ def _pet_sig() -> tuple:
         if active := _active_pet():
             pet, scale = active
             return (pet.slug, _pet_sheet_revision(pet.spritesheet), scale)
-    except Exception:  # noqa: BLE001 - cosmetic, never break the watcher
+    except Exception:
         pass
     return ("off",)
 
@@ -110,27 +195,246 @@ def _pet_changed_payload() -> dict:
             pet, scale = active
             return {"enabled": True, "slug": pet.slug, "displayName": pet.display_name,
                     "scale": scale, "spritesheetRevision": _pet_sheet_revision(pet.spritesheet)}
-    except Exception:  # noqa: BLE001 - cosmetic, never break the watcher
+    except Exception:
         pass
     return {"enabled": False}
 
 
-def _sessions_sig():
-    """Newest mtime across state.db + WAL: the one thing messaging-gateway turns and cron runs
-    all move. Served sibling profile homes are probed too, else a routed Bot Chat never refreshes.
+# path -> ((file identity, database/WAL mtime), signature, whether that is a fallback). The
+# mtime guard keeps the normal 0.5 s watch pass stat-only; the store is read only after another process
+# actually commits (and for ``utils.RACY_MTIME_WINDOW_NS`` after it, see _settled_mtime).
+_sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
-    signal. Messaging-gateway turns and cron runs are written by OTHER processes that never touch this
-    gateway's transports; the shared SQLite file is the one thing they all move (#58671). A backend serving
-    several profiles owns one store per profile, so every served sibling home is
+
+_MTIME_FALLBACK = "mtime-fallback"
+
+
+def _db_identity(db_path: Path):
+    """The database file's ``(st_dev, st_ino)``, None when it is gone: a store swapped in by rename is a
+    different cache key even when its mtime matches."""
+    try:
+        info = db_path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: None):
+    """``read(db_path, mtime)``, cached behind the DB's identity and DB/WAL mtime so a watch pass stays stat-only
+    until another process commits or replaces the file. ``read`` returns ``(signature, is_fallback)``. A failed
+    read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
+    fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
+    identity = _db_identity(db_path)
+    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    cache_key = str(db_path)
+    cached = cache.get(cache_key)
+    if cached is not None and cached[0] == (identity, mtime):
+        return cached[1]
+    if identity is None:
+        cache[cache_key] = ((identity, mtime), None, True)
+        return None
+    # Judge the tick before reading: a same-tick commit may be absent from the
+    # read's snapshot even if the timestamp has settled by the time it returns.
+    settled = _settled_mtime(mtime)
+    try:
+        signature, is_fallback = read(db_path, mtime)
+    except Exception:  # health: allow BLE001 -- any failed read (busy, locked, foreign schema) falls back like a busy one
+        if cached is not None and not cached[2]:
+            return cached[1]
+        signature, is_fallback = fallback(mtime), True
+    cache[cache_key] = ((identity, settled), signature, is_fallback)
+    return signature
+
+
+def _session_rows_sig(db_path: Path, mtime):
+    from persistence_assembly import open_persistence_reader
+
+    with open_persistence_reader(db_path) as persistence:
+        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
+        if revision is not None:
+            # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
+            # file's identity is part of what it means.
+            return ("revision", _db_identity(db_path), revision), False
+        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
+    if projection is None:
+        # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
+        # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.
+        return (_MTIME_FALLBACK, mtime), True
+    return projection, False
+
+
+def _session_db_content_sig(db_path: Path):
+    """Identify changes to the session projection, excluding unrelated writes.
+
+    ``gateway_heartbeats`` shares state.db and writes every minute. Using the
+    database mtime directly therefore emits sessions.changed while no session
+    changed (#98005). Cache behind the DB/WAL mtime, then inspect only the
+    sessions columns that drive Desktop projections. Legacy stores safely use
+    the subset of columns they have. A failed read after a good digest keeps it:
+    digest -> mtime -> digest would broadcast twice.
     """
-    return _newest_mtime_ns(
-        root / name
-        for root in (_watcher_home(), *_served_profile_homes)
-        for name in ("state.db", "state.db-wal"))
+    return _db_content_sig(
+        db_path, _sessions_db_sig_cache, _session_rows_sig, fallback=lambda mtime: (_MTIME_FALLBACK, mtime))
+
+
+# Filesystem timestamps come from a coarse clock (~4 ms ticks; whole seconds on some filesystems) and
+# SQLite commits in place, so a commit landing in the tick of a read leaves the DB/WAL mtime unchanged.
+# A digest read while the mtime is that fresh must not become a cache hit ("racily clean", as in git's
+# index): it is cached under a key no mtime equals, so the next tick re-reads the rows.
+_RACY_MTIME = object()
+
+
+def _settled_mtime(mtime):
+    """``mtime`` when it is old enough to trust as a cache key, else a never-matching sentinel."""
+    from utils import mtime_is_racy  # function-local: bodies are rebound onto server.py's globals
+    if mtime is None or mtime_is_racy(mtime):
+        return _RACY_MTIME
+    return mtime
+
+
+def _watched_homes() -> tuple[Path, ...]:
+    """The watcher home and every sibling profile home this gateway serves."""
+    return (_watcher_home(), *_served_profile_homes)
+
+
+def _profile_name_for_watched_home(home: Path, launch_home: Path) -> str:
+    """Canonical profile id for one watched home (``'default'`` for the launch home unless
+    it is itself a named profile directory under ``profiles/<name>``)."""
+    name = profile_name_for_home(home)
+    if name:
+        return name
+    with contextlib.suppress(OSError):
+        if home.resolve() == launch_home.resolve():
+            return "default"
+    return home.name or "default"
+
+
+def _watched_profile_homes() -> dict[str, Path]:
+    """``{profile_name: home_path}`` across the launch home and served sibling homes."""
+    launch = _watcher_home()
+    launch_resolved = launch.resolve()
+    homes: dict[str, Path] = {_profile_name_for_watched_home(launch, launch): launch}
+    seen_resolved = {launch_resolved}
+    for root in sorted(_served_profile_homes, key=str):
+        resolved = root.resolve()
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+        name = _profile_name_for_watched_home(root, launch)
+        homes.setdefault(name, root)
+    return homes
+
+
+def _reset_change_notice_state() -> None:
+    """Reset per-profile change-notice sequence counters (test isolation)."""
+    _change_notice_log.reset()
+
+
+def _sessions_sig():
+    """Per-profile session-table signatures across the active and served profile stores.
+
+    Messaging-gateway turns and cron runs are written by other processes that
+    never touch this gateway's transports, so their session rows are the shared
+    change signal. Hashing only those rows avoids false Desktop refreshes from
+    unrelated state.db writes such as gateway heartbeats.
+    """
+    from persistence_assembly import profile_scope, store_location
+    from tui_gateway.change_notice_log import ProfileSessionSig
+
+    sigs: dict[str, ProfileSessionSig] = {}
+    for profile, root in _watched_profile_homes().items():
+        location = store_location(profile_scope(home=root))
+        db_identity = None if location is None else _db_identity(location)
+        content_sig = None if location is None else _session_db_content_sig(location)
+        sigs[profile] = ProfileSessionSig(
+            db_path=location,
+            db_identity=db_identity,
+            sig=content_sig,
+        )
+    return sigs
+
+
+def _seed_sessions_fingerprints(sigs: dict) -> None:
+    """Populate initial row fingerprints once at watcher seed so the first post-boot write
+    attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    for entry in sigs.values():
+        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+
+
+def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile- and chat-scoped ``sessions.changed`` payload: names only the profile(s) whose
+    signature moved, assigns monotonic per-profile ``seq`` numbers, and carries changed/deleted
+    ``session_id``s (or ``full_refresh: true`` when rows cannot be attributed individually)."""
+    from tui_gateway.change_notice_log import diff_profile_sessions
+    from tui_gateway.event_replay import replay_epoch
+
+    changes: list[dict] = []
+    for profile in sorted(before.keys() | after.keys()):
+        prev = before.get(profile)
+        curr = after.get(profile)
+        if prev == curr:
+            if prev is not None and curr is not None:
+                curr.fingerprints = prev.fingerprints
+            continue
+        if prev is None and curr is not None and curr.sig is None:
+            curr.fingerprints = {}
+            continue
+        delta = diff_profile_sessions(profile, prev, curr, _change_notice_log)
+        if delta is not None:
+            changes.append(delta)
+    if not changes:
+        return None
+    payload: dict = {
+        "profiles": [entry["profile"] for entry in changes],
+        "changes": changes,
+        "broadcast_id": f"{replay_epoch()}:{next(_sessions_broadcast_count)}",
+    }
+    if all(entry["full_refresh"] for entry in changes):
+        payload["full_refresh"] = True
+    return payload
+
+
+def _projects_sig():
+    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
+    sibling profile. The CLI and other windows write projects.db directly — nothing in
+    their process touches this gateway's transports — so the file is the only shared
+    signal, exactly like state.db (#53046, #56757).
+
+    An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
+    counting it turned each projects.tree read into a projects.changed that triggered more reads.
+    A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
+    sigs: dict[str, tuple] = {}
+    for profile, root in _watched_profile_homes().items():
+        paths = [root / "projects.db"]
+        wal = root / "projects.db-wal"
+        with contextlib.suppress(OSError):
+            if wal.stat().st_size:
+                paths.append(wal)
+        fsig = _files_sig(paths)
+        if fsig:
+            sigs[profile] = fsig
+    return sigs
+
+
+def _projects_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile-scoped ``projects.changed`` payload naming only the profile(s) whose ``projects.db`` moved."""
+    from tui_gateway.event_replay import replay_epoch
+
+    moved = sorted(profile for profile in (before.keys() | after.keys()) if before.get(profile) != after.get(profile))
+    if not moved:
+        return None
+    return {
+        "profiles": moved,
+        "profile_seqs": {profile: _change_notice_log.next_projects_seq(profile) for profile in moved},
+        "full_refresh": True,
+        "broadcast_id": f"{replay_epoch()}:{next(_projects_broadcast_count)}",
+    }
 
 
 def _pairing_sig():
-    """Newest mtime across every profile's pairing ledgers (legacy ``pairing/`` and
+    """Per-file stat signature of every profile's pairing ledgers (legacy ``pairing/`` and
     ``platforms/pairing/``): the gateway process writes pending codes, so the files are the only
     shared signal (a pairing request moves nothing in gateway_state.json)."""
     entries = []
@@ -139,7 +443,7 @@ def _pairing_sig():
             # Only the ledgers: _rate_limits.json moves on every unauthorized DM.
             entries += [
                 e for e in root.iterdir() if e.name.endswith(("-pending.json", "-approved.json"))]
-    return _newest_mtime_ns(entries)
+    return _files_sig(entries)
 
 
 # Live-profile pairing roots, cached on (home, ``profiles/`` dir mtime) with a TTL. The liveness
@@ -176,7 +480,7 @@ def _bot_relay_outbox_sig():
     """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
     process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
 
-    Envelopes are written by the AGENT process (``message_agent`` → ``tools.bot_relay.enqueue_envelope``) —
+    Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
     a different process that never touches this gateway's transports — so the files are the only shared
     signal, exactly like the pairing store. See #92760, #93091.
     """
@@ -190,23 +494,140 @@ def _bot_relay_outbox_sig():
     return _bot_relay_outbox_seen or None
 
 
+def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
+    """Per live room in one store: what ``groups.log`` and ``groups.state`` read from it. ``target`` is a live
+    store handle, or the ``state.db`` a read-only handle opens."""
+    from gateway.hosted_room_driver import room_change_rows
+    if not isinstance(target, Path):
+        return room_change_rows(target, placement=placement), False
+    from persistence_assembly import open_persistence_reader
+
+    with open_persistence_reader(target) as persistence:
+        return room_change_rows(persistence, placement=placement), False
+
+
+_room_store_sig_cache: dict[str, tuple[object, dict | None, bool]] = {}
+
+
+def _groups_sig() -> dict:
+    """``{room_id: signature}`` across every room store this process serves (each room service's store,
+    each served home's session store, the install's shared room store) plus the status only this
+    process holds: each service's ``live_status_sig`` (approvals, route states, stalls, blocked rooms) and
+    member progress (``live_progress``: tool, live confirmation, progress), signed once. Key ``""`` is
+    process-wide (a worker started or stopped). Cron, the CLI and other gateways append to
+    these stores from their own processes, so the files are the shared signal."""
+    from functools import partial
+
+    from gateway.hosted_rooms import default_db_path
+    from persistence_assembly import profile_scope, store_location
+    from tui_gateway.hosted_room_service import live_room_services
+    services = live_room_services()
+    # Each file with how it is read: a served home's own store, the install's shared room store through the
+    # active home, and each room service's store through its own handle; a store with no file is skipped.
+    stores = {Path(path).resolve(): reader for path, reader in (
+        *((location, (location, "profile"))
+          for location in (store_location(profile_scope(home=root)) for root in _watched_homes())),
+        (default_db_path(), (store_location(profile_scope()), "shared")),
+        *((service.db_path, (service.store, service.placement)) for service in services)) if reader[0] is not None}
+    rooms: dict[str, list] = {}
+    for store, (target, placement) in stores.items():
+        read = partial(_room_rows_sig, target, placement)
+        for room_id, part in (_db_content_sig(store, _room_store_sig_cache, read) or {}).items():
+            rooms.setdefault(room_id, []).append((str(store), part))
+    for service in services:
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- one broken service must not blind the rest
+            for room_id, part in service.live_status_sig().items():
+                rooms.setdefault(room_id, []).append(("live", part))
+    # Member progress is one process-wide map that every service's status reads: signed once.
+    from tui_gateway.hosted_room_member_activity import live_progress
+    for room_id, *progress in live_progress():
+        rooms.setdefault(room_id, []).append(("progress", *progress))
+    # Each part starts with its kind and a key unique within the room (store path, "live", "progress" + task):
+    # plain tuple order, no repr per part per tick.
+    return {room_id: tuple(sorted(parts)) for room_id, parts in rooms.items()}
+
+
+_groups_woken_heads: dict[str, dict] = {}
+
+
+def _wake_room_drivers() -> None:
+    """Wake the room service whose store holds a room whose log grew, so a post another process appended
+    (a cron job, the CLI) is answered now instead of at the driver's 5 s idle poll. Only ``next_seq``
+    counts: task and status moves are the driver's own. Its own appends wake it once more (one empty
+    pass, at most one per watch tick); ``wakeup`` only sets an event. Reads the store signatures the
+    groups watch already cached: no store access of its own."""
+    from tui_gateway.hosted_room_service import live_room_services
+    # An empty store is kept as {}: the first room another process creates there is a move, which an
+    # idle driver (backed off toward a minute) must see now. A store first seen is the baseline.
+    heads = {store: {room_id: part.next_seq for room_id, part in (rows or {}).items()}
+             for store, (_mtime, rows, _fallback) in _room_store_sig_cache.items()}
+    moved = {store for store, rooms in heads.items() if _groups_woken_heads.get(store, rooms) != rooms}
+    _groups_woken_heads.clear()
+    _groups_woken_heads.update(heads)
+    for service in live_room_services():
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- a stopped service must not stop the watcher
+            if str(Path(service.db_path).resolve()) in moved:
+                service.wakeup()
+
+
+# One ``groups.changed`` frame goes to every socket a window holds open to this process; its id (this process's
+# replay epoch, the token gateway.ready already carries, + a counter) tells a view that a copy is one it already
+# read for, and nothing else.
+_groups_broadcast_count = itertools.count(1)
+
+
+def _groups_changed_payload(before: dict, after: dict) -> dict:
+    """``{"room_ids": [...]}``: the rooms whose log or status moved since the last broadcast, so an open
+    view of another room does not re-read. No ``room_ids`` (every view refreshes) when process-wide state
+    moved. ``broadcast_id`` names this one broadcast, unique per process lifetime."""
+    moved = {room_id for room_id in before.keys() | after.keys() if before.get(room_id) != after.get(room_id)}
+    scope = {} if "" in moved else {"room_ids": sorted(moved)}
+    from tui_gateway.event_replay import replay_epoch
+    return {**scope, "broadcast_id": f"{replay_epoch()}:{next(_groups_broadcast_count)}"}
+
+
+def _platforms_sig():
+    """What the Messaging page lists moved (:func:`hermes_cli.catalog_platform_listing.platform_list_signature`;
+    the dashboard polls the same digest)."""
+    from hermes_cli.catalog_platform_listing import platform_list_signature
+    return platform_list_signature(_watcher_home())
+
+
+def _skills_sig():
+    """The skill roots' stat signature for every scope a session resolved commands in (each profile
+    home and session repo, not only the launch one: ``agent.skill_commands.published_scopes_signature``):
+    a skill installed or removed from another terminal (``hermes skills install``, a dropped SKILL.md,
+    nested under a category) moves it, and attached clients refetch ``commands.catalog`` from this
+    gateway instead of rescanning disk."""
+    from agent.skill_commands import published_scopes_signature
+    return published_scopes_signature()
+
+
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
 # keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
 # moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
 # persists platform connect/disconnect/health (the Messaging page's status signal).
-_CHANGE_WATCHES: dict[str, tuple[float, Any, Any]] = {
+_CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]] = {
     "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
-    "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), lambda: {}),
-    "sessions.changed": (0.5, _sessions_sig, lambda: {}),
-    "platforms.changed": (2.0, lambda: _home_mtime_ns("gateway_state.json"), lambda: {}),
-    "pairing.changed": (2.0, _pairing_sig, lambda: {}),
+    "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
+    "sessions.changed": (0.5, _sessions_sig, dict, _sessions_changed_payload),
+    # Projects created/switched by CLI or agent tooling write projects.db without any
+    # state.db movement, so sessions.changed never fires and the desktop Projects
+    # sidebar goes stale until a manual refresh (#56757).
+    "platforms.changed": (2.0, _platforms_sig, dict),
+    "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
+    "pairing.changed": (2.0, _pairing_sig, dict),
+    "skills.changed": (2.0, _skills_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
-    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, lambda: {})}
+    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
+    # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
+    # Its payload names what moved: an optional 4th slot, ``fn(previous broadcast signature, current one)``.
+    "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload)}
 
 # state.db moves on every append of a streaming turn and gateway_state.json on
 # in-flight bookkeeping; the floor coalesces bursts to one broadcast per window,
 # trailing edge included (a floored change keeps its old signature, re-fires later).
-_CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0}
+_CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0}
 
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
@@ -217,15 +638,18 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm."""
     now = time.monotonic() if now is None else now
-    for event, (interval, sig_fn, payload_fn) in _CHANGE_WATCHES.items():
+    for event, (interval, sig_fn, payload_fn, *diff_fn) in _CHANGE_WATCHES.items():
         if now - _change_checked_at.get(event, -interval) < interval:
             continue
         _change_checked_at[event] = now
         try:
             sig = sig_fn()
-        except Exception:  # noqa: BLE001 - a broken probe must not kill the loop
+        except Exception:
             continue
         if event not in _change_sigs:
+            if event == "sessions.changed" and isinstance(sig, dict):
+                with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
+                    _seed_sessions_fingerprints(sig)
             _change_sigs[event] = sig
             continue
         floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
@@ -233,10 +657,17 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
             continue
         if floor and now - _change_broadcast_at.get(event, -floor) < floor:
             continue  # floored: old signature stays so it re-fires when the window opens
+        before = _change_sigs[event]
+        try:
+            payload = diff_fn[0](before, sig) if diff_fn else payload_fn()
+        except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
+            continue
         _change_sigs[event] = sig
+        if payload is None:
+            continue
         _change_broadcast_at[event] = now
         with contextlib.suppress(Exception):
-            _broadcast_global_event(event, payload_fn())
+            _broadcast_global_event(event, payload)
 
 
 _skin_watcher_started = False
@@ -256,6 +687,9 @@ def _ensure_skin_watcher() -> None:
             time.sleep(0.5)
             _broadcast_skin_if_changed()
             _broadcast_watched_changes()
+            # A failed wake must never end this thread: every push (skin, sessions, groups...) runs on it.
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
+                _wake_room_drivers()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
 

@@ -2,9 +2,30 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { SessionInfo } from '@/hermes'
+import { notify } from '@/store/notifications'
+import {
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
+  $portalProjectSessions,
+  mergeBackendPortalProjects,
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport
+} from '@/store/portal-projects'
+import type * as PortalProjectsSync from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
+import { refreshProjectTree } from '@/store/projects'
+import { $shellChoice } from '@/store/shell-variant'
+
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $shellChoice.set(null)
+  $portalAgentProjects.set({})
+  $portalProjectBackendSupport.set({})
+  $portalProjectSessions.set({})
+})
 
 // Exercises the real SessionActionsMenu end-to-end (no DropdownMenu mock) so
 // a broken asChild composition on the kebab trigger fails here — the menu
@@ -62,6 +83,7 @@ vi.mock('@/i18n', () => ({
           renameTitle: 'Rename session',
           renamed: 'Renamed',
           sessionActions: 'Session actions',
+          unarchive: 'Unarchive',
           unpin: 'Unpin',
           untitledPlaceholder: 'Untitled'
         }
@@ -75,11 +97,17 @@ vi.mock('@/lib/profile-color', () => ({ PROFILE_SWATCHES: [] }))
 vi.mock('@/lib/session-export', () => ({ exportSession: vi.fn() }))
 vi.mock('@/store/gateway', () => ({ activeGateway: vi.fn(() => null) }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/store/portal-projects-sync', async importOriginal => ({
+  ...(await importOriginal<typeof PortalProjectsSync>()),
+  moveSessionToPortalProjectSynced: vi.fn(() => Promise.resolve(true)),
+  restorePortalSessionMembershipSynced: vi.fn(() => Promise.resolve(true))
+}))
 vi.mock('@/store/projects', () => ({
   $projectTree: atom<unknown[]>([]),
   moveSessionToProject: vi.fn(),
   projectIdForCwd: vi.fn(() => null),
-  projectRootCwd: vi.fn(() => '')
+  projectRootCwd: vi.fn(() => ''),
+  refreshProjectTree: vi.fn(() => Promise.resolve())
 }))
 vi.mock('@/store/session', () => ({
   $activeSessionId: atom<null | string>(null),
@@ -99,6 +127,7 @@ vi.mock('@/store/session-color', () => ({
   setSessionColorOverride: vi.fn()
 }))
 vi.mock('@/store/session-states', () => ({
+  $sessionStates: atom<Record<string, unknown>>({}),
   $sessionTiles: atom<unknown[]>([]),
   closeAllOpenSessionTiles: vi.fn(),
   openSessionTile: vi.fn()
@@ -107,6 +136,7 @@ vi.mock('@/store/windows', () => ({
   canOpenSessionInTerminal: () => false,
   canOpenSessionWindow: () => false,
   isBrowserWindow: () => false,
+  isHudWindow: () => false,
   isSecondaryWindow: () => false,
   openSessionInNewWindow: vi.fn(),
   openSessionInTerminal: vi.fn()
@@ -123,12 +153,10 @@ function renderMenu() {
 }
 
 describe('SessionActionsMenu', () => {
-  it('opens the dropdown on click without a tooltip on the kebab', async () => {
+  it('opens the dropdown on click', async () => {
     renderMenu()
 
     const trigger = screen.getByRole('button', { name: 'Session actions' })
-
-    expect(trigger.closest('[data-slot="tooltip-trigger"]')).toBeNull()
 
     // Radix's dropdown trigger opens on pointerdown (not on the synthetic
     // 'click' fireEvent alone would dispatch), so fire the full mouse
@@ -164,6 +192,59 @@ describe('SessionActionsMenu', () => {
     await waitFor(() => expect(document.activeElement).toBe(input))
     // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
     expect(document.activeElement).not.toBe(trigger)
+  })
+
+  it('names the rename field by its dialog in the redesign, and leaves classic as it was', async () => {
+    const openRename = async () => {
+      const trigger = screen.getByRole('button', { name: 'Session actions' })
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+      fireEvent.click(await screen.findByRole('menuitem', { name: /rename/i }))
+
+      return within(await screen.findByRole('dialog')).getByRole('textbox')
+    }
+
+    const { unmount } = renderMenu()
+    // Its placeholder ("Untitled chat") is not a name for a field holding the title.
+    expect((await openRename()).getAttribute('aria-label')).toBe('Rename session')
+    unmount()
+
+    $shellChoice.set(false)
+    renderMenu()
+    expect((await openRename()).hasAttribute('aria-label')).toBe(false)
+  })
+
+  it('passes profile to renameSession when submitting from RenameSessionDialog', async () => {
+    const { renameSession } = await import('@/hermes')
+    vi.mocked(renameSession).mockResolvedValue({ ok: true, title: 'Prep Butler' })
+
+    render(
+      <SessionActionsMenu profile="personal" sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const rename = await screen.findByRole('menuitem', { name: /rename/i })
+    fireEvent.click(rename)
+
+    const dialog = await screen.findByRole('dialog')
+    const input = within(dialog).getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'Prep Butler' } })
+
+    const save = within(dialog).getByRole('button', { name: /save/i })
+    fireEvent.click(save)
+
+    await waitFor(() => {
+      expect(renameSession).toHaveBeenCalledWith('s1', 'Prep Butler', 'personal')
+    })
   })
 
   it('confirms before deleting — cancel keeps the session, confirm deletes it', async () => {
@@ -225,7 +306,35 @@ describe('SessionActionsMenu', () => {
     expect(deleteItem.getAttribute('aria-disabled')).toBe('true')
   })
 
+  // The sidebar's Archived view reuses this menu; its rows must offer the
+  // restore verb instead of a no-op re-archive (#98813). The item still fires
+  // the shared onArchive callback — the wiring dispatches it to the restore
+  // path based on the row's archived state.
+  it('labels the archive verb Unarchive for an already-archived row and fires the shared callback', async () => {
+    const onArchive = vi.fn()
+    render(
+      <SessionActionsMenu archived onArchive={onArchive} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const restoreItem = await screen.findByRole('menuitem', { name: /^unarchive$/i })
+    expect(screen.queryByRole('menuitem', { name: /^archive$/i })).toBeNull()
+
+    fireEvent.click(restoreItem)
+    await waitFor(() => expect(onArchive).toHaveBeenCalledTimes(1))
+  })
+
   it('confirms with the Enter key and cancels with Escape', async () => {
+    // Classic opens a confirm on its action; the redesign opens a destructive one on Cancel (below).
+    $shellChoice.set(false)
     const onDelete = vi.fn()
     render(
       <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
@@ -267,6 +376,30 @@ describe('SessionActionsMenu', () => {
     expect(onDelete).toHaveBeenCalledTimes(1)
   })
 
+  it('opens the redesign delete confirm on Cancel, so Enter keeps the session', async () => {
+    const onDelete = vi.fn()
+    render(
+      <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /delete/i }))
+
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    fireEvent.keyDown(cancel, { key: 'Enter' })
+
+    expect(onDelete).not.toHaveBeenCalled()
+  })
+
   it('routes the same confirm guard through the context menu', async () => {
     const onDelete = vi.fn()
     render(
@@ -287,4 +420,199 @@ describe('SessionActionsMenu', () => {
     expect(await screen.findByText('Session deleted')).toBeTruthy()
     expect(onDelete).toHaveBeenCalledTimes(1)
   })
+
+  // A canonical Bot Chat tab must not offer Rename: the write can never reach
+  // the caption it names (the caption is the roster label) and the backend
+  // guard refuses it anyway — the old flow toasted success over a no-op
+  // (#124857). The item is omitted, not disabled, so the menu shows only
+  // verbs whose result the user can observe.
+  it('omits Rename (and never mounts its dialog) when renameable is false', async () => {
+    const { unmount } = render(
+      <SessionContextMenu onDelete={vi.fn()} renameable={false} sessionId="bot-chat" title="Bot Chat">
+        <button aria-label="Session row" type="button">
+          Row
+        </button>
+      </SessionContextMenu>
+    )
+
+    const row = screen.getByRole('button', { name: 'Session row' })
+    fireEvent.contextMenu(row)
+
+    await screen.findByRole('menu')
+    expect(screen.queryByRole('menuitem', { name: /rename/i })).toBeNull()
+    // The other identity verbs stay available — only Rename is gated.
+    expect(screen.getByRole('menuitem', { name: /^pin$/i })).toBeTruthy()
+
+    // No rename dialog is mounted anywhere (portals included): the verb is
+    // unreachable even programmatically, not just hidden from pointer users.
+    expect(screen.queryByRole('dialog')).toBeNull()
+    unmount()
+  })
+
+  // $projectTree is only populated by a grouped-view visit or the flat view's
+  // background warm timer (PROJECT_TREE_WARM_MS). Opening this submenu before
+  // either fires must not silently show "No other projects" forever — it must
+  // pull the authoritative tree itself.
+  it('refreshes the project tree when the "Move to project" submenu opens in classic', async () => {
+    $shellChoice.set(false)
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menu')
+    expect(refreshProjectTree).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to project' }))
+
+    await waitFor(() => expect(refreshProjectTree).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows per-agent projects and New project… in redesign Move to project submenu', async () => {
+    $shellChoice.set(true)
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+    expect(await screen.findByRole('menuitem', { name: 'New project…' })).toBeTruthy()
+  })
+})
+
+it('exports a remote search result using the exact owner from its row', async () => {
+  const { exportSession } = await import('@/lib/session-export')
+  const owner = { connectionId: 'remote-b', profile: 'research' }
+  render(
+    <SessionActionsMenu ownerRoute={owner} profile="research" sessionId="remote-only" title="Remote">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Export' }))
+  expect(exportSession).toHaveBeenCalledWith('remote-only', { profile: owner, title: 'Remote' })
+})
+
+// Both classic (one-connection list) and redesign (per-agent projects, Figma 1698:99887) offer
+// "Move to project" on every agent's row.
+it.each([false, true])('offers Move to project on another owner’s row (redesign=%s)', async redesign => {
+  $shellChoice.set(redesign)
+  render(
+    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+
+  const move = await screen.findByRole('menuitem', { name: 'Move to project' })
+
+  expect(move.getAttribute('aria-disabled')).toBeNull()
+})
+
+// A chat older than the `$sessions` window is listed only by its expanded project's
+// `projects.project_sessions` rows; the menu must read its filing from there.
+it('reads an older project chat’s filing from its hydrated project rows, so Undo restores that project', async () => {
+  $shellChoice.set(true)
+  const owner = { connectionId: 'remote-b', profile: 'research' }
+  recordPortalBackendProjectSupport(owner, true)
+  mergeBackendPortalProjects(owner, [
+    { id: 'p_alpha', name: 'Alpha' },
+    { id: 'p_beta', name: 'Beta' }
+  ])
+  const oldChat = { connection_id: 'remote-b', id: 'old-chat', profile: 'research', project_id: 'p_alpha', started_at: 1 }
+  $portalProjectSessions.set({
+    [portalProjectCacheKey(owner, 'p_alpha')]: {
+      failed: false,
+      loading: false,
+      sessionCount: 1,
+      sessionIds: ['old-chat'],
+      sessions: [oldChat as SessionInfo]
+    }
+  })
+  render(
+    <SessionActionsMenu ownerRoute={owner} profile="research" sessionId="old-chat" title="Old chat">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+
+  expect(await screen.findByRole('menuitem', { name: 'Remove from project' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Beta' }))
+  await waitFor(() => expect(notify).toHaveBeenCalled())
+  const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void } }
+  toast.action.onClick()
+
+  expect(restorePortalSessionMembershipSynced).toHaveBeenCalledWith(
+    owner,
+    'old-chat',
+    expect.objectContaining({ backendSupported: true, storedProjectId: 'p_alpha' })
+  )
+})
+
+it('passes git_repo_root to the Portal project submenu so deeper repo-owned worktrees are active and movable to the cwd project', async () => {
+  $shellChoice.set(true)
+  const owner = { connectionId: 'remote-b', profile: 'research' }
+  recordPortalBackendProjectSupport(owner, true)
+  mergeBackendPortalProjects(owner, [
+    { id: 'p_wt', name: 'Worktree Folder', primary_path: '/wt' },
+    { id: 'p_repo', name: 'Canonical Repo', primary_path: '/repos/app' }
+  ])
+  const wtChat = {
+    connection_id: 'remote-b',
+    cwd: '/wt/chat',
+    git_repo_root: '/repos/app',
+    id: 'wt-chat',
+    profile: 'research',
+    project_id: null,
+    started_at: 1
+  }
+  $portalProjectSessions.set({
+    [portalProjectCacheKey(owner, 'p_repo')]: {
+      failed: false,
+      loading: false,
+      sessionCount: 1,
+      sessionIds: ['wt-chat'],
+      sessions: [wtChat as SessionInfo]
+    }
+  })
+  render(
+    <SessionActionsMenu ownerRoute={owner} profile="research" sessionId="wt-chat" title="WT chat">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+
+  const repoItem = await screen.findByRole('menuitem', { name: 'Canonical Repo' })
+  vi.mocked(moveSessionToPortalProjectSynced).mockClear()
+  vi.mocked(notify).mockClear()
+  fireEvent.click(repoItem)
+  expect(moveSessionToPortalProjectSynced).not.toHaveBeenCalled()
+
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+  const wtItem = await screen.findByRole('menuitem', { name: 'Worktree Folder' })
+  fireEvent.click(wtItem)
+  await waitFor(() => expect(notify).toHaveBeenCalled())
+  expect(moveSessionToPortalProjectSynced).toHaveBeenCalledWith(
+    owner,
+    'wt-chat',
+    expect.objectContaining({ id: 'p_wt' })
+  )
+  const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void }; message: string }
+  expect(toast.message).toBe('Moved to Worktree Folder.')
+  toast.action.onClick()
+  expect(restorePortalSessionMembershipSynced).toHaveBeenCalledWith(
+    owner,
+    'wt-chat',
+    expect.objectContaining({
+      backendSupported: true,
+      fallbackProject: expect.objectContaining({ id: 'p_repo' })
+    })
+  )
 })

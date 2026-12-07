@@ -27,6 +27,9 @@ export type {
   UsageBarData,
   UsageModelData
 } from './billing-types'
+export { groupCatalogPlugins, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_ORDER, sortCatalogPlugins } from './catalog-browse'
+export { type FeaturedCandidate, featuredPicks, isOfficialSkillSource, OFFICIAL_SKILL_SOURCES, pickFeatured } from './catalog-featured'
+export { pluginCatalogInstallUrl, skillCatalogInstallIdentifier, skillCatalogInstallUrl } from './catalog-install'
 export {
   driveChargeSettlement,
   SETTLEMENT_MAX_RETRY_AFTER_MS,
@@ -58,9 +61,13 @@ export {
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB
 } from './data-url-read-max'
+export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
+export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
+export { fileUrlToNativePath, pathToFileUrl } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
+export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
 export {
   applyDocumentLocale,
   type EndonymLocale,
@@ -74,10 +81,12 @@ export {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   type GatewayRequestId,
+  isUndeliveredCorrectionRefusal,
   JSON_RPC_INTERNAL_ERROR,
   JSON_RPC_METHOD_NOT_FOUND,
   jsonRpcErrorFromFrame,
   type JsonRpcErrorPayload,
+  jsonRpcErrorReason,
   type JsonRpcFrame,
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
@@ -89,6 +98,7 @@ export {
   wireFrameText
 } from './json-rpc-channel'
 export {
+  APPROVAL_RESPOND_TIMEOUT_MS,
   type ConnectionState,
   type GatewayClientOptions,
   GatewayEventHub,
@@ -98,6 +108,26 @@ export {
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {
+  formatUsageMultiplier,
+  gaugeScope,
+  gaugeTitle,
+  isPlanFree,
+  PAYMENT_PAUSE_REASON,
+  planBlocks,
+  planLimit,
+  providerUsageBasis,
+  sectionAt,
+  splitRecommended,
+  type UsageBasis,
+  usageBasis,
+  type UsageChip,
+  usageChip,
+  type UsageTone,
+  usageTone
+} from './plan-usage'
+export { pluginWsPath } from './plugin-ws-path'
+export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
+export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,
   REASONING_EFFORT_VALUES,
@@ -105,7 +135,13 @@ export {
   type ReasoningEffort,
   type ReasoningEffortValue
 } from './reasoning-effort'
-export { reconnectBackoffDelayMs, type ReconnectBackoffOptions } from './reconnect-backoff'
+export {
+  isStableOpen,
+  RECONNECT_STABLE_OPEN_MS,
+  reconnectBackoffDelayMs,
+  type ReconnectBackoffOptions
+} from './reconnect-backoff'
+export { isDefinitiveSessionMutationRejection, randomUuid } from './session-http-mutations'
 export { skillInvocationText } from './skill-scaffold'
 export {
   type HermesSkin,
@@ -120,15 +156,19 @@ export {
   type AliasCommandDispatchResponse,
   type CommandDispatchResponse,
   type ExecCommandDispatchResponse,
+  hyphenatedSlashName,
   looksLikeSlashCommand,
+  lookupSlashName,
   parseCommandDispatch,
   type ParsedSlashCommand,
   parseSlashCommand,
   type PrefillCommandDispatchResponse,
+  registeredSlashKey,
   type SendCommandDispatchResponse,
   type SkillCommandDispatchResponse,
   SLASH_COMMAND_RE
 } from './slash'
+
 export {
   THEME_PRESET_PALETTES,
   type ThemePresetColors,
@@ -167,7 +207,18 @@ export {
   WINDOWS_GLASS_MIN_BUILD,
   type WindowsBackgroundMaterial
 } from './translucency'
+
+export { type UpdateDebt, updateDebt, type UpdateDebtReceipt, type UpdateDebtStep } from './update-debt'
 export {
+  mergeUsage,
+  promptCacheLive,
+  promptCacheNextChangeMs,
+  promptCacheTimeLeft,
+  usageFromTick,
+  type UsageTickPayload
+} from './usage-tick'
+export {
+  BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,
   type GatewayAuthMode,
   GatewayReauthRequiredError,
@@ -175,6 +226,7 @@ export {
   type GatewayWsUrlResult,
   type HermesWebSocketUrlOptions,
   isGatewayReauthRequired,
+  normalizeBasePath,
   resolveGatewayWsUrl,
   type ResolveGatewayWsUrlDeps,
   type WebSocketAuthParam

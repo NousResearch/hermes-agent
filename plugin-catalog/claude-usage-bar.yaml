@@ -1,0 +1,21 @@
+name: claude-usage-bar
+repo: https://github.com/AndreaB321/hermes-claude-usage-bar
+sha: 47791ef0151e1aedfa3d0a64045e45bd0a8d7a9a
+version: "0.3.0"
+title: Claude Usage Bar
+description: "Add-on for the quota plugin (requires quota >= 3.0.0): shows Claude subscription usage (5-hour, weekly and per-model limits, extra-usage spend) side by side in the Desktop status bar on a green-yellow-red scale, with reset times and a pace projection in the hover popup. Disclosure — makes no network calls of its own and reads no credentials or files: every 60 s it runs `hermes quota status --json --cached` through the Desktop SDK's cli.exec, and while Desktop is open it runs `hermes quota refresh` whenever quota's cache is older than 5 minutes, which re-checks every provider the quota plugin is set up for (see the quota listing for what each check sends; Anthropic usage is shared per login, so no extra Anthropic requests); stores notification state in the renderer's localStorage. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks, middleware or env vars."
+maintainer: AndreaB321
+tier: community
+category: desktop
+docs_url: https://github.com/AndreaB321/hermes-claude-usage-bar#readme
+readme: true
+image: https://raw.githubusercontent.com/AndreaB321/hermes-claude-usage-bar/47791ef0151e1aedfa3d0a64045e45bd0a8d7a9a/docs/images/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/AndreaB321/hermes-claude-usage-bar/47791ef0151e1aedfa3d0a64045e45bd0a8d7a9a/docs/images/statusbar.png
+requires_hermes: ">=0.23.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

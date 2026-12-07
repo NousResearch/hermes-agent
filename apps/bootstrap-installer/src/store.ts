@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { atom, computed } from 'nanostores'
 
+import { settleLaunch } from './lib/launch'
+
 /*
  * Bootstrap state store — single source of truth for installer screens.
  *
@@ -352,7 +354,9 @@ export async function launchHermesDesktop(): Promise<void> {
   const installRoot = $bootstrap.get().installRoot
 
   if (!installRoot) {throw new Error('no install root')}
-  await invoke('launch_hermes_desktop', { installRoot })
+
+  // Bounded so the Launch button always settles: see lib/launch.ts.
+  await settleLaunch(() => invoke('launch_hermes_desktop', { installRoot }))
 }
 
 export async function openLogDir(): Promise<void> {
@@ -364,7 +368,7 @@ export async function openLogDir(): Promise<void> {
 // Dev-only isolated preview ("fake boot")
 //
 // Synthesises the manifest + stage/log events Rust normally streams, so the
-// whole reskin can be reviewed in a plain browser (`npm run dev`):
+// whole reskin can be reviewed in a plain browser (`pnpm run dev`):
 //   ?fake=install   welcome → [ INSTALL ] → success
 //   ?fake=update    auto-runs the granular update flow
 //   ?fake=failure   install that fails partway

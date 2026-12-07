@@ -28,7 +28,6 @@ import pytest
 
 from agent.conversation_compression import compression_skipped_due_to_lock
 from run_agent import AIAgent
-import run_agent
 
 
 LOCK_HOLDER = "pid=4242:tid=1:agent=deadbeef:nonce=abcd1234"
@@ -92,8 +91,8 @@ def _make_overflow_error():
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -160,11 +159,6 @@ class TestLockSkipSignalTypePin:
         ) is False
         assert compression_skipped_due_to_lock(SimpleNamespace()) is False
 
-    def test_magicmock_agent_auto_attribute_is_not_a_lock_skip(self):
-        """MagicMock agents auto-create truthy attributes; bare truthiness
-        would hijack every mocked agent in sibling suites into the lock-skip
-        branch (the #69870 × #69840 incident). The read must be type-pinned."""
-        assert compression_skipped_due_to_lock(MagicMock()) is False
 
     def test_truthy_non_true_non_str_values_are_not_lock_skips(self):
         for junk in (1, 1.0, ["holder"], {"holder": True}, object(), MagicMock()):

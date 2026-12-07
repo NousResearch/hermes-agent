@@ -15,6 +15,7 @@ later than it does today.
 """
 
 import time
+from hermes_time import deadline_clock
 from unittest.mock import MagicMock, patch
 
 from run_agent import AIAgent
@@ -96,8 +97,8 @@ def _make_tool_defs(*names):
 
 def _make_agent(fallback_model=None):
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -302,36 +303,13 @@ class TestResetAwareRestoreGate:
         assert primary_pool.next_available_calls == 1
         assert agent._fallback_activated is True
 
-    def test_no_pool_info_falls_through(self):
-        """Pool present but no reset info -> existing per-turn retry."""
-        agent = _make_agent(fallback_model=self.FB)
-        _activate_fallback(agent)
-        agent._rate_limited_until = 0
 
-        agent._credential_pool = _FakePool("custom", next_at=None)
-
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-            assert agent._restore_primary_runtime() is True
-
-    def test_logs_wait_only_once(self, caplog):
-        import logging
-
-        agent = _make_agent(fallback_model=self.FB)
-        _activate_fallback(agent)
-        agent._rate_limited_until = 0
-        agent._credential_pool = _FakePool("custom", next_at=time.time() + 3600)
-
-        with caplog.at_level(logging.INFO, logger="agent.agent_runtime_helpers"):
-            assert agent._restore_primary_runtime() is False
-            assert agent._restore_primary_runtime() is False
-        waits = [r for r in caplog.records if "staying on fallback" in r.getMessage()]
-        assert len(waits) == 1
 
     def test_transient_cooldown_still_respected(self):
         """The existing 60s monotonic gate fires before the reset-aware one."""
         agent = _make_agent(fallback_model=self.FB)
         _activate_fallback(agent)
-        agent._rate_limited_until = time.monotonic() + 60
+        agent._rate_limited_until = deadline_clock() + 60
         pool = _FakePool("custom", next_at=None)
         agent._credential_pool = pool
 

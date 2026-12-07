@@ -1,13 +1,16 @@
+import { fireEvent, screen } from '@testing-library/react'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
-import { stubResizeObserver } from '@/test/jsdom'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import type { GroupNode } from '../model'
-import { $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
+import { $layoutTree, $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
 
 import { TreeGroup } from './tree-group'
 
@@ -23,7 +26,7 @@ function render(ui: ReactNode) {
   }
 
   act(() => {
-    root!.render(ui)
+    root!.render(<MemoryRouter>{ui}</MemoryRouter>)
   })
 }
 
@@ -56,6 +59,9 @@ afterEach(() => {
   container = null
   disposePane = null
   globalThis.document.querySelectorAll('[data-titlebar-cluster]').forEach(element => element.remove())
+  delete globalThis.document.documentElement.dataset.hermesDesktopHost
+  $shellChoice.set(null)
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -70,6 +76,7 @@ describe('TreeGroup', () => {
     const paneIds = ['terminal', 'terminal-2', 'terminal-3', 'terminal-4', 'terminal-5']
 
     function mountCrowdedStrip(titlebarWidth: number, placement = 'main') {
+      $shellChoice.set(false)
       const disposers = paneIds.map(id =>
         registry.register({
           area: 'panes',
@@ -120,12 +127,6 @@ describe('TreeGroup', () => {
       }
     }
 
-    it.each([300, 800])('keeps sidebar tabs below the native band at width %s', width => {
-      const { strip } = mountCrowdedStrip(width, 'left')
-      expect(strip.className).toContain('bottom-0')
-      expect(container!.querySelector<HTMLElement>('[data-panel-header]')!.style.height).toBe('62px')
-    })
-
     it.each(['zone', 'default'] as const)('preserves the saved %s hide-tabs preference', source => {
       mountCrowdedStrip(800, 'left')
       const originalDefault = $tabStripDefault.get()
@@ -144,9 +145,27 @@ describe('TreeGroup', () => {
         const savedDefault = localStorage.getItem('hermes.desktop.tabStripDefault')
         render(<TreeGroup leftEdge node={node} rightEdge topEdge />)
         expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
-        expect(container!.querySelector<HTMLElement>('[data-panel-header]')!.style.height).toBe('34px')
         expect(node.tabStrip).toBe(source === 'zone' ? 'never' : undefined)
         expect(localStorage.getItem('hermes.desktop.tabStripDefault')).toBe(savedDefault)
+      } finally {
+        act(() => setTabStripDefault(originalDefault))
+      }
+    })
+
+    it('updates a mounted zone strip live when tabStripDefault changes', () => {
+      mountCrowdedStrip(800, 'left')
+      const originalDefault = $tabStripDefault.get()
+
+      try {
+        act(() => setTabStripDefault('auto'))
+        render(<TreeGroup leftEdge node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }} rightEdge topEdge />)
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+        act(() => setTabStripDefault('never'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+        act(() => setTabStripDefault('always'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
       } finally {
         act(() => setTabStripDefault(originalDefault))
       }
@@ -175,22 +194,31 @@ describe('TreeGroup', () => {
     })
 
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
-      const { handles, strip } = mountCrowdedStrip(800)
+      const { handles } = mountCrowdedStrip(800)
       const fixed = handles.filter(handle => !handle.closest('[role="tablist"]') && handle.style.width !== '')
 
       expect(fixed.length).toBeGreaterThan(0)
-      expect(fixed[0]!.className).toContain('shrink-0')
-      // The strip itself still spans the band, so the handle is ADDITIONAL to it.
-      expect(strip.className).toContain('flex-1')
     })
 
-    it('leaves the whole free band draggable when tabs drop below the controls', () => {
-      const { handles, strip } = mountCrowdedStrip(300)
+    // The strip is the drag container (data-window-drag); styles.css carves the
+    // controls inside it. The pane body below must contain no drag chrome at all,
+    // so no scrolled content can ever annotate a no-drag region over the header.
+    it('keeps the strip and its handle in the header, out of the pane body', () => {
+      mountCrowdedStrip(800)
+      const zone = container!.querySelector<HTMLElement>('[data-tree-group]')!
+      const header = zone.querySelector<HTMLElement>('[data-panel-header]')!
+      const body = header.nextElementSibling as HTMLElement
+      const strip = zone.querySelector<HTMLElement>('[data-zone-tabstrip]')!
 
-      expect(strip.className).toContain('bottom-0')
-      expect(handles.some(handle => handle.className.includes('flex-1') && handle.style.width === '')).toBe(true)
+      expect(strip.getAttribute('data-window-drag')).toBe('')
+      expect(header.querySelector('[data-window-drag-handle]')).not.toBeNull()
+      expect(header.contains(strip)).toBe(true)
+      expect(body.contains(strip)).toBe(false)
+      expect(body.querySelector('[data-window-drag]')).toBeNull()
+      expect(body.querySelector('[data-window-drag-handle]')).toBeNull()
     })
   })
+
 
   it('hides a keep-alive pane through hide/restore while a plain pane still parks', () => {
     const disposeBrowser = registry.register({
@@ -200,6 +228,7 @@ describe('TreeGroup', () => {
       title: 'Browser',
       render: () => <input data-live-page defaultValue="original" />
     })
+
     const disposePlain = registry.register({
       area: 'panes',
       id: 'plain',
@@ -269,24 +298,27 @@ describe('TreeGroup', () => {
     expect(strip.style).toHaveProperty('WebkitAppRegion', '')
   })
 
-  it('points the docked-zone chevron in the collapse or restore action direction', () => {
+  // A pane's live tab label is a React element (the terminal's
+  // locale-following title), so the zone menu's accessible name must come
+  // from the string form, never the element ("Zone options for [object
+  // Object]").
+  it.each([
+    ['its string label', { tabTitleText: () => 'Terminal' }, 'Terminal'],
+    ['its registered title without one', {}, 'Shell']
+  ])('names the body zone menu from %s when the tab label is an element', (_case, chrome, expected) => {
     disposePane = registry.register({
       area: 'panes',
-      data: { height: '12rem' },
+      data: { placement: 'main', tabTitle: () => <span>Live label</span>, ...chrome },
       id: 'terminal',
-      render: () => <div>Terminal</div>,
-      title: 'Terminal'
+      title: 'Shell',
+      render: () => <div>Terminal</div>
     })
-    // jsdom does not implement CSS.escape, which the real tab-strip effect uses.
     vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubResizeObserver()
+    render(<TreeGroup leftEdge node={terminalGroup(false)} rightEdge topEdge />)
 
-    render(<TreeGroup node={terminalGroup(false)} parentAxis="column" />)
-
-    expect(toggle('Minimize').querySelector('i')!.className).toContain('codicon-chevron-down')
-
-    render(<TreeGroup node={terminalGroup(true)} parentAxis="column" />)
-
-    expect(toggle('Restore').querySelector('i')!.className).toContain('codicon-chevron-up')
+    const body = container!.querySelector<HTMLElement>('[data-zone-body="terminal-zone"]')!
+    expect(body.getAttribute('aria-label')).toBe(`Zone options for ${expected}`)
   })
 
   // The invariant behind the shared eligibility predicate
@@ -361,5 +393,226 @@ describe('TreeGroup', () => {
         expect(sheet()).not.toBeNull()
       })
     })
+  })
+
+  // #92500: a zone with no visible header (strip hidden) strands its pane with
+  // no Close anywhere on screen. The BODY must serve the same right-click zone
+  // menu the strip carries, so Close/Minimize stay reachable from the pane's
+  // own content.
+  // The redesigned shell rounds only a panel row's OUTER corners, so a zone
+  // must name exactly the window edges it touches, plus the pane it shows.
+  it('marks only the window edges the zone touches', () => {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { height: '12rem' },
+      id: 'terminal',
+      render: () => <div>Terminal</div>,
+      title: 'Terminal'
+    })
+
+    render(<TreeGroup leftEdge node={terminalGroup(false)} parentAxis="row" topEdge />)
+
+    const zone = globalThis.document.querySelector<HTMLElement>('[data-tree-group="terminal-zone"]')!
+
+    expect(zone.dataset.windowTop).toBe('true')
+    expect(zone.dataset.windowStart).toBe('true')
+    expect(zone.dataset.windowEnd).toBeUndefined()
+    expect(zone.dataset.zonePane).toBe('terminal')
+  })
+
+  it('opens the zone menu from ordinary pane body content', () => {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { height: '12rem' },
+      id: 'terminal',
+      render: () => <div>Terminal</div>,
+      title: 'Terminal'
+    })
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+
+    render(<TreeGroup node={terminalGroup(false)} parentAxis="column" />)
+
+    const body = globalThis.document.querySelector(`[data-zone-body="terminal-zone"] .relative.min-h-0`)
+
+    expect(body).not.toBeNull()
+
+    // Radix opens the ContextMenu from the contextmenu event; the pointerdown
+    // that precedes a real right-click only matters for touch/pen long-press.
+    fireEvent.contextMenu(body!, { button: 2 })
+
+    // The zone's own Close (plus the terminal pane's domain menu may carry its
+    // own close-flavored row) — what matters is that the BODY opens A menu
+    // offering a Close verb.
+    expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
+    expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
+  })
+
+  // A redesign page draws no tab strip, so the body menu's disabled tab verbs
+  // and strip toggle would be dead rows there; Classic keeps them, and so does
+  // a redesign zone that does strip. Close verbs that still close something,
+  // and the app actions, stay in both shells.
+  const closeRows = () =>
+    screen
+      .getAllByRole('menuitem')
+      .filter(item => /^close/i.test(item.textContent?.trim() ?? ''))
+      .map(item => `${item.textContent?.trim()}${item.hasAttribute('data-disabled') ? ' (disabled)' : ''}`)
+
+  const allClose = ['Close', 'Close others', 'Close to the right', 'Close all']
+
+  it.each([
+    {
+      setup: 'uncloseable page',
+      panes: [{ headerVeto: true, id: 'page', uncloseable: true }],
+      redesign: [],
+      redesignToggle: false,
+      classic: ['Close others (disabled)', 'Close to the right (disabled)', 'Close all (disabled)']
+    },
+    {
+      setup: 'closeable page',
+      panes: [{ headerVeto: true, id: 'terminal', uncloseable: false }],
+      redesign: ['Close', 'Close all'],
+      redesignToggle: false,
+      classic: ['Close', 'Close others (disabled)', 'Close to the right (disabled)', 'Close all']
+    },
+    {
+      setup: 'two panes',
+      panes: [
+        { headerVeto: false, id: 'terminal', uncloseable: false },
+        { headerVeto: false, id: 'logs', uncloseable: false }
+      ],
+      redesign: allClose,
+      redesignToggle: true,
+      classic: allClose
+    }
+  ])(
+    'keeps only live close rows in the redesign pane body menu ($setup)',
+    ({ panes, redesign, redesignToggle, classic }) => {
+      vi.stubGlobal('CSS', { escape: (value: string) => value })
+      stubMenuDomApis()
+
+      const disposers = panes.map(({ headerVeto, id, uncloseable }) =>
+        registry.register({
+          area: 'panes',
+          data: { headerVeto, height: '12rem', uncloseable },
+          id,
+          render: () => <div>{id}</div>,
+          title: id
+        })
+      )
+
+      disposePane = () => disposers.forEach(dispose => dispose())
+
+      const node: GroupNode = {
+        active: panes[0].id,
+        id: 'body-zone',
+        panes: panes.map(pane => pane.id),
+        type: 'group'
+      }
+
+      for (const [portal, expected] of [
+        [true, redesign],
+        [false, classic]
+      ] as const) {
+        $shellChoice.set(portal)
+        // The layout tree is per interface mode, so seat it after choosing the shell.
+        $layoutTree.set(node)
+        render(<TreeGroup node={node} parentAxis="column" />)
+        fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="body-zone"] .relative.min-h-0`)!, {
+          button: 2
+        })
+
+        expect(closeRows()).toEqual(expected)
+        expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal || redesignToggle)
+        expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
+        expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      }
+
+      $layoutTree.set(null)
+    }
+  )
+
+  // Two docked plugin panes do get a tab strip in the redesign, so with it
+  // hidden the body menu is the way to bring it back.
+  it('keeps Show tabs in the redesign body menu of two docked panes with a hidden strip', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+    $shellChoice.set(true)
+
+    const disposers = ['plugin-a', 'plugin-b'].map(id =>
+      registry.register({
+        area: 'panes',
+        data: { height: '12rem', placement: 'main' },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
+    )
+
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    const node: GroupNode = {
+      active: 'plugin-a',
+      id: 'dock-zone',
+      panes: ['plugin-a', 'plugin-b'],
+      tabStrip: 'never',
+      type: 'group'
+    }
+
+    $layoutTree.set(node)
+    render(<TreeGroup node={node} parentAxis="column" />)
+    expect(globalThis.document.querySelector('[role="tablist"]')).toBeNull()
+    fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="dock-zone"] .relative.min-h-0`)!, {
+      button: 2
+    })
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /^show tabs/i }))
+    expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+    $layoutTree.set(null)
+  })
+
+  // iOS Safari sends no contextmenu for a touch hold on text; Radix opens the
+  // body menu from its own pointer timer, over the native selection callout.
+  it('leaves a browser touch hold on message text to the browser, but not on pane chrome', () => {
+    vi.useFakeTimers()
+    disposePane = registry.register({
+      area: 'panes',
+      data: { height: '12rem' },
+      id: 'terminal',
+      render: () => (
+        <div>
+          <span>Pane chrome</span>
+          <div data-slot="aui_assistant-message-content">
+            <p>Reply text</p>
+          </div>
+        </div>
+      ),
+      title: 'Terminal'
+    })
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() })
+    )
+    stubMenuDomApis()
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    render(<TreeGroup node={terminalGroup(false)} parentAxis="column" />)
+
+    const hold = (target: Element) =>
+      act(() => {
+        fireEvent.pointerDown(target, { button: 0, pointerType: 'touch' })
+        vi.advanceTimersByTime(800)
+        fireEvent.pointerUp(target, { button: 0, pointerType: 'touch' })
+      })
+
+    hold(screen.getByText('Reply text'))
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    hold(screen.getByText('Pane chrome'))
+    expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
   })
 })

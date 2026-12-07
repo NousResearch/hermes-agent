@@ -103,9 +103,11 @@ def test_secondary_reads_own_yaml_and_never_the_launch_env(homes, monkeypatch):
 
 
 def test_explicit_env_beats_yaml_for_the_owning_profile(homes, monkeypatch):
-    """Single-profile / owning-profile contract: DISCORD_ALLOW_MENTION_EVERYONE=false beats
+    """Single-profile / owning-profile contract: a ``.env`` DISCORD_ALLOW_MENTION_EVERYONE=false beats
     ``everyone: true`` and TELEGRAM_REACTIONS=true beats the stock ``reactions: false`` (#109032)."""
+    from hermes_cli import env_loader
     launch, _ = homes
+    monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", {"DISCORD_ALLOW_MENTION_EVERYONE", "TELEGRAM_REACTIONS"})
     (launch / "config.yaml").write_text(
         "discord:\n  allow_mentions:\n    everyone: true\ntelegram:\n  reactions: false\n", encoding="utf-8")
     monkeypatch.setenv("DISCORD_ALLOW_MENTION_EVERYONE", "false")
@@ -157,25 +159,6 @@ def test_matrix_yaml_lists_gate_intake_and_approval(homes):
     assert a._handle_text_message.await_count == 0 and owner_ok and not other_ok
 
 
-def test_yuanbao_secondary_home_channel_is_live_and_reloadable(homes):
-    """Auto-sethome from a secondary lands in ``platforms.yuanbao.home_channel`` of ITS config (read back
-    by ``load_gateway_config``) and on the live PlatformConfig; the process env stays untouched."""
-    import os
-    from gateway.platforms.yuanbao import AutoSetHomeMiddleware
-    _, secondary = homes
-    (secondary / "config.yaml").write_text(
-        "platforms:\n  yuanbao:\n    enabled: true\n    extra:\n      app_id: a\n      app_secret: b\n", encoding="utf-8")
-    adapter = types.SimpleNamespace(name="yuanbao-b2")
-    ctx = types.SimpleNamespace(chat_id="dm:tenant-b2", chat_name="b2")
-    with _secondary_scope(secondary):
-        adapter.config = load_gateway_config().platforms[Platform.YUANBAO]
-        AutoSetHomeMiddleware._persist_home(adapter, ctx)
-        reloaded = load_gateway_config().get_home_channel(Platform.YUANBAO)
-    assert adapter.config.home_channel.chat_id == "dm:tenant-b2"
-    assert reloaded is not None and reloaded.chat_id == "dm:tenant-b2"
-    assert "YUANBAO_HOME_CHANNEL" not in os.environ
-
-
 def test_whatsapp_bridge_env_carries_the_secondary_effective_policy(homes, monkeypatch):
     """bridge.js gates DMs and group intake before Python: it must receive the adapter's resolved
     dm_policy/allow_from/group_policy, not the launch process's WHATSAPP_* values."""
@@ -195,3 +178,38 @@ def test_whatsapp_bridge_env_carries_the_secondary_effective_policy(homes, monke
     assert a._group_policy == "allowlist" == env["WHATSAPP_GROUP_POLICY"]
     assert env["WHATSAPP_GROUP_ALLOWED_USERS"] == "120363001234567890@g.us"
     assert "WHATSAPP_ALLOWED_USERS" not in env
+
+
+@pytest.mark.parametrize("secondary_prefix", [None, "Secondary Bot: ", ""])
+def test_whatsapp_reply_prefix_isolated_across_profile_scopes(
+    homes, monkeypatch, secondary_prefix
+):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    launch, secondary = homes
+    monkeypatch.setenv("WHATSAPP_REPLY_PREFIX", "Launch Bot: ")
+    (launch / "config.yaml").write_text(
+        'whatsapp:\n  enabled: true\n  reply_prefix: "Launch YAML: "\n'
+    )
+    launch_before = WhatsAppAdapter(
+        load_gateway_config().platforms[Platform.WHATSAPP]
+    )
+    assert launch_before._bridge_env()["WHATSAPP_REPLY_PREFIX"] == "Launch Bot: "
+
+    secondary_yaml = "whatsapp:\n  enabled: true\n"
+    if secondary_prefix is not None:
+        secondary_yaml += f'  reply_prefix: "{secondary_prefix}"\n'
+    (secondary / "config.yaml").write_text(secondary_yaml)
+    with _secondary_scope(secondary):
+        secondary_adapter = WhatsAppAdapter(
+            load_gateway_config().platforms[Platform.WHATSAPP]
+        )
+        assert (
+            secondary_adapter._bridge_env().get("WHATSAPP_REPLY_PREFIX")
+            == secondary_prefix
+        )
+
+    launch_after = WhatsAppAdapter(
+        load_gateway_config().platforms[Platform.WHATSAPP]
+    )
+    assert launch_after._bridge_env()["WHATSAPP_REPLY_PREFIX"] == "Launch Bot: "

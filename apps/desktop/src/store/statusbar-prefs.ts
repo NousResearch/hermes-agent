@@ -1,5 +1,9 @@
+import { computed } from 'nanostores'
+
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { readKey } from '@/lib/storage'
+import { modeBound } from '@/store/interface-mode'
+import { $statusbarStripAvailable } from '@/store/statusbar-strip'
 
 // v1 (`hermes.desktop.statusbarHidden`) was seeded with the approval pill
 // hidden, so every existing store carries an `approval-mode` the user never
@@ -16,10 +20,23 @@ const STATUSBAR_VISIBLE_STORAGE_KEY = 'hermes.desktop.statusbarVisible.v2'
 // Whole-bar visibility, VS Code's `workbench.statusBar.visible`. On by default.
 // Hiding it unmounts the bar (its 15s status poll goes with it), so the way back
 // is the `view.toggleStatusbar` keybind or the ⌘K row, never the bar itself.
-export const $statusbarVisible = persistentAtom(STATUSBAR_VISIBLE_STORAGE_KEY, true, Codecs.bool)
+// Simple mode rests the bar hidden without touching this preference.
+const $statusbarVisiblePref = persistentAtom(STATUSBAR_VISIBLE_STORAGE_KEY, true, Codecs.bool)
+
+export const $statusbarVisible = modeBound('statusbarVisible', $statusbarVisiblePref, value =>
+  $statusbarVisiblePref.set(value)
+)
+
+/** The strip is on screen: the shell has one and the (mode-resolved) preference shows it. */
+export const $statusbarShown = computed(
+  [$statusbarStripAvailable, $statusbarVisible],
+  (available, visible) => available && visible
+)
 
 export function toggleStatusbarVisible() {
-  $statusbarVisible.set(!$statusbarVisible.get())
+  if ($statusbarStripAvailable.get()) {
+    $statusbarVisible.set(!$statusbarVisible.get())
+  }
 }
 
 // Items the bar hides until the user turns them on from its context menu. The

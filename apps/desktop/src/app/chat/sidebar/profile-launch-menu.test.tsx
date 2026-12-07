@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { en } from '@/i18n/en'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -55,7 +56,7 @@ it('opens the clicked canonical route without selecting it and saves only that r
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
 
   fireEvent.contextMenu(screen.getByRole('button', { name: 'Design studio' }))
-  expect(screen.getByRole('menuitem', { name: 'Default profile' }).getAttribute('aria-disabled')).toBe('true')
+  expect(screen.getByRole('menuitem', { name: en.profiles.defaultProfile }).getAttribute('aria-disabled')).toBe('true')
 })
 
 it('distinguishes the same profile on another source and reports a rejected default write without success', async () => {
@@ -76,4 +77,31 @@ it('distinguishes the same profile on another source and reports a rejected defa
   expect($defaultProfileRoute.get()).toEqual(original)
   expect(notifyError).toHaveBeenCalled()
   expect(notify).not.toHaveBeenCalled()
+})
+
+it("offers a Webapp tab's window and default actions only for its own gateway's profiles", () => {
+  // A tab and the windows it opens run on the gateway serving the page; Mini is one it relays to.
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+  try {
+    render(
+      <I18nProvider configClient={null}>
+        <ProfileLaunchContextMenu connectionId="mini" label="Mini research" profile="research">
+          <button type="button">Mini research</button>
+        </ProfileLaunchContextMenu>
+        <ProfileLaunchContextMenu connectionId="local" label="Hub research" profile="research">
+          <button type="button">Hub research</button>
+        </ProfileLaunchContextMenu>
+      </I18nProvider>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Mini research' }))
+    expect(screen.queryByRole('menuitem')).toBeNull()
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Hub research' }))
+    expect(screen.getByRole('menuitem', { name: 'Open in new window' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Set as default' })).toBeTruthy()
+  } finally {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  }
 })

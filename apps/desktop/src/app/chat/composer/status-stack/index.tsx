@@ -1,49 +1,48 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
+import { useSessionView } from '@/app/chat/session-view'
 import { AGENTS_ROUTE } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { BillingBanner } from '@/components/billing-banner'
 import { composerDockCard } from '@/components/chat/composer-dock'
 import { StatusSection } from '@/components/chat/status-section'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { Button } from '@/components/ui/button'
+import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
-import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
+import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $billingBlock } from '@/store/billing-block'
 import {
-  $statusItemsBySession,
   type ComposerStatusItem,
   dismissBackgroundProcess,
   groupStatusItems,
-  refreshBackgroundProcesses,
   type StatusGroup,
   stopBackgroundProcess
 } from '@/store/composer-status'
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
+import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
 import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
+import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
+import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
 import { StatusItemRow } from './status-row'
-import { SubagentSection } from './subagent-section'
+import { SeededSubagentSection } from './subagent-section'
+import { useBackgroundProcessSync } from './use-background-process-sync'
 import { useSubagentSnapshot } from './use-subagent-snapshot'
-
-// Slow safety-net poll for silent exits (processes without notify_on_complete
-// emit no event when they die). Only armed while a running row is on screen.
-const BACKGROUND_POLL_MS = 5_000
 
 // A localhost/loopback preview is only meaningful while its dev server is up, so
 // we tie it to a live background process rather than persisting dismissals or
@@ -57,6 +56,15 @@ const GROUP_ICON: Record<StatusGroup['type'], string> = {
   todo: 'checklist',
   subagent: 'agent',
   background: 'server-process'
+}
+
+// Goals and todos are the plan the user is following; subagents and background
+// processes are how Hermes is executing it. Simple mode shows the plan only.
+const GROUP_TIER: Record<StatusGroup['type'], Tiered> = {
+  goal: {},
+  todo: {},
+  subagent: { tier: 'advanced' },
+  background: { tier: 'advanced' }
 }
 
 const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
@@ -97,14 +105,23 @@ interface ComposerStatusStackProps {
 export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  useSubagentSnapshot(sessionId)
-  // Subscribe to THIS session's slice only. Both maps churn on other
-  // sessions' activity (subagent ticks, background polls, preview updates in
-  // any tile); a whole-map `useStore` re-rendered every mounted stack — one
-  // per open tile — on all of it. The per-key arrays are referentially stable
-  // across unrelated writes, so the slice hook bails out unless OUR session's
-  // items actually changed.
-  const items = useSessionSlice($statusItemsBySession, sessionId)
+  const location = useLocation()
+  const view = useSessionView()
+  const storedSessionId = useStore(view.$storedId)
+  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, sessionId)
+  const durableId = statusTarget.durableId
+  const interfaceMode = useStore($interfaceMode)
+  const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
+  // Hydrate always (delegate cards and session dots read the same store after
+  // a reload); keep POLLING only while the subagent group is on the shelf.
+  useSubagentSnapshot(sessionId, shown(GROUP_TIER.subagent))
+  // Subscribe to THIS session's slice only; both maps churn on other
+  // sessions' activity, and the durable stored-id projection covers the
+  // rebind gap where the route names a chat whose runtime is not bound yet.
+  const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
+  const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
+  const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
 
@@ -122,70 +139,61 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // notice once — and a non-owning stack adds no empty row to its card.
   const ownsFreeTierNotice = useFreeTierNoticeOwner()
   const freeTierNotice = ownsFreeTierNotice && freeTierStripPending(freeTierStatus, freeTierRoute)
+  // Same single owner, one offer at a time: the metrics question waits for the free-tier notice.
+  const sharedMetricsOffer = useSharedMetricsStripShown(ownsFreeTierNotice && !freeTierNotice)
 
   const isStructuredSupported = controlEntry?.capability === 'supported'
 
-  const groups = useMemo(() => {
-    const raw = groupStatusItems(items)
+  // Every group, before the shelf decides what to SHOW: whether a dev server is
+  // running is a fact about the session (it keeps its localhost preview chip
+  // alive) even when Simple keeps the background group itself off screen.
+  const allGroups = useMemo(() => groupStatusItems(items), [items])
 
-    if (isStructuredSupported) {
-      return raw.filter(g => g.type !== 'goal')
-    }
+  const hasRunningBackground = allGroups.some(
+    g => g.type === 'background' && g.items.some(i => i.state === 'running' && !i.placeholder)
+  )
 
-    return raw
-  }, [items, isStructuredSupported])
+  const groups = useMemo(
+    () =>
+      buildVisibleGroups(allGroups, {
+        seededSubagents,
+        shown: groupType => shown(GROUP_TIER[groupType]),
+        structuredSupported: isStructuredSupported,
+        subagentSummary
+      }),
+    [allGroups, isStructuredSupported, seededSubagents, shown, subagentSummary]
+  )
 
-  // Seed from the registry on session open; event-driven refreshes (terminal /
-  // process tool completions) live in use-message-stream. This must NOT reset
-  // the gone-polling latch: a mount/remount is not proof of a fresh runtime
-  // binding (a boot-restored tile can remount repeatedly while still bound to
-  // a dead runtime id), so clearing it here re-arms an endless 4001 storm
-  // against that id. The latch is reset at the actual rebind seams instead —
-  // gateway reconnect and runtime re-mint (see resetBackgroundPollingGuard
-  // call sites in use-gateway-boot.ts and store/gateway.ts).
+  useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
+
   useEffect(() => {
     if (sessionId) {
-      void refreshBackgroundProcesses(sessionId)
       void refreshSessionControl(sessionId)
     }
   }, [sessionId])
-
-  const hasRunningBackground = groups.some(g => g.type === 'background' && g.items.some(i => i.state === 'running'))
 
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
   const visiblePreviews = previews.filter(item => hasRunningBackground || !isLocalhostPreview(item.target))
 
-  // Keep-alive keeps every ever-active tab mounted, so without this gate each
-  // background tile's safety-net poll fires every 5s — N sessions means N
-  // gateway round-trips plus shared-map churn forever. Hidden tabs skip the
-  // poll (event-driven refreshes in use-message-stream still land through the
-  // store) and resume it on reveal via `paneVisible` in the dep array.
-  const paneVisible = usePaneVisible()
-
-  useEffect(() => {
-    if (!sessionId || !hasRunningBackground || !paneVisible) {
-      return
-    }
-
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void refreshBackgroundProcesses(sessionId)
-      }
-    }, BACKGROUND_POLL_MS)
-
-    return () => clearInterval(timer)
-  }, [hasRunningBackground, sessionId, paneVisible])
+  const onDismissStatus = actionSessionId ? (id: string) => dismissBackgroundProcess(actionSessionId, id) : undefined
+  const onStopStatus = actionSessionId ? (id: string) => void stopBackgroundProcess(actionSessionId, id) : undefined
 
   const openAgents = () => navigate(AGENTS_ROUTE)
 
   const openSubagent = (item: ComposerStatusItem) =>
-    item.sessionId ? void openSessionInNewWindow(item.sessionId, { watch: true }) : openAgents()
+    item.sessionId
+      ? void openSessionInNewWindow(item.sessionId, { watch: true, parentSessionId: storedSessionId ?? sessionId })
+      : openAgents()
 
   const previewRows =
     visiblePreviews.length > 0 && sessionId
       ? visiblePreviews.map(item => (
-          <PreviewStatusRow item={item} key={item.id} onDismiss={id => dismissPreviewArtifact(sessionId, id)} />
+          <PreviewStatusRow
+            item={item}
+            key={item.id}
+            onDismiss={id => dismissPreviewArtifact(sessionId, id, storedSessionId ?? sessionId)}
+          />
         ))
       : []
 
@@ -205,6 +213,10 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     sections.push({ key: 'free-tier', node: <FreeTierNoticeStrip /> })
   }
 
+  if (sharedMetricsOffer) {
+    sections.push({ key: 'shared-metrics', node: <SharedMetricsConsentStrip /> })
+  }
+
   const hasControlContent = Boolean(
     controlEntry &&
     (controlEntry.error ||
@@ -221,8 +233,19 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   }
 
   for (const group of groups) {
-    if (group.type === 'subagent' && sessionId) {
-      sections.push({ key: group.type, node: <SubagentSection key={sessionId} sessionId={sessionId} /> })
+    if (group.type === 'subagent') {
+      sections.push({
+        key: group.type,
+        node: (
+          <SeededSubagentSection
+            durableId={durableId}
+            runtimeBelongsToRoute={Boolean(actionSessionId)}
+            seeded={seededSubagents}
+            sessionId={sessionId}
+            summary={subagentSummary}
+          />
+        )
+      })
 
       continue
     }
@@ -231,21 +254,6 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       key: group.type,
       node: (
         <StatusSection
-          accessory={
-            group.type === 'subagent' ? (
-              <Tip label={<TipKeybindLabel actionId="nav.agents" text={t.statusStack.agents} />}>
-                <Button
-                  className="text-muted-foreground/75 hover:text-foreground/90"
-                  onClick={openAgents}
-                  size="micro"
-                  type="button"
-                  variant="text"
-                >
-                  {t.statusStack.agents}
-                </Button>
-              </Tip>
-            ) : undefined
-          }
           collapsedIndicator={
             hasRunningTodo(group) ? (
               <GlyphSpinner
@@ -261,11 +269,43 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         >
           {group.items.map(item => (
             <StatusItemRow
+              interactive={Boolean(actionSessionId)}
               item={item}
               key={item.id}
-              onDismiss={sessionId ? id => dismissBackgroundProcess(sessionId, id) : undefined}
+              onDismiss={onDismissStatus}
               onOpen={() => openSubagent(item)}
-              onStop={sessionId ? id => void stopBackgroundProcess(sessionId, id) : undefined}
+              onStop={onStopStatus}
+            />
+          ))}
+        </StatusSection>
+      )
+    })
+  }
+
+  // A settled snapshot is reviewable but never re-enters the live progress
+  // feed. Only show this disclosure once the live Todo section has retired.
+  if (!busy && retainedTodos.length > 0 && !groups.some(group => group.type === 'todo')) {
+    const done = retainedTodos.filter(todo => todo.status === 'completed').length
+    sections.push({
+      key: 'retained-todo',
+      node: (
+        <StatusSection
+          defaultCollapsed
+          icon={<Codicon className="text-muted-foreground/70" name="checklist" size="0.8rem" />}
+          label={t.statusStack.previousTodos(done, retainedTodos.length)}
+        >
+          {todoTree(retainedTodos).map(([todo, depth]) => (
+            <StatusItemRow
+              historical
+              item={{
+                depth,
+                id: `retained-todo:${todo.id}`,
+                state: 'done',
+                title: todo.content,
+                todoStatus: todo.status,
+                type: 'todo'
+              }}
+              key={todo.id}
             />
           ))}
         </StatusSection>
@@ -325,7 +365,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
             <div
               className={cn(
                 'transition-opacity duration-200 ease-out',
-                scrolledUp ? 'opacity-30 group-hover/composer:opacity-100' : 'opacity-100'
+                scrolledUp
+                  ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
+                  : 'opacity-100'
               )}
               data-slot="status-stack-content"
             >

@@ -14,7 +14,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Tuple, TypeGuard
 
 # Shed well under the limit: once cgroup ``memory.high`` throttling kicks in (swap full),
 # a SIGTERM flush cannot finish inside systemd's stop timeout.
@@ -41,7 +41,7 @@ class AgentCacheBounds:
     protect_recent: int = _DEFAULT_PROTECT_RECENT
 
 
-def _is_int(value: Any) -> bool:
+def _is_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -58,7 +58,7 @@ def _finite_limit(path: Path) -> Optional[int]:
     """A cgroup memory limit file's value when it is a real cap; None for unreadable, empty,
     ``max``, or the v1 near-2^63 sentinel (all mean unlimited)."""
     try:
-        limit = int(path.read_text(encoding="utf-8").strip())
+        limit = int(path.read_text(encoding="utf-8-sig").strip())
     except (OSError, ValueError):
         return None
     return limit if 0 < limit < (1 << 62) else None
@@ -159,7 +159,7 @@ def _cgroup_anon_bytes() -> Optional[int]:
             return None
         root = Path(f"/sys/fs/cgroup{own}")
         capped = any(_finite_limit(root / f"memory.{f}") for f in ("high", "max"))
-        text = root.joinpath("memory.stat").read_text(encoding="utf-8") if capped else ""
+        text = root.joinpath("memory.stat").read_text(encoding="utf-8-sig") if capped else ""
     except (OSError, ValueError, ImportError):
         return None
     for line in text.splitlines():
@@ -208,9 +208,9 @@ def transcript_persistence_caught_up(agent: Any) -> bool:
 
 
 def plan_pressure_evictions(
-    ordered_entries: Iterable[Tuple[str, Any]], *, is_evictable: Callable[[str, Any], bool],
+    ordered_entries: Iterable[tuple[str, Any]], *, is_evictable: Callable[[str, Any], bool],
     max_evictions: int, protect_recent: int = 0,
-) -> List[Tuple[str, Any]]:
+) -> list[tuple[str, Any]]:
     """Choose which cached sessions to shed, least-recently-used first.
 
     ``ordered_entries`` must be LRU→MRU (the cache OrderedDict ``move_to_end``s on
@@ -224,7 +224,7 @@ def plan_pressure_evictions(
     protect = min(max(protect_recent, 0), len(entries) // 2)
     if protect:
         entries = entries[:-protect]
-    plan: List[Tuple[str, Any]] = []
+    plan: list[tuple[str, Any]] = []
     for key, agent in entries:
         if len(plan) >= max_evictions:
             break

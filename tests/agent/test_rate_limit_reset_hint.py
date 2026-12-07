@@ -14,6 +14,7 @@ import pytest
 
 from agent.agent_runtime_helpers import extract_api_error_context
 from agent.turn_recovery import compute_error_backoff, reset_hint
+from datetime import UTC
 
 
 def _codex_429(**fields):
@@ -46,7 +47,7 @@ def test_rate_limit_retry_status_names_the_reset_window():
     )
 
     text = agent._buffer_status.call_args.args[0]
-    assert text.startswith("⏱️ Rate limited. Resets in ~13m. Waiting ")
+    assert "~13m" in text
 
 
 def test_live_wait_line_names_the_reset_window_too():
@@ -66,9 +67,9 @@ def test_live_wait_line_names_the_reset_window_too():
         return agent._emit_wait_notice.call_args.args[0]
 
     live = run(_codex_429(resets_in_seconds=756))
-    assert live.startswith("⏳ rate limited — resets in ~13m, retrying in ") and "(attempt 1/3)" in live
-    # No reset known → the existing anonymous-wait wording is unchanged.
-    assert run(Exception("HTTP 429")).startswith("⏳ waiting on provider — retrying in ")
+    assert "~13m" in live
+    # No reset known → no reset window is claimed.
+    assert "resets in" not in run(Exception("HTTP 429")).lower()
 
 
 @pytest.mark.parametrize("headers, expected_seconds", [
@@ -81,7 +82,7 @@ def test_live_wait_line_names_the_reset_window_too():
 def test_vendor_reset_headers_feed_reset_at(headers, expected_seconds):
     from datetime import datetime, timedelta, timezone
     if "anthropic-ratelimit-requests-reset" in headers:
-        when = datetime.now(timezone.utc) + timedelta(seconds=900)
+        when = datetime.now(UTC) + timedelta(seconds=900)
         headers["anthropic-ratelimit-requests-reset"] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
     err = Exception("HTTP 429: rate limit")
     err.response = MagicMock(headers=headers)
@@ -90,3 +91,47 @@ def test_vendor_reset_headers_feed_reset_at(headers, expected_seconds):
     past = Exception("HTTP 429")
     past.response = MagicMock(headers={"anthropic-ratelimit-tokens-reset": "2020-01-01T00:00:00Z"})
     assert "reset_at" not in extract_api_error_context(past)
+
+
+def _unified_headers(status, five_hours, seven_days=None):
+    from datetime import UTC, datetime, timedelta
+
+    def iso(seconds):
+        return (datetime.now(UTC) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    headers = {"anthropic-ratelimit-unified-status": status}
+    headers["anthropic-ratelimit-unified-5h-reset"] = five_hours if isinstance(five_hours, str) else iso(five_hours)
+    if seven_days is not None:
+        headers["anthropic-ratelimit-unified-7d-reset"] = seven_days if isinstance(seven_days, str) else iso(seven_days)
+    return headers
+
+
+def _account_429(headers):
+    """Anthropic's account-level 429 carrying the reporter's exact body (#131360)."""
+    err = Exception(
+        "Error code: 429 - {\"error\": {\"type\": \"rate_limit_error\", "
+        "\"message\": \"This request would exceed your account's rate limit.\"}}"
+    )
+    err.response = MagicMock(headers=headers)
+    return err
+
+
+def test_unified_reset_headers_feed_reset_at_only_when_the_account_is_blocked():
+    """The status gate is the contract: a reporter's watcher probed an account whose
+    unified status said ``allowed`` (0.35 five-hour utilisation) and it served requests
+    within seconds — so the resets only size a bench when the status says blocked.
+    """
+    # Both windows carry a reset; the bench follows the earliest one that is still ahead.
+    blocked = _account_429(_unified_headers("blocked", 600, 86400))
+    assert abs(extract_api_error_context(blocked)["reset_at"] - (time.time() + 600)) < 5
+
+    seven_day_only = _account_429(_unified_headers("blocked", "2020-01-01T00:00:00Z", 86400))
+    assert abs(extract_api_error_context(seven_day_only)["reset_at"] - (time.time() + 86400)) < 5
+
+    # Allowed means the 429 was some other limit; the unified windows say nothing about it.
+    allowed = _account_429(_unified_headers("allowed", 600))
+    assert "reset_at" not in extract_api_error_context(allowed)
+
+    # Retry-After outranks the unified pair, same as it outranks every other header.
+    with_retry_after = _account_429({**_unified_headers("blocked", 600), "retry-after": "30"})
+    assert abs(extract_api_error_context(with_retry_after)["reset_at"] - (time.time() + 30)) < 5

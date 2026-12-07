@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
+import type { InterfaceTier } from '@/store/interface-mode'
 
 type NavigateLike = (to: string, options?: { replace?: boolean }) => void
 
@@ -12,14 +13,17 @@ export const NEW_CHAT_ROUTE = '/'
 export const SETTINGS_ROUTE = '/settings'
 export const COMMAND_CENTER_ROUTE = '/command-center'
 export const SESSION_IMPORT_ROUTE = '/session-import'
+export const CONNECTIONS_ROUTE = '/connections'
 export const CAPABILITIES_ROUTE = '/capabilities'
 export const MESSAGING_ROUTE = '/messaging'
 export const WEBHOOKS_ROUTE = '/webhooks'
 export const ARTIFACTS_ROUTE = '/artifacts'
 export const CRON_ROUTE = '/cron'
+export const INBOX_ROUTE = '/inbox'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
+export const DESIGN_SYSTEM_ROUTE = '/design-system'
 
 export type AppView =
   | 'session-import'
@@ -28,12 +32,15 @@ export type AppView =
   | 'capabilities'
   | 'chat'
   | 'command-center'
+  | 'connections'
   | 'cron'
+  | 'design-system'
   // A contributed (plugin) full page at its own route — NOT chat. Without this
   // distinction contributed paths fell through appViewForPath's 'chat' default,
   // so the sidebar kept a session highlighted and the titlebar kept the
   // session-title dropdown while a plugin page was showing.
   | 'extension'
+  | 'inbox'
   | 'messaging'
   | 'profiles'
   | 'settings'
@@ -46,7 +53,10 @@ export type AppRouteId =
   | 'artifacts'
   | 'capabilities'
   | 'command-center'
+  | 'connections'
   | 'cron'
+  | 'design-system'
+  | 'inbox'
   | 'messaging'
   | 'new'
   | 'profiles'
@@ -65,14 +75,17 @@ export const APP_ROUTES = [
   { id: 'new', path: NEW_CHAT_ROUTE, view: 'chat' },
   { id: 'settings', path: SETTINGS_ROUTE, view: 'settings' },
   { id: 'command-center', path: COMMAND_CENTER_ROUTE, view: 'command-center' },
+  { id: 'connections', path: CONNECTIONS_ROUTE, view: 'connections' },
   { id: 'capabilities', path: CAPABILITIES_ROUTE, view: 'capabilities' },
   { id: 'messaging', path: MESSAGING_ROUTE, view: 'messaging' },
   { id: 'webhooks', path: WEBHOOKS_ROUTE, view: 'webhooks' },
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
+  { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
-  { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' }
+  { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },
+  { id: 'design-system', path: DESIGN_SYSTEM_ROUTE, view: 'design-system' }
 ] as const satisfies readonly AppRoute[]
 
 const APP_VIEW_BY_PATH = new Map<string, AppView>(APP_ROUTES.map(route => [route.path, route.view]))
@@ -133,6 +146,27 @@ export interface SidebarNavContribution {
   label: string
   /** Route to navigate to (usually a contributed page's path). */
   path: string
+  /** `'advanced'` keeps the row out of Simple mode; unset shows it everywhere. */
+  tier?: InterfaceTier
+}
+
+// ── Contributed profile-group header — the `sidebar.profileGroup.header` area ─
+// A RENDER contribution mounted at the top of each gateway/profile group in the
+// Sessions sidebar (above its session rows) while the group is expanded. The
+// contribution's `data` is a `ProfileGroupHeaderContribution`; core calls
+// `render(route)` with the group's connection + profile so one contribution
+// serves every group. First consumer: the Bots plugin's Screen portal.
+
+export const SIDEBAR_PROFILE_GROUP_HEADER_AREA = 'sidebar.profileGroup.header'
+
+export interface ProfileGroupRoute {
+  connectionId: null | string
+  profile: string
+}
+
+/** Payload of a `sidebar.profileGroup.header` data contribution. */
+export interface ProfileGroupHeaderContribution {
+  render: (route: ProfileGroupRoute) => ReactNode
 }
 
 // Views that render as a full-screen modal card (OverlayView) over the shell.
@@ -164,9 +198,9 @@ export function hidesFixedTitlebarClusters(view: AppView): boolean {
 }
 
 /** The pathname of a router target. Every classifier below reasons about a
- *  PATH, but callers navigate to full targets (`/capabilities?tab=mcp`), and an
- *  unstripped query reaches the session-id parser — `/capabilities?tab=mcp` reads as
- *  the session `skills?tab=mcp`, so Capabilities classifies as a chat.
+ *  PATH, but callers navigate to full targets (`/capabilities?tab=connectors`), and an
+ *  unstripped query reaches the session-id parser — `/capabilities?tab=connectors` reads
+ *  as the session `skills?tab=connectors`, so Capabilities classifies as a chat.
  *  `sessionRoute` percent-encodes ids, so `?`/`#` can only start a query or a
  *  hash. */
 export function routePathname(to: string): string {

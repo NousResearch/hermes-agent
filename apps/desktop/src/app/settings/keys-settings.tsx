@@ -1,14 +1,19 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
+import type { EnvVarInfo } from '@/types/hermes'
 
 import { CredentialKeyCard, credentialPlaceholder, credentialRowLabel } from './credential-key-ui'
 import { useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
+import { SettingsCard } from './settings-card'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 // Sub-views surfaced as sidebar subnav under Tools & Keys (see settings/index.tsx).
@@ -32,8 +37,9 @@ const VIEW_CATEGORIES: Record<KeysView, readonly string[]> = {
 
 const credentialElementId = (key: string) => `credential-key-${key}`
 
-export function KeysSettings({ view }: KeysSettingsProps) {
+export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   // Shared settings "Applies to" scope: fetch + edit the selected profile's
   // env store instead of the active one (undefined → active, the default
   // path — request-shaped so the API helpers never see a primary-targeting
@@ -81,30 +87,49 @@ export function KeysSettings({ view }: KeysSettingsProps) {
     return <SettingsSkeleton sections={[{ rows: 5 }]} />
   }
 
+  const renderCard = (rows: [string, EnvVarInfo][]) => (
+    <SettingsCard classicClassName="grid gap-2" className="credential-keys-card">
+      {rows.map(([key, info]) => {
+        const label = credentialRowLabel(key, info)
+
+        return (
+          <div
+            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
+            id={credentialElementId(key)}
+            key={key}
+          >
+            <CredentialKeyCard
+              expanded={openKey === key}
+              info={info}
+              label={label}
+              onExpand={() => setOpenKey(key)}
+              onToggle={() => setOpenKey(prev => (prev === key ? null : key))}
+              placeholder={credentialPlaceholder(key, info, label)}
+              rowProps={rowProps}
+              varKey={key}
+            />
+          </div>
+        )
+      })}
+    </SettingsCard>
+  )
+
   return (
     <SettingsContent>
       <SettingsProfileScope className="mb-5" />
       {entries.length > 0 ? (
-        <div className="grid gap-2">
-          {entries.map(([key, info]) => {
-            const label = credentialRowLabel(key, info)
-
-            return (
-              <div className="scroll-mt-6 rounded-[6px]" id={credentialElementId(key)} key={key}>
-                <CredentialKeyCard
-                  expanded={openKey === key}
-                  info={info}
-                  label={label}
-                  onExpand={() => setOpenKey(key)}
-                  onToggle={() => setOpenKey(prev => (prev === key ? null : key))}
-                  placeholder={credentialPlaceholder(key, info, label)}
-                  rowProps={rowProps}
-                  varKey={key}
-                />
-              </div>
-            )
-          })}
-        </div>
+        groupBy ? (
+          groupEntries(entries, groupBy).map(([group, rows]) => (
+            <section className="credential-keys-group" key={group}>
+              <h4>{group}</h4>
+              {renderCard(rows)}
+            </section>
+          ))
+        ) : (
+          renderCard(entries)
+        )
+      ) : redesign ? (
+        <EmptyState title={t.settings.keys.empty} />
       ) : (
         <div className="rounded-lg border border-dashed border-(--ui-stroke-tertiary) px-4 py-8 text-center text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
           {t.settings.keys.empty}
@@ -116,4 +141,24 @@ export function KeysSettings({ view }: KeysSettingsProps) {
 
 interface KeysSettingsProps {
   view: KeysView
+  /** Group the keys under labelled cards, lowest `order` first (Tools › Advanced, 895:23456). */
+  groupBy?: (info: EnvVarInfo) => KeyGroup
+}
+
+export interface KeyGroup {
+  label: string
+  order: number
+}
+
+function groupEntries(entries: [string, EnvVarInfo][], groupBy: (info: EnvVarInfo) => KeyGroup) {
+  const groups = new Map<string, { order: number; rows: [string, EnvVarInfo][] }>()
+
+  for (const entry of entries) {
+    const { label, order } = groupBy(entry[1])
+    const group = groups.get(label) ?? { order, rows: [] }
+    group.rows.push(entry)
+    groups.set(label, group)
+  }
+
+  return [...groups].sort(([, a], [, b]) => a.order - b.order).map(([label, { rows }]) => [label, rows] as const)
 }

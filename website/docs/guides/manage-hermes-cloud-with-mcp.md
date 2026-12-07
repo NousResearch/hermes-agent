@@ -6,6 +6,10 @@ description: "Connect Hermes Agent to the Nous Portal MCP server so your local a
 
 # Manage Hermes Cloud with MCP
 
+Python dependency commands on this page use a
+[PM-prepared source checkout](../reference/package-management.md#developer-workflow).
+After a dependency change, reactivate the checkout and restart Hermes.
+
 [Hermes Cloud](https://portal.nousresearch.com/cloud) runs hosted Hermes Agent instances for you. Normally you manage them from the `/agents` page in the [Nous Portal](../integrations/nous-portal.md). This guide connects your **local** Hermes Agent to the Portal's MCP server so you can manage those cloud instances by just asking — "list my cloud agents", "restart the stopped one", "what's it costing me" — without leaving your terminal.
 
 It's a standard [MCP](../user-guide/features/mcp.md) server hosted by Nous Research, gated by the same OAuth login you already use for the Portal. Once connected, Hermes gets two tools it can call on your behalf.
@@ -33,7 +37,7 @@ Every call runs against **your** org with your Portal identity, and membership i
 
   ```bash
   cd ~/.hermes/hermes-agent
-  uv pip install -e ".[mcp]"
+  python -c "import pm; pm.sync_venv(['mcp'], explicit=True)"
   ```
 
 You do **not** need a separate API key or client secret — the server uses OAuth with PKCE, and the login is a browser round-trip.
@@ -70,7 +74,7 @@ hermes chat
 ```
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 Ask a read-only question to confirm the tools are live:
@@ -127,7 +131,7 @@ mcp_servers:
       include: [agents]
 ```
 
-Run `/reload-mcp` after changing the config. See [Use MCP with Hermes](./use-mcp-with-hermes.md) for the full filtering model (`include`/`exclude`, `prompts`, `resources`).
+Run `/reload mcp` after changing the config. See [Use MCP with Hermes](./use-mcp-with-hermes.md) for the full filtering model (`include`/`exclude`, `prompts`, `resources`).
 
 ## Troubleshooting
 
@@ -150,7 +154,7 @@ hermes mcp add --url https://portal.nousresearch.com/mcp --auth oauth hermes-clo
 Reload MCP inside the session and re-check:
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ```text

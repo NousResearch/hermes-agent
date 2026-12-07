@@ -56,10 +56,10 @@ def main() -> int:
     # The outer pickle wraps a dict; the inner pickle contains the actual organism
     # objects, which must be importable under their original dotted path. If you
     # ran a custom driver, make sure its module is on sys.path before calling this.
-    outer = pickle.loads(args.snapshot.read_bytes())  # noqa: S301 — gated by --i-trust-this-file
+    outer = pickle.loads(args.snapshot.read_bytes())  # noqa: S301 -- darwinian-evolver snapshots are pickles by format; this reads the user's own run output
     if not isinstance(outer, dict) or "population_snapshot" not in outer:
         sys.exit("not a darwinian-evolver snapshot (no population_snapshot key)")
-    inner = pickle.loads(outer["population_snapshot"])  # noqa: S301 — gated by --i-trust-this-file
+    inner = pickle.loads(outer["population_snapshot"])  # noqa: S301 -- inner pickle of the same user-produced snapshot
     pairs = inner["organisms"]  # list of (Organism, EvaluationResult)
 
     print(f"# organisms: {len(pairs)}\n")

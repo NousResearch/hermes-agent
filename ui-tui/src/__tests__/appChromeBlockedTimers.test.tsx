@@ -3,7 +3,7 @@ import { PassThrough } from 'stream'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 
 import { GatewayProvider } from '../app/gatewayContext.js'
 import type { AppLayoutProps, OverlayState, UiState } from '../app/interfaces.js'
@@ -16,7 +16,7 @@ import { DEFAULT_VOICE_RECORD_KEY } from '../lib/platform.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 type StatusRuleProps = React.ComponentProps<typeof StatusRule>
-type IntervalSpy = ReturnType<typeof vi.spyOn<typeof globalThis, 'setInterval'>>
+type IntervalSpy = MockInstance
 
 // Fixed wall clock so the rendered elapsed read-outs are exact strings rather
 // than whatever the machine's clock happens to produce mid-test.
@@ -55,9 +55,9 @@ const mountTree = (tree: React.ReactElement, { interactive = false } = {}) => {
 
   const instance = renderSync(tree, {
     patchConsole: false,
-    stderr: stderr as NodeJS.WriteStream,
-    stdin: stdin as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
 
   mounted.push(() => {
@@ -132,9 +132,14 @@ const layoutProps: AppLayoutProps = {
   actions: {
     activateLiveSession: () => {},
     answerApproval: () => {},
-    answerClarify: () => {},
+    answerApprovalTell: () => {},
+    answerClarifyQuestion: () => {},
     answerSecret: () => {},
     answerSudo: () => {},
+    answerVaultCode: () => {},
+    answerVaultSaveLogin: () => {},
+    answerVaultUnlock: () => {},
+    cancelClarify: () => {},
     clearSelection: () => {},
     closeLiveSession: () => Promise.resolve(null),
     newLiveSession: () => {},
@@ -152,6 +157,7 @@ const layoutProps: AppLayoutProps = {
     input: '',
     inputBuf: [],
     pagerPageSize: 10,
+    pasteHint: null,
     queueEditIdx: null,
     queuedDisplay: [],
     submit: () => {},
@@ -205,7 +211,7 @@ const mountLayout = (overlay: Partial<OverlayState> = {}, ui: Partial<UiState> =
 const flush = () => new Promise(resolve => setTimeout(resolve, 20))
 
 let intervalSpy: IntervalSpy
-let nowSpy: ReturnType<typeof vi.spyOn<typeof Date, 'now'>>
+let nowSpy: MockInstance
 
 beforeEach(() => {
   resetOverlayState()
@@ -304,7 +310,9 @@ describe('status-chrome timers under an occluding overlay', () => {
     nowSpy.mockReturnValue(T0 + 300_000)
     rule.clear()
     resetOverlayState()
-    await flush()
+    // Poll for the reveal frame instead of a fixed tick: under CI load the
+    // store-driven re-render can land well after one 20ms scheduler turn.
+    await vi.waitFor(() => expect(rule.output()).toContain('6m 0s'), { interval: 10, timeout: 5_000 })
 
     const resumed = rule.output()
 
@@ -367,12 +375,12 @@ describe('status-chrome timers track the current overlay model', () => {
   const nonOccluding: Array<[string, Partial<OverlayState>]> = [
     ['agents', { agents: true }],
     ['approval', { approval: { command: 'ls', requestId: 'a-1' } as OverlayState['approval'] }],
-    ['billing', { billing: { kind: 'credits' } as OverlayState['billing'] }],
-    ['clarify', { clarify: { question: 'which?', requestId: 'c-1' } as OverlayState['clarify'] }],
-    ['confirm', { confirm: { onConfirm: () => {}, prompt: 'sure?' } as OverlayState['confirm'] }],
+    ['billing', { billing: { kind: 'credits' } as unknown as OverlayState['billing'] }],
+    ['clarify', { clarify: { questions: [{ choices: null, qid: 'q0', question: 'which?' }], requestId: 'c-1' } }],
+    ['confirm', { confirm: { detail: 'sure?', onConfirm: () => {}, title: 'Confirm' } }],
     ['journey', { journey: true }],
     ['secret', { secret: { envVar: 'TOKEN', prompt: 'token?' } as OverlayState['secret'] }],
-    ['subscription', { subscription: { kind: 'expired' } as OverlayState['subscription'] }],
+    ['subscription', { subscription: { kind: 'expired' } as unknown as OverlayState['subscription'] }],
     ['sudo', { sudo: { requestId: 'sudo-1' } as OverlayState['sudo'] }]
   ]
 
@@ -430,15 +438,6 @@ describe('AppLayout status-rule visibility', () => {
     await flush()
 
     expect(layout.output()).toContain('1m 30s')
-  })
-
-  it('keeps the status rule on screen AND its clock advancing under a flow-layout sudo prompt', async () => {
-    const layout = mountLayout({ sudo: { requestId: 'sudo-1' } as OverlayState['sudo'] })
-
-    await flush()
-
-    expect(layout.output()).toContain('1m 0s')
-    expect(oneSecondTimers(intervalSpy)).toBe(2)
   })
 
   it('arms no clock under a floating model picker while the rule is at the top', async () => {

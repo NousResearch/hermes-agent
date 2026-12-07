@@ -15,7 +15,8 @@ import {
 const LONG_PRESS_MS = 360
 const LONG_PRESS_MOVE_TOLERANCE = 10
 // Upward drag distance from the docked composer that peels it off into a float.
-const PEEL_OUT_PX = 16
+// Deliberate, not a brush: 16px undocked it on stray click-drags (#101318).
+const PEEL_OUT_PX = 48
 const DOCK_ZONE_BOTTOM_PX = 72
 // How close the composer's center must be to the viewport center (px) to count as
 // "over the dock". Kept tight so the bottom-left/right corners stay free.
@@ -254,7 +255,7 @@ export function useComposerPopoutGestures({
     [clearTimer, poppedOut]
   )
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     // Coalesce drag updates to one per frame — pointermove can fire several times
     // between paints on high-Hz mice, and each update re-renders + clamps.

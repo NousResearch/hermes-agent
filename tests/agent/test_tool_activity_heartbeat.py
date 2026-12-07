@@ -110,10 +110,13 @@ def test_heartbeat_touches_periodically_and_stops():
 
     touches: list = []
     stop = threading.Event()
+    repeated = threading.Event()
 
     class _Agent:
         def _touch_activity(self, desc):
             touches.append(desc)
+            if len(touches) >= 2:
+                repeated.set()
 
     thread = threading.Thread(
         target=te._run_tool_activity_heartbeat,
@@ -122,15 +125,15 @@ def test_heartbeat_touches_periodically_and_stops():
         daemon=True,
     )
     thread.start()
-    time.sleep(0.12)
-    stop.set()
-    thread.join(timeout=1.0)
+    try:
+        assert repeated.wait(5), "heartbeat did not repeat"
+    finally:
+        stop.set()
+        thread.join(timeout=5)
 
     assert not thread.is_alive(), "heartbeat thread did not exit on stop"
     assert len(touches) >= 2, f"expected periodic touches, got {len(touches)}"
-    n = len(touches)
-    time.sleep(0.1)
-    assert len(touches) == n, "heartbeat kept touching after stop_event set"
+    assert all(touch == "tool running: terminal" for touch in touches)
 
 
 def test_slow_tool_call_refreshes_activity_during_execution(monkeypatch):
@@ -279,7 +282,7 @@ def test_heartbeat_exits_once_worker_tid_is_interrupted():
     the inactivity watchdog pinned for the rest of the run.
     """
     import agent.tool_executor as te
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     touches: list = []
     stop = threading.Event()
@@ -317,7 +320,7 @@ def test_sequential_timeout_stops_abandoned_workers_heartbeat(monkeypatch):
 
     monkeypatch.setattr(te, "_TOOL_ACTIVITY_HEARTBEAT_INTERVAL_S", 0.05)
     monkeypatch.setattr(te, "_SEQUENTIAL_INTERRUPT_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(te, "_resolve_sequential_tool_timeout", lambda: 0.3)
+    monkeypatch.setattr(te, "_resolve_sequential_tool_timeout", lambda: 2.0)
     monkeypatch.setattr(te, "_emit_terminal_post_tool_call", lambda agent, **kw: None)
     # The middleware's execution seam: ``_run_with_activity_heartbeat`` around ``execute`` on the worker.
     monkeypatch.setattr(
@@ -346,11 +349,15 @@ def test_sequential_timeout_stops_abandoned_workers_heartbeat(monkeypatch):
     agent = _Agent()
     release = threading.Event()
     try:
+        # A foreground terminal call declares a deadline floor (its command timeout + grace, 185 s
+        # by default) that would lift the 2 s deadline; a background spawn declares none.
         managed = te._run_sequential_tool_execution_middleware(
-            agent, function_name="terminal", function_args={}, effective_task_id="t",
+            agent, function_name="terminal", function_args={"background": True}, effective_task_id="t",
             tool_call_id="tc1", execute=lambda args: release.wait() or "late",
         )
         abandoned_at = time.monotonic()
+        # Positive control: a worker the deadline cancelled before it started never had a heartbeat to stop.
+        assert any(d.startswith("tool running:") for ts, d in agent.stamps if ts <= abandoned_at), agent.stamps
         assert isinstance(managed.result, te._ToolTimeoutResult)
         time.sleep(0.3)  # several heartbeat intervals past abandonment
         late = [d for ts, d in agent.stamps if ts > abandoned_at + 0.06 and d.startswith("tool running:")]

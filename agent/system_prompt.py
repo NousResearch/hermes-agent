@@ -582,6 +582,53 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
     return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
 
 
+def _agent_is_headless_kanban(agent: Any) -> bool:
+    """Whether *agent* is a headless Kanban worker that can never receive mid-turn user steers.
+
+    Managed Kanban workers run out-of-process (``platform="kanban"``, ``policy.source="kanban"``)
+    where ``session.steer`` refuses with ``unsupported_control``, and CLI-dispatched workers carry
+    an owned task (``_kanban_worker_guidance`` / ``HERMES_SESSION_SOURCE="kanban"``) with no live
+    steering channel. Delegated children (``platform="subagent"``) keep the steering note because
+    their parent can steer them, even inside the parent worker's policy scope.
+    """
+    platform = getattr(agent, "platform", None)
+    if platform == "subagent":
+        return False
+    if platform == "kanban":
+        return True
+    if bool(getattr(agent, "_kanban_worker_guidance", "")):
+        return True
+    cached = getattr(agent, "_headless_kanban_session", None)
+    if isinstance(cached, bool):
+        return cached
+    result = False
+    try:
+        from agent.delegation_context import is_dispatcher_owned_worker_context
+    except ImportError:
+        dispatcher_owned = True
+    else:
+        dispatcher_owned = is_dispatcher_owned_worker_context()
+    if dispatcher_owned:
+        policy = None
+        try:
+            from gateway.session_policy import active_policy
+        except ImportError:
+            pass
+        else:
+            policy = active_policy()
+        if policy is not None:
+            result = policy.source == "kanban"
+        else:
+            try:
+                from gateway.session_context import get_session_env
+            except ImportError:
+                result = os.environ.get("HERMES_SESSION_SOURCE") == "kanban"
+            else:
+                result = str(get_session_env("HERMES_SESSION_SOURCE", "") or "") == "kanban"
+    agent._headless_kanban_session = result
+    return result
+
+
 def _guidance_parts(agent: Any) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
@@ -596,10 +643,15 @@ def _guidance_parts(agent: Any) -> list[str]:
     if not agent.valid_tool_names:
         return parts
     # Steering only lands inside tool results, so only reachable with tools. A one-shot has nobody to
-    # steer it, and a cron agent is never in any live-session map a steer is routed through: teaching
-    # either the trusted marker only gives the model a format to imitate and then obey (#82877).
+    # steer it, a cron agent is never in any live-session map a steer is routed through, and a headless
+    # Kanban worker runs out-of-process with session.steer refused (unsupported_control): teaching any
+    # of them the trusted marker only gives the model a format to imitate and then obey (#82877).
     from agent.oneshot_footprint import agent_is_oneshot
-    if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
+    if (
+        getattr(agent, "platform", None) != "cron"
+        and not agent_is_oneshot(agent)
+        and not _agent_is_headless_kanban(agent)
+    ):
         parts.append(STEER_CHANNEL_NOTE)
     # agent.tool_use_enforcement / agent.execution_guidance: "auto" (default)
     # matches the hardcoded model lists; true/false force; a list gives custom

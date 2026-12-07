@@ -251,6 +251,80 @@ class TestSteerChannelNote:
             stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
             assert "STEER" in stable, platform
 
+    def test_kanban_platform_session_is_not_taught_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="kanban"))
+        assert "STEER" not in stable
+
+    def test_kanban_policy_source_omits_steer_marker_and_stays_stable_on_rebuild(self, monkeypatch, tmp_path):
+        from dataclasses import replace
+
+        from agent import system_prompt
+        from gateway.session_policy import build_policy, policy_scope
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        base_policy = build_policy({"source": "cli", "cwd": str(tmp_path), "model": "m"}, {})
+        kanban_policy = replace(base_policy, source="kanban", platform="cli")
+        agent = _make_agent(valid_tool_names=["read_file"], platform="cli")
+        with policy_scope(kanban_policy):
+            stable = _stable_prompt(agent)
+        assert "STEER" not in stable
+        # Later prompt rebuild (e.g. compression) outside policy_scope stays byte-stable.
+        assert "STEER" not in _stable_prompt(agent)
+
+    def test_kanban_worker_guidance_and_session_source_env_omit_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        guided = _make_agent(
+            valid_tool_names=["read_file", "kanban_show"],
+            platform="cli",
+            _kanban_worker_guidance="KANBAN",
+        )
+        assert "STEER" not in _stable_prompt(guided)
+
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
+        env_worker = _make_agent(valid_tool_names=["read_file"], platform="cli")
+        assert "STEER" not in _stable_prompt(env_worker)
+
+    def test_kanban_delegated_subagent_keeps_the_steer_marker(self, monkeypatch, tmp_path):
+        from dataclasses import replace
+
+        from agent import system_prompt
+        from agent.delegation_context import delegated_child_context
+        from gateway.session_policy import build_policy, policy_scope
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
+        base_policy = build_policy({"source": "cli", "cwd": str(tmp_path), "model": "m"}, {})
+        kanban_policy = replace(base_policy, source="kanban", platform="cli")
+        with policy_scope(kanban_policy), delegated_child_context():
+            child = _make_agent(valid_tool_names=["read_file"], platform="subagent")
+            stable = _stable_prompt(child)
+        assert "STEER" in stable
+
+    def test_interactive_sessions_with_kanban_tools_keep_the_steer_marker(self, monkeypatch, tmp_path):
+        from agent import system_prompt
+        from gateway.session_policy import build_policy, policy_scope
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        for platform in ("cli", "desktop", "tui", "telegram"):
+            agent = _make_agent(
+                valid_tool_names=["read_file", "kanban_show"],
+                platform=platform,
+                _kanban_worker_guidance="",
+            )
+            assert "STEER" in _stable_prompt(agent), platform
+
+        # Active interactive policy wins over a stray process env var.
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
+        cli_policy = build_policy({"source": "cli", "cwd": str(tmp_path), "model": "m"}, {})
+        with policy_scope(cli_policy):
+            agent = _make_agent(valid_tool_names=["read_file"], platform="cli")
+            assert "STEER" in _stable_prompt(agent)
+
 
 def _init_code_repo(path):
     """A git repo that actually holds code — the coding posture requires a source

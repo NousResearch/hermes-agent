@@ -479,11 +479,34 @@ def _launch_env_only_credentials(home, env):
     return {k: v for k, v in missing.items() if k not in plain}
 
 
-def _interrupted_before_bootstrap(authority, row, cause=None):
-    authority.pending_results[row['admission_id']] = {
-        'result': {'final_response': '', 'interrupted': True, **({'interrupt_message': cause} if cause else {})},
-        'usage': {}}
+async def _interrupted_before_bootstrap(authority, row, cause=None, policy=None):
+    result = {'final_response': '', 'interrupted': True, **({'interrupt_message': cause} if cause else {})}
+    await _note_owner_stop(authority, policy, result)
+    authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
     return ''
+
+
+async def _note_owner_stop(authority, policy, result):
+    """Note on a Kanban card's run that this owner's planned restart or shutdown stopped its turn.
+
+    Awaited before the admission settles: the settled turn lets the worker exit, and the next
+    dispatcher tick books the run. With the note it books a host loss, which spends none of the
+    card's failure budget. A user's Stop carries no cause and is not noted. A busy board holds
+    settlement ``LOSS_RECORD_WAIT_S`` at most (the write carries on, tracked); a note that lands
+    late is read by no booking, so the loss counts.
+    """
+    if not (getattr(policy, 'kanban_json', None) and result.get('interrupted')):
+        return
+    # Read at settlement, from the module already loaded (gateway.run is the gateway's own).
+    from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART, _INTERRUPT_REASON_GATEWAY_SHUTDOWN
+    cause = {_INTERRUPT_REASON_GATEWAY_RESTART: 'gateway_restart',
+             _INTERRUPT_REASON_GATEWAY_SHUTDOWN: 'gateway_shutdown'}.get(result.get('interrupt_message'))
+    if cause is None:
+        return
+    from gateway.session_kanban import record_owner_stop
+    from gateway.session_runtime_workers import track_mutation
+    note = track_mutation(authority, asyncio.to_thread(record_owner_stop, policy, cause))
+    await asyncio.wait({note}, timeout=LOSS_RECORD_WAIT_S)
 
 
 def _latched_stop_cause(authority, session_id, generation):
@@ -558,7 +581,7 @@ def _mark_spawning(authority, ref, row):
     return spawning
 
 
-def _stopped_before_spawn(authority, ref, row):
+async def _stopped_before_spawn(authority, ref, row, policy):
     """A Stop latched for this generation while it had no worker (a gateway stop during ``@``
     expansion, or a user's Stop): consume it and record the interrupted result, never spawning."""
     generation = row.get('generation')
@@ -567,7 +590,7 @@ def _stopped_before_spawn(authority, ref, row):
         return False
     del stops[ref.session_id]
     authority._managed_spawning.pop(ref.session_id, None)
-    _interrupted_before_bootstrap(authority, row, _latched_stop_cause(authority, ref.session_id, generation))
+    await _interrupted_before_bootstrap(authority, row, _latched_stop_cause(authority, ref.session_id, generation), policy)
     return True
 
 
@@ -604,7 +627,7 @@ async def _settle_lost(authority, row, scope, recording):
         await tracked_write(authority, partial(lose_admission_worker, authority, row, scope))
 
 
-async def _spawn_registered_worker(authority, ref, row):
+async def _spawn_registered_worker(authority, ref, row, policy):
     """Spawn the turn's child and register it for Stops: ``(worker, process)``, or None when the spawn was cancelled (the
     interrupted result is already recorded). The generation stays marked spawning until registration."""
     spawning = _mark_spawning(authority, ref, row)
@@ -621,7 +644,7 @@ async def _spawn_registered_worker(authority, ref, row):
     except asyncio.CancelledError:
         # acquire_process owns late-child cleanup; no bootstrap or reservation was sent.
         spawning.pop(ref.session_id, None)
-        _interrupted_before_bootstrap(authority, row, _latched_stop_cause(authority, ref.session_id, generation))
+        await _interrupted_before_bootstrap(authority, row, _latched_stop_cause(authority, ref.session_id, generation), policy)
         return None
     except BaseException:
         spawning.pop(ref.session_id, None)
@@ -708,9 +731,9 @@ async def execute_managed(authority, ref, row, policy):
         authority._managed_spawning.pop(ref.session_id, None)
         authority.pending_results[row['admission_id']] = {'result': refused_turn_result(row, refusal), 'usage': {}}
         return refusal
-    if _stopped_before_spawn(authority, ref, row):
+    if await _stopped_before_spawn(authority, ref, row, policy):
         return ''
-    spawned = await _spawn_registered_worker(authority, ref, row)
+    spawned = await _spawn_registered_worker(authority, ref, row, policy)
     if spawned is None:
         return ''
     worker, process = spawned
@@ -770,6 +793,7 @@ async def execute_managed(authority, ref, row, policy):
                 with suppress(subprocess.TimeoutExpired):
                     await asyncio.to_thread(process.wait, 10)
                 accepted = _with_stop_cause(accepted, worker)
+                await _note_owner_stop(authority, policy, accepted)  # its cause is the owner's (worker.stop_cause)
                 await _finalize_managed_refusal(authority, scope['session_id'], accepted)
                 # Like in-process execution, settlement belongs to the drain's stream lock.
                 authority.pending_results[row['admission_id']] = {
@@ -787,7 +811,7 @@ async def execute_managed(authority, ref, row, policy):
                     isinstance(exc, AuthorityRefusal) and exc.reason == 'managed_worker_stopped'):
                 # Stopped before the child ever received its bootstrap: nothing executed, so
                 # this settles like an ordinary interrupted turn (the finally kills the child).
-                return _interrupted_before_bootstrap(authority, row, worker.stop_cause)
+                return await _interrupted_before_bootstrap(authority, row, worker.stop_cause, policy)
             _record_lost_attempt(authority, policy, exc, reason, scope)  # nothing bound: a late note is dropped, never misbooked
             raise
         await _settle_lost(authority, row, scope, _record_lost_attempt(authority, policy, exc, reason, scope))

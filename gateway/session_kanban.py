@@ -360,6 +360,34 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
         logging.getLogger(__name__).exception('kanban worker_lost record failed')
 
 
+def record_owner_stop(policy, cause):
+    """Append a run-scoped ``owner_stop`` event: this owner stopped the card's turn for a planned
+    gateway restart or shutdown (``cause``: ``gateway_restart`` / ``gateway_shutdown``).
+
+    The dispatcher books a loss with this note as a host loss
+    (``hermes_cli.kanban_owner_recovery.owner_stop_cause``), not as the card's failure. Same guards
+    as ``record_worker_loss``: dropped when the card has moved past the run, never raises.
+    """
+    try:
+        context = json.loads(policy.kanban_json or 'null')
+        if not context:
+            return
+        from hermes_cli.kanban_db_connect import connect_closing
+        from hermes_cli import kanban_db as kb
+        run_id = int(context['run_id'])
+        with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
+            row = conn.execute('SELECT status, current_run_id FROM tasks WHERE id=?',
+                               (context['task_id'],)).fetchone()
+            if row is None or row[0] != 'running' or row[1] != run_id:
+                return
+            kb._append_event(conn, context['task_id'], 'owner_stop',
+                             {'cause': cause, 'claim_lock': context['claim_lock'], 'run_id': run_id},
+                             run_id=run_id)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception('kanban owner_stop record failed')
+
+
 def _bound_worker_matches(conn, context):
     import os
     row = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_bound' ORDER BY id DESC LIMIT 1",

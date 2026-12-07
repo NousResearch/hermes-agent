@@ -1208,7 +1208,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           </Button>
           {advanced ? (
             <div
-              className="grid gap-3 rounded-[var(--portal-radius-card)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad)]"
+              className="grid gap-3 rounded-[var(--portal-radius-card,0.375rem)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad,0.75rem)]"
               data-slot="advanced-profile-frame"
             >
               <SegmentedControl
@@ -1337,7 +1337,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             </div>
           ) : null}
         </div>
-        <DialogFooter className="border-t border-(--portal-stroke-divider) pt-4">
+        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
           <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
             {t.common.cancel}
           </Button>

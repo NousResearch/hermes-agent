@@ -233,14 +233,14 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
           </Button>
           {advanced ? (
             <div
-              className="rounded-[var(--portal-radius-card)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad)]"
+              className="rounded-[var(--portal-radius-card,0.375rem)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad,0.75rem)]"
               data-slot="advanced-profile-frame"
             >
               <AdvancedProfileConfig bot={bot} setState={setAdv} state={adv} />
             </div>
           ) : null}
         </div>
-        <DialogFooter className="border-t border-(--portal-stroke-divider) pt-4">
+        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
           <Button disabled={busy} onClick={onClose} variant="ghost">
             {t.common.cancel}
           </Button>

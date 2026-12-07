@@ -91,7 +91,9 @@ function expectFooterSeparation() {
   const footer = window.document.querySelector<HTMLElement>('[data-slot="dialog-footer"]')
 
   expect(footer).toBeTruthy()
+  expect(footer!.getAttribute('data-divider')).toBe('true')
   expect(footer!.className).toContain('border-t')
+  expect(footer!.className).toContain('border-(--portal-stroke-divider,var(--ui-stroke-secondary))')
   expect(footer!.className).toContain('pt-4')
 }
 
@@ -100,8 +102,8 @@ function expectAdvancedFrame() {
   const frame = window.document.querySelector<HTMLElement>('[data-slot="advanced-profile-frame"]')
 
   expect(frame).toBeTruthy()
-  expect(frame!.className).toContain('p-[var(--portal-settings-card-pad)]')
-  expect(frame!.className).toContain('rounded-[var(--portal-radius-card)]')
+  expect(frame!.className).toContain('p-[var(--portal-settings-card-pad,0.75rem)]')
+  expect(frame!.className).toContain('rounded-[var(--portal-radius-card,0.375rem)]')
 }
 
 const editBot = { connectionId: 'local', name: 'fixture-bot' } as const
@@ -183,7 +185,7 @@ describe('embedded Capabilities frame', () => {
     expect(frame).toBeTruthy()
     expect(frame!.getAttribute('data-slot')).toBe('capabilities-frame')
     expect(frame!.className).toContain('capabilities-frame')
-    expect(frame!.className).toContain('rounded-[var(--portal-radius-card)]')
+    expect(frame!.className).toContain('rounded-[var(--portal-radius-card,0.375rem)]')
     expect(frame!.className).not.toMatch(/\bresize(-[xy])?\b/)
     expect(frame!.style.resize).toBe('')
     // jsdom drops `min()` values from the CSSOM; the raw attribute still shows
@@ -196,9 +198,35 @@ describe('embedded Capabilities frame', () => {
     // without the page text edge that cancels on the frame border. The rule is
     // scoped to the dialog frame class, so the standalone page is untouched.
     const css = readFileSync(resolve(process.cwd(), 'src/app/capabilities/ui/page.css'), 'utf8')
-    const rule = /\.capabilities-frame\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    const rule = /:root\[data-shell='portal'\] \.capabilities-frame \{([^}]*)\}/.exec(css)?.[1] ?? ''
 
     expect(rule).toContain('padding-block: var(--portal-settings-card-pad, 1rem)')
     expect(rule).toContain('padding-inline: var(--page-content-inset, 1.5rem)')
+  })
+
+  it('gives the frame the one scroller and unclips the embedded page shell', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/app/capabilities/ui/page.css'), 'utf8')
+
+    // The dialog frame scrolls; the shell inside must grow to its content or it
+    // clips the card's 24px bleed.
+    expect(css).toMatch(
+      /:root\[data-shell='portal'\] \.capabilities-frame > section \{[^}]*height: auto;[^}]*overflow: visible;/s
+    )
+    expect(css).toMatch(
+      /:root\[data-shell='portal'\] \.capabilities-frame \.page-search-body \{[^}]*flex: none;[^}]*overflow: visible;/s
+    )
+    // ClassicPageHeader's window-titlebar and page-gutter padding would double the
+    // frame inset and knock the tab strip off the section text edge.
+    expect(css).toMatch(
+      /:root\[data-shell='portal'\] \.capabilities-frame > section > \.shrink-0 > div \{[^}]*padding-inline: 0;[^}]*padding-top: 0/s
+    )
+  })
+
+  it('lets a divided dialog footer keep its 1rem above the actions', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-floating.css'), 'utf8')
+
+    expect(css).toMatch(
+      /:root\[data-shell='portal'\] \[data-slot='dialog-footer'\]\[data-divider\] \{\s*padding-top: var\(--portal-settings-card-pad\);/s
+    )
   })
 })

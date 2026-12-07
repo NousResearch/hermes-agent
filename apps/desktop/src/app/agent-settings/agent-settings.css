@@ -219,6 +219,12 @@
   font-size: var(--portal-type-body-size);
 }
 
+/* The shared menu row (portal-floating.css, 0,3,0) sets a 4px block pad on every portal menu row;
+   this row keeps its own 8px pad, and Compact trims it to 4px. */
+:root[data-shell='portal'] .agent-overview-menu [data-slot='dropdown-menu-item'] {
+  padding-block: calc(0.5rem - var(--portal-row-trim, 0px));
+}
+
 /* Every agent page body ends like a Settings page: the last row clears the stage edge by the
    page's end space. */
 .agent-management-scroll,

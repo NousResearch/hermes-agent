@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -404,5 +405,57 @@ describe('Compact spacing reaches every list', () => {
     expect(firstComponent(raw)).toBe('var(--portal-settings-row-pad)')
     expect(resolvePx(firstComponent(raw), defaultTokens)).toBe(12)
     expect(resolvePx(firstComponent(raw), compactTokens)).toBe(8)
+  })
+})
+
+/**
+ * The rows above are each read from their own rule; this checks the cascade between rules. The
+ * real sheets go into a jsdom document as <style> elements, so the browser cascade (selector
+ * matching and specificity) picks each declaration, and the test only resolves the winner's tokens.
+ */
+describe('Compact spacing in the rendered cascade', () => {
+  const MENU_SHEETS = ['app/redesign/portal-floating.css', 'app/agent-settings/agent-settings.css']
+
+  function renderMenu(compact: boolean): { generic: HTMLElement; overview: HTMLElement } {
+    document.head.innerHTML = ''
+
+    for (const path of MENU_SHEETS) {
+      const style = document.createElement('style')
+      // Unlayered rules only: they are the ones that beat Tailwind's layered utilities.
+      style.textContent = withoutAtRules(read(path))
+      document.head.append(style)
+    }
+
+    document.documentElement.setAttribute('data-shell', 'portal')
+    document.documentElement.removeAttribute('data-portal-density')
+
+    if (compact) {
+      document.documentElement.setAttribute('data-portal-density', 'compact')
+    }
+
+    document.body.innerHTML = `
+      <div data-slot="dropdown-menu-content"><div data-slot="dropdown-menu-item" id="generic">Rename</div></div>
+      <div data-slot="dropdown-menu-content" class="agent-overview-menu">
+        <div data-slot="dropdown-menu-item" id="overview">Duplicate agent</div>
+      </div>`
+
+    return {
+      generic: document.getElementById('generic')!,
+      overview: document.getElementById('overview')!
+    }
+  }
+
+  const blockPad = (el: HTMLElement, compact: boolean) =>
+    resolvePx(normalize(getComputedStyle(el).getPropertyValue('padding-block')), compact ? compactTokens : defaultTokens)
+
+  it('trims a generic menu row from 4px to 2px block padding', () => {
+    expect(blockPad(renderMenu(false).generic, false)).toBe(4)
+    expect(blockPad(renderMenu(true).generic, true)).toBe(2)
+  })
+
+  it('keeps the Agent overview menu rows at 8px block padding by default and 4px under Compact', () => {
+    // The shared menu row rule (portal-floating.css) must not win over the overview menu's own pad.
+    expect(blockPad(renderMenu(false).overview, false)).toBe(8)
+    expect(blockPad(renderMenu(true).overview, true)).toBe(4)
   })
 })

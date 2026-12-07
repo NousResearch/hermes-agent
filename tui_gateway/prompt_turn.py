@@ -289,17 +289,24 @@ def _route_turn_documents(agent, run_message: Any, docs: list[dict[str, str]]) -
     except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError):
         native_ok = False
 
+    from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN, is_safe_native_pdf_bytes
+    from tools.media_io import (
+        MAX_NATIVE_MEDIA_RAW_BYTES,
+        MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
+        read_file_bounded_nofollow,
+    )
     doc_parts: list[dict[str, Any]] = []
     fallback_lines: list[str] = []
+    remaining_bytes = MAX_NATIVE_MEDIA_TURN_RAW_BYTES
     for item in docs:
         raw_path = str(item.get("path") or "")
         filename = str(item.get("filename") or _Path(raw_path).name or "document.pdf")
         mime_type = str(item.get("mime_type") or "application/pdf")
-        if native_ok and raw_path:
-            from agent.native_media_refs import is_safe_native_pdf_bytes
-            from tools.media_io import MAX_NATIVE_MEDIA_RAW_BYTES, read_file_bounded_nofollow
-            data = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+        file_cap = min(MAX_NATIVE_MEDIA_RAW_BYTES, remaining_bytes)
+        if native_ok and raw_path and len(doc_parts) < MAX_NATIVE_ATTACHMENTS_PER_TURN and file_cap > 0:
+            data = read_file_bounded_nofollow(raw_path, max_bytes=file_cap)
             if data is not None and (mime_type != "application/pdf" or is_safe_native_pdf_bytes(data)):
+                remaining_bytes = max(0, remaining_bytes - len(data))
                 doc_parts.append({
                     "type": "document",
                     "mime_type": mime_type,

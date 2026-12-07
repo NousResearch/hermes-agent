@@ -17,6 +17,7 @@ from agent.image_routing import (
     supports_video_in_user_turns,
 )
 from agent.native_media_refs import (
+    MAX_NATIVE_ATTACHMENTS_PER_TURN,
     is_safe_native_pdf_bytes,
     materialize_native_media_records,
     native_user_media_flags,
@@ -25,12 +26,13 @@ from agent.native_media_refs import (
 from hermes_cli import config as _hermes_config
 from tools.media_io import (
     MAX_NATIVE_MEDIA_RAW_BYTES,
+    MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
     NATIVE_VIDEO_EXT_MIME,
     is_valid_audio_bytes,
     is_valid_pdf_bytes,
     is_valid_video_bytes,
     normalize_audio_mime,
-    peek_file_header_nofollow,
+    peek_file_header_and_size_nofollow,
     read_file_bounded_nofollow,
 )
 
@@ -77,6 +79,118 @@ def _resolve_runtime_readonly(runner: Any, *, source: Any, session_key: str) -> 
     return fn(source=source, session_key=session_key)
 
 
+class _TurnMediaBudget:
+    """Tracks remaining native attachment count and aggregate raw-byte ceiling for one turn."""
+
+    def __init__(self, max_attachments: int, max_total_bytes: int) -> None:
+        self.remaining_count = max(0, max_attachments)
+        self.remaining_bytes = max(0, max_total_bytes)
+
+    def file_limit(self) -> int:
+        if self.remaining_count <= 0 or self.remaining_bytes <= 0:
+            return 0
+        return min(MAX_NATIVE_MEDIA_RAW_BYTES, self.remaining_bytes)
+
+    def consume(self, size: int) -> None:
+        self.remaining_count = max(0, self.remaining_count - 1)
+        self.remaining_bytes = max(0, self.remaining_bytes - max(0, size))
+
+
+def _queue_inbound_audio(
+    runner: Any,
+    audio_file_paths: list[str],
+    audio_native: bool,
+    mime_by_path: dict[str, str],
+    names: dict[str, str],
+    queued: list[dict[str, str]],
+    budget: _TurnMediaBudget,
+) -> list[str]:
+    remaining: list[str] = []
+    seen: set[str] = set()
+    for path in audio_file_paths:
+        if audio_native:
+            if path in seen:
+                continue
+            peeked = peek_file_header_and_size_nofollow(path, max_file_bytes=budget.file_limit())
+            if peeked is not None and is_valid_audio_bytes(peeked[0]):
+                declared = mime_by_path.get(path, "")
+                raw_mime = declared if declared.lower().startswith("audio/") else (mimetypes.guess_type(path)[0] or "audio/mpeg")
+                mime = normalize_audio_mime(raw_mime)
+                if mime.startswith("audio/"):
+                    display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
+                    queued.append({"kind": "audio", "path": path, "mime_type": mime, "filename": display})
+                    seen.add(path)
+                    budget.consume(peeked[1])
+                    continue
+        remaining.append(path)
+    return remaining
+
+
+def _queue_inbound_videos(
+    runner: Any,
+    videos: list[str],
+    video_native: bool,
+    mime_by_path: dict[str, str],
+    names: dict[str, str],
+    queued: list[dict[str, str]],
+    budget: _TurnMediaBudget,
+) -> list[str]:
+    remaining: list[str] = []
+    seen: set[str] = set()
+    for path in videos:
+        if video_native:
+            if path in seen:
+                continue
+            peeked = peek_file_header_and_size_nofollow(
+                path, max_file_bytes=budget.file_limit(), header_bytes=256,
+            )
+            if peeked is not None and is_valid_video_bytes(peeked[0]):
+                declared = str(mime_by_path.get(path, "")).split(";", 1)[0].strip().lower()
+                ext = os.path.splitext(path)[1].lower()
+                mime = (
+                    declared
+                    if declared.startswith("video/")
+                    else (NATIVE_VIDEO_EXT_MIME.get(ext) or mimetypes.guess_type(path)[0] or "video/mp4")
+                )
+                if mime.startswith("video/"):
+                    display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
+                    queued.append({"kind": "video", "path": path, "mime_type": mime, "filename": display})
+                    seen.add(path)
+                    budget.consume(peeked[1])
+                    continue
+        remaining.append(path)
+    return remaining
+
+
+def _queue_inbound_pdfs(
+    runner: Any,
+    event_urls: list[str],
+    event_types: list[str],
+    names: dict[str, str],
+    queued: list[dict[str, str]],
+    budget: _TurnMediaBudget,
+) -> set[str]:
+    native_pdf_paths: set[str] = set()
+    for i, path in enumerate(event_urls):
+        if path in native_pdf_paths:
+            continue
+        mtype = event_types[i] if i < len(event_types) else ""
+        if not _is_pdf_candidate(path, mtype):
+            continue
+        file_cap = budget.file_limit()
+        peeked = peek_file_header_and_size_nofollow(path, max_file_bytes=file_cap)
+        if peeked is None or not is_valid_pdf_bytes(peeked[0]):
+            continue
+        raw_pdf = read_file_bounded_nofollow(path, max_bytes=file_cap)
+        if raw_pdf is None or not is_safe_native_pdf_bytes(raw_pdf):
+            continue
+        display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
+        queued.append({"kind": "document", "path": path, "mime_type": "application/pdf", "filename": display})
+        native_pdf_paths.add(path)
+        budget.consume(len(raw_pdf))
+    return native_pdf_paths
+
+
 def prepare_inbound_native_media(
     runner: Any,
     event: Any,
@@ -84,6 +198,9 @@ def prepare_inbound_native_media(
     session_key: str,
     audio_file_paths: list[str],
     video_file_paths: list[str] | None = None,
+    *,
+    max_attachments: int = MAX_NATIVE_ATTACHMENTS_PER_TURN,
+    max_total_bytes: int = MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
 ) -> tuple[list[str], list[str], set[str], list[dict[str, str]]]:
     """Identify eligible inbound audio files, video files, and PDFs for native attachment without mutating session state.
 
@@ -131,72 +248,27 @@ def prepare_inbound_native_media(
         return audio_file_paths, videos, set(), []
 
     queued: list[dict[str, str]] = []
-    remaining_audio: list[str] = []
-    remaining_video: list[str] = []
-    seen_audio: set[str] = set()
-    seen_video: set[str] = set()
+    budget = _TurnMediaBudget(max_attachments, max_total_bytes)
     names = runner._inbound_original_names(event)
-    event_urls = list(getattr(event, "media_urls", None) or ())
-    event_types = list(getattr(event, "media_types", None) or ())
-    mime_by_path = {
+    event_urls: list[str] = list(getattr(event, "media_urls", None) or ())
+    event_types: list[str] = list(getattr(event, "media_types", None) or ())
+    mime_by_path: dict[str, str] = {
         p: str(event_types[i])
         for i, p in enumerate(event_urls)
         if i < len(event_types) and event_types[i]
     }
 
-    for path in audio_file_paths:
-        if audio_native:
-            if path in seen_audio:
-                continue
-            head = peek_file_header_nofollow(path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
-            if head is not None and is_valid_audio_bytes(head):
-                declared = mime_by_path.get(path, "")
-                raw_mime = declared if declared.lower().startswith("audio/") else (mimetypes.guess_type(path)[0] or "audio/mpeg")
-                mime = normalize_audio_mime(raw_mime)
-                if mime.startswith("audio/"):
-                    display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
-                    queued.append({"kind": "audio", "path": path, "mime_type": mime, "filename": display})
-                    seen_audio.add(path)
-                    continue
-        remaining_audio.append(path)
-
-    for path in videos:
-        if video_native:
-            if path in seen_video:
-                continue
-            head = peek_file_header_nofollow(path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES, header_bytes=256)
-            if head is not None and is_valid_video_bytes(head):
-                declared = str(mime_by_path.get(path, "")).split(";", 1)[0].strip().lower()
-                ext = os.path.splitext(path)[1].lower()
-                mime = (
-                    declared
-                    if declared.startswith("video/")
-                    else (NATIVE_VIDEO_EXT_MIME.get(ext) or mimetypes.guess_type(path)[0] or "video/mp4")
-                )
-                if mime.startswith("video/"):
-                    display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
-                    queued.append({"kind": "video", "path": path, "mime_type": mime, "filename": display})
-                    seen_video.add(path)
-                    continue
-        remaining_video.append(path)
-
-    native_pdf_paths: set[str] = set()
-    if pdf_native and event_urls:
-        for i, path in enumerate(event_urls):
-            if path in native_pdf_paths:
-                continue
-            mtype = event_types[i] if i < len(event_types) else ""
-            if not _is_pdf_candidate(path, mtype):
-                continue
-            head = peek_file_header_nofollow(path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
-            if head is None or not is_valid_pdf_bytes(head):
-                continue
-            raw_pdf = read_file_bounded_nofollow(path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
-            if raw_pdf is None or not is_safe_native_pdf_bytes(raw_pdf):
-                continue
-            display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
-            queued.append({"kind": "document", "path": path, "mime_type": "application/pdf", "filename": display})
-            native_pdf_paths.add(path)
+    remaining_audio = _queue_inbound_audio(
+        runner, audio_file_paths, audio_native, mime_by_path, names, queued, budget,
+    )
+    remaining_video = _queue_inbound_videos(
+        runner, videos, video_native, mime_by_path, names, queued, budget,
+    )
+    native_pdf_paths = (
+        _queue_inbound_pdfs(runner, event_urls, event_types, names, queued, budget)
+        if (pdf_native and event_urls)
+        else set()
+    )
 
     return remaining_audio, remaining_video, native_pdf_paths, queued
 

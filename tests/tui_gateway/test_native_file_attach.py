@@ -207,3 +207,21 @@ def test_secret_pdf_ref_skips_native_attach_and_leaves_ref_unmasked(tmp_path: Pa
     )
     assert mat_parts == []
     assert len(mat_skipped) == 1
+
+
+def test_file_ref_native_media_enforces_aggregate_byte_cap(tmp_path: Path):
+    from agent.native_media_refs import resolve_native_media_file_refs
+
+    wav_header = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    for name in ("a.wav", "b.wav", "c.wav"):
+        (tmp_path / name).write_bytes(wav_header + (b"\x00" * 384))  # 400 bytes each
+
+    prompt = "Listen to @file:a.wav @file:b.wav @file:c.wav"
+    flags = {"audio": True, "video": False, "document": False}
+    queued, handled = resolve_native_media_file_refs(
+        prompt, tmp_path, flags, max_attachments=8, max_total_bytes=900,
+    )
+    assert [q["filename"] for q in queued] == ["a.wav", "b.wav"]
+    masked = mask_handled_file_refs(prompt, handled)
+    assert "@file:a.wav" not in masked and "@file:b.wav" not in masked
+    assert "@file:c.wav" in masked

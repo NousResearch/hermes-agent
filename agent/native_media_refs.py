@@ -25,6 +25,7 @@ from agent.image_routing import (
 from hermes_cli import config as _hermes_config
 from tools.media_io import (
     MAX_NATIVE_MEDIA_RAW_BYTES,
+    MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
     NATIVE_AUDIO_EXT_MIME,
     NATIVE_VIDEO_EXT_MIME,
     is_valid_audio_bytes,
@@ -32,12 +33,14 @@ from tools.media_io import (
     is_valid_video_bytes,
     normalize_audio_mime,
     pdf_has_redacted_text,
+    peek_file_header_and_size_nofollow,
     peek_file_header_nofollow,
     read_file_bounded_nofollow,
 )
 
 _MAX_STAGED_NATIVE_MEDIA = 32
-_MAX_NATIVE_ATTACHMENTS_PER_TURN = 8
+MAX_NATIVE_ATTACHMENTS_PER_TURN = 8
+_MAX_NATIVE_ATTACHMENTS_PER_TURN = MAX_NATIVE_ATTACHMENTS_PER_TURN
 
 
 @dataclass(frozen=True)
@@ -247,7 +250,8 @@ def resolve_native_media_file_refs(
     flags: dict[str, bool],
     *,
     staged_entries: dict[str, dict[str, str]] | None = None,
-    max_attachments: int = _MAX_NATIVE_ATTACHMENTS_PER_TURN,
+    max_attachments: int = MAX_NATIVE_ATTACHMENTS_PER_TURN,
+    max_total_bytes: int = MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
 ) -> tuple[list[dict[str, str]], set[tuple[int, int]]]:
     """Resolve eligible ``@file:`` media and ``@url:`` YouTube refs in *prompt* without encoding bodies."""
     if not has_native_media_ref_syntax(prompt) or not any(flags.values()):
@@ -263,6 +267,7 @@ def resolve_native_media_file_refs(
     queued: list[dict[str, str]] = []
     handled_spans: set[tuple[int, int]] = set()
     seen_targets: set[str] = set()
+    remaining_bytes = max(0, max_total_bytes)
 
     for ref in refs:
         if len(queued) >= max_attachments:
@@ -294,15 +299,19 @@ def resolve_native_media_file_refs(
         if raw_path in seen_targets:
             handled_spans.add((ref.start, ref.end))
             continue
-        head = peek_file_header_nofollow(
-            raw_path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES, header_bytes=256
+        file_cap = min(MAX_NATIVE_MEDIA_RAW_BYTES, remaining_bytes)
+        peeked = peek_file_header_and_size_nofollow(
+            raw_path, max_file_bytes=file_cap, header_bytes=256,
         )
-        if head is None or not spec.validate_bytes(head):
+        if peeked is None or not spec.validate_bytes(peeked[0]):
             continue
+        file_size = peeked[1]
         if kind == "document":
-            raw_pdf = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+            raw_pdf = read_file_bounded_nofollow(raw_path, max_bytes=file_cap)
             if raw_pdf is None or not is_safe_native_pdf_bytes(raw_pdf):
                 continue
+            file_size = len(raw_pdf)
+        remaining_bytes = max(0, remaining_bytes - file_size)
         filename = entry.get("filename") or Path(raw_path).name
         mime_type = entry.get("mime_type") or spec.default_mime
         seen_targets.add(raw_path)
@@ -356,11 +365,18 @@ def merge_masked_context_expansion(original_prompt: str, masked_prompt: str, exp
 
 def materialize_native_media_records(
     records: list[dict[str, str]],
+    *,
+    max_attachments: int = MAX_NATIVE_ATTACHMENTS_PER_TURN,
+    max_total_bytes: int = MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Build outbound ``audio``/``video_url``/``document`` parts from queued records."""
+    """Build outbound ``audio``/``video_url``/``document`` parts within per-turn count and byte caps."""
     parts: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    remaining_bytes = max(0, max_total_bytes)
     for item in records:
+        if len(parts) >= max_attachments:
+            skipped.append(item)
+            continue
         kind = str(item.get("kind") or "")
         raw_url = str(item.get("url") or "")
         if kind == "video" and raw_url:
@@ -374,10 +390,11 @@ def materialize_native_media_records(
         mime_type = str(item.get("mime_type") or "")
         filename = str(item.get("filename") or Path(raw_path).name)
         spec = NATIVE_MEDIA_SPECS.get(kind)
-        if not raw_path or spec is None:
+        file_cap = min(MAX_NATIVE_MEDIA_RAW_BYTES, remaining_bytes)
+        if not raw_path or spec is None or file_cap <= 0:
             skipped.append(item)
             continue
-        raw = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+        raw = read_file_bounded_nofollow(raw_path, max_bytes=file_cap)
         if raw is None:
             skipped.append(item)
             continue
@@ -385,6 +402,7 @@ def materialize_native_media_records(
         if part is None:
             skipped.append(item)
             continue
+        remaining_bytes = max(0, remaining_bytes - len(raw))
         parts.append(part)
     return parts, skipped
 

@@ -363,3 +363,55 @@ def test_gateway_inbound_secret_pdf_skips_native_attach(tmp_path: Path):
     )
     assert parts == []
     assert len(skipped) == 1
+
+
+def test_gateway_inbound_native_media_enforces_count_and_aggregate_byte_caps(tmp_path: Path):
+    from agent.native_media_refs import materialize_native_media_records
+    from gateway.run_inbound_native_media import prepare_inbound_native_media
+
+    wav_header = b"RIFF\x24\x00\x00\x00WAVEfmt "
+    clips = []
+    for i in range(4):
+        clip = tmp_path / f"clip_{i}.wav"
+        clip.write_bytes(wav_header + (b"\x00" * 384))  # 400 bytes each
+        clips.append(str(clip))
+
+    class _CapRunner(GatewayInboundMixin):
+        def _resolve_session_agent_runtime(self, *, source=None, session_key=None, record_notice: bool = True):
+            return "gemini-2.5-flash", {
+                "provider": "gemini",
+                "base_url": "",
+                "requested_provider": "gemini",
+                "api_mode": "chat_completions",
+            }
+
+    evt = SimpleNamespace(
+        media_urls=clips,
+        media_types=["audio/wav"] * len(clips),
+        media_filenames=[f"clip_{i}.wav" for i in range(len(clips))],
+    )
+    with patch("hermes_cli.config.load_config", return_value={"agent": {"audio_input_mode": "native"}}):
+        # Count cap = 2 leaves clips[2:] in remaining_audio
+        rem_cnt, _, _, q_cnt = prepare_inbound_native_media(
+            _CapRunner(), evt, None, "s-cnt", clips, max_attachments=2,
+        )
+        assert len(q_cnt) == 2
+        assert rem_cnt == clips[2:]
+
+        # Aggregate byte cap = 900 bytes fits two 400-byte clips (800 <= 900) and spills clips[2:]
+        rem_bytes, _, _, q_bytes = prepare_inbound_native_media(
+            _CapRunner(), evt, None, "s-bytes", clips, max_attachments=8, max_total_bytes=900,
+        )
+        assert len(q_bytes) == 2
+        assert rem_bytes == clips[2:]
+
+    # Defense-in-depth at materialization time enforces both caps too
+    all_records = [
+        {"kind": "audio", "path": p, "mime_type": "audio/wav", "filename": f"clip_{i}.wav"}
+        for i, p in enumerate(clips)
+    ]
+    mat_parts, mat_skipped = materialize_native_media_records(
+        all_records, max_attachments=3, max_total_bytes=900,
+    )
+    assert len(mat_parts) == 2
+    assert [s["path"] for s in mat_skipped] == clips[2:]

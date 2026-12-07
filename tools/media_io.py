@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from speech.audio_container import sniff_container
 
 MAX_NATIVE_MEDIA_RAW_BYTES = 15 * 1024 * 1024  # ~20 MB base64 inline cap
+MAX_NATIVE_MEDIA_TURN_RAW_BYTES = 20 * 1024 * 1024  # ~26.7 MB base64 aggregate per-turn cap
 _MAX_PDF_SCAN_DECOMPRESS_BYTES = 20 * 1024 * 1024
 _MAX_PDF_FILTER_CHAIN_DEPTH = 4
 _PDF_ENDSTREAM_RE = re.compile(rb"endstream")
@@ -149,6 +150,36 @@ def _open_regular_nofollow(path: str, max_file_bytes: int) -> Optional[int]:
     return fd
 
 
+def peek_file_header_and_size_nofollow(
+    path: str,
+    *,
+    max_file_bytes: int = MAX_NATIVE_MEDIA_RAW_BYTES,
+    header_bytes: int = 64,
+) -> Optional[tuple[bytes, int]]:
+    """Validate a regular local file via ``O_NOFOLLOW`` + ``O_NONBLOCK`` + ``fstat``
+    (``0 < size <= max_file_bytes``) and return ``(head, st_size)`` without loading the file."""
+    if header_bytes <= 0 or max_file_bytes <= 0:
+        return None
+    fd = _open_regular_nofollow(path, max_file_bytes)
+    if fd is None:
+        return None
+    try:
+        size = os.fstat(fd).st_size
+        fp = os.fdopen(fd, "rb")
+        fd = -1
+        with fp:
+            head = fp.read(header_bytes)
+        return (head, size) if head else None
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def peek_file_header_nofollow(
     path: str,
     *,
@@ -158,25 +189,10 @@ def peek_file_header_nofollow(
     """Validate a regular local file via ``O_NOFOLLOW`` + ``O_NONBLOCK`` + ``fstat``
     (``0 < size <= max_file_bytes``) and return only its first *header_bytes* without
     allocating the full file in RAM."""
-    if header_bytes <= 0:
-        return None
-    fd = _open_regular_nofollow(path, max_file_bytes)
-    if fd is None:
-        return None
-    try:
-        fp = os.fdopen(fd, "rb")
-        fd = -1
-        with fp:
-            head = fp.read(header_bytes)
-        return head if head else None
-    except OSError:
-        return None
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    res = peek_file_header_and_size_nofollow(
+        path, max_file_bytes=max_file_bytes, header_bytes=header_bytes,
+    )
+    return res[0] if res is not None else None
 
 
 def read_file_bounded_nofollow(path: str, *, max_bytes: int = MAX_NATIVE_MEDIA_RAW_BYTES) -> Optional[bytes]:

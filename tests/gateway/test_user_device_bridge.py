@@ -31,6 +31,7 @@ class _DesktopDevice:
     def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
+        self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.deny = deny
         self.scope = scope
         self.frames = []
@@ -88,7 +89,9 @@ class _DesktopDevice:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
-        return {"result": {"output": out, "exit_code": proc.returncode, "truncated": False}}
+        cut = self.output_cap is not None and len(out) > self.output_cap
+        out = out[-self.output_cap:] if cut else out  # like the app: the tail is kept past its cap
+        return {"result": {"output": out, "exit_code": proc.returncode, "truncated": cut}}
 
     def _cancel(self, params):
         proc = self._procs.get(params["exec_id"])

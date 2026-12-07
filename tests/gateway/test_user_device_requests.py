@@ -154,3 +154,33 @@ async def test_a_promoted_background_job_keeps_its_once_grant(device_chat, tmp_p
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_file_past_the_apps_output_cap_arrives_whole(device_chat, tmp_path):
+    """The app keeps only the last ~1 MiB of an exec's output: a 3 MB file (a large screenshot) comes back in
+    chunks, byte for byte, instead of losing its head and failing."""
+    import os as _os
+    from gateway import user_device_bridge
+    from gateway.session_authorities import owner_scope
+    from tools.file_tools import _get_file_ops
+    from tools.user_device.binding import device_env_key
+    client = _DesktopDevice(asyncio.get_running_loop(), scope="session")
+    client.output_cap = 1_048_576
+    chat = await device_chat(client)
+    blob = _os.urandom(3_000_000)
+    (chat.work / "shot.png").write_bytes(blob)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        await asyncio.to_thread(_call, chat, "terminal", {"command": "true", "device": "user"})  # a chat grant
+        env_task = device_env_key(user_device_bridge.session_route(chat.authority, chat.session_id), chat.session_id)
+
+        def fetch():
+            with owner_scope(chat.authority):
+                _get_file_ops(env_task).env.fetch_file(str(chat.work / "shot.png"), tmp_path / "got.png",
+                                                       max_bytes=32 * 1024 * 1024)
+        await asyncio.to_thread(fetch)
+        assert (tmp_path / "got.png").read_bytes() == blob
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

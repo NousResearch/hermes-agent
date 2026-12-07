@@ -9,8 +9,8 @@ per shell script, ``tools.user_device``), so the driver is spoken to over its CL
   filled by the same ``_record_tool_list`` the MCP session uses.
 * ``call_tool``: ``cua-driver call <tool> <json> --socket <sock>``; its output is parsed by the same
   ``cli_json`` / ``_cli_result`` the local CLI transport uses. A screenshot is written to a file on
-  the user's computer and copied back with ``BaseEnvironment.fetch_file`` (base64 over the exec
-  channel), never printed inline.
+  the user's computer and copied back with ``DeviceEnvironment.fetch_file`` (base64 over the exec
+  channel, in chunks under the app's output cap), never printed inline.
 
 Session state (the ``start_session`` identity, element tokens, the cursor) lives in that daemon, so
 it holds across calls exactly as with the local MCP transport. Everything above the transport
@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from terminal_backends.environment import FileFetchError
 from tools.computer_use.cua_backend import CuaDriverBackend
 from tools.computer_use.cua_backend_session import _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, cli_json
 from tools.file_tools import _get_file_ops
@@ -121,9 +122,13 @@ class _DeviceCuaSession(_CuaDriverSession):
         fd, local = tempfile.mkstemp(prefix="cua_device_shot_", suffix=".png")
         os.close(fd)
         try:
-            with contextlib.suppress(Exception):  # a call that wrote no screenshot simply returns none
+            try:
                 self._env_for_call().fetch_file(shot, Path(local), max_bytes=_SHOT_MAX_BYTES)
-                self._run(f"rm -f {shlex.quote(shot)}", timeout=10)
+            except FileFetchError:
+                if parsed.get("screenshot_file_path"):
+                    raise  # the driver wrote one and it did not arrive: say so, never a silent blank capture
+                return _cli_result(parsed, None)  # this call wrote no screenshot
+            self._run(f"rm -f {shlex.quote(shot)}", timeout=10)
             return _cli_result({**parsed, "screenshot_file_path": local}, local)
         finally:
             with contextlib.suppress(OSError):

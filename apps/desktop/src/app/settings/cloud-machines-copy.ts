@@ -71,6 +71,7 @@ export interface CloudMachinesCopy {
     internal_error: string
     invalid_agent_id: string
     migration_in_progress: string
+    not_connectable: string
     not_startable: string
     org_access_denied: string
     org_not_found: string
@@ -161,6 +162,7 @@ const en: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud hit an error. Try again.',
     invalid_agent_id: 'Hermes Cloud doesn’t know this machine. Refresh the list.',
     migration_in_progress: 'This machine is being moved. Try again in a few minutes.',
+    not_connectable: 'This machine isn’t ready to connect yet. Refresh the list once it finishes starting.',
     not_startable: 'This machine can’t be started in its current state. Refresh the list to see where it is.',
     org_access_denied: 'You no longer have access to this team. Sign in to Nous again with an account in it.',
     org_not_found: 'This team no longer exists on Hermes Cloud.',
@@ -252,6 +254,8 @@ const de: CloudMachinesCopy = {
     internal_error: 'In Hermes Cloud ist ein Fehler aufgetreten. Versuche es erneut.',
     invalid_agent_id: 'Hermes Cloud kennt diese Maschine nicht. Aktualisiere die Liste.',
     migration_in_progress: 'Diese Maschine wird gerade umgezogen. Versuche es in ein paar Minuten erneut.',
+    not_connectable:
+      'Diese Maschine ist noch nicht bereit für eine Verbindung. Aktualisiere die Liste, sobald sie gestartet ist.',
     not_startable:
       'Diese Maschine lässt sich in ihrem aktuellen Zustand nicht starten. Aktualisiere die Liste, um ihren Zustand zu sehen.',
     org_access_denied:
@@ -347,6 +351,8 @@ const es: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud tuvo un error. Inténtalo de nuevo.',
     invalid_agent_id: 'Hermes Cloud no conoce esta máquina. Actualiza la lista.',
     migration_in_progress: 'Esta máquina se está trasladando. Inténtalo de nuevo en unos minutos.',
+    not_connectable:
+      'Esta máquina aún no está lista para conectarse. Actualiza la lista cuando termine de iniciarse.',
     not_startable: 'Esta máquina no se puede iniciar en su estado actual. Actualiza la lista para ver su estado.',
     org_access_denied:
       'Ya no tienes acceso a este equipo. Vuelve a iniciar sesión en Nous con una cuenta que pertenezca a él.',
@@ -443,6 +449,8 @@ const fr: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud a rencontré une erreur. Réessayez.',
     invalid_agent_id: 'Hermes Cloud ne connaît pas cette machine. Actualisez la liste.',
     migration_in_progress: 'Cette machine est en cours de déplacement. Réessayez dans quelques minutes.',
+    not_connectable:
+      'Cette machine n’est pas encore prête à se connecter. Actualisez la liste une fois qu’elle aura fini de démarrer.',
     not_startable:
       'Cette machine ne peut pas être démarrée dans son état actuel. Actualisez la liste pour voir où elle en est.',
     org_access_denied:
@@ -537,6 +545,7 @@ const ja: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud でエラーが発生しました。もう一度お試しください。',
     invalid_agent_id: 'Hermes Cloud はこのマシンを認識していません。一覧を更新してください。',
     migration_in_progress: 'このマシンは移動中です。数分後にもう一度お試しください。',
+    not_connectable: 'このマシンはまだ接続できる状態ではありません。起動が完了したら一覧を更新してください。',
     not_startable: 'このマシンは現在の状態では起動できません。一覧を更新して状態を確認してください。',
     org_access_denied:
       'このチームへのアクセス権がなくなりました。チームに所属するアカウントで Nous にもう一度サインインしてください。',
@@ -624,6 +633,7 @@ const zh: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud 出错了。请重试。',
     invalid_agent_id: 'Hermes Cloud 无法识别这台机器。请刷新列表。',
     migration_in_progress: '这台机器正在迁移。请几分钟后重试。',
+    not_connectable: '这台机器尚未准备好连接。待其启动完成后再刷新列表。',
     not_startable: '这台机器在当前状态下无法启动。请刷新列表查看其状态。',
     org_access_denied: '你已无权访问此团队。请用属于该团队的账户重新登录 Nous。',
     org_not_found: '此团队在 Hermes Cloud 上已不存在。',
@@ -708,6 +718,7 @@ const zhHant: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud 發生錯誤。請重試。',
     invalid_agent_id: 'Hermes Cloud 無法辨識這台機器。請重新整理清單。',
     migration_in_progress: '這台機器正在搬移。請幾分鐘後重試。',
+    not_connectable: '這台機器尚未準備好連線。待其啟動完成後再重新整理清單。',
     not_startable: '這台機器在目前狀態下無法啟動。請重新整理清單查看其狀態。',
     org_access_denied: '你已無權存取此團隊。請用屬於該團隊的帳戶重新登入 Nous。',
     org_not_found: '此團隊在 Hermes Cloud 上已不存在。',
@@ -798,6 +809,7 @@ const ru: CloudMachinesCopy = {
     internal_error: 'В Hermes Cloud произошла ошибка. Попробуйте снова.',
     invalid_agent_id: 'Hermes Cloud не знает эту машину. Обновите список.',
     migration_in_progress: 'Машина переносится. Попробуйте снова через несколько минут.',
+    not_connectable: 'Эта машина ещё не готова к подключению. Обновите список, когда она завершит запуск.',
     not_startable: 'Машину нельзя запустить в её текущем состоянии. Обновите список, чтобы увидеть её состояние.',
     org_access_denied: 'У вас больше нет доступа к этой команде. Войдите в Nous заново с аккаунтом из неё.',
     org_not_found: 'Этой команды больше нет в Hermes Cloud.',
@@ -886,6 +898,7 @@ const ar: CloudMachinesCopy = {
     internal_error: 'حدث خطأ في Hermes Cloud. حاول مجددًا.',
     invalid_agent_id: 'لا يعرف Hermes Cloud هذا الجهاز. حدّث القائمة.',
     migration_in_progress: 'يجري نقل هذا الجهاز. حاول مجددًا بعد بضع دقائق.',
+    not_connectable: 'هذا الجهاز ليس جاهزًا للاتصال بعد. حدّث القائمة بعد انتهاء تشغيله.',
     not_startable: 'لا يمكن تشغيل هذا الجهاز في حالته الحالية. حدّث القائمة لمعرفة حالته.',
     org_access_denied: 'لم يعد لديك وصول إلى هذا الفريق. سجّل الدخول إلى Nous مجددًا بحساب ينتمي إليه.',
     org_not_found: 'لم يعد هذا الفريق موجودًا في Hermes Cloud.',

@@ -12,7 +12,6 @@ import {
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'
 import { observePortalBackendSessionsSupport } from '@/store/portal-projects'
-import { fetchDetachedPortalSessions } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $projects } from '@/store/projects'
 
@@ -168,7 +167,7 @@ export function useSyncPortalBackendProjects(
 
       if (!seen.has(key)) {
         seen.add(key)
-        void Promise.resolve(syncPortalAgentProjects(owner)).finally(() => void fetchDetachedPortalSessions(owner))
+        void syncPortalAgentProjects(owner)
       }
     }
   }, [agentSyncKeys, gatewayState])

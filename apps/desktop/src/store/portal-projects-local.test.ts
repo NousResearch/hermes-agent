@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as SessionsApi from '@/api/sessions'
+import { useSyncPortalBackendProjects } from '@/app/chat/sidebar/portal/use-sync-portal-backend-projects'
 import type { SessionInfo } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
+import { notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
@@ -28,17 +31,23 @@ import {
   $portalNoProjectPreviewSessions,
   carryPortalSession,
   persistedPortalDetachedIdsFor,
+  sidebarPortalCarriedRows,
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import {
-  fetchDetachedPortalSessions,
   fetchLocalPortalProjectSessions,
   portalProjectSessionsEntry,
-  resetDetachedPortalSessionHydration
+  resetLocalPortalProjectHydration
 } from '@/store/portal-projects-local'
-import { moveSessionToPortalProjectSynced, syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import {
+  fetchDetachedPortalSessions,
+  moveSessionToPortalProjectSynced,
+  resetDetachedPortalSessionHydration,
+  syncPortalAgentProjects
+} from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSession = vi.fn()
 const setSessionProjectMembershipRemote = vi.fn()
@@ -86,6 +95,9 @@ beforeEach(() => {
   $portalCarriedSessions.set({})
   $portalDetachedSessionIds.set({})
   $portalNoProjectPreviewSessions.set({})
+  $archivedSessions.set([])
+  resetLiveSync()
+  resetLocalPortalProjectHydration()
   resetDetachedPortalSessionHydration()
   getSession.mockReset()
   setSessionProjectMembershipRemote.mockReset()
@@ -502,5 +514,272 @@ describe('a local-only project after a reload', () => {
       visiblePortalCarriedRows($portalCarriedSessions.get()).filter(item => item.profile === 'default')
     ).toEqual([])
     expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
+  })
+
+  it('persists detached ID even when the chat is currently loaded in $sessions (after Load more)', () => {
+    const loadedOld = { ...row('loaded-older', 5), project_id: '' } as SessionInfo
+    $sessions.set([loadedOld])
+
+    carryPortalSession(owner, 'loaded-older', '', { hydrated: loadedOld, loaded: true })
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual(['loaded-older'])
+  })
+
+  it('revalidates a persisted detached chat when a live tree refresh pushes it out of __no_project__ preview', async () => {
+    vi.useFakeTimers()
+    const detached = { ...row('det-evicted', 10), project_id: '', source: 'desktop', title: 'Evicted detach' } as SessionInfo
+    const newerLoose = { ...row('loose-new', 200), project_id: '', source: 'desktop', title: 'Newer loose' } as SessionInfo
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-evicted'] })
+
+    let treeCall = 0
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method !== 'projects.tree') {
+        return { projects: [] }
+      }
+      treeCall += 1
+      return {
+        projects: [
+          {
+            hasMore: true,
+            id: '__no_project__',
+            isNoProject: true,
+            label: 'Home',
+            previewSessions: treeCall === 1 ? [detached] : [newerLoose],
+            repos: [],
+            sessionCount: 30,
+            sessionIds: treeCall === 1 ? ['det-evicted'] : ['loose-new'],
+            shelfSessions: []
+          }
+        ]
+      }
+    })
+    getSession.mockResolvedValue(detached)
+
+    const agent = {
+      connectionId: null,
+      id: 'default',
+      key: '[null,"default"]',
+      label: 'Hermes',
+      profile: 'default'
+    } as Parameters<typeof useSyncPortalBackendProjects>[1][number]
+
+    const { unmount } = renderHook(() =>
+      useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default')
+    )
+
+    // Initial boot sync: det-evicted is in __no_project__.previewSessions, so no by-id lookup yet.
+    await act(async () => {
+      await vi.runAllTicks()
+      await Promise.resolve()
+    })
+    expect(getSession).not.toHaveBeenCalled()
+
+    // Live session notice triggers tree refresh that evicts det-evicted past page 1 -> must revalidate by-id.
+    act(() => {
+      notifySessionsChanged({ connectionId: null, profile: 'default', treeChanged: true })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+      await Promise.resolve()
+    })
+
+    expect(getSession).toHaveBeenCalledWith('det-evicted', { profile: 'default' })
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toContain('det-evicted')
+    unmount()
+  })
+
+  it('caps combined persisted and legacy detached lookups per owner at 50', async () => {
+    recordPortalBackendProjectSupport(owner, false)
+    mergeBackendPortalProjects(owner, [{ id: 'p_legacy', name: 'Legacy', primary_path: '/repo' }])
+    const sessionProject: Record<string, string> = {}
+    for (let i = 0; i < 80; i += 1) {
+      sessionProject[`legacy-det-${i}`] = ''
+    }
+    $portalAgentProjects.set({
+      '[null,"default"]': {
+        projects: [{ createdAt: 1, id: 'p_legacy', name: 'Legacy', backend: true }],
+        sessionProject
+      }
+    })
+    getSession.mockImplementation(async (id: string) => row(id, 10))
+
+    await fetchDetachedPortalSessions(owner)
+
+    expect(getSession).toHaveBeenCalledTimes(50)
+  })
+
+  it('excludes already-loaded legacy detached IDs before applying the 50-lookup cap', async () => {
+    recordPortalBackendProjectSupport(owner, false)
+    mergeBackendPortalProjects(owner, [{ id: 'p_legacy', name: 'Legacy', primary_path: '/repo' }])
+    const loadedRows: SessionInfo[] = []
+    const sessionProject: Record<string, string> = {}
+
+    const legacyRow = (id: string, startedAt: number): SessionInfo =>
+      ({ id, message_count: 2, profile: 'default', started_at: startedAt, title: id }) as SessionInfo
+
+    for (let i = 0; i < 50; i += 1) {
+      const id = `legacy-loaded-${i}`
+      sessionProject[id] = ''
+      loadedRows.push(legacyRow(id, 1000 + i))
+    }
+
+    sessionProject['legacy-unloaded-51'] = ''
+    $sessions.set(loadedRows)
+    $portalAgentProjects.set({
+      '[null,"default"]': {
+        projects: [{ backend: true, createdAt: 1, id: 'p_legacy', name: 'Legacy' }],
+        sessionProject
+      }
+    })
+    getSession.mockResolvedValueOnce(legacyRow('legacy-unloaded-51', 5))
+
+    await fetchDetachedPortalSessions(owner)
+
+    expect(getSession).toHaveBeenCalledTimes(1)
+    expect(getSession).toHaveBeenCalledWith('legacy-unloaded-51', { profile: 'default' })
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual(['legacy-unloaded-51'])
+  })
+
+  it('revalidates evicted persisted detached chats on direct syncPortalAgentProjects calls', async () => {
+    const detached = { ...row('det-direct-evict', 10), project_id: '', source: 'desktop', title: 'Direct evicted' } as SessionInfo
+    const newerLoose = { ...row('loose-newer', 200), project_id: '', source: 'desktop', title: 'Newer loose' } as SessionInfo
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-direct-evict'] })
+
+    let treeCall = 0
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method !== 'projects.tree') {
+        return { projects: [] }
+      }
+      treeCall += 1
+      return {
+        projects: [
+          {
+            hasMore: true,
+            id: '__no_project__',
+            isNoProject: true,
+            label: 'Home',
+            previewSessions: treeCall === 1 ? [detached] : [newerLoose],
+            repos: [],
+            sessionCount: 30,
+            sessionIds: treeCall === 1 ? ['det-direct-evict'] : ['loose-newer'],
+            shelfSessions: []
+          }
+        ]
+      }
+    })
+    getSession.mockResolvedValueOnce(detached)
+
+    await syncPortalAgentProjects(owner)
+    expect(getSession).not.toHaveBeenCalled()
+
+    await syncPortalAgentProjects(owner)
+    await Promise.resolve()
+
+    expect(getSession).toHaveBeenCalledWith('det-direct-evict', { profile: 'default' })
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toContain('det-direct-evict')
+  })
+
+  it('bounds a boot sidebar sync with 80 legacy detaches to a single 50-lookup pass', async () => {
+    $sessions.set([])
+    recordPortalBackendProjectSupport(owner, false)
+    const sessionProject: Record<string, string> = {}
+    const legacyRow = (id: string): SessionInfo =>
+      ({ id, message_count: 2, profile: 'default', started_at: 10, title: id }) as SessionInfo
+
+    for (let i = 0; i < 80; i += 1) {
+      sessionProject[`boot-legacy-${i}`] = ''
+    }
+
+    $portalAgentProjects.set({
+      '[null,"default"]': {
+        projects: [{ backend: true, createdAt: 1, id: 'p_legacy', name: 'Legacy' }],
+        sessionProject
+      }
+    })
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.tree') {
+        return { projects: [] }
+      }
+
+      throw new Error('unsupported')
+    })
+    getSession.mockImplementation(async (id: string) => legacyRow(id))
+
+    const agent = {
+      connectionId: null,
+      id: 'default',
+      key: '[null,"default"]',
+      label: 'Hermes',
+      profile: 'default'
+    } as Parameters<typeof useSyncPortalBackendProjects>[1][number]
+
+    const { unmount } = renderHook(() =>
+      useSyncPortalBackendProjects('open', [agent], new Map(), null, 'default')
+    )
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+
+    expect(getSession).toHaveBeenCalledTimes(50)
+    unmount()
+  })
+
+  it('preserves explicit local connection ownership on hydrated detached rows when a remote connection is active', async () => {
+    const localOwner = { connectionId: 'local', profile: 'default' }
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['det-local-explicit'] })
+    getSession.mockResolvedValueOnce({
+      id: 'det-local-explicit',
+      message_count: 2,
+      profile: 'default',
+      project_id: '',
+      started_at: 20,
+      title: 'Explicit local detach'
+    } as SessionInfo)
+
+    await fetchDetachedPortalSessions(localOwner)
+
+    expect(
+      sidebarPortalCarriedRows($portalCarriedSessions.get(), 'remote-a')
+        .filter(item => (item.connection_id ?? null) === 'local')
+        .map(item => item.id)
+    ).toEqual(['det-local-explicit'])
+  })
+
+  it('does not let another profile archived row or non-archived pin suppress detached revalidation', async () => {
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['shared-id'] })
+    $archivedSessions.set([
+      { ...row('shared-id', 10), archived: true, profile: 'other-profile' } as SessionInfo,
+      { ...row('shared-id', 10), archived: false, pinned: true, profile: 'default' } as SessionInfo
+    ])
+    getSession.mockResolvedValueOnce({ ...row('shared-id', 10), project_id: '', title: 'Still active' } as SessionInfo)
+
+    await fetchDetachedPortalSessions(owner)
+
+    expect(getSession).toHaveBeenCalledWith('shared-id', { profile: 'default' })
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get()).map(item => item.id)).toEqual(['shared-id'])
+  })
+
+  it('rechecks for newly filed older chats added while an expanded local-only fetch is in flight', async () => {
+    const project = createPortalProject(owner, 'Notes', 'old-1')!.project
+    let resolveFirst!: (value: SessionInfo) => void
+    getSession.mockImplementation((id: string) => {
+      if (id === 'old-1') {
+        return new Promise<SessionInfo>(resolve => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve(row(id, 50))
+    })
+
+    const first = fetchLocalPortalProjectSessions(owner, project.id)
+    moveSessionToPortalProject(owner, 'old-2', project.id)
+    const second = fetchLocalPortalProjectSessions(owner, project.id)
+
+    resolveFirst(row('old-1', 100))
+    await Promise.all([first, second])
+
+    expect(viewIds(project)).toEqual(['old-1', 'old-2'])
   })
 })

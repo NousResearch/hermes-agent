@@ -42,10 +42,12 @@ import {
 } from '@/store/layout'
 import {
   $portalCarriedSessions,
+  $portalDetachedSessionIds,
   $portalNoProjectPreviewSessions,
   carryPortalSession,
   setPortalNoProjectPreviewSessions
 } from '@/store/portal-projects-carried'
+import { resetDetachedPortalSessionHydration } from '@/store/portal-projects-sync'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -180,7 +182,9 @@ describe('Portal sidebar', () => {
     $sessionListPinDragging.set(false)
     $worktreeDialog.set(null)
     $portalCarriedSessions.set({})
+    $portalDetachedSessionIds.set({})
     $portalNoProjectPreviewSessions.set({})
+    resetDetachedPortalSessionHydration()
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)

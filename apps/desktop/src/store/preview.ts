@@ -9,6 +9,7 @@ import {
   isPaneVisible,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -1047,6 +1048,25 @@ export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
 }
 
+let previewSelectionHeld = false
+
+/** True while a close owns the rail selection: the tree fronts its own close
+ *  choice, so neither the visible-list re-home nor a selection reveal may front
+ *  another preview over it. */
+export function isPreviewSelectionHeld(): boolean {
+  return previewSelectionHeld
+}
+
+function holdPreviewSelection(hold: boolean, run: () => void) {
+  previewSelectionHeld = hold
+
+  try {
+    run()
+  } finally {
+    previewSelectionHeld = false
+  }
+}
+
 export function isRenamedPreviewTarget(target: PreviewTarget, previousPath: string): boolean {
   const from = renamedFromByTarget.get(target)
 
@@ -1488,19 +1508,24 @@ export function openPreview(
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
-  $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+  // One open for opener tracking: the tab write re-shows the rail's current
+  // selection before `id` is selected (a stale one while a non-preview tab is in
+  // front), and that pass must not become the new tab's opener.
+  holdTabOpeners(() => {
+    $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
 
-  setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+    setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
 
-  if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
-    rememberActiveTab(owner, id)
+    if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
+      rememberActiveTab(owner, id)
 
-    return
-  }
+      return
+    }
 
-  noteExplicitPreviewOpen(id)
-  selectRightRailTab(id)
-  $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    noteExplicitPreviewOpen(id)
+    selectRightRailTab(id)
+    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+  }, () => $layoutTree.get())
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface
@@ -1651,17 +1676,22 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
     forgetBrowserPage(tabId)
   }
 
-  $previewTabs.set(next)
+  const closesActive = Boolean(activeId && tabIds.has(activeId))
 
-  if (activeId && tabIds.has(activeId)) {
+  holdPreviewSelection(closesActive, () => $previewTabs.set(next))
+
+  if (closesActive) {
     // The mirror has dropped the pane by now and the tree fronted its own close
-    // choice in that zone (the tab it was opened from, else its neighbour). One
-    // rule: select that tab when it is a visible preview, so the reveal below
-    // never overrides the tree; else the slot neighbour.
+    // choice in that zone (the tab it was opened from, else its neighbour); the
+    // hold kept the visible-list re-home from revealing another tab over it.
+    // One rule: select that tab when it is a visible preview; else the slot
+    // neighbour, which a non-preview tab the tree fronted (tool, Overview)
+    // keeps behind it instead of being revealed.
     const after = $layoutTree.get()
     const fronted = zoneId && after ? findGroup(after, zoneId)?.active : undefined
     const treeChoice = remaining.find(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}` === fronted)?.id
     const nextId = treeChoice ?? remaining[Math.min(Math.max(visibleIndex, 0), remaining.length - 1)]?.id ?? null
+    const keepsFront = Boolean(fronted && !fronted.startsWith(`${PREVIEW_TILE_PREFIX}:`))
 
     if (nextId) {
       noteExplicitPreviewOpen(nextId)
@@ -1669,7 +1699,7 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
       clearExplicitPreviewOpen()
     }
 
-    selectRightRailTab(nextId)
+    holdPreviewSelection(keepsFront, () => selectRightRailTab(nextId))
   }
 
   if (next.length === 0) {

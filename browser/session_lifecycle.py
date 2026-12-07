@@ -160,8 +160,16 @@ def cleanup_single_session(cache_key: str) -> None:
 def cleanup_browser(task_id: Optional[str] = None) -> None:
     """Close the sessions serving ``task_id``: its exact key, its hybrid ``::local`` sidecar, and the
     served-profile-tagged keys browser_exec builds for it (``<task>@<home>``). Per-turn cleanup calls this
-    with the bare task id."""
+    with the bare task id. First stops the task's own browser_exec harness daemons on the browsers this
+    releases, while those are up; one on a browser that outlives the turn keeps its tab for the next turn,
+    until ``browser.inactivity_timeout`` passes with no call (``tools.browser_use_cli`` idle sweep)."""
     task = task_id or "default"
+
+    def _stop_task_harness():
+        # health: allow PLC0415 -- run_agent imports this module at startup; the browser_exec tool module costs ~60 ms
+        from tools.browser_use_cli import stop_task_daemons
+        stop_task_daemons(task)
+    _best_effort("Browser Use per-task harness daemon stop", _stop_task_harness)
     bs = _bs()
     with bs._cleanup_lock:
         if bs.is_local_sidecar_key(task):

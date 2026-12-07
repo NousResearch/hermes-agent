@@ -211,6 +211,8 @@ class MattermostAdapter(BasePlatformAdapter):
         self._cb_settle_tasks: set = set()  # in-flight retire edits (approval-wait observers)
         self._cb_rate: dict[str, tuple[float, int]] = {}  # peer ip → (window start, hits)
         self._cb_peer_nets: Optional[list] = None  # None = no pinning; else only these peers may deliver taps
+        self._cb_peer_pending = False  # beyond-loopback bind with unresolved peers: taps refused fail-closed
+        self._cb_peer_retry: Any = None  # background task re-deriving peers while pending
         self._mm_pickers: dict[str, Any] = {}  # post_id → model-picker state (bounded by _PICKER_CAP)
         self._mm_clarifies: dict[str, Any] = {}  # post_id → clarify card state
         self._mm_confirms: dict[str, Any] = {}  # post_id → slash-confirm card state
@@ -818,7 +820,7 @@ class MattermostAdapter(BasePlatformAdapter):
 
     _CALLBACK_CHOICES = frozenset({"once", "session", "always", "deny"})
 
-    async def _cb_configure_peers(self) -> None:
+    async def _cb_configure_peers(self, quiet: bool = False) -> None:
         """Peer pinning for the callback listener: WHICH network peers may deliver taps.
 
         An explicit ``callback_allowed_peers`` (comma-separated IPs/CIDRs) decides wherever
@@ -826,9 +828,11 @@ class MattermostAdapter(BasePlatformAdapter):
         real peer and the URL host would be the wrong one. When unset and the bind reaches
         beyond loopback, the configured server URL's host is resolved as best-effort pinning:
         Mattermost POSTs integration actions from its own process, so for a direct URL the
-        peer IS that host. Derivation failing leaves the listener warn-only rather than
-        bricking unknown topologies. Loopback binds need no pinning — reachability is already
-        the boundary there, and the per-startup URL secret plus the identity gates stand.
+        peer IS that host. Derivation failing FAILS CLOSED: peers stay pending, taps are
+        refused, and a background task retries until the address resolves — recovery needs no
+        restart, and a DNS outage never silently reopens the port to strangers. Loopback binds
+        need no pinning — reachability is already the boundary there, and the per-startup URL
+        secret plus the identity gates stand.
         """
         import ipaddress
         from urllib.parse import urlparse
@@ -848,18 +852,39 @@ class MattermostAdapter(BasePlatformAdapter):
             host = urlparse(self._base_url).hostname or ""
             try:
                 infos = await asyncio.get_running_loop().getaddrinfo(host, None) if host else []
-                nets = [ipaddress.ip_address(a) for a in dict.fromkeys(i[4][0] for i in infos)]
+                nets = [ipaddress.ip_network(a) for a in dict.fromkeys(i[4][0] for i in infos)]  # /32s: `in` needs networks
             except (OSError, ValueError):
                 source = ""
                 nets = []
+        loopback = self._cb_bind in ("127.0.0.1", "localhost", "::1")
+        was_pending = self._cb_peer_pending
         self._cb_peer_nets = nets or None
+        self._cb_peer_pending = not nets and not loopback
         if self._cb_peer_nets:
-            logger.info("Mattermost: callback peer pinning ON (%d network(s) from %s)", len(nets), source)
-        elif self._cb_bind not in ("127.0.0.1", "localhost", "::1"):
-            logger.warning("Mattermost: callback listener is reachable beyond loopback (%s) with NO peer "
-                           "pinning — set callback_allowed_peers (or firewall the bind) to the Mattermost "
-                           "server; the callback URL is readable in card props by anyone who can read the card",
-                           self._cb_bind)
+            logger.info("Mattermost: callback peer pinning ON (%d network(s) from %s)%s",
+                        len(nets), source, " — recovered, taps live again" if was_pending else "")
+        elif self._cb_peer_pending:
+            (logger.debug if quiet else logger.warning)(
+                "Mattermost: bind %s reaches beyond loopback and callback peers are UNRESOLVED (%s) "
+                "— taps are refused (fail closed) until the Mattermost server's address resolves; "
+                "set callback_allowed_peers to pin it manually", self._cb_bind, source or "host derivation failed")
+            self._cb_schedule_peer_retry()
+
+    def _cb_schedule_peer_retry(self) -> None:
+        """One background re-derivation task at a time; runs until pinned or the listener stops."""
+        if self._cb_peer_retry is None or self._cb_peer_retry.done():
+            self._cb_peer_retry = asyncio.get_running_loop().create_task(self._cb_peer_retry_loop())
+
+    async def _cb_peer_retry_loop(self) -> None:
+        import asyncio
+        while self._cb_peer_pending and self._cb_runner is not None:
+            await asyncio.sleep(30)
+            if not self._cb_peer_pending or self._cb_runner is None:
+                return
+            try:
+                await self._cb_configure_peers(quiet=True)
+            except Exception:  # health: allow BLE001 -- configure is defensive; stay pending, retry next round
+                logger.debug("Mattermost: callback peer re-derivation failed", exc_info=True)
 
     async def _start_callback_listener(self) -> None:
         """Serve the button-callback route (idempotent: a reconnect keeps the running listener).
@@ -887,6 +912,9 @@ class MattermostAdapter(BasePlatformAdapter):
 
     async def _stop_callback_listener(self) -> None:
         runner, self._cb_runner = self._cb_runner, None
+        retry, self._cb_peer_retry = self._cb_peer_retry, None
+        if retry is not None:
+            retry.cancel()
         if runner is not None:
             try:
                 await runner.cleanup()
@@ -1061,10 +1089,11 @@ class MattermostAdapter(BasePlatformAdapter):
 
     def _cb_peer_allowed(self, peer: str) -> bool:
         """Whether ``peer`` is one of the pinned callback sources (see _cb_configure_peers).
-        No pinning configured is permissive — the secret path and identity gates stand; an
-        unparseable remote against a pinned list never passes."""
+        No pinning is permissive only where none is NEEDED (loopback bind); an unresolved
+        derivation pending in the background refuses in the meantime — fail closed. Against a
+        pinned list, an unparseable remote never passes."""
         if self._cb_peer_nets is None:
-            return True
+            return not self._cb_peer_pending
         import ipaddress
         try:
             peer_ip = ipaddress.ip_address(peer)

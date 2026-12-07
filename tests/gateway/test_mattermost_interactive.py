@@ -44,6 +44,9 @@ def adapter(monkeypatch):
     inst._cb_host, inst._cb_port, inst._cb_secret = "127.0.0.1", 18766, "test-secret"
     inst._cb_rate = {}
     inst._cb_peer_nets = None
+    inst._cb_peer_pending = False
+    inst._cb_peer_retry = None
+    inst._cb_runner = None
     inst._cb_pending = {}
     inst._mm_pickers = {}
     inst._mm_clarifies = {}
@@ -417,11 +420,13 @@ async def test_configure_peers_derives_the_server_url_host(adapter, monkeypatch)
 
     monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", fake_ai)
     await adapter._cb_configure_peers()
-    assert adapter._cb_peer_nets == [_ip.ip_address("198.51.100.9")]
+    assert adapter._cb_peer_nets == [_ip.ip_network("198.51.100.9")]
+    assert adapter._cb_peer_allowed("198.51.100.9") is True
+    assert adapter._cb_peer_allowed("203.0.113.7") is False
 
 
 @pytest.mark.asyncio
-async def test_configure_peers_warn_only_when_derivation_fails(adapter, monkeypatch):
+async def test_configure_peers_fails_closed_when_derivation_fails(adapter, monkeypatch):
     import asyncio as _aio
     adapter._cb_bind = "0.0.0.0"
     adapter._base_url = "http://unresolvable.invalid:8065"
@@ -431,7 +436,36 @@ async def test_configure_peers_warn_only_when_derivation_fails(adapter, monkeypa
 
     monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", boom)
     await adapter._cb_configure_peers()
-    assert adapter._cb_peer_nets is None, "unknown topology stays warn-only, never bricked"
+    assert adapter._cb_peer_nets is None
+    assert adapter._cb_peer_pending is True, "unresolved peers beyond loopback must gate, not warn"
+    assert adapter._cb_peer_allowed("203.0.113.7") is False, "a stranger is refused while pending"
+    if adapter._cb_peer_retry is not None:
+        adapter._cb_peer_retry.cancel()
+
+
+@pytest.mark.asyncio
+async def test_pending_peers_recover_when_dns_returns(adapter, monkeypatch):
+    import asyncio as _aio
+    adapter._cb_bind = "0.0.0.0"
+    adapter._base_url = "http://mm.invalid:8065"
+    ok = {"resolved": False}
+
+    async def maybe(*args, **kw):  # bound call, see above: DNS outage, then back
+        if not ok["resolved"]:
+            raise OSError("dns outage")
+        return [(2, 1, 6, "", ("198.51.100.9", 0))]
+
+    monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", maybe)
+    await adapter._cb_configure_peers()
+    assert adapter._cb_peer_pending is True
+    ok["resolved"] = True
+    await adapter._cb_configure_peers(quiet=True)  # what the background retry does
+    assert adapter._cb_peer_pending is False
+    assert adapter._cb_peer_nets == [_ip.ip_network("198.51.100.9")]
+    assert adapter._cb_peer_allowed("198.51.100.9") is True
+    assert adapter._cb_peer_allowed("203.0.113.7") is False
+    if adapter._cb_peer_retry is not None:
+        adapter._cb_peer_retry.cancel()
 
 
 @pytest.mark.asyncio
@@ -446,3 +480,4 @@ async def test_loopback_bind_without_config_stays_unpinned(adapter, monkeypatch)
     monkeypatch.setattr(_aio.get_running_loop().__class__, "getaddrinfo", never)
     await adapter._cb_configure_peers()
     assert adapter._cb_peer_nets is None
+    assert adapter._cb_peer_pending is False, "loopback needs no pinning and must never gate"

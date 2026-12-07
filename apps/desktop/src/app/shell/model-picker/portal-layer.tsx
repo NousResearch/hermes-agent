@@ -2,6 +2,7 @@ import { type HTMLAttributes, type ReactNode, type RefObject, useLayoutEffect, u
 import { createPortal } from 'react-dom'
 
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { browserUiScale, layoutRect, layoutViewport, onBrowserZoomSettled, toLayoutRect } from '@/lib/browser-zoom'
 
 type PortalVariant = 'help' | 'menu'
 
@@ -51,15 +52,22 @@ export function ModelPickerPortal({
     }
 
     const measure = () => {
-      const anchor = anchorRef.current?.getBoundingClientRect()
-      const panel = internalRef.current?.getBoundingClientRect()
+      const anchorEl = anchorRef.current
+      const panelEl = internalRef.current
 
-      if (!anchor || !panel) {
+      if (!anchorEl || !panelEl) {
         return
       }
 
-      const viewportWidth = document.documentElement.clientWidth || window.innerWidth
-      const viewportHeight = document.documentElement.clientHeight || window.innerHeight
+      const anchor = layoutRect(anchorEl)
+      const panel = layoutRect(panelEl)
+      const { height: viewportHeight, width: viewportWidth } = layoutViewport(
+        {
+          height: document.documentElement.clientHeight || window.innerHeight,
+          width: document.documentElement.clientWidth || window.innerWidth
+        },
+        panelEl
+      )
       const width = panel.width
       const height = panel.height
 
@@ -109,8 +117,10 @@ export function ModelPickerPortal({
     measure()
     window.addEventListener('resize', measure)
     window.addEventListener('scroll', measure, true)
+    const unsubscribeZoom = onBrowserZoomSettled(measure)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
@@ -164,7 +174,7 @@ function toContainerCoordinates(left: number, top: number, container: HTMLElemen
     'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;contain:strict'
   container.appendChild(probe)
 
-  const offset = probe.getBoundingClientRect()
+  const offset = toLayoutRect(probe.getBoundingClientRect(), browserUiScale(probe))
 
   probe.remove()
 

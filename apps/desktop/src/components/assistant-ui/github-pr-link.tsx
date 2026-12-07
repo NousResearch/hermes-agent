@@ -26,6 +26,7 @@ import { createPortal } from 'react-dom'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useI18n } from '@/i18n'
 import type { GithubPrLinkCopy } from '@/i18n/types_github_pr'
+import { browserUiScale, layoutViewport, onBrowserZoomSettled, toLayoutRect } from '@/lib/browser-zoom'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { ExternalLink } from '@/lib/external-link'
 import {
@@ -302,13 +303,14 @@ function GithubPrCard({ anchorEl, cardId, data }: { anchorEl: HTMLElement; cardI
   useLayoutEffect(() => {
     const update = () => {
       const el = cardRef.current
-      const rect = anchorEl.getClientRects()[0] ?? anchorEl.getBoundingClientRect()
+      const rawRect = anchorEl.getClientRects()[0] ?? anchorEl.getBoundingClientRect()
+      const rect = toLayoutRect(rawRect, browserUiScale(anchorEl))
 
       setCoords(
         placeGithubPrCard(
           rect,
           { height: el?.offsetHeight || 160, width: el?.offsetWidth || 336 },
-          { height: window.innerHeight, width: window.innerWidth },
+          layoutViewport(undefined, el ?? anchorEl),
           document.documentElement.dir === 'rtl'
         )
       )
@@ -317,8 +319,10 @@ function GithubPrCard({ anchorEl, cardId, data }: { anchorEl: HTMLElement; cardI
     update()
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }

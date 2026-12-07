@@ -455,3 +455,33 @@ async def test_same_connection_retry_of_plain_submit_reuses_admitted_staged_imag
         assert 'result' in retry, retry
         assert retry['result']['admission_id'] == first['result']['admission_id']
         await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_of_imageless_plain_submit_ignores_later_upload(tmp_path, monkeypatch):
+    """An upload between an imageless plain send and its retry stays staged for the next turn."""
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    with open_persistence(profile_scope(home=home)) as db:
+        authority = _make_authority(home, db, monkeypatch)
+        owner = _attach_connection(authority)
+
+        first = await _submit(owner, 'plain-1', 'Text only turn')
+        assert 'result' in first, first
+        assert 'attachments_v1' not in _admission_payload(db, 'plain-1')
+
+        uploaded = await _upload(owner, PNG, 'later.png')
+        assert 'result' in uploaded, uploaded
+
+        retry = await _submit(owner, 'plain-1', 'Text only turn')
+        assert 'result' in retry, retry
+        assert retry['result']['admission_id'] == first['result']['admission_id']
+        assert owner.staged_images.get('s')
+
+        after = await _submit(owner, 'plain-2', 'Now with the image')
+        assert 'result' in after, after
+        payload = _admission_payload(db, 'plain-2')
+        assert payload['attachments_v1']['media_types'] == ['image/png']
+        assert Path(payload['attachments_v1']['media'][0]['path']).read_bytes() == PNG
+        await owner.close()

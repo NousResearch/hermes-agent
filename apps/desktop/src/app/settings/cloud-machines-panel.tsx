@@ -326,13 +326,13 @@ interface CloudMachineRowProps {
   use?: CloudUseMachine
 }
 
-type MachineAction = 'disconnected' | 'missing' | 'none' | 'start' | 'thisDevice' | 'use'
+type MachineAction = 'disconnected' | 'none' | 'start' | 'thisDevice' | 'use'
 
 /** A machine that is not running: an unsaved one offers Start. */
 const ASLEEP: ReadonlySet<string> = new Set(['sleeping', 'stopped'])
 
-/** What a machine row offers, first match wins. A saved machine offers Use machine (and Disconnect)
- *  whatever its state; a user-disconnected one offers Reconnect; one not saved yet offers Start. */
+/** Primary action for a machine row, first match wins. Disconnect is computed independently from
+ *  saved connection identity so a saved machine without a dashboard URL still offers Disconnect. */
 function machineAction(
   machine: CloudMachine,
   account: CloudAccount,
@@ -340,10 +340,8 @@ function machineAction(
   use: CloudUseMachine | undefined
 ): MachineAction {
   const usable = Boolean(use && machine.connectionId && machine.dashboardUrl)
-  const canDisconnectMissing = Boolean(use?.onDisconnect && machine.missing && machine.connectionId)
   const rules: [boolean, MachineAction][] = [
     [self, 'thisDevice'],
-    [canDisconnectMissing, 'missing'],
     [machine.missing, 'none'],
     [usable, 'use'],
     [Boolean(machine.disconnected), 'disconnected'],
@@ -351,6 +349,40 @@ function machineAction(
   ]
 
   return rules.find(([when]) => when)?.[1] ?? 'none'
+}
+
+function DisconnectMachineButton({
+  copy,
+  machine,
+  self,
+  use
+}: {
+  copy: CloudMachinesCopy
+  machine: CloudMachine
+  self: boolean
+  use?: CloudUseMachine
+}) {
+  if (self || !use?.onDisconnect || !machine.connectionId) {
+    return null
+  }
+
+  return (
+    <Button
+      disabled={use.connectingId !== null || Boolean(use.disconnectingId)}
+      onClick={() =>
+        use.onDisconnect?.({
+          connectionId: machine.connectionId!,
+          handSaved: Boolean(machine.missing),
+          label: machine.name
+        })
+      }
+      size="sm"
+      variant="outline"
+    >
+      {use.disconnectingId === machine.connectionId ? <Loader2 className="animate-spin" /> : null}
+      {copy.disconnect}
+    </Button>
+  )
 }
 
 function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }: CloudMachineRowProps) {
@@ -377,9 +409,8 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     setReconnecting(true)
 
     try {
-      const next = await bridge.connectMachine(account.id, machine.id)
+      await bridge.connectMachine(account.id, machine.id)
       await refreshConnectionsRegistry().catch(() => undefined)
-      publish(next)
       void refreshFleetRoster({ force: true }).catch(() => undefined)
     } catch (err) {
       notifyError(new Error(actionErrorMessage(err, copy)), copy.reconnectFailed)
@@ -388,21 +419,6 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     }
   }
 
-  const disconnectButton = (handSaved: boolean) =>
-    use?.onDisconnect && machine.connectionId ? (
-      <Button
-        disabled={use.connectingId !== null || Boolean(use.disconnectingId)}
-        onClick={() =>
-          use.onDisconnect?.({ connectionId: machine.connectionId!, handSaved, label: machine.name })
-        }
-        size="sm"
-        variant="outline"
-      >
-        {use.disconnectingId === machine.connectionId ? <Loader2 className="animate-spin" /> : null}
-        {copy.disconnect}
-      </Button>
-    ) : null
-
   const actions: Record<MachineAction, () => ReactNode> = {
     disconnected: () => (
       <Button disabled={reconnecting} onClick={() => void reconnect()} size="sm" variant="outline">
@@ -410,7 +426,6 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
         {copy.reconnect}
       </Button>
     ),
-    missing: () => disconnectButton(true),
     none: () => undefined,
     start: () => (
       <Button disabled={starting} onClick={() => void start()} size="sm" variant="outline">
@@ -421,12 +436,20 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     thisDevice: () => <Pill tone="primary">{copy.page.thisDevice}</Pill>,
     use: () =>
       use && machine.connectionId ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
-          {disconnectButton(false)}
-        </div>
+        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
       ) : undefined
   }
+
+  const primaryAction = actions[machineAction(machine, account, self, use)]()
+  const showDisconnect = !self && Boolean(use?.onDisconnect && machine.connectionId)
+  const rowAction = showDisconnect ? (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      {primaryAction}
+      <DisconnectMachineButton copy={copy} machine={machine} self={self} use={use} />
+    </div>
+  ) : (
+    primaryAction
+  )
 
   const description = self
     ? copy.page.thisDeviceDesc
@@ -439,7 +462,7 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
   return (
     <div data-machine={machine.id} data-self={self || undefined}>
       <ListRow
-        action={actions[machineAction(machine, account, self, use)]()}
+        action={rowAction}
         description={description}
         title={
           <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -509,7 +532,7 @@ export function useCloudRegistryWiring(
     }
 
     try {
-      machines.publish(await bridge.snapshot())
+      await bridge.snapshot()
     } catch {
       // Best-effort refresh; polling picks up the new snapshot if the local gateway is busy.
     }

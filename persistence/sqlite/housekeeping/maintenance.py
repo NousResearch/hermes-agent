@@ -55,7 +55,7 @@ _SQL_IN_CHUNK = 900
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
 # (tens of milliseconds instead of minutes on multi-GB stores) so turn-lease refreshes, heartbeats,
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 _PRUNE_TX_BATCH = 200
 
 

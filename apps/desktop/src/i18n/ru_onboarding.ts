@@ -18,6 +18,23 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
   openRouterPitch: 'Один ключ, сотни моделей — надёжный вариант по умолчанию',
+  bedrock: {
+    pitch: 'Запускайте модели в своём аккаунте AWS',
+    docs: 'Руководство по настройке',
+    methodProfile: 'Профиль AWS',
+    methodAccessKeys: 'Ключи доступа',
+    methodApiKey: 'API-ключ',
+    fields: {
+      access_key_id: 'Идентификатор ключа доступа',
+      secret_access_key: 'Секретный ключ доступа',
+      session_token: 'Токен сессии (только для временных учётных данных)',
+      api_key: 'API-ключ Bedrock'
+    },
+    noProfiles: 'В ~/.aws нет профилей AWS. Выполните «aws configure» или «aws configure sso» либо выберите другой способ входа.',
+    region: 'Регион',
+    disconnect: 'Отключить',
+    loadFailed: 'Не удалось загрузить настройки Bedrock. Если вы подключены к другому компьютеру, обновите Hermes на нём.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'прямой API моделей',

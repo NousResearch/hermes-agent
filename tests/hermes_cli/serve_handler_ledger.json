@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 370
+   "undecided": 373
   },
   "rpc": {
    "authority": 121,
@@ -39,6 +39,7 @@
   {"current_path": "hermes_cli.web_routers.messaging:cancel_whatsapp_onboarding", "decision": "undecided", "handler": "DELETE /api/messaging/whatsapp/onboarding/{pairing_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:delete_hook", "decision": "undecided", "handler": "DELETE /api/ops/hooks", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:delete_profile_endpoint", "decision": "undecided", "handler": "DELETE /api/profiles/{name}", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.bedrock:disconnect_bedrock", "decision": "undecided", "handler": "DELETE /api/providers/bedrock", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:delete_custom_endpoint", "decision": "undecided", "handler": "DELETE /api/providers/custom-endpoints/{endpoint_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:cancel_oauth_session", "decision": "undecided", "handler": "DELETE /api/providers/oauth/sessions/{session_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:disconnect_oauth_provider", "decision": "undecided", "handler": "DELETE /api/providers/oauth/{provider_id}", "kind": "http", "ref": ""},
@@ -164,6 +165,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_desktop_overlay", "decision": "undecided", "handler": "GET /api/profiles/{name}/desktop-overlay", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_setup_command", "decision": "undecided", "handler": "GET /api/profiles/{name}/setup-command", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:get_profile_soul", "decision": "undecided", "handler": "GET /api/profiles/{name}/soul", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.bedrock:get_bedrock_status", "decision": "undecided", "handler": "GET /api/providers/bedrock", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:list_custom_endpoints", "decision": "undecided", "handler": "GET /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:list_oauth_providers", "decision": "undecided", "handler": "GET /api/providers/oauth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:nous_handoff_status", "decision": "undecided", "handler": "GET /api/providers/oauth/nous/handoff", "kind": "http", "ref": ""},
@@ -332,6 +334,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:export_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/export", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:download_profile_export_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/export/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:open_profile_terminal_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/open-terminal", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.bedrock:connect_bedrock", "decision": "undecided", "handler": "POST /api/providers/bedrock", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:upsert_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:validate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/validate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:activate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/{endpoint_id}/activate", "kind": "http", "ref": ""},

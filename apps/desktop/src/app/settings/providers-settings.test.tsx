@@ -16,6 +16,8 @@ const revealEnvVar = vi.fn()
 const setEnvVar = vi.fn()
 const startManualProviderOAuth = vi.fn()
 const startManualLocalEndpoint = vi.fn()
+const startManualBedrock = vi.fn()
+const getBedrockStatus = vi.fn()
 const onboarding = atom({ manual: false })
 
 vi.mock(import('@/store/profile'), async importOriginal => ({
@@ -31,6 +33,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
   deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
+  getBedrockStatus: (...args: unknown[]) => getBedrockStatus(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
   revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
@@ -39,6 +42,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
 
 vi.mock('@/store/onboarding', () => ({
   $desktopOnboarding: onboarding,
+  startManualBedrock: (...args: unknown[]) => startManualBedrock(...args),
   startManualProviderOAuth: (...args: unknown[]) => startManualProviderOAuth(...args),
   startManualLocalEndpoint: (reason: null | string) => startManualLocalEndpoint(reason)
 }))
@@ -96,6 +100,7 @@ beforeEach(() => {
   $shellChoice.set(false)
   onboarding.set({ manual: false })
   getEnvVars.mockResolvedValue({})
+  getBedrockStatus.mockResolvedValue({ method: null, profile: '', profiles: [], region: 'us-east-1' })
   deleteEnvVar.mockResolvedValue({ ok: true })
   disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
   revealEnvVar.mockResolvedValue({ value: 'old-secret' })
@@ -344,6 +349,19 @@ describe('ProvidersSettings', () => {
       $settingsScopeOverride.set(null)
     }
   })
+
+  it.each([false, true])(
+    'lists a connected AWS Bedrock without opening the other providers (redesign %s)',
+    async redesign => {
+      $shellChoice.set(redesign)
+      getBedrockStatus.mockResolvedValue({ method: 'profile', profile: 'work', profiles: ['work'], region: 'us-east-1' })
+
+      await renderProvidersSettings()
+
+      fireEvent.click(await screen.findByRole('button', { name: /AWS Bedrock.*Connected/s }))
+      expect(startManualBedrock).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('disconnects a connected provider account and refreshes the accounts list', async () => {
     await renderProvidersSettings()

@@ -109,14 +109,15 @@ _BEDROCK_PROFILE_PREFIXES = BEDROCK_GEO_PREFIXES + ("global.",)
 # Recommended models, matched geo-agnostically so an EU (eu.*) or APAC (apac.*)
 # picker pins its own region's profile rather than a us.* one.
 _BEDROCK_RECOMMENDED_BASES = (
-    "anthropic.claude-sonnet-4-6", "anthropic.claude-opus-4-6", "anthropic.claude-haiku-4-5", "amazon.nova-pro",
-    "amazon.nova-lite", "amazon.nova-micro", "deepseek.v3", "meta.llama4-maverick", "meta.llama4-scout")
+    "anthropic.claude-sonnet-5-5", "anthropic.claude-sonnet-4-6", "anthropic.claude-opus-4-6",
+    "anthropic.claude-haiku-4-5", "amazon.nova-pro", "amazon.nova-lite", "amazon.nova-micro", "deepseek.v3",
+    "meta.llama4-maverick", "meta.llama4-scout")
 
 
 def _bedrock_text_model_ids(live_models: list, region: str) -> list[str]:
     """Filter live Bedrock models to routable text models, dedupe bare ids against their
-    inference profiles, and order: recommended (in-region profile before global.*),
-    then other global.* profiles, then the rest."""
+    inference profiles, and order: recommended (global.* before the in-geography profile, which
+    stays listed for data residency), then other global.* profiles, then the rest."""
     def _base_id(mid: str) -> str:
         _pp = next((p for p in _BEDROCK_PROFILE_PREFIXES if mid.startswith(p)), None)
         return mid[len(_pp):] if _pp else mid
@@ -135,8 +136,7 @@ def _bedrock_text_model_ids(live_models: list, region: str) -> list[str]:
         base = _base_id(mid)
         for i, rec in enumerate(_BEDROCK_RECOMMENDED_BASES):
             if base.startswith(rec):
-                # In-region geo profile beats global.* for the same model
-                return (0, i, 0 if not mid.startswith("global.") else 1, mid)
+                return (0, i, not mid.startswith("global."), mid)
         if mid.startswith("global."):
             return (1, 0, 0, mid)
         return (2, 0, 0, mid)

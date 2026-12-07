@@ -18,6 +18,18 @@ export interface OnboardingTranslations {
   localModelsTitle: string
   localModelsPitch: string
   openRouterPitch: string
+  bedrock: {
+    pitch: string
+    docs: string
+    methodProfile: string
+    methodAccessKeys: string
+    methodApiKey: string
+    fields: { access_key_id: string; secret_access_key: string; session_token: string; api_key: string }
+    noProfiles: string
+    region: string
+    disconnect: string
+    loadFailed: string
+  }
   apiKeyOptions: Record<string, { short: string; description: string }>
   backToSignIn: string
   getKey: string

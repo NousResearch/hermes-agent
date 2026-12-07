@@ -20,6 +20,23 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: '本地运行模型',
   localModelsPitch: '无需账号——下载模型，在本机运行',
   openRouterPitch: '一个密钥，数百个模型 — 稳妥的默认选择',
+  bedrock: {
+    pitch: '在你自己的 AWS 账户中运行模型',
+    docs: '配置指南',
+    methodProfile: 'AWS 配置文件',
+    methodAccessKeys: '访问密钥',
+    methodApiKey: 'API 密钥',
+    fields: {
+      access_key_id: '访问密钥 ID',
+      secret_access_key: '秘密访问密钥',
+      session_token: '会话令牌（仅临时凭证需要）',
+      api_key: 'Bedrock API 密钥'
+    },
+    noProfiles: '在 ~/.aws 中未找到 AWS 配置文件。请运行 “aws configure” 或 “aws configure sso”，或使用其他登录方式。',
+    region: '区域',
+    disconnect: '断开连接',
+    loadFailed: '无法加载 Bedrock 设置。如果你连接的是另一台电脑，请更新那台电脑上的 Hermes。'
+  },
   apiKeyOptions: {
     fireworks: { short: '直接模型 API', description: '直接访问 Fireworks AI 托管的模型。' },
     openrouter: { short: '一个密钥，多个模型', description: '用一个密钥访问数百个模型。适合新安装的默认选择。' },

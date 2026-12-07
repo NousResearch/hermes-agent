@@ -3,7 +3,10 @@ import { atom } from 'nanostores'
 
 import { invalidateAllConnectors } from '@/app/capabilities/connectors/data/keys'
 import {
+  type BedrockSignIn,
   cancelOAuthSession,
+  connectBedrock,
+  disconnectBedrock,
   getGlobalModelOptions,
   getRecommendedDefaultModel,
   listOAuthProviders,
@@ -117,6 +120,9 @@ export interface DesktopOnboardingState {
    *  custom endpoint"). Forces the API-key form with the local option
    *  preselected instead of the OAuth picker. */
   localEndpoint: boolean
+  /** True while the picker shows the AWS Bedrock sign-in step. A flag rather than a `mode`: a
+   *  provider-list refresh rewrites `mode` and must not drop the half-filled form. */
+  bedrockForm?: boolean
   /** True when the backend still owes this user the one-time free-tier
    *  introduction AND the free tier is what carries inference. It makes the
    *  overlay show its "Hermes is ready" screen once even though the app is
@@ -188,6 +194,7 @@ const INITIAL: DesktopOnboardingState = {
   firstRunSkipped: readCachedSkipped(),
   manual: false,
   localEndpoint: false,
+  bedrockForm: false,
   freeTierReady: false
 }
 
@@ -400,8 +407,9 @@ function notifyGatewayTools(tools: string[] | undefined) {
 }
 
 /** Where the model-confirm step takes its provider/model: the first of these provider slugs the
- *  catalog lists, or {@link SAVED_MODEL}, the pair the config already names. */
-type DefaultsSource = string[] | typeof SAVED_MODEL
+ *  catalog lists, {@link SAVED_MODEL} (the pair the config already names), or a pair the connect
+ *  call itself returned. */
+type DefaultsSource = ModelDefaults | string[] | typeof SAVED_MODEL
 
 const SAVED_MODEL = 'saved_model'
 
@@ -508,6 +516,18 @@ async function fetchProviderDefaultModel(
   }
 }
 
+async function resolveModelDefaults(source: DefaultsSource, profile?: ProfileScope) {
+  if (source === SAVED_MODEL) {
+    return { defaults: await fetchSavedModel(profile), preferredSlugs: [] }
+  }
+
+  if (Array.isArray(source)) {
+    return { defaults: await fetchProviderDefaultModel(source, profile), preferredSlugs: source }
+  }
+
+  return { defaults: source, preferredSlugs: [source.providerSlug] }
+}
+
 // After OAuth/API-key success: reload the backend env, verify runtime,
 // then either show the model-confirm step or fall straight through to
 // completion if we can't determine a default.
@@ -541,12 +561,7 @@ async function completeWithModelConfirm(
     return
   }
 
-  const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
-
-  const defaults =
-    defaultsFrom === SAVED_MODEL
-      ? await fetchSavedModel(ctx.scope)
-      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
+  const { defaults, preferredSlugs } = await resolveModelDefaults(defaultsFrom, ctx.scope)
 
   if (generation !== flowGeneration) {
     return
@@ -763,6 +778,7 @@ export function startManualOnboarding(
     providers: null,
     requested: true,
     localEndpoint: false,
+    bedrockForm: false,
     // The picker replaces the free-tier ready screen when the user asked for it.
     freeTierReady: false,
     // `null` opts out of the prompt banner entirely (e.g. when the user already
@@ -788,10 +804,26 @@ export function startManualLocalEndpoint(reason: null | string = null, profile?:
     providers: null,
     requested: true,
     localEndpoint: true,
+    bedrockForm: false,
     mode: 'apikey',
     reason: reason ? reason.trim() || DEFAULT_ONBOARDING_REASON : null,
     flow: { status: 'idle' }
   })
+}
+
+// Open the overlay on the AWS Bedrock sign-in, from Settings → Providers or Model.
+export function startManualBedrock(profile?: ProfileScope) {
+  pendingProviderOAuthId = null
+  startManualOnboarding(null, profile)
+  patch({ bedrockForm: true })
+}
+
+export function openBedrockForm() {
+  patch({ bedrockForm: true })
+}
+
+export function closeBedrockForm() {
+  patch({ bedrockForm: false })
 }
 
 // One-shot hand-off used when the dedicated Providers settings page launches a
@@ -848,6 +880,7 @@ export function closeManualOnboarding() {
     manual: false,
     requested: false,
     localEndpoint: false,
+    bedrockForm: false,
     freeTierReady: false,
     flow: { status: 'idle' }
   })
@@ -879,6 +912,7 @@ export function completeDesktopOnboarding(connected = false) {
     firstRunSkipped: connected ? false : readCachedSkipped(),
     manual: false,
     localEndpoint: false,
+    bedrockForm: false,
     freeTierReady: false
   })
 }
@@ -897,6 +931,7 @@ export function dismissFirstRunOnboarding() {
     requested: false,
     manual: false,
     localEndpoint: false,
+    bedrockForm: false,
     freeTierReady: false,
     flow: { status: 'idle' }
   })
@@ -1525,6 +1560,52 @@ export async function saveOnboardingLocalEndpoint(
   } catch (error) {
     notifyError(error, 'Could not save local endpoint')
 
+    return { ok: false, message: errMessage(error) }
+  }
+}
+
+// The backend checks the sign-in before saving it, so a refusal stays on the form.
+export async function saveOnboardingBedrock(signIn: BedrockSignIn, ctx: OnboardingContext) {
+  ctx = captureContext(ctx)
+  const generation = flowGeneration
+  flowScope = ctx.scope
+
+  try {
+    const result = await connectBedrock(signIn, ctx.scope)
+
+    if (generation !== flowGeneration) {
+      return { ok: false }
+    }
+
+    if (!result.ok) {
+      return { ok: false, message: result.message }
+    }
+
+    if (result.warning) {
+      notify({ kind: 'warning', message: result.warning })
+    }
+
+    const source = result.model ? { providerSlug: 'bedrock', defaultModel: result.model } : ['bedrock']
+    await completeWithModelConfirm(ctx, 'AWS Bedrock', source, () => undefined, true)
+
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, message: errMessage(error) }
+  }
+}
+
+export async function disconnectOnboardingBedrock(ctx: OnboardingContext) {
+  ctx = captureContext(ctx)
+
+  try {
+    await disconnectBedrock(ctx.scope)
+
+    if (!ctx.scope?.profile) {
+      await ctx.requestGateway('reload.env').catch(() => undefined)
+    }
+
+    return { ok: true }
+  } catch (error) {
     return { ok: false, message: errMessage(error) }
   }
 }

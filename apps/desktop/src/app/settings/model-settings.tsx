@@ -43,7 +43,12 @@ import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
-import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
+import {
+  startManualBedrock,
+  startManualLocalEndpoint,
+  startManualOnboarding,
+  startManualProviderOAuth
+} from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
 import type { HermesConfigRecord } from '@/types/hermes'
 
@@ -115,6 +120,22 @@ type SpeedTier = 'fast' | 'normal' | 'ultrafast'
 // backend now surfaces the full `hermes model` universe (every canonical
 // provider), so unconfigured providers come back with `authenticated:false`
 // and an empty `models` list — those need a setup step before a model exists.
+/** How an unconfigured provider that takes no inline key gets connected. */
+function SetupHint({ row }: { row: ModelOptionProvider }) {
+  const { t } = useI18n()
+
+  const hints: Record<string, string> = {
+    api_key: `${row.name} needs an API key — set it up to choose a model.`,
+    aws_sdk: t.onboarding.bedrock.pitch
+  }
+
+  return (
+    <p className="mt-2 text-xs text-muted-foreground">
+      {hints[row.auth_type ?? ''] ?? `${row.name} signs in through your browser — Hermes runs the flow for you.`}
+    </p>
+  )
+}
+
 function isProviderReady(p?: ModelOptionProvider): boolean {
   return !!p && (p.authenticated !== false || (p.models?.length ?? 0) > 0)
 }
@@ -1024,6 +1045,8 @@ export function ModelSettings({
 
     if (lower === 'custom' || lower === 'local' || lower.startsWith('custom:')) {
       startManualLocalEndpoint(null, scopeProfile)
+    } else if (selectedProviderRow?.auth_type === 'aws_sdk') {
+      startManualBedrock(scopeProfile)
     } else if (rowSlug) {
       startManualProviderOAuth(rowSlug, scopeProfile)
     } else {
@@ -1339,13 +1362,7 @@ export function ModelSettings({
                 </Button>
               </div>
             )}
-            {needsSetup && !setupIsApiKey && selectedProviderRow && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {selectedProviderRow?.auth_type === 'api_key'
-                  ? `${selectedProviderRow?.name} needs an API key — set it up to choose a model.`
-                  : `${selectedProviderRow?.name} signs in through your browser — Hermes runs the flow for you.`}
-              </p>
-            )}
+            {needsSetup && !setupIsApiKey && selectedProviderRow && <SetupHint row={selectedProviderRow} />}
             {!agentLayout && mainDefaults}
             {!agentLayout && mainNotices}
           </MainModelControls>

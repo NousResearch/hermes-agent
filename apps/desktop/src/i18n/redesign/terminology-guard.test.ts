@@ -69,6 +69,13 @@ const keep = (reason: string, ...keys: string[]) => Object.fromEntries(keys.map(
 
 /** Redesign keys that keep a classic noun on purpose, grouped by why. */
 const REDESIGN_KEEPS: Record<string, string> = {
+  // AWS's own nouns: a named profile in ~/.aws, and the token of temporary credentials.
+  ...keep(
+    'AWS profile / session token',
+    'onboarding.bedrock.methodProfile',
+    'onboarding.bedrock.fields.session_token',
+    'onboarding.bedrock.noProfiles'
+  ),
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',

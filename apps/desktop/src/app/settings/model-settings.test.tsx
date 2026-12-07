@@ -34,6 +34,7 @@ const saveMoaModels = vi.fn()
 const setEnvVar = vi.fn()
 const getHermesConfigRecord = vi.fn()
 const saveHermesConfig = vi.fn()
+const startManualBedrock = vi.fn()
 const startManualLocalEndpoint = vi.fn()
 const startManualOnboarding = vi.fn()
 const startManualProviderOAuth = vi.fn()
@@ -61,6 +62,7 @@ vi.mock('@/hermes', async () => ({
 }))
 
 vi.mock('@/store/onboarding', () => ({
+  startManualBedrock: (...args: unknown[]) => startManualBedrock(...args),
   startManualLocalEndpoint: (...args: unknown[]) => startManualLocalEndpoint(...args),
   startManualOnboarding: (...args: unknown[]) => startManualOnboarding(...args),
   startManualProviderOAuth: (...args: unknown[]) => startManualProviderOAuth(...args)
@@ -239,6 +241,21 @@ describe('ModelSettings', () => {
     expect(startManualOnboarding).toHaveBeenCalledWith(undefined, 'leverage-ai')
     expect(startManualLocalEndpoint).not.toHaveBeenCalled()
     expect(startManualProviderOAuth).not.toHaveBeenCalled()
+  })
+
+  it('opens the AWS sign-in for Bedrock instead of promising a browser flow', async () => {
+    getGlobalModelInfo.mockResolvedValueOnce({ provider: 'bedrock', model: '' })
+    getGlobalModelOptions.mockResolvedValueOnce({
+      providers: [{ name: 'AWS Bedrock', slug: 'bedrock', models: [], authenticated: false, auth_type: 'aws_sdk' }]
+    })
+
+    renderModelSettings('leverage-ai')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up AWS Bedrock' }))
+
+    expect(startManualBedrock).toHaveBeenCalledWith('leverage-ai')
+    expect(startManualProviderOAuth).not.toHaveBeenCalled()
+    expect(screen.queryByText(/signs in through your browser/)).toBeNull()
   })
 
   it('deep-links a known OAuth provider row into its scoped setup flow', async () => {

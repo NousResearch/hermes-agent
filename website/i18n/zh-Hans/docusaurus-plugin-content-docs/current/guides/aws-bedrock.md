@@ -42,6 +42,24 @@ hermes model
 hermes chat
 ```
 
+## Hermes Desktop
+
+在首次启动界面的 **Other providers** 中选择 **AWS Bedrock**，或稍后在 **Settings → Providers & Keys** 中选择。连接后它会列在 **Connected** 下；在那里点击它可更改登录方式或断开连接。
+
+选择以下三种登录方式之一，填写区域，然后选择模型。如果该区域提供 Claude Sonnet 5.5，会默认选中它的 `global.` 推理配置文件，请求可能在任意 AWS 区域处理。如果数据必须留在特定地理区域，请改选区域配置文件（如 `eu.` 或 `us.`）。
+
+| 登录方式 | 你需要填写 | Hermes 写入 `.env` 的变量 |
+|---|---|---|
+| AWS 配置文件 | `~/.aws` 中的配置文件（包括 SSO；请先运行 `aws sso login`） | `AWS_PROFILE` |
+| 访问密钥 | 访问密钥 ID、秘密访问密钥，临时凭证还需会话令牌 | `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN` |
+| API 密钥 | [Bedrock API 密钥](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) | `AWS_BEARER_TOKEN_BEDROCK` |
+
+应用会先用 `bedrock:ListFoundationModels` 校验凭证，再保存。被 AWS 拒绝的凭证不会保存；可以调用但无权列出模型的凭证会保存，并显示内置模型列表。区域写入 `config.yaml` 的 `bedrock.region`。
+
+Hermes 只保留一种登录方式：保存时会删除其他方式的变量，否则遗留的密钥会优先生效。临时凭证过期后，重新打开表单连接即可，无需重启。**Disconnect** 会删除已保存的变量和区域，不会改动 `~/.aws`。
+
+与 CLI 一样，Hermes `.env` 中的 `AWS_PROFILE` 和 IAM 密钥对智能体在终端中运行的命令可见；Bedrock API 密钥不可见。
+
 ## 配置
 
 运行 `hermes model` 后，你的 `~/.hermes/config.yaml` 将包含以下内容：

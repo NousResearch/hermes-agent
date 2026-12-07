@@ -4,6 +4,7 @@ import type { CloudSignInRequiredError } from '@/lib/browser-transport'
 import { cloudSignInNoticeId, onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { dismissNotification, notify } from '@/store/notifications'
 import { startCloudNousSignIn } from '@/store/onboarding'
+import { isAuxiliaryWindow } from '@/store/windows'
 
 /**
  * The one Hermes Cloud sign-in prompt, for Desktop and the Webapp alike: a Cloud machine whose pass
@@ -26,7 +27,7 @@ export function offerNousSignIn(refusal: CloudSignInRequiredError) {
       label: copy().signInNous,
       onClick: () => {
         dismissNotification(id)
-        startCloudNousSignIn()
+        runCloudNousSignIn()
       }
     },
     id,
@@ -41,7 +42,26 @@ export function cloudSignInAnswered(connectionId: string) {
   dismissNotification(cloudSignInNoticeId(connectionId))
 }
 
-/** Offer the prompt for every refusal a user's request meets (both shells, once, at boot). */
+/** The Nous sign-in, where it can run: only the main window mounts onboarding, so a pop-out's
+ *  button asks the main window for it (electron/cloud-signin-window.ts). */
+export function runCloudNousSignIn() {
+  const request = window.hermesDesktop?.requestCloudSignIn
+
+  if (isAuxiliaryWindow() && request) {
+    request()
+  } else {
+    startCloudNousSignIn()
+  }
+}
+
+/** Offer the prompt for every refusal a user's request meets (both shells, once, at boot); the main
+ *  window also runs a pop-out's sign-in request. */
 export function listenForCloudSignIn(): () => void {
-  return onCloudSignInRefused(offerNousSignIn)
+  const offRefused = onCloudSignInRefused(offerNousSignIn)
+  const offRequested = isAuxiliaryWindow() ? undefined : window.hermesDesktop?.onCloudSignInRequested?.(startCloudNousSignIn)
+
+  return () => {
+    offRefused()
+    offRequested?.()
+  }
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { GatewayReauthRequiredError } from '@hermes/shared'
+import { cloudSignInIpcSentinel, GatewayReauthRequiredError, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
@@ -93,18 +93,22 @@ it("latches a Cloud machine's refused Nous login on the primary and offers the N
     isCancelled: () => false,
     markBootCompleted: vi.fn()
   })
-  const body = JSON.stringify({
-    error: 'cloud_signin_required',
-    connection_id: 'owl',
-    detail: 'x',
-    reason: 'insufficient_scope'
-  })
+  let rejection: unknown
 
-  const latched = reauth.recordFailure(
-    new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`)
-  )
+  try {
+    unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+  } catch (error) {
+    rejection = error
+  }
+
+  const latched = reauth.recordFailure(rejection)
 
   expect(latched).toMatchObject({ connectionId: 'owl', name: 'CloudSignInRequiredError' })
   expect($notifications.get().map(n => [n.id, n.action?.label])).toEqual([['cloud-signin:owl', 'Sign in to Nous']])
+  // Parked: every automatic redial reads this verdict and stays off until the user's own open.
+  expect(reauth.getError()).toBeTruthy()
+  expect(reauth.getCauseError()).toBe(latched)
+  reauth.clear()
+  expect(reauth.getError()).toBeNull()
   stop()
 })

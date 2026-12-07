@@ -38,6 +38,7 @@ export {
   type SettlementDeps,
   type SettlementOutcome
 } from './charge-settlement'
+export { type CloudSignInIpcFacts, cloudSignInIpcFacts, cloudSignInIpcSentinel, unwrapCloudSignInIpc } from './cloud-signin-ipc'
 export {
   contrastRatio,
   darken,

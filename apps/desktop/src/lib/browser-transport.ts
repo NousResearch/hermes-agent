@@ -1,4 +1,4 @@
-import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from '@hermes/shared'
+import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, normalizeBasePath } from '@hermes/shared'
 
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
@@ -59,11 +59,9 @@ export class CloudSignInRequiredError extends BrowserApiError {
 }
 
 const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
-/** Main's own refusal, as an IPC rejection keeps it: the whole message is the bridge's wrapper, then
- *  main's tag (electron/cloud-auth-errors.ts CLOUD_SIGNIN_TAG), then the body. Anchored, so a remote
- *  answer that merely mentions the marker never reads as a refusal. */
-const MAIN_CLOUD_SIGNIN =
-  /^(?:Error invoking remote method '[^']+': )?(?:Error: )?hermes-cloud-signin-required (\{.*\})$/s
+/** Set by the serving gateway's relay on ITS OWN refusals only, never on a machine's forwarded
+ *  answer (the relay keeps a fixed allow-list of upstream headers; webapp_relay_proxy.RELAY_REFUSAL_HEADER). */
+const RELAY_REFUSAL_HEADER = 'x-hermes-relay-refusal'
 
 /** The refusal a `cloud_signin_required` body names, or null for any other body. */
 function refusalFromBody(text: string): CloudSignInRequiredError | null {
@@ -82,9 +80,11 @@ function refusalFromBody(text: string): CloudSignInRequiredError | null {
   return new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
 }
 
-/** The typed refusal *text* is, or null; a user's request (*announce*) offers the sign-in prompt. */
-function cloudSignInRefusal(status: number, text: string, announce: boolean): CloudSignInRequiredError | null {
-  const refusal = status === 409 ? refusalFromBody(text) : null
+/** The typed refusal of a relay answer, or null; a user's request (*announce*) offers the prompt.
+ *  Only the relay's own 409 counts: a machine's 409 with the same body is its content. */
+function cloudSignInRefusal(response: Response, text: string, announce: boolean): CloudSignInRequiredError | null {
+  const own = response.status === 409 && response.headers.get(RELAY_REFUSAL_HEADER) === CLOUD_SIGNIN_REQUIRED
+  const refusal = own ? refusalFromBody(text) : null
 
   if (refusal && announce) {
     announceCloudSignIn(refusal)
@@ -93,19 +93,35 @@ function cloudSignInRefusal(status: number, text: string, announce: boolean): Cl
   return refusal
 }
 
+/** Desktop main's structured refusal, typed once per rejection (its `announced` state sticks). */
+const typedIpcRefusals = new WeakMap<object, CloudSignInRequiredError>()
+
 /**
  * The one reader of a refused Nous login, for both shells: the typed error itself (the Webapp's
- * relay 409, parsed where its status is known), or Desktop main's own tagged refusal (an IPC
- * rejection keeps only the message). Null for anything else, whatever text a remote answer carries.
+ * relay refusal), or Desktop main's structured IPC rejection (`@hermes/shared` cloud-signin-ipc).
+ * Never text: a remote's error message or body that mentions the marker stays an ordinary error.
  */
 export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError | null {
   if (error instanceof CloudSignInRequiredError) {
     return error
   }
 
-  const body = error instanceof Error ? MAIN_CLOUD_SIGNIN.exec(error.message)?.[1] : undefined
+  const facts = error instanceof Error ? null : cloudSignInIpcFacts(error)
 
-  return body ? refusalFromBody(body) : null
+  if (!facts) {
+    return null
+  }
+
+  const known = typedIpcRefusals.get(error as object)
+
+  if (known) {
+    return known
+  }
+
+  const refusal = new CloudSignInRequiredError(facts.connectionId, facts.reason, facts.detail)
+  typedIpcRefusals.set(error as object, refusal)
+
+  return refusal
 }
 
 /** The refusal *error* carries (`cloudSignInRefusalOf`), offered as the one sign-in prompt: for a
@@ -515,7 +531,7 @@ export async function browserApi<T>(
 
   if (!response.ok) {
     throw (
-      cloudSignInRefusal(response.status, text, !request.passive) ??
+      cloudSignInRefusal(response, text, !request.passive) ??
       new BrowserApiError(response.status, text, response.statusText)
     )
   }

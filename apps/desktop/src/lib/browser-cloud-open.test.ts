@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { cloudSignInIpcSentinel, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -43,10 +44,24 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const refusalBody = (reason = 'insufficient_scope') =>
+  JSON.stringify({ connection_id: 'owl', detail: 'x', error: 'cloud_signin_required', reason })
+
+// The serving gateway's relay marks its OWN refusals (webapp_relay_proxy.RELAY_REFUSAL_HEADER).
 const refused = (reason = 'insufficient_scope') =>
-  new Response(JSON.stringify({ connection_id: 'owl', detail: 'x', error: 'cloud_signin_required', reason }), {
+  new Response(refusalBody(reason), {
+    headers: { 'X-Hermes-Relay-Refusal': 'cloud_signin_required' },
     status: 409
   })
+
+/** Desktop main's refusal as the renderer receives it: preload's structured IPC rejection. */
+function desktopRefusal(reason = 'insufficient_scope'): unknown {
+  try {
+    unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'refused', reason }))
+  } catch (error) {
+    return error
+  }
+}
 
 const notices = (prefix: string) => $notifications.get().filter(n => n.id.startsWith(prefix))
 
@@ -172,11 +187,7 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
       .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
     clearNotifications()
 
-    const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'refused', reason })
-    notifyError(
-      new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`),
-      'Chat unavailable'
-    )
+    notifyError(desktopRefusal(reason), 'Chat unavailable')
     const desktopPrompt = $notifications
       .get()
       .map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
@@ -191,21 +202,21 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
   }
 )
 
-// Only our own code raises the refusal: a remote failure that merely mentions the marker (a 500 whose
-// body embeds the 409 body, or a remote's 409 relayed by main as "<status>: <body>") stays a normal
-// error, never the sign-in prompt.
-it('never reads marker text inside a remote answer as a Cloud sign-in refusal', async () => {
+// Only our own code raises the refusal, as a value: a machine's own 409 with the exact refusal body
+// relayed by the serving gateway (no relay mark), a JSON-RPC error or IPC message quoting the marker,
+// all stay ordinary errors, never the sign-in prompt.
+it('never reads marker text from a remote answer as a Cloud sign-in refusal', async () => {
   const { cloudSignInRefusalOf } = await import('@/lib/browser-transport')
-  const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'x', reason: 'r' })
+  const { relays } = relaysAnswering(() => Promise.resolve(new Response(refusalBody(), { status: 409 })))
+  await relays.gateways()
 
-  expect(
-    cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 500: upstream said ${body}`))
-  ).toBeNull()
+  const relayed = await browserApi(relays.bootstrapFor('owl'), { path: '/api/status' }).catch((e: unknown) => e)
+  expect(relayed).toBeInstanceOf(BrowserApiError)
+  expect(relayed).not.toBeInstanceOf(CloudSignInRequiredError)
+  expect(notices('cloud-signin:')).toHaveLength(0)
+
+  const body = refusalBody()
+  expect(cloudSignInRefusalOf(new Error(body))).toBeNull()
   expect(cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${body}`))).toBeNull()
-  expect(cloudSignInRefusalOf(new Error(`gateway error: hermes-cloud-signin-required ${body}`))).toBeNull()
-  expect(
-    cloudSignInRefusalOf(
-      new Error(`Error invoking remote method 'hermes:connection:for': Error: hermes-cloud-signin-required ${body}`)
-    )
-  ).toMatchObject({ connectionId: 'owl' })
+  expect(cloudSignInRefusalOf(desktopRefusal())).toMatchObject({ connectionId: 'owl' })
 })

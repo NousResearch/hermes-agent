@@ -148,3 +148,27 @@ it('the user’s Reconnect during the ladder’s own redial joins it, and redoes
 
   expect(dials.slice(1)).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
 })
+
+// A cached descriptor, then the ticket mint meets the refused Nous login (Desktop main's structured
+// IPC rejection): the user's open still ends in the one Sign in again prompt, never a generic toast.
+it('a refusal at the ticket mint, after a cached descriptor, is the one sign-in prompt', async () => {
+  const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+  const { $notifications } = await import('@/store/notifications')
+  const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
+  const stop = listenForCloudSignIn()
+  const desktop = (window as unknown as { hermesDesktop: { getGatewayWsUrlFor: ReturnType<typeof vi.fn> } })
+    .hermesDesktop
+
+  desktop.getGatewayWsUrlFor.mockImplementation(async () =>
+    unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+  )
+
+  answerDial = async ({ profile }) => ({ authMode: 'oauth', baseUrl: 'https://owl.example', profile, wsUrl: '' })
+
+  const opened = await ensureGatewayForAgent('owl', 'default').catch((error: unknown) => error)
+
+  expect(desktop.getGatewayWsUrlFor).toHaveBeenCalled()
+  expect(opened === false || opened instanceof CloudSignInRequiredError).toBe(true)
+  expect($notifications.get().map(n => n.id)).toEqual(['cloud-signin:owl'])
+  stop()
+})

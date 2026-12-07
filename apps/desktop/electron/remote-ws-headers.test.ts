@@ -145,7 +145,10 @@ describe('registry gateway WebSocket headers', () => {
 
     expect(result).toBe(expectedUrl)
     expect(mintTicket).toHaveBeenCalledOnce()
-    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders)
+    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders, false)
+    // The user's own open of a Cloud machine asks its mint to wait out the cold start.
+    await handler({ connectionId: 'cloud-one', profile: 'research', wake: true })
+    expect(mintTicket).toHaveBeenLastCalledWith('https://gateway.example', accessHeaders, true)
     expect(store.headersFor(result)).toEqual(accessHeaders)
     expectRequestHeaders(store, result, accessHeaders)
     expectNoHeadersForNearbyUrls(store, result)

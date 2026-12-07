@@ -1,9 +1,8 @@
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 import { dismissNotification, notify } from '@/store/notifications'
 
-/** The longest an open waits for a scale-to-zero machine's cold start. */
-export const CLOUD_WAKE_TIMEOUT_MS = 120_000
 /** An answer slower than this is a cold start: the user is told the machine is waking. */
 const WAKING_NOTICE_AFTER_MS = 1_500
 

@@ -1,5 +1,6 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
+import contextlib
 import logging
 import re
 from dataclasses import asdict
@@ -192,6 +193,7 @@ class AuthorityConnection:
         bind_native_transport(authority, self.actor, identity)
         self.native_owner = identity.get('native_bootstrap') is True
         self.subscriptions = {}
+        self._canonical_attachments = False
         # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for non-canonical plain prompt.submit.
         self.staged_images = {}
         # (session_id, request_id) -> staged attachments admitted on this connection (idempotent same-connection retry).
@@ -224,7 +226,7 @@ class AuthorityConnection:
         ``runtime.describe`` or announced ``desktop``/``webapp``/``tui`` via ``client.capabilities``).
         Those clients manage composer attachments explicitly and skip ``image.detach`` on canonical
         gateways, so auto-attaching staged uploads on a text-only submit would send deleted pastes."""
-        if getattr(self.transport, 'canonical_attachments', False):
+        if getattr(self, '_canonical_attachments', False) or getattr(self.transport, 'canonical_attachments', False):
             return True
         client = self.client
         return isinstance(client, dict) and client.get('kind') in {'desktop', 'webapp', 'tui'}
@@ -623,7 +625,9 @@ class AuthorityConnection:
 
     async def describe(self, ref, params):
         await self.ping(ref, params)
-        self.transport.canonical_attachments = True
+        self._canonical_attachments = True
+        with contextlib.suppress(AttributeError, TypeError):
+            self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
@@ -1154,6 +1158,6 @@ class AuthorityConnection:
         from gateway.session_local_migration import unbind_native_transport
         unbind_native_transport(self.authority, self.actor)
         self.subscriptions.clear()
-        self.staged_images.clear()
-        self._admitted_staged.clear()
+        getattr(self, 'staged_images', {}).clear()
+        getattr(self, '_admitted_staged', {}).clear()
         self.authority.events.pop(self.actor.transport_id, None)

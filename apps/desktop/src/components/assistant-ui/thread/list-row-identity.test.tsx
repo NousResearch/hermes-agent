@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -163,6 +163,31 @@ describe('transcript row identity', () => {
 
     expect(turnRows(container)[0]).toBe(liveRow)
     expect(container.textContent).toContain('Stanzas about the river first.')
+    expect(container.textContent).toContain('Dawn comes up over the East River')
+  })
+
+  it('keeps reasoning the reader closed mid-stream closed once the turn settles', async () => {
+    const settle = async () =>
+      act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+
+    // Distinct block key from the case above: the disclosure memory is per block.
+    const turn = (phase: 'live' | 'bound' | 'stored') =>
+      settlingTurn(phase).map(message => (message.role === 'assistant' ? { ...message, id: `${message.id}-closed` } : message))
+
+    const { container, rerender } = render(<Harness isRunning messages={turn('live')} />)
+    await settle()
+
+    fireEvent.click(within(container).getByRole('button', { name: /thinking/i }))
+    expect(container.textContent).not.toContain('Stanzas about the river first.')
+
+    rerender(<Harness messages={turn('bound')} />)
+    await settle()
+    rerender(<Harness messages={turn('stored')} />)
+    await settle()
+
+    expect(container.textContent).not.toContain('Stanzas about the river first.')
     expect(container.textContent).toContain('Dawn comes up over the East River')
   })
 })

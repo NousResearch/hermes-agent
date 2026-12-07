@@ -19,6 +19,7 @@ import { SetupBeatTool } from '@/components/assistant-ui/setup-beat/setup-beat-t
 import { setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { ThemeTool } from '@/components/assistant-ui/theme-picker/theme-tool'
 import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/assistant-ui/thread/agent-delivery'
+import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
@@ -242,7 +243,7 @@ const ThinkingDisclosure: FC<{
   const reasoningCollapsedByDefault = useStore($reasoningCollapsedByDefault) || (!setupGuide && onboardingChat)
   // `null` = no explicit user toggle yet. Live reasoning remains visible by
   // default, unless the user opts into the low-jitter collapsed presentation.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const [userOpen, setUserOpenState] = useState<boolean | null>(() => rememberedDisclosure(timerKey).userOpen)
   const elapsed = useElapsedSeconds(pending, timerKey)
   const thoughtFor = useMeasuredDuration(pending, timerKey)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -251,21 +252,32 @@ const ThinkingDisclosure: FC<{
   // A live preview that later settles must not unmount its body — that is the
   // "turn settled and everything jumped" shift. Latch that we showed one so
   // the clip stays. Groups that mount already complete (earlier thoughts in
-  // a still-running turn) never latch, so they stay collapsed. A measured
-  // duration means this window watched the block run, so a remount (the turn
-  // re-read under its stored ids as it settles) keeps the preview it showed.
-  const [sawLivePreview, setSawLivePreview] = useState(() => thoughtFor !== null && !reasoningCollapsedByDefault)
+  // a still-running turn) never latch, so they stay collapsed. The latch and
+  // the reader's own toggle outlive a remount (the turn re-read under its
+  // stored ids as it settles) through the block key.
+  const [sawLivePreview, setSawLivePreview] = useState(() => rememberedDisclosure(timerKey).sawLivePreview)
 
   // Not while collapsed: a block that never showed a preview must not open when the preference lifts.
   if (pending && !sawLivePreview && !reasoningCollapsedByDefault) {
     setSawLivePreview(true)
   }
 
+  useEffect(() => {
+    if (sawLivePreview) {
+      rememberDisclosure(timerKey, { sawLivePreview: true })
+    }
+  }, [sawLivePreview, timerKey])
+
   // The collapsed-by-default preference outranks the latch: it opts out of
   // live previews entirely, so there is nothing to hold open.
   const showPreview = !reasoningCollapsedByDefault && (pending || sawLivePreview)
   const open = userOpen ?? showPreview
   const isPreview = userOpen === null && showPreview
+
+  const setUserOpen = (value: boolean) => {
+    rememberDisclosure(timerKey, { userOpen: value })
+    setUserOpenState(value)
+  }
 
   // Three ways a finished block can report itself. With a measured duration it
   // says so, unless the timer's whole seconds round it to "0s" — accurate and

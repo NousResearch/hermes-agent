@@ -765,6 +765,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       optional: string
       createdOn: (date: string) => string
       deleteAction: string
+      editAction: string
+      editTitle: string
+      editDescription: string
+      editConfirm: string
+      saving: string
+      updated: string
+      keepSecretPlaceholder: string
+      editUnsupported: string
       otpField: string
       otpPlaceholder: string
       otpHint: string

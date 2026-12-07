@@ -17,6 +17,7 @@ import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { triggerHaptic } from '@/lib/haptics'
 import { KeyRound } from '@/lib/icons'
 import { $activeConnectionId } from '@/store/connections'
@@ -149,6 +150,29 @@ function buildSecret(form: VaultForm): Record<string, string> {
   return secret
 }
 
+/** The Edit form's `vault.update` payload: secrets are never read back, so a secret field left
+ *  blank is LEFT OUT (the backend keeps the saved value); a login's identifier always rides along. */
+function buildEditSecret(form: VaultForm): Record<string, string> {
+  const secret = Object.entries(buildSecret(form)).filter(([, value]) => value !== '')
+
+  return Object.fromEntries(secret)
+}
+
+function editForm(item: VaultItem): VaultForm {
+  const identifierType = (IDENTIFIER_TYPES as readonly string[]).includes(item.identifier_type ?? '')
+    ? (item.identifier_type as IdentifierType)
+    : EMPTY_FORM.identifierType
+
+  return {
+    ...EMPTY_FORM,
+    kind: isVaultKind(item.kind) ? item.kind : EMPTY_FORM.kind,
+    label: item.label,
+    origin: item.origin ?? '',
+    identifierType,
+    identifier: item.identifier ?? ''
+  }
+}
+
 interface VaultSettingsProps {
   subpage?: string
   /** Shown after the vault's own sections once both reads have settled (the agent page's Advanced
@@ -191,6 +215,8 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [addOpen, setAddOpen] = useState(false)
+  // The item the Add dialog is editing (null = adding a new one); secrets are never prefilled.
+  const [editing, setEditing] = useState<null | VaultItem>(null)
   const [form, setForm] = useState<VaultForm>(EMPTY_FORM)
   const [formError, setFormError] = useState<null | string>(null)
   const [pendingDelete, setPendingDelete] = useState<null | VaultItem>(null)
@@ -285,6 +311,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   // never outlive the dialog.
   const closeAdd = useCallback(() => {
     setAddOpen(false)
+    setEditing(null)
     setForm(EMPTY_FORM)
     setFormError(null)
   }, [])
@@ -297,6 +324,14 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       origin: prefill?.origin ?? ''
     })
     setFormError(null)
+    setEditing(null)
+    setAddOpen(true)
+  }, [])
+
+  const openEdit = useCallback((item: VaultItem) => {
+    setForm(editForm(item))
+    setFormError(null)
+    setEditing(item)
     setAddOpen(true)
   }, [])
 
@@ -344,6 +379,26 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     }
   })
 
+  const updateMutation = useMutation({
+    mutationFn: async (payload: { id: string; label: string; origin: string }) => {
+      const secret = pendingSecret.current
+      pendingSecret.current = null
+
+      return requestGateway<{ id: string }>('vault.update', { ...payload, secret: secret ?? {} })
+    },
+    onSuccess: () => {
+      triggerHaptic('success')
+      notify({ kind: 'info', message: v.updated })
+      closeAdd()
+      void invalidate()
+    },
+    onError: err => {
+      // An older backend has no vault.update: say so and keep the draft. Nothing was written, and
+      // a delete + re-add fallback could lose the item, so the user decides.
+      setFormError(isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err))
+    }
+  })
+
   const submitAdd = useCallback(() => {
     setFormError(null)
 
@@ -362,6 +417,20 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       return
     }
 
+    if (editing) {
+      // A blank password keeps the saved one, so only the identifier is required here.
+      if (form.kind === 'login' && !form.identifier.trim()) {
+        setFormError(v.loginFieldsRequired)
+
+        return
+      }
+
+      pendingSecret.current = buildEditSecret(form)
+      updateMutation.mutate({ id: editing.id, label: form.label.trim(), origin })
+
+      return
+    }
+
     if (form.kind === 'login' && (!form.identifier.trim() || !form.password)) {
       setFormError(v.loginFieldsRequired)
 
@@ -374,7 +443,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       label: form.label.trim(),
       ...(origin ? { origin } : {})
     })
-  }, [addMutation, form, v.labelRequired, v.loginFieldsRequired, v.originInvalid])
+  }, [addMutation, editing, form, updateMutation, v.labelRequired, v.loginFieldsRequired, v.originInvalid])
 
   const deleteItem = useCallback(
     async (item: VaultItem) => {
@@ -386,7 +455,13 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   )
 
   const credentialRows = items.map(item => (
-    <VaultCredentialRow item={item} key={item.id} onDelete={() => setPendingDelete(item)} sources={externalSources} />
+    <VaultCredentialRow
+      item={item}
+      key={item.id}
+      onDelete={() => setPendingDelete(item)}
+      onEdit={() => openEdit(item)}
+      sources={externalSources}
+    />
   ))
 
   const sourceRows = externalSources.map(source => (
@@ -448,8 +523,8 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
       <Dialog onOpenChange={open => !open && closeAdd()} open={addOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>{v.addTitle}</DialogTitle>
-            <DialogDescription>{v.addDescription}</DialogDescription>
+            <DialogTitle>{editing ? v.editTitle : v.addTitle}</DialogTitle>
+            <DialogDescription>{editing ? v.editDescription : v.addDescription}</DialogDescription>
           </DialogHeader>
 
           <form
@@ -461,7 +536,11 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
           >
             <div className="grid items-start gap-4 sm:grid-cols-2">
               <Field htmlFor="vault-kind" label={v.kindField}>
-                <Select onValueChange={value => setForm(f => ({ ...f, kind: value as VaultKind }))} value={form.kind}>
+                <Select
+                  disabled={editing !== null}
+                  onValueChange={value => setForm(f => ({ ...f, kind: value as VaultKind }))}
+                  value={form.kind}
+                >
                   <SelectTrigger className={CONTROL_TEXT} id="vault-kind">
                     <SelectValue />
                   </SelectTrigger>
@@ -529,6 +608,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
                     autoComplete="new-password"
                     id="vault-password"
                     onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
+                    placeholder={editing ? v.keepSecretPlaceholder : undefined}
                     type="password"
                     value={form.password}
                   />
@@ -538,7 +618,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
                     autoComplete="off"
                     id="vault-otp"
                     onChange={e => setForm(f => ({ ...f, otpSecret: e.target.value }))}
-                    placeholder={v.otpPlaceholder}
+                    placeholder={editing ? v.keepSecretPlaceholder : v.otpPlaceholder}
                     type="password"
                     value={form.otpSecret}
                   />
@@ -555,6 +635,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
                     id="vault-card-number"
                     inputMode="numeric"
                     onChange={e => setForm(f => ({ ...f, cardNumber: e.target.value }))}
+                    placeholder={editing ? v.keepSecretPlaceholder : undefined}
                     type="password"
                     value={form.cardNumber}
                   />
@@ -667,9 +748,15 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
               <Button onClick={closeAdd} size="sm" type="button" variant="ghost">
                 {t.common.cancel}
               </Button>
-              <Button disabled={addMutation.isPending} size="sm" type="submit">
-                {addMutation.isPending ? v.adding : v.addConfirm}
-              </Button>
+              {editing ? (
+                <Button disabled={updateMutation.isPending} size="sm" type="submit">
+                  {updateMutation.isPending ? v.saving : v.editConfirm}
+                </Button>
+              ) : (
+                <Button disabled={addMutation.isPending} size="sm" type="submit">
+                  {addMutation.isPending ? v.adding : v.addConfirm}
+                </Button>
+              )}
             </DialogFooter>
           </form>
         </DialogContent>

@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -169,6 +170,101 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('vault.remove', { id: 'vault_abc123' }))
   })
 
+  it('puts the Added date in its own right-aligned column, not inline after identifier · origin', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [LOGIN_ITEM] } : {}
+    )
+    renderVault()
+
+    const added = await screen.findByText(`Added ${new Date(LOGIN_ITEM.created_at).toLocaleDateString()}`)
+    // Inline, the date drifted with the identifier/origin text length; its own fixed track keeps
+    // every row's date flush with the same right edge.
+    const column = added.closest('[data-slot="vault-row-added"]')
+    expect(column).toBeTruthy()
+    expect(column!.className).toContain('text-right')
+    expect(column!.contains(screen.getByText('me@example.com'))).toBe(false)
+  })
+
+  it('edits a login with vault.update; a blank password keeps the saved one', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}
+    )
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    await waitFor(() => expect(screen.getByText('Edit saved item', { selector: 'h2' })).toBeTruthy())
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('GitHub work')
+    expect((screen.getByLabelText('Site origin') as HTMLInputElement).value).toBe('https://github.com')
+    expect((screen.getByLabelText('Identifier') as HTMLInputElement).value).toBe('me@example.com')
+    // Secrets are never read back: the password starts blank and blank means "keep".
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
+
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'GitHub personal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('vault.update', {
+        id: 'vault_abc123',
+        label: 'GitHub personal',
+        origin: 'https://github.com',
+        secret: { identifier_type: 'email', identifier: 'me@example.com' }
+      })
+    )
+    await waitFor(() => expect(screen.queryByText('Edit saved item', { selector: 'h2' })).toBeNull())
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.add', expect.anything())
+  })
+
+  it('sends a new password only when one is typed', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}
+    )
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'n3w-pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'vault.update',
+        expect.objectContaining({
+          secret: { identifier_type: 'email', identifier: 'me@example.com', password: 'n3w-pw' }
+        })
+      )
+    )
+  })
+
+  it('explains an older backend without vault.update and keeps the dialog and the item', async () => {
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.list') {
+        return { items: [LOGIN_ITEM] }
+      }
+
+      if (method === 'vault.update') {
+        throw new JsonRpcGatewayError('unknown method: vault.update', { code: -32601 })
+      }
+
+      return {}
+    })
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.'
+        )
+      ).toBeTruthy()
+    )
+    // Nothing was rewritten behind the user's back: the dialog keeps their draft and no fallback ran.
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('Renamed')
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.remove', expect.anything())
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.add', expect.anything())
+  })
+
   it('unlocks a password manager from Settings; the master password leaves only via vault.unlock', async () => {
     const sources = [
       {
@@ -211,6 +307,7 @@ describe('VaultSettings', () => {
 
     await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
     // A manager that isn't installed has nothing to switch (detection is automatic); the installed one can be unlocked.
     expect(screen.queryByRole('switch', { name: 'Bitwarden' })).toBeNull()
     expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy()

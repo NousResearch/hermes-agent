@@ -970,6 +970,16 @@ export const deOverrides = {
       optional: '(optional)',
       createdOn: date => `Hinzugefügt am ${date}`,
       deleteAction: 'Gespeicherten Eintrag entfernen',
+      editAction: 'Gespeicherten Eintrag bearbeiten',
+      editTitle: 'Gespeicherten Eintrag bearbeiten',
+      editDescription:
+        'Gespeicherte Geheimnisse werden nie wieder angezeigt. Lassen Sie ein geheimes Feld leer, um den gespeicherten Wert zu behalten.',
+      editConfirm: 'Änderungen speichern',
+      saving: 'Wird gespeichert…',
+      updated: 'Gespeicherter Eintrag aktualisiert',
+      keepSecretPlaceholder: 'Leer lassen zum Beibehalten',
+      editUnsupported:
+        'Diese Hermes-Version kann gespeicherte Einträge noch nicht bearbeiten. Aktualisieren Sie Hermes oder löschen Sie den Eintrag und fügen Sie ihn neu hinzu.',
       otpField: 'Authentifizierungsschlüssel',
       otpPlaceholder: 'Base32-Geheimnis oder otpauth://-Link',
       otpHint:

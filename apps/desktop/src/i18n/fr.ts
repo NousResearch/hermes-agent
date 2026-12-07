@@ -972,6 +972,16 @@ export const frOverrides = {
       optional: '(facultatif)',
       createdOn: date => `Ajouté ${date}`,
       deleteAction: "Supprimer l'élément enregistré",
+      editAction: "Modifier l'élément enregistré",
+      editTitle: "Modifier l'élément enregistré",
+      editDescription:
+        'Les secrets enregistrés ne sont plus jamais affichés. Laissez un champ secret vide pour conserver sa valeur enregistrée.',
+      editConfirm: 'Enregistrer les modifications',
+      saving: 'Enregistrement…',
+      updated: 'Élément enregistré mis à jour',
+      keepSecretPlaceholder: 'Laisser vide pour conserver',
+      editUnsupported:
+        'Cette version de Hermes ne peut pas encore modifier les éléments enregistrés. Mettez Hermes à jour, ou supprimez cet élément et ajoutez-le de nouveau.',
       otpField: "Clé d'authentificateur",
       otpPlaceholder: 'Secret Base32 ou lien otpauth://',
       otpHint:

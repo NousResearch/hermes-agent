@@ -973,6 +973,16 @@ export const esOverrides = {
       optional: '(opcional)',
       createdOn: date => `Añadido el ${date}`,
       deleteAction: 'Quitar elemento guardado',
+      editAction: 'Editar elemento guardado',
+      editTitle: 'Editar elemento guardado',
+      editDescription:
+        'Los secretos guardados nunca se vuelven a mostrar. Deja un campo secreto en blanco para conservar su valor guardado.',
+      editConfirm: 'Guardar cambios',
+      saving: 'Guardando…',
+      updated: 'Elemento guardado actualizado',
+      keepSecretPlaceholder: 'Déjalo en blanco para conservarlo',
+      editUnsupported:
+        'Esta versión de Hermes aún no puede editar elementos guardados. Actualiza Hermes, o elimina este elemento y vuelve a añadirlo.',
       otpField: 'Clave del autenticador',
       otpPlaceholder: 'Secreto Base32 o enlace otpauth://',
       otpHint:

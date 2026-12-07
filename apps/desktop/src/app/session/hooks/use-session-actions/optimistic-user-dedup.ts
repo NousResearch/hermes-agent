@@ -240,6 +240,8 @@ export function optimisticUserPersistedOnPage(params: {
     return true
   }
 
+  // `prompt.submit` persists each user row before acknowledging, so a later
+  // optimistic prompt landing on the page proves earlier optimistic rows are saved.
   const laterPromptPersisted = previousMessages.some(
     (candidate, at) =>
       at > index &&

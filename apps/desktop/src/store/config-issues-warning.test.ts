@@ -10,6 +10,7 @@ vi.mock('@/hermes', async original => ({
 
 import { warnIfConfigIssues } from './config-issues-warning'
 import { $notifications, clearNotifications } from './notifications'
+import { $activeGatewayProfile } from './profile'
 import { $routeRequest } from './recovery-requests'
 
 beforeEach(() => {
@@ -70,5 +71,24 @@ test('a late answer from the previous agent is dropped and a healthy agent clear
 
   releaseOld(broken)
   expect(await stale).toBe(false)
+  expect($notifications.get()).toHaveLength(0)
+})
+
+// Warning toasts never expire: switching to an agent whose check FAILS (an older backend, a
+// 404) must still take down the previous agent's warning, while a failed re-check of the same
+// agent keeps its own.
+test("a failed check on another agent drops the previous agent's warning; on the same agent it keeps it", async () => {
+  const broken = { issues: [{ severity: 'warning', message: "timezone 'Mars/Olympus' is not valid", hint: '' }] }
+  $activeGatewayProfile.set('alpha')
+  getConfigIssues.mockResolvedValueOnce(broken)
+  expect(await warnIfConfigIssues()).toBe(true)
+
+  getConfigIssues.mockRejectedValueOnce(new Error('network'))
+  expect(await warnIfConfigIssues()).toBe(false)
+  expect($notifications.get()).toHaveLength(1)
+
+  $activeGatewayProfile.set('bravo')
+  getConfigIssues.mockRejectedValueOnce(new Error('404'))
+  expect(await warnIfConfigIssues()).toBe(false)
   expect($notifications.get()).toHaveLength(0)
 })

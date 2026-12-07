@@ -204,6 +204,25 @@ it('says "Waking <name>…" while a machine the window waits on is waking', asyn
   dismissNotification('cloud-waking:night-owl')
 })
 
+// A Cloud machine as the primary, asleep or cold-starting at app start, is available: the start
+// renders the shell at once (its row Connected) instead of covering it while the dial waits.
+it('never covers the shell while the app start dials a Cloud primary', async () => {
+  const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+  $connectionsRegistry.set({
+    connections: [{ cloudAccountId: 'a', cloudMachineId: 'm', id: 'night-owl', kind: 'remote', label: 'Night owl' }],
+    primary: 'night-owl'
+  } as never)
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  await act(async () => {
+    render(<GatewayConnectingOverlay />)
+  })
+
+  expect(isConnectingShown()).toBe(false)
+  $connectionsRegistry.set(null)
+})
+
 describe('first-run starting screen', () => {
   afterEach(() => {
     $introView.set('off')

@@ -1,4 +1,5 @@
 import { isGatewayReauthRequired, LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { wakingWhile } from '@/lib/cloud-waking'
@@ -21,6 +22,15 @@ export function cloudPrimaryRow() {
   const id = $primaryGatewayRoute.get().connectionId ?? registry?.primary
 
   return registry?.connections.find(row => row.id === id && row.cloudMachineId)
+}
+
+/** Whether the window's primary is a Cloud machine, for the app start's connecting screen: it never
+ *  covers the shell for one (the machine is available; the user's open is its wake). */
+export function useIsCloudPrimary(): boolean {
+  useStore($connectionsRegistry)
+  useStore($primaryGatewayRoute)
+
+  return Boolean(cloudPrimaryRow())
 }
 
 /** The budget of one primary attempt: the user's own reconnect of a Cloud primary waits out its

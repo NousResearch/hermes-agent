@@ -2,6 +2,7 @@ import type { ConnectionState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { useIsCloudPrimary } from '@/app/gateway/hooks/cloud-primary'
 import { Button } from '@/components/ui/button'
 import { DecodeText } from '@/components/ui/decode-text'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
@@ -173,7 +174,9 @@ export function GatewayConnectingOverlay() {
     coldBootDoneRef.current = true
   }
 
-  const connecting = isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
+  // A Cloud primary is available asleep or waking: the app start renders the shell at once.
+  const cloudPrimary = useIsCloudPrimary()
+  const connecting = !cloudPrimary && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
 
   // Latches once we've actually shown the overlay, so the brief frame where
   // gatewayState flips to "open" (connecting -> false) before the exit phase

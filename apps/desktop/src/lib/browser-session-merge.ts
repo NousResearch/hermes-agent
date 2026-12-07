@@ -688,14 +688,65 @@ function mergeFlatGatewayResponses(
   )
 }
 
+async function fetchPinnedGatewaySessions<T>(
+  owner: string,
+  request: HermesApiRequest,
+  parsed: URL,
+  relays: BrowserSavedConnections,
+  bootstrapFor: (connectionId: string) => BrowserBootstrap,
+  timeoutMs: number
+): Promise<T> {
+  if (owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+    await resolveSavedGatewaysBounded(relays, timeoutMs)
+  }
+
+  const raw = await fetchGatewaySessions(bootstrapFor(owner), request, parsed.pathname, parsed.searchParams, {
+    passive: false,
+    singleGateway: true
+  })
+  const tagged = tagRegistrySessionResponse(request.path, raw, owner)
+
+  if (
+    parsed.pathname === '/api/profiles/sessions' &&
+    (parsed.searchParams.get('archived') || '').trim() === 'only' &&
+    tagged &&
+    typeof tagged === 'object'
+  ) {
+    const payload = tagged as SessionSlicePayload
+
+    return {
+      ...payload,
+      sessions: rowsOf(payload).filter(row => Boolean(row.archived))
+    } as T
+  }
+
+  return tagged as T
+}
+
 export async function fetchMergedBrowserSessions<T>(
   request: HermesApiRequest,
   relays: BrowserSavedConnections,
-  bootstrapFor: (connectionId: string) => BrowserBootstrap
+  bootstrapFor: (connectionId: string) => BrowserBootstrap,
+  options?: { pinnedConnectionId?: null | string }
 ): Promise<T> {
-  const owner = request.connectionId || LOCAL_CONNECTION_ID
   const parsed = new URL(request.path, 'http://webapp.local')
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
+
+  // A relayed secondary pop-out is pinned to one saved gateway (HADESK-151):
+  // keep the single-gateway read and its legacy `/api/sessions` 404 fallback,
+  // without fanning out to Hub or other saved gateways.
+  if (options?.pinnedConnectionId) {
+    return fetchPinnedGatewaySessions<T>(
+      options.pinnedConnectionId,
+      request,
+      parsed,
+      relays,
+      bootstrapFor,
+      timeoutMs
+    )
+  }
+
+  const owner = request.connectionId || LOCAL_CONNECTION_ID
 
   const startPrimary = (singleGateway = false) =>
     fetchGatewaySessions(

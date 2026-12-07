@@ -103,23 +103,23 @@ export function installBrowserDesktopBridge(): boolean {
   // new chat read as two owners, which split one gateway's sessions into an unowned group and a
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
-    const isAllProfilesList = isAllProfilesSessionListRequest(request.method, request.path)
-    const pinnedSecondary = secondaryWindowOwnerRoute()
-    const pinnedRelayedId =
-      pinnedSecondary && pinnedSecondary.connectionId !== LOCAL_CONNECTION_ID ? pinnedSecondary.connectionId : null
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      const pinnedSecondary = secondaryWindowOwnerRoute()
+      const pinnedRelayedId =
+        pinnedSecondary && pinnedSecondary.connectionId !== LOCAL_CONNECTION_ID ? pinnedSecondary.connectionId : null
 
-    // A relayed secondary pop-out tab is pinned to one remote gateway and must
-    // not fan session-list reads out to Hub or other saved gateways (HADESK-151).
-    if (relays && isAllProfilesList && !pinnedRelayedId) {
-      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor)
+      // A relayed secondary pop-out tab is pinned to one remote gateway and must
+      // not fan session-list reads out to Hub or other saved gateways (HADESK-151),
+      // while still keeping the single-gateway legacy `/api/sessions` fallback.
+      return fetchMergedBrowserSessions<T>(
+        request,
+        relays,
+        bootstrapFor,
+        pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : undefined
+      )
     }
 
-    const owner = request.connectionId || (isAllProfilesList ? pinnedRelayedId : null) || LOCAL_CONNECTION_ID
-
-    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
-      await relays.connections.list().catch(() => undefined)
-    }
-
+    const owner = request.connectionId || LOCAL_CONNECTION_ID
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'

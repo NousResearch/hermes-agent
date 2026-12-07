@@ -18,6 +18,7 @@ const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceSt
   available: true,
   backend: 'systemd',
   installed: false,
+  enabled: false,
   choice: null,
   managed: false,
   reason: null,
@@ -30,7 +31,7 @@ function bridge(initial: GatewayServiceStatus) {
   const api = {
     get: vi.fn(async () => initial),
     set: vi.fn(async (enabled: boolean) => {
-      const next = status({ installed: enabled, choice: enabled ? 'install' : 'decline' })
+      const next = status({ installed: enabled, enabled, choice: enabled ? 'install' : 'decline' })
       listeners.forEach(listener => listener(next))
 
       return next
@@ -61,7 +62,7 @@ afterEach(() => {
 })
 
 test('shows the installed state and turns it off through the native bridge', async () => {
-  const { api } = bridge(status({ installed: true, choice: 'install' }))
+  const { api } = bridge(status({ installed: true, enabled: true, choice: 'install' }))
   render(<GatewayAutostartSetting />)
 
   const toggle = await screen.findByRole('switch', { name: copy.title })
@@ -125,7 +126,7 @@ test('maps every unavailable reason to user-facing copy', () => {
 })
 
 test('shows live supervisor status when installed and the off copy when disabled', async () => {
-  bridge(status({ backend: 'launchd', installed: true, choice: 'install' }))
+  bridge(status({ backend: 'launchd', installed: true, enabled: true, choice: 'install' }))
   const view = render(<GatewayAutostartSetting />)
 
   expect(await screen.findByText(copy.status.activeLaunchd)).toBeTruthy()
@@ -143,4 +144,35 @@ test('copy names routines, never scheduled tasks', () => {
   expect(copy.title).toBe('Start Hermes at login')
   expect(copy.description).toBe('Keeps mobile, messaging, and routines connected.')
   expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
+})
+
+test('binds the switch to login startup being enabled, not to a unit merely existing', async () => {
+  const { api } = bridge(status({ installed: true, enabled: false, choice: null }))
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(screen.getByText(copy.status.off)).toBeTruthy()
+
+  fireEvent.click(toggle)
+
+  await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+})
+
+test('a temporary status failure offers Retry instead of locking the switch', async () => {
+  const { api } = bridge(status({ installed: true, enabled: true, choice: 'install' }))
+  api.get.mockRejectedValueOnce(new Error('hermes gateway service-status timed out after 20000ms'))
+  render(<GatewayAutostartSetting />)
+
+  const retry = await screen.findByRole('button', { name: en.settings.screenshot.retry })
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.any(Error), copy.loadFailed))
+
+  fireEvent.click(retry)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  expect(toggle.hasAttribute('disabled')).toBe(false)
+  expect(screen.queryByRole('button', { name: en.settings.screenshot.retry })).toBeNull()
 })

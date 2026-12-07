@@ -45,7 +45,7 @@ function gatewayAutostartStatusText(
     return copy.status.updating
   }
 
-  if (!status.installed) {
+  if (!status.enabled) {
     return copy.status.off
   }
 
@@ -128,7 +128,7 @@ export function GatewayAutostartSetting() {
     const previous = status
     const version = ++revision.current
     setSaving(true)
-    setStatus({ ...status, installed: enabled })
+    setStatus({ ...status, enabled, installed: enabled ? true : status.installed })
 
     try {
       const next = await bridge.set(enabled)
@@ -148,18 +148,18 @@ export function GatewayAutostartSetting() {
   }
 
   const unavailable = status ? gatewayAutostartUnavailable(status, copy) : null
-  // An installed service may still be turned off even where a new install is not possible.
-  const locked = Boolean(unavailable) && !(status?.installed && !status.managed)
-  const installed = status?.installed ?? false
+  // An installed or enabled service may still be turned off even where a new install is not possible.
+  const locked = Boolean(unavailable) && !((status?.enabled || status?.installed) && !status.managed)
+  const enabled = status?.enabled ?? false
   const description =
-    unavailable && !saving ? unavailable : installed || !status ? copy.description : copy.descriptionOff
+    unavailable && !saving ? unavailable : enabled || !status ? copy.description : copy.descriptionOff
   const statusHint =
     status && !unavailable ? gatewayAutostartStatusText(status, saving, copy) : undefined
 
   return (
     <>
       <ToggleRow
-        checked={installed}
+        checked={enabled}
         description={description}
         disabled={!status || saving || locked}
         hint={statusHint}

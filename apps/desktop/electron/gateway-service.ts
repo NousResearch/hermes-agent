@@ -1,16 +1,11 @@
 import { BrowserWindow, ipcMain } from 'electron'
 
+import { LOCAL_CONNECTION_ID } from './connection-registry'
+import type { GatewayServiceStatus } from './gateway-service-types'
 import { runGatewayEnsure } from './local-gateway'
+import type { WindowConnectionRoute } from './window-connection-route'
 
-/** `hermes gateway service-status --json`: whether this machine starts its gateway at login. */
-export interface GatewayServiceStatus {
-  available: boolean
-  backend: 'launchd' | 'systemd' | 'windows' | null
-  installed: boolean
-  choice: 'decline' | 'install' | null
-  managed: boolean
-  reason: string | null
-}
+export type { GatewayServiceStatus } from './gateway-service-types'
 
 export interface GatewayServiceRunResult {
   code: number
@@ -36,6 +31,7 @@ export const UNSUPPORTED_GATEWAY_SERVICE_STATUS: GatewayServiceStatus = Object.f
   available: false,
   backend: null,
   installed: false,
+  enabled: false,
   choice: null,
   managed: false,
   reason: 'unsupported'
@@ -45,11 +41,16 @@ const PROFILE_ARGS = ['--profile', 'default', 'gateway']
 const STATUS_ARGS = [...PROFILE_ARGS, 'service-status', '--json']
 const ENABLE_ARGS = [...PROFILE_ARGS, 'install', '--start-on-login', '--no-start-now']
 const DECLINE_ARGS = [...PROFILE_ARGS, 'install', '--decline']
-const UNINSTALL_ARGS = [...PROFILE_ARGS, 'uninstall', '--decline']
+// --keep-running only turns off login auto-start: it never stops the live gateway or its chats.
+const DISABLE_ARGS = [...PROFILE_ARGS, 'uninstall', '--decline', '--keep-running']
 
 // service-status only reads state; install may write a unit, plist or Startup entry.
 const STATUS_TIMEOUT_MS = 20_000
 const CHANGE_TIMEOUT_MS = 90_000
+
+const HERMES_NOT_INSTALLED = 'Hermes is not installed on this computer'
+// argparse's answer when the CLI predates `gateway service-status`.
+const OLDER_CLI_STDERR = /invalid choice|unrecognized arguments/i
 
 const BACKENDS = new Set(['launchd', 'systemd', 'windows'])
 const CHOICES = new Set(['decline', 'install'])
@@ -89,6 +90,8 @@ export function parseGatewayServiceStatus(stdout: string): GatewayServiceStatus 
     available: value.available,
     backend: typeof value.backend === 'string' && BACKENDS.has(value.backend) ? (value.backend as GatewayServiceStatus['backend']) : null,
     installed: value.installed,
+    // Older CLIs omit `enabled`; for them an installed unit was always an enabled one.
+    enabled: typeof value.enabled === 'boolean' ? value.enabled : value.installed,
     choice: typeof value.choice === 'string' && CHOICES.has(value.choice) ? (value.choice as GatewayServiceStatus['choice']) : null,
     managed: value.managed === true,
     reason: typeof value.reason === 'string' && value.reason ? value.reason : null
@@ -112,7 +115,7 @@ export function gatewayServiceRunner(options: {
     const backend = await options.resolveBackend(args)
 
     if (!backend?.command) {
-      throw new Error('Hermes is not installed on this computer')
+      throw new Error(HERMES_NOT_INSTALLED)
     }
 
     return runGatewayEnsure(backend, options.cwd(), options.home, options.parentEnv(), { label, timeoutMs })
@@ -134,29 +137,48 @@ function broadcastToWindows(status: GatewayServiceStatus) {
   }
 }
 
-/** This machine's gateway login service. Local only: the renderer never calls it for a remote route. */
+/** This machine's gateway login service. Local only: IPC refuses any window not on the local gateway. */
 export function createGatewayService(options: Options) {
   const broadcast = options.broadcast ?? broadcastToWindows
   let pending: Promise<unknown> = Promise.resolve()
 
-  // Passive reads fail closed: a missing or older Hermes hides the toggle instead of erroring.
+  /** Only a missing local Hermes or a CLI without `service-status` reads as unsupported. Timeouts,
+   *  spawn errors, other exits and malformed output throw, so Settings can offer Retry. */
   async function readStatus(): Promise<GatewayServiceStatus> {
-    try {
-      const result = await options.run(STATUS_ARGS, { label: 'hermes gateway service-status', timeoutMs: STATUS_TIMEOUT_MS })
-      const status = result.code === 0 ? parseGatewayServiceStatus(result.stdout) : null
+    const label = 'hermes gateway service-status'
+    let result: GatewayServiceRunResult
 
-      if (!status) {
-        options.log(`[gateway-service] status unavailable: ${failureReason('hermes gateway service-status', result)}`)
+    try {
+      result = await options.run(STATUS_ARGS, { label, timeoutMs: STATUS_TIMEOUT_MS })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+
+      if (message === HERMES_NOT_INSTALLED) {
+        options.log(`[gateway-service] status unavailable: ${message}`)
 
         return { ...UNSUPPORTED_GATEWAY_SERVICE_STATUS }
       }
 
-      return status
-    } catch (error) {
-      options.log(`[gateway-service] status unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      throw error
+    }
+
+    if (result.code === 2 && OLDER_CLI_STDERR.test(result.stderr)) {
+      options.log(`[gateway-service] status unavailable: ${failureReason(label, result)}`)
 
       return { ...UNSUPPORTED_GATEWAY_SERVICE_STATUS }
     }
+
+    if (result.code !== 0) {
+      throw new Error(failureReason(label, result))
+    }
+
+    const status = parseGatewayServiceStatus(result.stdout)
+
+    if (!status) {
+      throw new Error(`${label} returned an unreadable status`)
+    }
+
+    return status
   }
 
   /** Waits for any in-flight set() so a newly mounted screen never reads stale pre-write state. */
@@ -175,13 +197,25 @@ export function createGatewayService(options: Options) {
   async function apply(enabled: boolean): Promise<GatewayServiceStatus> {
     if (enabled) {
       await change(ENABLE_ARGS, 'hermes gateway install')
-    } else if ((await readStatus()).installed) {
-      await change(UNINSTALL_ARGS, 'hermes gateway uninstall')
     } else {
-      await change(DECLINE_ARGS, 'hermes gateway install --decline')
+      const current = await readStatus()
+
+      if (current.installed || current.enabled) {
+        await change(DISABLE_ARGS, 'hermes gateway uninstall --keep-running')
+      } else {
+        await change(DECLINE_ARGS, 'hermes gateway install --decline')
+      }
     }
 
     const next = await readStatus()
+
+    // A command can exit 0 yet leave login startup unchanged (e.g. a Startup entry it could not remove).
+    if (next.enabled !== enabled) {
+      throw new Error(
+        `Start at login is still ${next.enabled ? 'on' : 'off'} after trying to turn it ${enabled ? 'on' : 'off'}`
+      )
+    }
+
     broadcast(next)
 
     return next
@@ -200,7 +234,43 @@ export function createGatewayService(options: Options) {
 
 export type GatewayService = ReturnType<typeof createGatewayService>
 
-export function registerGatewayServiceIpc(service: GatewayService) {
-  ipcMain.handle('hermes:gateway-service:get', () => service.get())
-  ipcMain.handle('hermes:gateway-service:set', (_event, enabled) => service.set(enabled === true))
+/** Whether a window's connection is this computer's gateway: a registry-scoped route must name the
+ *  local connection; any other window follows its profile's route, where no remote route means local.
+ *  Anything that cannot be resolved counts as remote. */
+export function windowTargetsLocalGateway(
+  route: WindowConnectionRoute | null | undefined,
+  remoteRouteFor: (profile: string | undefined) => unknown
+): boolean {
+  try {
+    if (route?.registryScoped && route.connectionId) {
+      return route.connectionId === LOCAL_CONNECTION_ID
+    }
+
+    return remoteRouteFor(route?.profile) == null
+  } catch {
+    return false
+  }
+}
+
+/** The main process, not the renderer, decides locality: a remote, SSH or cloud window never reads or
+ *  changes this computer's login service, and no CLI command runs for it. */
+export function registerGatewayServiceIpc(service: GatewayService, isLocalSender: (webContentsId: number) => boolean) {
+  const assertLocal = (event: { sender?: { id?: unknown } } | undefined) => {
+    const id = event?.sender?.id
+
+    if (typeof id !== 'number' || !isLocalSender(id)) {
+      throw new Error("Refused start-at-login access: this window is not connected to this computer's gateway")
+    }
+  }
+
+  ipcMain.handle('hermes:gateway-service:get', event => {
+    assertLocal(event)
+
+    return service.get()
+  })
+  ipcMain.handle('hermes:gateway-service:set', (event, enabled) => {
+    assertLocal(event)
+
+    return service.set(enabled === true)
+  })
 }

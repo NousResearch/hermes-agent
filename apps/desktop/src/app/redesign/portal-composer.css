@@ -607,9 +607,11 @@
 }
 
 /* ── Bot Mode group chat composer parity ──────────────────────────────────
-   Same card fill, 9px top corners, 2px spectrum edge, 20px/16px padding,
-   two-line prompt editor and labeled Send control as [data-redesigned-composer],
-   keeping only the group-supported controls (attach + reply chip + Send). */
+   Same card fill, 9px top corners, 2px spectrum edge and labeled Send control as
+   [data-redesigned-composer], keeping only the group-supported controls (attach +
+   reply chip + Send). Its height is the single chat's [data-portal-composer] bar:
+   `+` · editor · Send on one 36px row (44px on touch), 8px above and below, so an
+   empty group composer is the same 54px strip and grows only with the draft. */
 :root[data-shell='portal'] [data-room-composer] {
   padding-top: var(--portal-space-tight);
   padding-bottom: var(--portal-composer-dock-floor);
@@ -628,8 +630,9 @@
 
 :root[data-shell='portal'] [data-room-composer-surface] {
   --composer-fill: var(--portal-composer-fill);
-  --composer-surface-pad-x: var(--portal-composer-inset);
-  --composer-surface-pad-y: 0.4375rem;
+  --composer-surface-pad-x: 0.4375rem;
+  --composer-surface-pad-y: 0.5rem;
+  --composer-control-size: 2.25rem;
   border-width: 0;
   border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
   background-color: var(--portal-composer-fill);
@@ -658,7 +661,7 @@
     'attach input send';
   align-items: end;
   row-gap: var(--portal-composer-gap);
-  column-gap: var(--portal-space-tight);
+  column-gap: 4px;
 }
 
 :root[data-shell='portal'] [data-room-composer-grid]:has(> [data-room-reply-slot]) {
@@ -690,8 +693,11 @@
 
 :root[data-shell='portal'] [data-room-composer-grid] textarea {
   --conversation-text-base-size: 0.875rem;
-  min-height: 1lh;
-  padding: 0;
+  /* One line centred on the row's controls at rest; a longer draft grows the row upward. A block
+     box, so no inline descender gap pads the row past the controls. */
+  display: block;
+  min-height: var(--composer-control-size);
+  padding: calc((var(--composer-control-size) - 1lh) / 2) 4px;
   border: 0;
   line-height: 1.6;
 }
@@ -701,9 +707,7 @@
 }
 
 :root[data-shell='portal'] [data-room-composer-grid] [class*='[grid-area:attach]'] {
-  margin-bottom: 0;
-  margin-inline-start: -0.125rem;
-  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
+  margin-block: 0;
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-secondary);
 }
@@ -716,9 +720,8 @@
   width: max-content;
   min-width: max-content;
   height: var(--composer-control-size);
-  margin-bottom: 0;
-  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
-  margin-inline-end: -0.25rem;
+  margin-block: 0;
+  margin-inline-end: 0;
   padding-inline: 0.375rem;
   gap: 0.3125rem;
   border-radius: var(--portal-radius-control);
@@ -1592,9 +1595,9 @@
   }
 }
 
-/* Coarse pointers get 44px targets; the row grows with them. */
+/* Coarse pointers get 44px targets; the row grows with them (the group composer's too). */
 @media (hover: none), (pointer: coarse) {
-  :root[data-shell='portal'] [data-portal-composer] {
+  :root[data-shell='portal'] :is([data-portal-composer], [data-room-composer-surface]) {
     --composer-control-size: var(--portal-touch-target);
   }
 }

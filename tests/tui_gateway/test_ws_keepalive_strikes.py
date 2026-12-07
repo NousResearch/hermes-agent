@@ -157,6 +157,8 @@ class _ScriptedWsClient:
     def pump(self, until: float) -> None:
         """Pump frames until wall time *until* (monotonic) or the wire ends."""
         self.sock.settimeout(0.1)
+        if self.died_at is None:
+            self._drain()  # frames that arrived with the upgrade reply are answered before any wait
         while time.monotonic() < until and self.died_at is None:
             try:
                 data = self.sock.recv(4096)
@@ -429,23 +431,39 @@ def test_strike_policy_does_not_disturb_a_healthy_client():
             client.sock.close()
 
 
+def _queued_opcodes(sock: socket.socket) -> list[int]:
+    """Opcodes of the complete frames queued behind the 101 response, read with MSG_PEEK."""
+    _, _, frames = sock.recv(1 << 20, socket.MSG_PEEK).partition(b"\r\n\r\n")
+    opcodes = []
+    while len(frames) >= 2:
+        length, offset = frames[1] & 0x7F, 2
+        if length > 125:
+            width = 2 if length == 126 else 8
+            length, offset = int.from_bytes(frames[2:2 + width], "big"), 2 + width
+        if len(frames) < offset + length:
+            break
+        opcodes.append(frames[0] & 0x0F)
+        frames = frames[offset + length:]
+    return opcodes
+
+
 def test_frames_queued_behind_the_upgrade_response_keep_the_client_in_frame_sync():
     """On a loaded runner the 101 response, the ``gateway.ready`` frame and the first ping arrive in
-    ONE read. Every byte past the response is a frame the scripted client must parse: dropping
-    them left it mid-frame, so a payload byte read as a Close ended a healthy socket at 0.00 s and
-    a bogus length swallowed every later ping (the strike tests' teardown waits then timed out).
-    The ready frame is forced onto the wire before the first read, so this case runs every time.
+    ONE read. Every byte past the response is a frame the scripted client must parse, and answer
+    before it waits for more: dropping them left it mid-frame, so a payload byte read as a Close
+    ended a healthy socket at 0.00 s and a bogus length swallowed every later ping (the strike
+    tests' teardown waits then timed out). The first read is held until the ping is queued, so
+    this worst case runs every time.
     """
     with served_gateway() as (_uvicorn, port, lines):
         raw = _send_upgrade(port)
-        # register_live_transport runs only after the ready frame was written to the socket.
-        wait_until(lambda: gateway_server._live_transports, what="the gateway.ready frame write", timeout=10)
+        wait_until(lambda: 0x9 in _queued_opcodes(raw), what="the first ping queued behind the 101", timeout=10)
         client = _AlwaysAnswers(*_read_upgrade(raw))
         try:
-            client.pump(until=client.t0 + PING_INTERVAL_S + 2.0)
+            client.pump(until=client.t0 + PING_TIMEOUT_S + 2.0)  # past the buffered ping's pong deadline
             assert client.text_frames and b'"gateway.ready"' in client.text_frames[0], client.text_frames[:1]
+            assert client.ping_times, "the ping queued with the upgrade reply was never parsed"
             assert client.died_at is None, f"the socket ended at {client.died_at:.2f}s"
-            assert client.ping_times, "the ping after the ready frame was never parsed"
             assert not lines, f"the healthy socket was closed: {lines[0][1]}"
         finally:
             client.sock.close()

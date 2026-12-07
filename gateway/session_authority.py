@@ -242,6 +242,10 @@ class SessionAuthority:
         # route -> the compression-exhaustion auto-reset its LOCAL turn deferred: the store refuses a
         # reset while that turn's admission is started, so the drain runs it once the turn settles.
         self.deferred_resets = {}
+        # Bounded LRU + single-flight for ``session_inventory`` (banner/toolset projection): a
+        # reconnect or retry must not re-run full toolset/check_fn assembly (#165070).
+        self._inventory_cache = collections.OrderedDict()
+        self._inventory_inflight = {}
 
     def authorize(self, actor, ref, capability):
         """Every handler calls this first, so a later ``self.sessions[ref.session_id]`` is

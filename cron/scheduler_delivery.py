@@ -1605,6 +1605,41 @@ def _deliver_via_live_adapter(
     return delivered
 
 
+def _ledger_lost_cron_delivery(t: _TargetDelivery, content: str, err: str) -> None:
+    """Both lanes failed on a non-reconnect-only live rejection: ledger the payload for ledger
+    retry/backoff. Cron sends bypass ``send_final_ledgered``; reconnect-only live rejections are
+    recorded by ``_queue_for_live_reconnect`` (#125363, #127187). Nothing is ledgered while the
+    standalone send may still have delivered — the same no-duplication fail-safe the caller applies
+    to ``_queue_for_live_reconnect``. Best-effort — ledger failures must never mask the delivery error
+    the run status reports."""
+    try:
+        from cron.scheduler_delivery_standalone import _PRE_SEND_LIVE_REJECTIONS
+        from gateway.delivery_ledger import (
+            compute_obligation_id, is_reconnect_only, ledger_enabled, mark_failed, record_obligation)
+        retryable_live_rejection = is_reconnect_only(t.live_error) or (
+            t.live_retryable is True and t.live_error in _PRE_SEND_LIVE_REJECTIONS)
+        if retryable_live_rejection or not ledger_enabled() or not content.strip():
+            return
+        if t.standalone_in_flight:
+            # The standalone send may have delivered (timeout, lost answer, unclassified failure):
+            # a ledger row would let the sweep post the payload twice. Same fail-safe the caller
+            # applies to ``_queue_for_live_reconnect`` — possible loss over certain duplication.
+            return
+        session_key = f"cron:{t.platform_name}:{t.chat_id}" + (f":{t.thread_id}" if t.thread_id else "")
+        obligation_id = compute_obligation_id(session_key, f"job:{t.job.get('id', '?')}", content)
+        record_obligation(
+            obligation_id=obligation_id, session_key=session_key, platform=t.platform_name,
+            chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
+            adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
+        mark_failed(obligation_id, err[:500])
+        logger.info(
+            "Job '%s': both send lanes failed for %s — ledgered obligation %s for redelivery",
+            t.job["id"], t.where, obligation_id)
+    except Exception:
+        logger.debug(
+            "Job '%s': delivery-ledger fallback record failed", t.job.get("id"), exc_info=True)
+
+
 def _deliver_standalone(
     t: _TargetDelivery, content: str, media_files: list, target_errors: list, delivery_errors: list,
 ) -> Optional[bool]:
@@ -1630,6 +1665,7 @@ def _deliver_standalone(
         t.standalone_in_flight = t.standalone_in_flight or state != NONE
         partial = state == PARTIAL
     if err is not None:
+        _ledger_lost_cron_delivery(t, content, err)
         target_errors.append(err)
         delivery_errors.extend(target_errors)
         # A partial split send: replies to the chunks that landed are framed as a past report too.

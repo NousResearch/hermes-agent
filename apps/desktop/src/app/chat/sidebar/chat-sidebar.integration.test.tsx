@@ -7,6 +7,7 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
+import { searchSessions } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
@@ -40,6 +41,8 @@ import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 import { $gatewayGroupCollapsed } from './gateway-group-preferences'
 
 import { ChatSidebar } from './index'
+
+vi.mock(import('@/hermes'), async importOriginal => ({ ...(await importOriginal()), searchSessions: vi.fn() }))
 
 const noop = () => {}
 
@@ -486,6 +489,30 @@ describe('ChatSidebar empty-profile sections', () => {
     } finally {
       setSidebarGrouping('date')
       setShowAllProfiles(false)
+    }
+  })
+})
+
+describe('ChatSidebar full-text search', () => {
+  it('keeps local matches visible when search fails and offers a working retry', async () => {
+    const search = vi.mocked(searchSessions)
+    search.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ results: [] })
+    $sessions.set(sessionRows)
+
+    try {
+      renderSidebar('/', 'chat')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value: 'Tile one' } })
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      expect(screen.getByText('Tile one')).toBeTruthy()
+      expect(screen.queryByText('Tile two')).toBeNull()
+      fireEvent.click(retry)
+      await vi.waitFor(() => expect(search).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+      expect(screen.getByText('Tile one')).toBeTruthy()
+    } finally {
+      cleanup()
+      $sessions.set([])
+      search.mockReset()
     }
   })
 })

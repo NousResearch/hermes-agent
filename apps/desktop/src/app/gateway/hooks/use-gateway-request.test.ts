@@ -1012,4 +1012,21 @@ describe('a write the old backend already received, cut off during a planned tra
 
     expect(unplanned.ran).toEqual({ after: [], before: ['pet.generate'] })
   })
+
+  it.each([
+    'Hermes gateway connection closed (code 4513: gateway_unavailable: starting)',
+    'Hermes gateway connection closed (code 4514: gateway_lost)',
+    'Hermes gateway connection closed before protocol readiness (code 4513: gateway_unavailable: dial_failed)'
+  ])('still classifies relay close error as a retryable transport error: %s', async relayCut => {
+    const { ran } = twoBackends(relayCut)
+    $profileRemoteOverrides.set({})
+
+    const { result } = renderHook(() => useGatewayRequest())
+
+    await act(async () => {
+      await expect(result.current.requestGateway('session.resume', { session_id: 's1' })).resolves.toEqual({ ok: true })
+    })
+
+    expect(ran).toEqual({ before: ['session.resume'], after: ['session.resume'] })
+  })
 })

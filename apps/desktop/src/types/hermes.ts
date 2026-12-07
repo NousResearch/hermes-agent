@@ -682,6 +682,11 @@ export interface SessionInfo {
   _reset_from?: null | string
   /** Parent of a genuine /branch fork. The sidebar nests only these. */
   _branched_from?: null | string
+  /** Number of inherited parent messages copied when this branch was created
+   *  (stamped for desktop-created branches; optional on older backends). */
+  fork_message_count?: null | number
+  /** First new user message sent on a branch after forking. */
+  first_branch_message?: null | string
   /** True for an internal delegate_task child. Exact-id endpoints return these
    *  rows for direct watch/resume, but ordinary session lists must not surface
    *  them. Undefined against backends predating the projection. */
@@ -709,6 +714,8 @@ export interface SessionInfo {
   source: null | string
   started_at: number
   title: null | string
+  /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
+  title_source?: 'derived' | 'llm' | 'user' | null
   tool_call_count: number
   /** Origin platform when this session was handed off from a messaging
    *  platform (e.g. a Telegram thread continued in the desktop app). The live

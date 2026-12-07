@@ -13,6 +13,7 @@ import {
   rescopeConnectionScopedStores
 } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
+import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import {
@@ -693,9 +694,7 @@ export function mergeSessionPage(
       // the tag is kept only while the row still names the same profile.
       const connection_id = carriedConnectionId(prev, session)
 
-      return last_active === session.last_active && title === session.title && connection_id === session.connection_id
-        ? session
-        : { ...session, last_active, title, ...(connection_id ? { connection_id } : {}) }
+      return carrySessionBranchMeta(session, prev, { connection_id, last_active, title })
     })
 
   if (keep.size === 0) {
@@ -933,15 +932,15 @@ export function touchSessionActivity(
         return session
       }
 
-      const last_active = Math.max(session.last_active ?? 0, at)
+      const updated = touchBranchSessionPreview(session, Math.max(session.last_active ?? 0, at), preview)
 
-      if (last_active === session.last_active && (!preview || preview === session.preview)) {
+      if (!updated) {
         return session
       }
 
       changed = true
 
-      return preview ? { ...session, last_active, preview } : { ...session, last_active }
+      return updated
     })
 
     return changed ? next : prev

@@ -1643,7 +1643,6 @@ export function upsertOptimisticSession(
   owner?: null | SessionProfileRoute
 ) {
   const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner)
-
   if (owner) {
     setSessionOwnerHint(id, owner)
   }
@@ -1718,7 +1717,7 @@ function buildOptimisticSession(
     model: created.info?.model ?? null,
     output_tokens: 0,
     parent_session_id: parentSessionId,
-    ...(parentSessionId ? { _branched_from: parentSessionId } : {}),
+    ...(parentSessionId ? { _branched_from: parentSessionId, fork_message_count: created.message_count ?? created.messages?.length ?? 0 } : {}),
     preview,
     profile: profileKey,
     source: 'tui',

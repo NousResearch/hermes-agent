@@ -41,6 +41,13 @@ import {
   MAX_FOLDED_UNREAD_KEEP,
   MAX_FOLDED_VISITED_KEEP
 } from './portal/agent-chat-cap'
+import { usePortalBranchCopy } from './portal/portal-branch-copy'
+import {
+  branchDisplayTitle,
+  groupPortalBranches,
+  type PortalBranchCluster,
+  visibleBranchesForCluster
+} from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
@@ -73,7 +80,7 @@ export interface SessionListCap {
   loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
-  shown: SessionInfo[]
+  shown: PortalBranchCluster[]
   hiddenCount: number
   isExpanded: boolean
   /** Show less is offered only when folding back would hide a chat: a page that brought in no
@@ -82,8 +89,12 @@ interface SessionFoldState {
   foldable: boolean
 }
 
+function clusterRows(cluster: PortalBranchCluster): SessionInfo[] {
+  return cluster.branches.length ? [cluster.parent, ...cluster.branches] : [cluster.parent]
+}
+
 function resolveSessionFold(
-  ordered: SessionInfo[],
+  ordered: PortalBranchCluster[],
   cap: SessionListCap | undefined,
   searching: boolean,
   keep: (row: SessionInfo) => boolean,
@@ -94,16 +105,19 @@ function resolveSessionFold(
     return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
-  const softKeep = (row: SessionInfo) =>
-    (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+  const keepCluster = (cluster: PortalBranchCluster) => clusterRows(cluster).some(keep)
+  const softKeepCluster = (cluster: PortalBranchCluster) =>
+    clusterRows(cluster).some(
+      row => (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+    )
   const extra = cap.extra ?? 0
-  const folded = capAgentChats(ordered, cap.limit + extra, keep, {
+  const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep
+    softKeep: softKeepCluster
   })
-  const baseFolded = capAgentChats(ordered, cap.limit, keep, {
+  const baseFolded = capAgentChats(ordered, cap.limit, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep
+    softKeep: softKeepCluster
   })
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
@@ -173,6 +187,8 @@ function SessionFoldBar({
 interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
+  /** Full non-archived session list used to recover parent context when only a branch matches search. */
+  contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
@@ -311,6 +327,10 @@ interface SessionRowProps extends Omit<
   /** Drag bindings and the keyboard move, when the list can be reordered. */
   sortable?: ReturnType<typeof useSortableBindings>
   onMove?: (step: -1 | 1) => void
+  /** Set when rendered as an indented branch row beneath its parent chat. */
+  branchParent?: SessionInfo | null
+  /** True when this parent row was pulled in solely as context for a search-matched branch. */
+  searchContextParent?: boolean
 }
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
@@ -400,11 +420,21 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }: SessionRowProps) {
+function SessionRow({
+  row,
+  selected,
+  surface,
+  now,
+  sortable,
+  onMove,
+  branchParent,
+  searchContextParent,
+  ...props
+}: SessionRowProps) {
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
-  const title = sessionTitle(row)
+  const title = branchParent ? branchDisplayTitle(row, branchParent) : sessionTitle(row)
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
@@ -605,7 +635,9 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     <div
       className="portal-session-item"
       data-actions={ambiguous ? undefined : ''}
+      data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
+      data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
       ref={sortable?.ref}
       style={sortable?.style}
@@ -684,12 +716,14 @@ export function SimplifiedSessionList({
   ...props
 }: SimplifiedSessionListProps) {
   const { t } = useI18n()
+  const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
   const dots = useStore($sessionDotStateById)
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
+  const [expandedBranchParents, setExpandedBranchParents] = useState<Record<string, boolean>>({})
 
   // Chats opened from past the fold, most recent first: they stay put after the user moves on
   // instead of vanishing behind Show more the moment another chat is selected. `held` is the
@@ -699,23 +733,36 @@ export function SimplifiedSessionList({
     keys: []
   })
 
+  const allClusters = groupPortalBranches(sessions, {
+    contextSessions: props.contextSessions,
+    preserveOrder: Boolean(props.showAgent || props.searching),
+    searching: Boolean(props.searching)
+  })
+
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
   // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
   // its first partition is empty and every row can still be dragged onto Pinned.)
-  const partition = (rows: SessionInfo[]) =>
-    props.showAgent ? [rows] : [rows.filter(isPinned), rows.filter(row => !isPinned(row))]
+  const partitionClusters = (clusters: PortalBranchCluster[]) =>
+    props.showAgent
+      ? [clusters]
+      : [
+          clusters.filter(cluster => isPinned(cluster.parent)),
+          clusters.filter(cluster => !isPinned(cluster.parent))
+        ]
 
-  const ordered = partition(sessions).flat()
+  const orderedClusters = partitionClusters(allClusters).flat()
 
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
-  const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
+  const opened = orderedClusters
+    .filter(cluster => clusterRows(cluster).some(isSelected))
+    .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
-    const indexOf = new Map(ordered.map((row, index) => [sessionRowKey(row), index]))
+    const indexOf = new Map(orderedClusters.map((cluster, index) => [sessionRowKey(cluster.parent), index]))
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
     const held = visited.held.filter(key => opened.includes(key))
@@ -733,7 +780,7 @@ export function SimplifiedSessionList({
     isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
-    ordered,
+    orderedClusters,
     cap,
     Boolean(props.searching),
     keep,
@@ -744,14 +791,19 @@ export function SimplifiedSessionList({
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
-  const byKey = new Map(ordered.map(row => [sessionRowKey(row), row]))
+  const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
+  const byKey = new Map(orderedClusters.flatMap(cluster => clusterRows(cluster).map(row => [sessionRowKey(row), row])))
 
   const commit = (keys: string[]) => {
     reorder?.(
       mergeVisibleReorder(
-        ordered.map(row => sessionRowKey(row)),
+        orderedClusters.map(cluster => sessionRowKey(cluster.parent)),
         keys
-      ).map(key => byKey.get(key)!)
+      ).flatMap(key => {
+        const cluster = clusterByParentKey.get(key)
+
+        return cluster ? clusterRows(cluster) : []
+      })
     )
   }
 
@@ -792,36 +844,87 @@ export function SimplifiedSessionList({
     target: () => queryVisible<HTMLElement>(UNPIN_DROP_SELECTOR)
   }
 
-  const lists = partition(shown).map((rows, part) => {
-    const keys = rows.map(row => sessionRowKey(row))
+  const lists = partitionClusters(shown).map((clusters, part) => {
+    const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
     const pinnable = reorder && !props.showAgent && part === 1
-    const unpinnable = reorder && props.showAgent && rows.length > 0
-    const sortable = reorder && (rows.length > 1 || pinnable || unpinnable)
+    const unpinnable = reorder && props.showAgent && clusters.length > 0
+    const sortable = reorder && (clusters.length > 1 || pinnable || unpinnable)
     const Row = sortable ? SortableSessionRow : SessionRow
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
-    const renderRow = (index: number) => (
-      <Row
-        {...props}
-        key={keys[index]}
-        now={now}
-        onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
-        row={rows[index]}
-        selected={isSelected(rows[index])}
-        surface={surface}
-      />
-    )
+    const renderCluster = (index: number) => {
+      const cluster = clusters[index]
+      const parentKey = keys[index]
+      const parentRow = (
+        <Row
+          {...props}
+          key={parentKey}
+          now={now}
+          onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
+          row={cluster.parent}
+          searchContextParent={cluster.searchContextParent}
+          selected={isSelected(cluster.parent)}
+          surface={surface}
+        />
+      )
+
+      if (cluster.branches.length === 0) {
+        return parentRow
+      }
+
+      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
+      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isSelected)
+
+      return (
+        <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
+          {parentRow}
+          <div className="portal-branch-list" data-slot="portal-branch-list">
+            {visible.map(branch => (
+              <SessionRow
+                {...props}
+                branchParent={cluster.parent}
+                key={sessionRowKey(branch)}
+                now={now}
+                row={branch}
+                selected={isSelected(branch)}
+                surface={surface}
+              />
+            ))}
+            {hiddenCount > 0 && (
+              <div className="portal-branch-more-item" data-slot="portal-branch-more-item">
+                <RowButton
+                  aria-expanded={false}
+                  className="portal-branch-more"
+                  data-branch-more={parentKey}
+                  onClick={event => {
+                    const branchList = event.currentTarget.closest('[data-slot="portal-branch-list"]')
+                    const revealIndex = visible.length
+                    setExpandedBranchParents(current => ({ ...current, [parentKey]: true }))
+                    requestAnimationFrame(() => {
+                      const buttons = branchList?.querySelectorAll<HTMLElement>('[data-slot="row-button"]')
+                      buttons?.[revealIndex]?.focus()
+                    })
+                  }}
+                >
+                  {branchCopy.moreBranches(hiddenCount)}
+                </RowButton>
+              </div>
+            )}
+          </div>
+        </div>
+      )
+    }
 
     // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
     // near the sidebar's viewport mount (the drag context still holds every key).
     const list =
-      rows.length > WINDOW_ROWS_AT ? (
-        <WindowedRows keys={keys} renderRow={renderRow} />
+      clusters.length > WINDOW_ROWS_AT ? (
+        <WindowedRows keys={keys} renderRow={renderCluster} />
       ) : (
-        rows.map((_, index) => renderRow(index))
+        clusters.map((_, index) => renderCluster(index))
       )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.

@@ -482,6 +482,79 @@
   padding-block: 0;
 }
 
+/* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
+
+:root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {
+  padding-bottom: 0;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--portal-space-tight);
+  height: 1.25rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 0.75rem;
+  margin-bottom: 0.625rem;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker']:first-child {
+  margin-top: 0;
+}
+
+:root[data-shell='portal']
+  [data-slot='branch-fork-marker']
+  + [data-slot='aui_message-group']
+  [data-slot='aui_user-message-root'] {
+  padding-top: 0;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-rule {
+  flex: 0 0 1rem;
+  height: 1px;
+  background: var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: var(--portal-weight-semibold);
+  line-height: inherit;
+  text-decoration: underline;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 2px;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link:hover {
+  opacity: 0.85;
+}
+
+:root[data-shell='portal'] [data-slot='branch-fork-marker'] .portal-branch-fork-link:focus-visible {
+  border-radius: var(--portal-radius-control);
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 /* ── Prompt (491:40653) ────────────────────────────────────────────────── */
 
 /* A pinned prompt clips the reply scrolling under it down to its own box, so

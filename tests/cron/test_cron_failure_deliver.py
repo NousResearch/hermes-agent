@@ -699,9 +699,19 @@ def test_failure_lane_all_skips_only_the_home_that_refused(run_env, monkeypatch)
                         lambda part: ["slack:report", "slack:alerts"] if part == "all" else [part])
     monkeypatch.setattr(s, "run_job", _succeeding_run_job())
     run_env["transport"].update(success=False, alerts_success=True)
+    real_deliver = s._deliver_result
+    notice_jobs = []
 
+    def spy(job, content, **kw):
+        if kw.get("for_failure"):
+            notice_jobs.append(dict(job))
+        return real_deliver(job, content, **kw)
+
+    monkeypatch.setattr(s, "_deliver_result", spy)
     s.run_one_job({"id": "all-lane", "name": "report", "deliver": "slack:report",
                    "failure_deliver": "all", "no_agent": True})
 
     sends = [call["chat_id"] for call in run_env["send"]]
     assert sends.count("report") == 1 and sends.count("alerts") == 1
+    # The expansion gains no mirror eligibility the broadcast token did not have.
+    assert [job.get("attach_to_session") for job in notice_jobs] == [False]

@@ -196,8 +196,13 @@ def record_delivery_result(
             uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        enqueue(notice_id, dict(job, failure_deliver=lane, _failure_incident_id=incident_id),
-                content, for_failure=True)
+        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
+        if lane != str(job.get("failure_deliver") or "").strip():
+            # A lane this code built (a home fallback, an expanded ``all``) names bare platforms,
+            # which would make each a mirror-eligible "home" target; the user addressed none of
+            # them, so the notice never mirrors into chat history (cron/AGENTS.md).
+            notice_job["attach_to_session"] = False
+        enqueue(notice_id, notice_job, content, for_failure=True)
         if direct:
             _send_notice_now(notice_id)
     except Exception:

@@ -170,7 +170,7 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
     scope_token = None
     try:
         scope_token = await _install_owner_secret_scope()
-        config = _config._require_rendered_remote(name, _config._interpolate_env_vars(config))
+        config = _config._require_rendered_remote(name, _config._interpolate_mcp_server_config(config))
         if issues := _config._suspicious_mcp_issues(name, config):
             raise ValueError(f"Refusing suspicious MCP server '{name}': {'; '.join(issues)}")
         await server.start(config)
@@ -746,7 +746,8 @@ def restart_mcp_servers_with_new_inputs(names: set[str]) -> list[str]:
                 recorded = getattr(server, "_resolved_identity", None)
                 if config is None or recorded is None or not mcp_server_enabled(config):
                     continue
-                if _registration._adopter_identity_digest(name, _config._interpolate_env_vars(config)) != recorded:
+                if _registration._adopter_identity_digest(
+                        name, _config._interpolate_mcp_server_config(config)) != recorded:
                     (owned if key == _server_key(name, scope, current=False) else borrowed).append((name, key))
         if not owned and not borrowed:
             return []

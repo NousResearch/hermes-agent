@@ -201,6 +201,8 @@ export interface HistoryPageScope {
   /** Epoch seconds: only rows last active before it. */
   activeBefore?: number
   maxMessages?: number
+  /** Drop pinned chats, and chats whose delete would remove a pinned earlier segment. */
+  excludePinned?: boolean
   limit?: number
 }
 
@@ -235,6 +237,10 @@ export async function getHistoryPage(
 
   if (scope.maxMessages !== undefined) {
     query.set('max_messages', String(scope.maxMessages))
+  }
+
+  if (scope.excludePinned) {
+    query.set('exclude_pinned', 'true')
   }
 
   const page = await hermesApi<PaginatedSessions>({
@@ -363,8 +369,11 @@ export async function previewHistoryCleanup(
   let offset: number | undefined = 0
   const now = Date.now() / 1000
 
+  // The server also drops a chat whose delete would take a pinned earlier segment of a reset chat
+  // with it: the listed row carries only its own segment's pin.
   const scope: HistoryPageScope = {
     limit: HISTORY_CLEANUP_PAGE_SIZE,
+    excludePinned: true,
     ...(criteria.days ? { activeBefore: now - criteria.days * 86_400 } : {}),
     ...(criteria.messages === 'any' ? {} : { maxMessages: criteria.messages === 'empty' ? 0 : 4 })
   }

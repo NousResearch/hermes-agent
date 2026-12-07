@@ -775,6 +775,26 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-chat-radius);
 }
 
+/* HADESK-587: a new chat that has not sent its first prompt is a real, selectable
+   row, but its name is a placeholder rather than a conversation title. It wears
+   the same resting ink as every other chat (the quaternary step, still a readable
+   >=4.5:1 AA ink in both modes) in italics, then brightens like a chat row on
+   hover, press and selection. Scoped under the agent-session list so the agent
+   card's own chat ink cannot repaint it brighter. */
+.portal-agent-sessions .portal-session-row[data-provisional='true'] {
+  color: var(--portal-sidebar-chat-ink);
+  font-style: italic;
+}
+
+.portal-agent-sessions .portal-session-row[data-provisional='true'] .portal-session-title {
+  color: inherit;
+}
+
+.portal-agent-sessions .portal-session-row[data-provisional='true']:is(:hover, :active, :focus-visible),
+.portal-agent-sessions .portal-session-row[data-provisional='true'][aria-current='page'] {
+  color: var(--portal-sidebar-row-selected-ink);
+}
+
 /* HADESK-436: hover and selection crossfade on their own layers, so neither the label nor the row's
    box moves while the fill fades in or out. */
 .portal-session-row::before,

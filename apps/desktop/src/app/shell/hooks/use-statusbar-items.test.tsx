@@ -4,6 +4,7 @@ import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
@@ -137,6 +138,8 @@ function workspaceMenuIds(): string[] {
 
 afterEach(() => {
   cleanup()
+  setApiRequestConnection(null)
+  setApiRequestProfile(null)
   $connection.set(null)
   $currentCwd.set('')
   $sessionTiles.set([])
@@ -642,5 +645,72 @@ describe('backend statusbar pill when /api/status reports an unknown version', (
     )
 
     expect(item?.hidden).toBe(true)
+  })
+
+  it('ignores cached versions from a previous remote gateway while replacement reads are pending', () => {
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-a:9119', connectionId: 'gw-a', mode: 'remote' } as never)
+      setApiRequestConnection('gw-a')
+      $backendUpdateStatus.set({
+        behind: 2,
+        currentVersion: '0.23.6+10',
+        supported: true,
+        updateAvailable: true
+      })
+      $desktopVersion.set({
+        appVersion: '0.23.6',
+        backendVersion: '0.23.6+10',
+        electronVersion: '40',
+        hermesRoot: '/h',
+        nodeVersion: '26',
+        platform: 'linux'
+      })
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting for active work',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        activeWork: [{ elapsed_s: 120, kind: 'chat', profile: 'default', session_id: 's1', title: 'Release run' }],
+        canCancel: true,
+        waitingForIdle: true
+      })
+    })
+
+    // Switch to gateway B before its checkBackendUpdates / refreshDesktopVersion resolve.
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-b:9119', connectionId: 'gw-b', mode: 'remote' } as never)
+      setApiRequestConnection('gw-b')
+    })
+
+    const whilePending = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(whilePending?.hidden).toBe(false)
+    expect(whilePending?.label).toBe('Backend · waiting · 1')
+    expect(whilePending?.label).not.toContain('0.23.6+10')
+
+    // Once gateway B's own check resolves, its version populates the fallback.
+    act(() => {
+      $backendUpdateStatus.set({
+        behind: 1,
+        currentVersion: '0.24.0+2',
+        supported: true,
+        updateAvailable: true
+      })
+    })
+
+    const afterRefresh = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(afterRefresh?.hidden).toBe(false)
+    expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
   })
 })

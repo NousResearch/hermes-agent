@@ -9,7 +9,6 @@ from ``session-ticket`` on the same socket.
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import os
 import re
 from pathlib import Path
@@ -119,7 +118,7 @@ def resolve_profile(home: str, *, identify: Callable[[], dict[str, Any]], own_ho
     ok = runtime.attachable(verdict)
     endpoint = None
     if verdict.endpoint is not None:
-        endpoint = {**asdict(verdict.endpoint), "capabilities": sorted(verdict.endpoint.capabilities),
+        endpoint = {**runtime.endpoint_payload(verdict.endpoint),
                     "ws_url": gateway_ws_target(verdict.endpoint, "")[0],
                     "ws_protocol": GATEWAY_WS_PROTOCOL, "ticket_protocol_prefix": GATEWAY_WS_TICKET_PREFIX}
     return {"resolve_protocol": RESOLVE_PROTOCOL, "state": verdict.state, "reason_code": verdict.reason_code,

@@ -11,10 +11,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { isFallbackCommit } from './bundle-skew'
+import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
 import { removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
+
+export { mountTypeFor, payloadCopyKey }
 
 export type BootProgress = (phase: string, message: string, progress: number) => Promise<void> | void
 
@@ -76,42 +78,6 @@ export function payloadCopiesRoot(env: NodeJS.ProcessEnv, home: string): string 
   const xdg: string | undefined = env.XDG_DATA_HOME
 
   return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(home, '.local', 'share'), 'hermes', 'bundles')
-}
-
-/** One directory per build, so a rebuild at the same commit never runs an older copy. */
-export function payloadCopyKey(stamp: Readonly<InstallStamp> | null): string | null {
-  if (!stamp?.commit || !stamp.builtAt || stamp.source === 'fallback' || isFallbackCommit(stamp.commit)) {
-    return null
-  }
-
-  const version: string = stamp.displayVersion ? `${stamp.displayVersion}-` : ''
-
-  return `${version}${stamp.commit.slice(0, 12)}-${stamp.builtAt}`.replace(/[^\w.+-]/g, '')
-}
-
-function unescapeMountPath(value: string): string {
-  return value.replace(/\\([0-7]{3})/g, (_match, octal: string) => String.fromCharCode(parseInt(octal, 8)))
-}
-
-/** The filesystem type of the innermost mount holding `target`, from /proc/self/mountinfo. */
-export function mountTypeFor(target: string, mountinfo: string): string | null {
-  let best: { point: string; type: string } | null = null
-
-  for (const line of mountinfo.split('\n')) {
-    const [mount, filesystem] = line.split(' - ')
-    const point: string = unescapeMountPath(mount?.split(' ')[4] ?? '')
-    const relative: string = path.relative(point, target)
-
-    if (!filesystem || !point || relative.startsWith('..') || path.isAbsolute(relative)) {
-      continue
-    }
-
-    if (!best || point.length >= best.point.length) {
-      best = { point, type: filesystem.split(' ')[0] }
-    }
-  }
-
-  return best?.type ?? null
 }
 
 /** Only a payload served from the AppImage's FUSE mount is copied; an extracted AppImage runs in place. */

@@ -104,11 +104,12 @@ def build_prune_filters(args: Any) -> dict[str, Any]:
         for key, attr, flag, _ in _TIME_BOUNDS
     }
     for lo, hi, label, lo_flag, hi_flag in _WINDOWS:
-        if bounds[hi] is not None and bounds[lo] is not None and bounds[lo] >= bounds[hi]:
+        lo_val, hi_val = bounds[lo], bounds[hi]
+        if hi_val is not None and lo_val is not None and lo_val >= hi_val:
             raise ValueError(
                 f"Empty {label} window: the {lo_flag} bound "
-                f"({format_epoch(bounds[lo])}) is not earlier than the "
-                f"{hi_flag} bound ({format_epoch(bounds[hi])})."
+                f"({format_epoch(lo_val)}) is not earlier than the "
+                f"{hi_flag} bound ({format_epoch(hi_val)})."
             )
 
     # older_than_days=None: the epoch bounds are the whole story; otherwise prune_sessions' default

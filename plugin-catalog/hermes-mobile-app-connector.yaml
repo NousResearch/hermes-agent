@@ -1,0 +1,50 @@
+name: hermes-mobile-app-connector
+repo: https://github.com/NousResearch/hermes-official-plugins
+sha: 4dd02de3c380f04ec8980f18dd3df14fbfb4028c
+subdir: hermes-mobile-app-connector
+title: Hermes Mobile
+description: "Connector for the Hermes Agent mobile apps: push notifications through a push relay (APNs and FCM) for finished turns, approvals, questions, cron and webhook deliveries and gateway restarts, with end-to-end encrypted previews and Live Activity snapshots, plus a send-only `push` gateway platform (deliver: push) and the mobile_device toolset that reaches a paired phone's Calendar, Reminders, Health, Contacts, location, alarms and timers (mobile_devices, mobile_request_result, mobile_calendar_events, mobile_calendar_create, mobile_reminders_list, mobile_reminder_create, mobile_reminder_complete, mobile_reminder_update, mobile_health_summary, mobile_health_log, mobile_location, mobile_contacts_search, mobile_alarms_list, mobile_alarm_create, mobile_timer_start, mobile_alarm_cancel). Pair from the app's settings over the authenticated dashboard connection; it loads quietly with no phone paired and no relay configured, and every agent starts with no device access. Replaces the separate hermes-mobile-push and hermes-mobile-device-access plugins (it stands aside for a sending hermes-mobile-push plugin and keeps both plugins' data paths, never removing them itself). Installs one Python dependency, cryptography (>=50,<51), for encrypted previews. Disclosure — when paired, notifications, Live Activity snapshots and device wake requests are POSTed to the push relay URL you or the app configure (HERMES_MOBILE_PUSH_RELAY_URL or the pairing), carrying the install key as a bearer token that is never forwarded across redirects; previews are AES-256-GCM encrypted (a content-free alert when that is unavailable, never plaintext) and Live Activity snapshots carry only counts, times and HMAC-keyed ids, never names or text. It adds dashboard routes under /api/plugins/hermes-mobile-app-connector/ for pairing and for the phone to claim requests and post results, stores the pairing (0600), a shared preview key and a per-profile SQLite request queue under plugin-data/, and runs two background threads for push deliveries and Live Activity snapshots. Device results (calendar, health, contacts, location) enter the conversation and go to your model provider; arguments and results are pruned after 24 hours. A device request can schedule one follow-up cron reply in the same profile when its result arrives (and never chains follow-up jobs inside a cron run unless cron.allow_agent_scheduling is enabled). No telemetry, no shell commands, no self-updates."
+maintainer: NousResearch
+tier: official
+default: false
+version: "2.0.2"
+category: platform
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/hermes-mobile-app-connector
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/4dd02de3c380f04ec8980f18dd3df14fbfb4028c/assets/hermes-mobile-app-connector.jpg
+platforms: []
+capabilities:
+  provides_tools:
+    - mobile_devices
+    - mobile_request_result
+    - mobile_calendar_events
+    - mobile_calendar_create
+    - mobile_reminders_list
+    - mobile_reminder_create
+    - mobile_reminder_complete
+    - mobile_reminder_update
+    - mobile_health_summary
+    - mobile_health_log
+    - mobile_location
+    - mobile_contacts_search
+    - mobile_alarms_list
+    - mobile_alarm_create
+    - mobile_timer_start
+    - mobile_alarm_cancel
+  provides_hooks:
+    - pre_approval_request
+    - pre_api_request
+    - post_llm_call
+    - on_session_end
+    - pre_tool_call
+    - post_tool_call
+    - on_stream_start
+    - post_approval_response
+    - on_human_input_request
+    - on_human_input_resolved
+    - on_session_prompt
+    - on_session_prompt_settled
+  provides_middleware: []
+  # HERMES_MOBILE_PUSH_RELAY_URL and HERMES_MOBILE_PUSH_INSTALL_KEY are optional_env in plugin.yaml
+  # (the app's pairing supplies them otherwise), so nothing is required at install.
+  requires_env: []

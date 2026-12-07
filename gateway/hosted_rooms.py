@@ -63,7 +63,7 @@ _EVENT_KINDS_BY_ACTOR = {
     "gateway": frozenset({
         "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
-        "turn.cancelled", "turn.failed", "turn.settled", "turn.started"}),
+        "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
         "authority.claimed", "authority.lost", "room.context_set", "room.created", "room.disbanded",
         "room.members_changed", "room.renamed"})}
@@ -729,13 +729,14 @@ def revoke_room_grant_scope(
 
 def _reservation_claims(claims: Mapping[str, Any]) -> tuple[str, str, str, str, int]:
     """Validate (room_id, member_id, target_profile, authority_gateway_id, authority_epoch)."""
-    values = (
-        _room_id(claims.get("room_id")),
-        *(_actor_id(claims.get(key), key) for key in ("member_id", "target_profile", "authority_gateway_id")),
-        int(claims.get("authority_epoch") or 0))
-    if values[4] < 1:
+    room_id = _room_id(claims.get("room_id"))
+    member_id = _actor_id(claims.get("member_id"), "member_id")
+    target_profile = _actor_id(claims.get("target_profile"), "target_profile")
+    authority_gateway_id = _actor_id(claims.get("authority_gateway_id"), "authority_gateway_id")
+    authority_epoch = int(claims.get("authority_epoch") or 0)
+    if authority_epoch < 1:
         raise HostedRoomError("authority_epoch must be positive")
-    return values
+    return (room_id, member_id, target_profile, authority_gateway_id, authority_epoch)
 
 
 def _reservation_grant(claims: Mapping[str, Any]) -> RoomGrantClaims:

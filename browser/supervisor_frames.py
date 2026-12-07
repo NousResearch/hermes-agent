@@ -8,7 +8,6 @@ can route calls into the iframe over the supervisor's live socket.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -46,6 +45,8 @@ class FrameInfo:
 
 class FrameTrackingMixin:
     """Frame-tree bookkeeping for ``CDPSupervisor`` (event handlers run on its loop)."""
+
+    _spawn_background: Callable[..., Any]  # provided by CDPSupervisor
 
     async def _enable_page_domains(self, session_id: Optional[str], *, timeout: float) -> None:
         """Page.enable + Runtime.enable + nested auto-attach on one session."""
@@ -112,7 +113,7 @@ class FrameTrackingMixin:
                 )
         # Enable child domains off-loop: awaiting the replies here would deadlock
         # because only the reader can resolve those Futures.
-        asyncio.create_task(self._enable_child_domains(sid))
+        self._spawn_background(self._enable_child_domains(sid))
 
     async def _enable_child_domains(self, sid: str) -> None:
         """Enable Page+Runtime (+nested setAutoAttach) and the dialog bridge on a child session."""

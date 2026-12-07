@@ -2,11 +2,11 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.readpool import _READ_POOL_MAX
 from persistence.sqlite.conversation._store.messages import append_message, get_messages
 from persistence.sqlite.conversation._store.search import search_messages
 from persistence.sqlite.conversation._store.sessions import create_session, get_session
@@ -57,15 +57,25 @@ def test_search_burst_leaves_reads_and_writes_available(
         return search_messages(holders[index % holder_count], query, role_filter=roles)
 
     try:
-        # Install the callback on real pooled connections and on the writer so
+        # Install the callback on every pooled connection and on the writer so
         # the pre-fix overflow search blocks exactly where a long query would.
-        with ExitStack() as stack:
-            for index in range(first._read_pool.maxsize):
-                conn = stack.enter_context(
-                    holders[index % holder_count]._read_ctx(pooled_only=True)
-                )
+        # One thread per reader: a thread reuses the reader it already holds.
+        together = threading.Barrier(first._read_pool.maxsize)
+        traced = []
+
+        def trace_one(index):
+            with holders[index % holder_count]._read_ctx(pooled_only=True) as conn:
                 assert conn is not None
                 conn.set_trace_callback(hold_search)
+                traced.append(id(conn))
+                together.wait(timeout=5)
+
+        tracers = [threading.Thread(target=trace_one, args=(index,)) for index in range(first._read_pool.maxsize)]
+        for tracer in tracers:
+            tracer.start()
+        for tracer in tracers:
+            tracer.join(timeout=10)
+        assert len(set(traced)) == first._read_pool.maxsize
         for holder in holders:
             holder._conn.set_trace_callback(hold_search)
             holder._fts_stale = stale
@@ -79,6 +89,7 @@ def test_search_burst_leaves_reads_and_writes_available(
                     # Before admission control all nine statements can start,
                     # including one on the writer. A capped burst stays queued.
                     entered.wait_for(lambda: pending >= search_count, timeout=2)
+                    assert pending == max(1, _READ_POOL_MAX // 2)
                 reader = workers.submit(get_session, first, "s1")
                 writer = workers.submit(
                     append_message,

@@ -154,6 +154,13 @@ def _normalize_reference_images(value: Any) -> Optional[list[str]]:
     return [item.strip() for item in value if isinstance(item, str) and item.strip()] or None
 
 
+def _extra_property_names(provider: Any) -> tuple[str, ...]:
+    """Provider-declared extra tool properties (``capabilities()['extra_properties']``), if any."""
+    caps = _provider_call(provider, "capabilities", {}) or {}
+    extra = caps.get("extra_properties") if isinstance(caps, dict) else None
+    return tuple(extra) if isinstance(extra, dict) else ()
+
+
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
     image_url = (args.get("image_url") or "").strip() or None
@@ -191,9 +198,14 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
+    # Provider-declared extra properties (e.g. xAI voice_ids / last_frame / keyframes) pass through verbatim.
+    for key in _extra_property_names(provider):
+        if args.get(key) is not None:
+            optional[key] = args[key]
 
     # Soft validation — providers do their own; our surface never accepts image-only.
-    if not prompt:
+    pinned_frame = bool(args.get("last_frame") or args.get("keyframes"))
+    if not prompt and not pinned_frame:
         return tool_error("prompt is required for video generation")
     if "operation" in args or "video_url" in args:
         return tool_error(
@@ -347,6 +359,10 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         duration_param["maximum"] = int(max_duration)
         duration_param["description"] = "Video duration in seconds. Omit for the provider default."
     properties["duration"] = duration_param
+    # Provider-specific extras (xAI: voice_ids / last_frame / keyframes) are declared, not hardcoded here.
+    extra_properties = caps.get("extra_properties")
+    if isinstance(extra_properties, dict):
+        properties.update({k: v for k, v in extra_properties.items() if isinstance(v, dict)})
 
     # Tighten enums to the active backend's actual sets when declared.
     for key, caps_key in (("aspect_ratio", "aspect_ratios"), ("resolution", "resolutions")):

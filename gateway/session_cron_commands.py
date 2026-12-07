@@ -18,14 +18,12 @@ def cron_read(tokens):
     return None
 
 
-# Writes that only flip a job's paused fields and return at once (``pause|resume <id>`` and
-# ``pause|resume all``), unlike ``run``, which waits for the job, so a viewer's connection may send them.
-_INSTANT_WRITES = frozenset({'pause', 'resume'})
-
-
-def cron_instant_write(tokens) -> bool:
-    """True for a ``/cron`` write a viewer's connection may send (see ``_INSTANT_WRITES``)."""
-    return bool(tokens) and tokens[0].lower() in _INSTANT_WRITES
+def cron_bulk_pause(tokens) -> bool:
+    """True for ``pause all`` / ``resume all`` (or ``--all``), the one ``/cron`` write a viewer's connection
+    may send: the brake a user reaches for from whatever window is open. It only flips stored pause fields and
+    returns at once, unlike ``run``, which waits for its job; one-job writes keep main's viewer refusal."""
+    return (len(tokens) == 2 and tokens[0].lower() in {'pause', 'resume'}
+            and tokens[1].lower() in {'all', '--all'})
 
 
 async def run_cron(authority, arg) -> dict:

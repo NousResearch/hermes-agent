@@ -20,8 +20,9 @@ from gateway.config import Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT, DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
+    DEFAULT_GATEWAY_RESTART_IDLE_MAX_WAIT,
     DEFAULT_GATEWAY_SIGNAL_INTERRUPT_GRACE_TIMEOUT, parse_cron_drain_timeout,
-    parse_restart_after_turn_timeout, parse_restart_drain_timeout,
+    parse_restart_after_turn_timeout, parse_restart_drain_timeout, parse_restart_idle_max_wait,
     launchd_service_label, parse_signal_interrupt_grace_timeout, read_launchd_exit_timeout_s,
     resolve_launchd_capped_drain,
 )
@@ -643,6 +644,13 @@ class GatewayConfigLoadersMixin:
         return cls._load_env_or_agent_cfg_timeout(
             "HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout",
             parse_restart_after_turn_timeout, DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT,
+        )
+
+    @classmethod
+    def _load_restart_idle_max_wait(cls) -> float:
+        return cls._load_env_or_agent_cfg_timeout(
+            "HERMES_RESTART_IDLE_MAX_WAIT_S", "restart_idle_max_wait_s",
+            parse_restart_idle_max_wait, DEFAULT_GATEWAY_RESTART_IDLE_MAX_WAIT,
         )
 
     @classmethod

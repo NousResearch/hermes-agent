@@ -110,6 +110,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # pass with work still running, a WARNING names every unit and the wait continues. Only a
         # forced restart (`pause-for-update` with force) or SIGTERM stops live work.
         "restart_after_turn_timeout": 1800,
+        # Opt-in hard deadline on that wait, in seconds. 0 (default) = no deadline: the wait above
+        # stays unlimited. A positive value makes the restart take the forced path once it has
+        # waited that long (interrupted sessions stay resumable), so one turn, delegation or
+        # background process that never ends cannot keep the gateway on old code.
+        "restart_idle_max_wait_s": 0,
         # Max seconds a submitted prompt waits for the deferred agent build (MCP discovery, model
         # metadata, skills scan) before failing visibly. The prompt is delivered as soon as the
         # build completes (progress notice past 30s), so this only fires on a hung build. Raise for

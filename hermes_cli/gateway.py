@@ -42,6 +42,7 @@ from gateway.restart import (
     is_gateway_supervisor_process,
     parse_cron_drain_timeout,
     parse_restart_after_turn_timeout,
+    parse_restart_idle_max_wait,
     parse_restart_drain_timeout,
     resolve_restart_exit_wait_budget,
     resolve_systemd_timeout_stop_sec,
@@ -3378,13 +3379,14 @@ def _get_cron_drain_timeout() -> float:
 
 def _get_restart_exit_wait_budget() -> float:
     """CLI wait for gateway exit after SIGUSR1 / self-restart (#77184)."""
-    return resolve_restart_exit_wait_budget(
-        _get_restart_drain_timeout(),
-        _agent_timeout_setting(
-            "HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout", parse_restart_after_turn_timeout
-        ),
-        _get_cron_drain_timeout(),
+    # The opt-in idle deadline, when set, is how long the gateway can wait; else keep the warn interval.
+    idle_max_wait = _agent_timeout_setting(
+        "HERMES_RESTART_IDLE_MAX_WAIT_S", "restart_idle_max_wait_s", parse_restart_idle_max_wait
     )
+    after_turn = idle_max_wait or _agent_timeout_setting(
+        "HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout", parse_restart_after_turn_timeout
+    )
+    return resolve_restart_exit_wait_budget(_get_restart_drain_timeout(), after_turn, _get_cron_drain_timeout())
 
 
 def systemd_install(
@@ -3623,7 +3625,8 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
     # restart fell through to ``kickstart -k``. A bare SIGTERM also leaves ``restart_requested`` False, so
     # the gateway exits 1 instead of 75 and reports itself to chat as "shutting down" rather than
     # "restarting", losing the resume_pending handoff. SIGUSR1 is the drain-aware path: refuse new turns,
-    # wait for in-flight work (``agent.restart_after_turn_timeout``), then stop() within
+    # wait for in-flight work (``agent.restart_after_turn_timeout``; a hard cap only when the operator sets
+    # ``agent.restart_idle_max_wait_s``), then stop() within
     # ``agent.restart_drain_timeout``. The wait budget must cover BOTH phases plus headroom (#77184) — the
     # raw drain timeout covers only the second. Announce the wait BEFORE it runs: it can last the full
     # budget while the old gateway finishes in-flight agent runs, and it streams into surfaces with no other

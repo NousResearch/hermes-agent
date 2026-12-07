@@ -417,6 +417,12 @@ def test_in_flight_marker_maps_catalog_name_to_different_directory_and_never_hid
 
     snap = vpp.snapshot_home(str(home))
     assert not any("mobile-connector-dir" in k for k in snap["entries"])
+    # Still marked in-flight during verify and absent from baseline: verify skips walking it
+    # (so an active install discarding files mid-walk cannot fail verification).
+    mid_verify = vpp.verify_home(str(home), snap)
+    assert mid_verify["ok"], mid_verify
+    assert not any("mobile-connector-dir" in k for k in mid_verify["added"])
+
     marker.unlink()
     _write_catalog_sidecar(aliased, catalog_name="hermes-mobile-app-connector", installed_at="2026-12-07T22:00:00Z")
     assert vpp.verify_home(str(home), snap)["ok"]
@@ -681,9 +687,13 @@ def test_leftover_marker_fails_closed_when_config_yaml_is_malformed_or_runs_unde
         "plugins:\n  <<: *defaults\n",
         "<<: *base\nplugins:\n  enabled: []\n",
         "model: [unterminated\n",
+        "model: [ok] trailing\n",
         "model: [}\n",
         'model: "unclosed\n',
         "agent:\n  tags: [unterminated\n",
+        "plugins:\n  disabled:\n    [weixin]\n",
+        "plugins:\n  {disabled: [weixin]}\n",
+        "_default_plugins_installed:\n  [weixin]\n",
     ],
 )
 def test_config_yaml_edge_cases_indented_root_merge_keys_and_malformed_unrelated_keys_protect_plugin(

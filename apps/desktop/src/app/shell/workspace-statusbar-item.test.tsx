@@ -139,6 +139,43 @@ describe('useWorkspaceStatusbarItem', () => {
     expect($startWorkSessionRequest.get()).toMatchObject({ openTab: true, path: null })
   })
 
+  it('moves a worktree chat back to its project root but skips a pick of the folder it is already in', async () => {
+    $projectTree.set([
+      {
+        id: 'proj-1',
+        label: 'Hermes Desktop',
+        path: '/work/hermes-desktop',
+        repos: [
+          {
+            groups: [
+              { id: 'main', isMain: true, label: 'main', path: '/work/hermes-desktop', sessions: [] },
+              { id: 'retry', label: 'retry', path: '/work/hermes-desktop-retry', sessions: [] }
+            ],
+            id: '/work/hermes-desktop',
+            label: 'hermes-desktop',
+            path: '/work/hermes-desktop',
+            sessionCount: 0
+          }
+        ],
+        sessionCount: 2
+      }
+    ])
+    const changeSessionCwd = vi.fn(async () => {})
+
+    const { rerender } = render(
+      <WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/hermes-desktop-retry" portal />
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hermes Desktop' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/hermes-desktop', undefined))
+
+    rerender(<WorkspaceBarHarness changeSessionCwd={changeSessionCwd} currentCwd="/work/hermes-desktop/" portal />)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hermes Desktop' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    expect(changeSessionCwd).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {
     const changeSessionCwd = vi.fn(async () => {})
     selectDesktopPaths.mockResolvedValueOnce(['/work/new-folder'])

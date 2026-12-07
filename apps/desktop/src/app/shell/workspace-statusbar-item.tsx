@@ -7,6 +7,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { FolderOpen } from '@/lib/icons'
+import { isSamePath } from '@/lib/path-compare'
 import { copyFilePath, revealFile } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import {
@@ -112,6 +113,9 @@ export function useWorkspaceStatusbarItem({
     const projectItems: StatusbarMenuItem[] = canChangeWorkspace
       ? pickableProjects.map(({ cwd: projectCwd, project }) => {
           const isCurrent = !isHome && project.id === activeProjectId
+          // A worktree or subfolder chat belongs to the project without
+          // sitting at its root, so picking the project still moves it.
+          const atProjectRoot = !isHome && isSamePath(projectCwd, currentCwd)
 
           return {
             checked: isCurrent,
@@ -119,7 +123,7 @@ export function useWorkspaceStatusbarItem({
             icon: <FolderOpen className="size-3.5" />,
             id: `workspace-project:${project.id}`,
             label: project.label,
-            onSelect: isCurrent
+            onSelect: atProjectRoot
               ? undefined
               : () => {
                   if (!project.isAuto) {

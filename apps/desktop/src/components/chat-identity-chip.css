@@ -206,6 +206,6 @@
 
 :root[data-shell='portal'] .chat-agent-chip-menu-item:hover,
 :root[data-shell='portal'] .chat-agent-chip-menu-item:focus-visible {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
   outline: none;
 }

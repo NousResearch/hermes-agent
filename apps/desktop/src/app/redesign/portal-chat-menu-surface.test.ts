@@ -58,6 +58,15 @@ const FLOATING_CSS = readFileSync(resolve(__dirname, 'portal-floating.css'), 'ut
 const COLOR_CSS = readFileSync(resolve(__dirname, 'tokens/color.css'), 'utf8')
 const RAW_CSS = readFileSync(resolve(__dirname, 'tokens/raw.css'), 'utf8')
 const SHAPE_CSS = readFileSync(resolve(__dirname, 'tokens/shape.css'), 'utf8')
+const PORTAL_SHELL_CSS = readFileSync(resolve(__dirname, 'portal-shell.css'), 'utf8')
+const CHAT_IDENTITY_CSS = readFileSync(
+  resolve(__dirname, '../../components/chat-identity-chip.css'),
+  'utf8'
+)
+const MESSAGE_REACTIONS_TSX = readFileSync(
+  resolve(__dirname, '../../components/assistant-ui/thread/message-reactions.tsx'),
+  'utf8'
+)
 
 const FLOATING_RULES = rules(FLOATING_CSS)
 
@@ -244,5 +253,61 @@ describe('HADESK-592 chat menus take the model picker’s dark floating surface'
     for (const rule of menuRules) {
       expect(rule.selector, rule.selector).toContain(ROOT)
     }
+  })
+})
+
+describe('HADESK-592 menu rows and sticky headers inherit the raised floating surface', () => {
+  it('paints the emoji picker’s sticky category header from the local popover surface', () => {
+    expect(MESSAGE_REACTIONS_TSX).toMatch(
+      /CategoryHeader:[\s\S]*?className="bg-\(--popover-surface\)[^"]*"/
+    )
+    expect(MESSAGE_REACTIONS_TSX).not.toMatch(/CategoryHeader:[\s\S]*?bg-\(--ui-bg-elevated\)/)
+    // The local surface override keeps Classic on its own elevated fill.
+    expect(MESSAGE_REACTIONS_TSX).toContain('[--popover-surface:var(--ui-bg-elevated)]')
+  })
+
+  it('lifts the tab-overflow rows on the floating hover token, never the chrome hover token', () => {
+    const portalShellRules = rules(PORTAL_SHELL_CSS)
+    const highlightedRow = portalShellRules.find(rule =>
+      rule.selector.endsWith(".portal-tab-overflow-row[data-highlighted='true']")
+    )
+    const closeAll = portalShellRules.find(rule =>
+      rule.selector.endsWith('.portal-tab-overflow-close-all:hover')
+    )
+
+    expect(highlightedRow, 'missing the tab-overflow highlighted row').toBeDefined()
+    expect(closeAll, 'missing the tab-overflow Close all row').toBeDefined()
+    expect(declaration(highlightedRow!.body, 'background-color')).toBe(
+      'var(--portal-surface-floating-hover)'
+    )
+    expect(declaration(closeAll!.body, 'background-color')).toBe(
+      'var(--portal-surface-floating-hover)'
+    )
+    expect(highlightedRow!.body).not.toContain('--portal-surface-chrome-hover')
+    expect(closeAll!.body).not.toContain('--portal-surface-chrome-hover')
+  })
+
+  it('lifts the agent-chip menu rows on the floating hover token', () => {
+    const chipRow = rules(CHAT_IDENTITY_CSS).find(rule =>
+      rule.selector.includes('.chat-agent-chip-menu-item:hover')
+    )
+
+    expect(chipRow, 'missing the agent-chip menu row hover').toBeDefined()
+    expect(chipRow!.selector).toContain('.chat-agent-chip-menu-item:focus-visible')
+    expect(declaration(chipRow!.body, 'background-color')).toBe(
+      'var(--portal-surface-floating-hover)'
+    )
+    expect(chipRow!.body).not.toContain('--portal-surface-chrome-hover')
+  })
+
+  it('resolves the floating hover to the 7% ink step on both modes’ floating fill', () => {
+    expect(darkTokens.get('--portal-surface-floating-hover')).toBe('var(--portal-raw-ink-7)')
+    expect(lightTokens.get('--portal-surface-floating-hover')).toBe('var(--portal-raw-ink-7)')
+    expect(rawTokens.get('--portal-raw-ink-7')).toBe(
+      'color-mix(in srgb, var(--ui-base) 7%, transparent)'
+    )
+    // The token sits on the raised surface both modes read for menus and popovers.
+    expect(darkTokens.get('--portal-surface-floating')).toBe('var(--portal-raw-floating-dark)')
+    expect(lightTokens.get('--portal-surface-floating')).toBe('var(--portal-surface-elevated)')
   })
 })

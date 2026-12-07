@@ -1489,17 +1489,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 and not (self.provider == "anthropic" and entry_rotation_is_spent(synced)))
 
     def _claude_code_credentials_lock(self):
-        """Cross-process lock keyed to the shared claude_code credentials file.
+        """Cross-tool lock for the shared Claude Code credential file.
 
-        Unlike the per-profile ``_auth_store_lock()`` this serializes every
-        profile and process that might refresh a ``claude_code`` entry.
+        Claude Code's lock directories serialize against the CLI; the nested
+        path-keyed flock serializes every Hermes profile and process.
         """
-        from agent.anthropic_credentials import claude_code_credentials_path
+        from agent.anthropic_credentials import claude_code_oauth_refresh_lock
 
-        return _auth_store_lock(
-            timeout_seconds=self._single_use_refresh_lock_timeout(),
-            target_path=claude_code_credentials_path(),
-        )
+        return claude_code_oauth_refresh_lock(timeout_seconds=self._single_use_refresh_lock_timeout())
 
     def _fail_closed_unpersisted_rotation(
         self,

@@ -246,7 +246,7 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
       baseRoom()
     )
 
-    const mainTab = render(<GroupChatWorkspace group={key} inMainTab members={[]} origin="key" />)
+    const mainTab = render(<GroupChatWorkspace group={key} inMainTab members={[]} onBack={vi.fn()} origin="key" />)
     expect(await screen.findByText('Design team')).toBeTruthy()
     expect(mainTab.container.querySelector('[data-group-header-back]')).toBeNull()
     mainTab.unmount()

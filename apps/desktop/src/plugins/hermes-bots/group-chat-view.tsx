@@ -1794,7 +1794,7 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   const visible = useValue($visible)
 
   return (
-    <GroupChatWorkspace group={group} inMainTab members={members} origin={origin} paneId={paneId} visible={visible} />
+    <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
   )
 }
 

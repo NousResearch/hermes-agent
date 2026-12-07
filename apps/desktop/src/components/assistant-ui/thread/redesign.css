@@ -138,7 +138,7 @@
 }
 
 /* Room header: symmetric gutter matching the transcript & composer column. */
-:root[data-shell='portal'] [data-room-header] {
+:root[data-shell='portal'] [data-room-header]:not([data-portal-group-header]) {
   border-bottom-color: var(--portal-stroke-hairline);
   padding-inline: var(--portal-column-conversation-gutter);
   padding-block: var(--portal-space-compact);
@@ -148,12 +148,16 @@
   padding-inline: var(--portal-conversation-inset);
 }
 
-:root[data-shell='portal'] [data-room-header] :is(button[aria-label], [data-room-header-actions] button) {
+:root[data-shell='portal']
+  [data-room-header]:not([data-portal-group-header])
+  :is(button[aria-label], [data-room-header-actions] button) {
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-secondary);
 }
 
-:root[data-shell='portal'] [data-room-header] :is(button[aria-label], [data-room-header-actions] button):hover {
+:root[data-shell='portal']
+  [data-room-header]:not([data-portal-group-header])
+  :is(button[aria-label], [data-room-header-actions] button):hover {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-primary);
 }

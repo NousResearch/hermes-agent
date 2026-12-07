@@ -1,149 +1,102 @@
-import { useStore } from '@nanostores/react'
+import * as sdk from '@hermes/plugin-sdk'
+import {
+  $artifactRegistry,
+  AgentOrb,
+  artifactPreviewTarget,
+  type ArtifactRecord,
+  atom,
+  host,
+  openExternalLink,
+  openPreview,
+  OVERVIEW_STATUS_LABELS,
+  type OverviewStatus,
+  PixelIcon,
+  type PixelIconName,
+  Tip,
+  useChatItemsCopy,
+  useValue
+} from '@hermes/plugin-sdk'
 import { useMemo, useState } from 'react'
 
-import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
-import { AgentOrb } from '@/components/ui/agent-orb'
-import { PixelIcon } from '@/components/ui/pixel-icon'
-import { Tip } from '@/components/ui/tooltip'
-import { openExternalLink } from '@/lib/external-link'
-import { Plus } from '@/lib/icons'
-import type { PixelIconName } from '@/lib/pixel-icon-registry'
-import { downloadCanonicalAttachment } from '@/plugins/hermes-bots/canonical-attachment-download'
-import { canonicalMemberName } from '@/plugins/hermes-bots/canonical-group-activity'
-import { canonicalApprovalPreview } from '@/plugins/hermes-bots/canonical-group-approval'
-import { fetchCanonicalGroupAttachment } from '@/plugins/hermes-bots/canonical-group-attachments'
-import { offersGroupMethod } from '@/plugins/hermes-bots/canonical-group-capabilities'
-import { type CanonicalGroupLabels, useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
-import type { ActiveGroupOverview } from '@/plugins/hermes-bots/canonical-group-overview-store'
-import { peerMemberStates } from '@/plugins/hermes-bots/canonical-group-peers'
-import type { CanonicalPendingAction, CanonicalRoomMember } from '@/plugins/hermes-bots/canonical-groups'
-import type { MemberStatus } from '@/plugins/hermes-bots/group-room-status'
-import { fill } from '@/plugins/hermes-bots/group-room-ui'
-import { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
-import { notifyError } from '@/store/notifications'
-import { openPreview } from '@/store/preview'
+import { downloadCanonicalAttachment } from './canonical-attachment-download'
+import { type CanonicalDriverStatus, canonicalMemberName } from './canonical-group-activity'
+import { canonicalApprovalPreview } from './canonical-group-approval'
+import { fetchCanonicalGroupAttachment } from './canonical-group-attachments'
+import { type GroupMethods, offersGroupMethod } from './canonical-group-capabilities'
+import type { CanonicalGroupEvent } from './canonical-group-history'
+import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
+import { peerMemberStates } from './canonical-group-peers'
+import type {
+  CanonicalGroupBinding,
+  CanonicalPendingAction,
+  CanonicalRoom,
+  CanonicalRoomContext,
+  CanonicalRoomMember
+} from './canonical-groups'
+import type { MemberStatus } from './group-room-status'
+import { fill } from './group-room-ui'
 
-import { OVERVIEW_STATUS_LABELS, type OverviewStatus } from './overview-status'
+export interface ActiveGroupOverview {
+  /** Stable room identity key (`canonical:<connection>:<profile>:<roomId>`). */
+  key: string
+  /** Main-tab workspace pane id when mounted as a main tab, omitted for in-panel fallback. */
+  paneId?: string
+  binding: CanonicalGroupBinding
+  room: CanonicalRoom
+  context?: CanonicalRoomContext | null
+  driver?: CanonicalDriverStatus<CanonicalPendingAction> & { routing_modes?: string[] }
+  events: CanonicalGroupEvent[]
+  statuses: Map<string, MemberStatus>
+  working: boolean
+  busy: boolean
+  methods: GroupMethods
+  /** Opens the Manage members dialog (undefined when the runtime does not support editing members). */
+  onManageMembers?: (trigger: HTMLElement) => void
+  /** Opens Group chat settings (purpose, shared notes, lead routing). */
+  onOpenSettings?: () => void
+  /** Refreshes room state after a mutation. */
+  onSaved: () => Promise<void>
+  /** Scrolls to and focuses a pending approval/retry/discard card in the group transcript. */
+  onReviewAction?: (action: CanonicalPendingAction) => void
+}
+
+/** Live group chats currently visible in this window, keyed by `ActiveGroupOverview.key`. */
+export const $groupOverviews = atom<Record<string, ActiveGroupOverview>>({})
+
+export function publishGroupOverview(entry: ActiveGroupOverview): void {
+  $groupOverviews.set({ ...$groupOverviews.get(), [entry.key]: entry })
+
+  if ('publishOverviewContribution' in sdk && typeof sdk.publishOverviewContribution === 'function') {
+    sdk.publishOverviewContribution({
+      key: entry.key,
+      paneId: entry.paneId,
+      render: () => <CanonicalGroupOverview group={entry} />
+    })
+  }
+}
+
+export function unpublishGroupOverview(key: string): void {
+  const current = $groupOverviews.get()
+
+  if (key in current) {
+    const next = { ...current }
+    delete next[key]
+    $groupOverviews.set(next)
+  }
+
+  if ('unpublishOverviewContribution' in sdk && typeof sdk.unpublishOverviewContribution === 'function') {
+    sdk.unpublishOverviewContribution(key)
+  }
+}
 
 const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
   code: 'code',
   html: 'app-windows',
   svg: 'image'
 }
+
 const URL_PATTERN = /https?:\/\/[^\s<>()[\]"']+/g
 const EMPTY_MEMBERS: CanonicalRoomMember[] = []
-
-function GroupOverviewAvatarStack({
-  connectionId,
-  fallbackProfile,
-  members
-}: {
-  connectionId: string
-  fallbackProfile: string
-  members: readonly CanonicalRoomMember[]
-}) {
-  const shownAvatars = members.slice(0, 4)
-  const overflowCount = Math.max(0, members.length - 4)
-
-  if (shownAvatars.length <= 1) {
-    const first = shownAvatars[0]
-
-    return (
-      <span className="portal-overview-orb">
-        <AgentOrb
-          className="portal-overview-orb-tile"
-          connectionId={first ? memberOrbConnection(first, connectionId) : connectionId}
-          profile={first ? memberOrbProfile(first) : fallbackProfile}
-          size={88}
-        />
-      </span>
-    )
-  }
-
-  return (
-    <div className="portal-overview-orb-stack" data-overview-orb-stack="">
-      <div className="portal-overview-orb-group">
-        {[...shownAvatars].reverse().map(member => (
-          <span className="portal-overview-orb" data-member-orb={member.member_id} key={member.member_id}>
-            <AgentOrb
-              className="portal-overview-orb-tile"
-              connectionId={memberOrbConnection(member, connectionId)}
-              profile={memberOrbProfile(member)}
-              size={88}
-            />
-          </span>
-        ))}
-      </div>
-      {overflowCount > 0 && (
-        <span aria-hidden className="portal-overview-orb-more" data-overview-orb-more="">
-          +{overflowCount}
-        </span>
-      )}
-    </div>
-  )
-}
-
-function GroupOverviewItemsSection({ itemRows }: { itemRows: readonly GroupItemRow[] }) {
-  const copy = useChatItemsCopy()
-  const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
-  const artifactCount = itemRows.filter(row => row.kind === 'artifacts').length
-  const fileCount = itemRows.filter(row => row.kind === 'files').length
-  const linkCount = itemRows.filter(row => row.kind === 'links').length
-
-  const itemKinds = [
-    artifactCount > 0 && { count: artifactCount, id: 'artifacts' as const, label: copy.tabs.artifacts },
-    fileCount > 0 && { count: fileCount, id: 'files' as const, label: copy.tabs.files },
-    linkCount > 0 && { count: linkCount, id: 'links' as const, label: copy.tabs.web }
-  ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))
-
-  const activeFilter = itemFilter !== 'all' && itemKinds.some(kind => kind.id === itemFilter) ? itemFilter : 'all'
-  const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
-
-  return (
-    <section className="portal-overview-section" data-section="items">
-      <h3 className="portal-overview-section-label">
-        <span className="portal-overview-section-title">{copy.pane}</span>
-        {itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
-      </h3>
-      {itemKinds.length > 1 && (
-        <div aria-label={copy.tabsLabel} className="portal-overview-item-filters" role="group">
-          <button
-            aria-pressed={activeFilter === 'all'}
-            className="portal-overview-filter-chip"
-            onClick={() => setItemFilter('all')}
-            type="button"
-          >
-            {copy.tabs.all}
-          </button>
-          {itemKinds.map(kind => (
-            <button
-              aria-pressed={activeFilter === kind.id}
-              className="portal-overview-filter-chip"
-              key={kind.id}
-              onClick={() => setItemFilter(kind.id)}
-              type="button"
-            >
-              {kind.label} <span>{kind.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="portal-overview-card">
-        {visibleItems.length === 0 ? (
-          <p className="portal-overview-empty">Files from this chat show up here</p>
-        ) : (
-          visibleItems.map(row => (
-            <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
-              <PixelIcon className="portal-overview-row-icon" name={row.icon} />
-              <span className="portal-overview-row-title">{row.title}</span>
-              <span className="portal-overview-row-meta">{row.meta}</span>
-            </button>
-          ))
-        )}
-      </div>
-    </section>
-  )
-}
 
 function capitalize(text: string): string {
   return text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}` : text
@@ -197,7 +150,7 @@ export function resolveGroupOverviewStatus(
     return { dot: 'needs-you', text: OVERVIEW_STATUS_LABELS['needs-you'] }
   }
 
-  const members = group.room.members ?? []
+  const members = group.room.members ?? EMPTY_MEMBERS
   const workingMembers = members.filter(member => group.statuses.get(member.member_id)?.kind === 'working')
 
   if (workingMembers.length === 1) {
@@ -318,7 +271,7 @@ interface GroupItemRow {
 }
 
 function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabels): GroupItemRow[] {
-  const registry = useStore($artifactRegistry)
+  const registry = useValue($artifactRegistry)
   const canDownload = offersGroupMethod(group.methods, 'groups.attachment.download')
 
   return useMemo(() => {
@@ -382,7 +335,7 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
 
             void fetchCanonicalGroupAttachment(group.binding, eventId, attachmentId).then(
               result => downloadCanonicalAttachment(result.bytes, result.name, result.mime),
-              error => notifyError(error, labels.download)
+              error => host.notifyError(error, labels.download)
             )
           },
           title: attachment.name
@@ -414,9 +367,121 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
   }, [canDownload, group.binding, group.events, group.key, labels.download, registry])
 }
 
+function GroupOverviewAvatarStack({
+  connectionId,
+  fallbackProfile,
+  members
+}: {
+  connectionId: string
+  fallbackProfile: string
+  members: readonly CanonicalRoomMember[]
+}) {
+  const shownAvatars = members.slice(0, 4)
+  const overflowCount = Math.max(0, members.length - 4)
+
+  if (shownAvatars.length <= 1) {
+    const first = shownAvatars[0]
+
+    return (
+      <span className="portal-overview-orb">
+        <AgentOrb
+          className="portal-overview-orb-tile"
+          connectionId={first ? memberOrbConnection(first, connectionId) : connectionId}
+          profile={first ? memberOrbProfile(first) : fallbackProfile}
+          size={88}
+        />
+      </span>
+    )
+  }
+
+  return (
+    <div className="portal-overview-orb-stack" data-overview-orb-stack="">
+      <div className="portal-overview-orb-group">
+        {[...shownAvatars].reverse().map(member => (
+          <span className="portal-overview-orb" data-member-orb={member.member_id} key={member.member_id}>
+            <AgentOrb
+              className="portal-overview-orb-tile"
+              connectionId={memberOrbConnection(member, connectionId)}
+              profile={memberOrbProfile(member)}
+              size={88}
+            />
+          </span>
+        ))}
+      </div>
+      {overflowCount > 0 && (
+        <span aria-hidden className="portal-overview-orb-more" data-overview-orb-more="">
+          +{overflowCount}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function GroupOverviewItemsSection({ itemRows }: { itemRows: readonly GroupItemRow[] }) {
+  const copy = useChatItemsCopy()
+  const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
+  const artifactCount = itemRows.filter(row => row.kind === 'artifacts').length
+  const fileCount = itemRows.filter(row => row.kind === 'files').length
+  const linkCount = itemRows.filter(row => row.kind === 'links').length
+
+  const itemKinds = [
+    artifactCount > 0 && { count: artifactCount, id: 'artifacts' as const, label: copy.tabs.artifacts },
+    fileCount > 0 && { count: fileCount, id: 'files' as const, label: copy.tabs.files },
+    linkCount > 0 && { count: linkCount, id: 'links' as const, label: copy.tabs.web }
+  ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))
+
+  const activeFilter = itemFilter !== 'all' && itemKinds.some(kind => kind.id === itemFilter) ? itemFilter : 'all'
+  const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
+
+  return (
+    <section className="portal-overview-section" data-section="items">
+      <h3 className="portal-overview-section-label">
+        <span className="portal-overview-section-title">{copy.pane}</span>
+        {itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
+      </h3>
+      {itemKinds.length > 1 && (
+        <div aria-label={copy.tabsLabel} className="portal-overview-item-filters" role="group">
+          <button
+            aria-pressed={activeFilter === 'all'}
+            className="portal-overview-filter-chip"
+            onClick={() => setItemFilter('all')}
+            type="button"
+          >
+            {copy.tabs.all}
+          </button>
+          {itemKinds.map(kind => (
+            <button
+              aria-pressed={activeFilter === kind.id}
+              className="portal-overview-filter-chip"
+              key={kind.id}
+              onClick={() => setItemFilter(kind.id)}
+              type="button"
+            >
+              {kind.label} <span>{kind.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="portal-overview-card">
+        {visibleItems.length === 0 ? (
+          <p className="portal-overview-empty">Files from this chat show up here</p>
+        ) : (
+          visibleItems.map(row => (
+            <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
+              <PixelIcon className="portal-overview-row-icon" name={row.icon} />
+              <span className="portal-overview-row-title">{row.title}</span>
+              <span className="portal-overview-row-meta">{row.meta}</span>
+            </button>
+          ))
+        )}
+      </div>
+    </section>
+  )
+}
+
 /** Group chat Overview (Figma 3175:11109): renders inside the shared Overview side panel using the
- *  exact same primitives, geometry, and tokens as the single-agent Overview. */
-export function GroupOverviewContent({ group }: { group: ActiveGroupOverview }) {
+ *  exact same `overview-pane.css` primitives, geometry, and tokens as the single-agent Overview. */
+export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }) {
   const labels = useCanonicalGroupLabels()
   const members = group.room.members ?? EMPTY_MEMBERS
   const statusLine = resolveGroupOverviewStatus(group, labels)
@@ -428,6 +493,7 @@ export function GroupOverviewContent({ group }: { group: ActiveGroupOverview }) 
   const pendingActions = group.driver?.pending_actions ?? []
   const itemRows = useGroupItemRows(group, labels)
   const purpose = group.context?.purpose?.trim() ?? ''
+  const Plus = sdk.icons?.Plus
 
   return (
     <section aria-label="Overview" className="portal-overview" data-overview-kind="group">
@@ -485,7 +551,7 @@ export function GroupOverviewContent({ group }: { group: ActiveGroupOverview }) 
                   onClick={event => group.onManageMembers?.(event.currentTarget)}
                   type="button"
                 >
-                  <Plus aria-hidden />
+                  {Plus ? <Plus aria-hidden /> : '+'}
                 </button>
               </Tip>
             )}

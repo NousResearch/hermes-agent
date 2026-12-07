@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { resetLastScreengrabs } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routines/routines-store'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup, setTreePaneHidden } from '@/components/pane-shell/tree/store'
 import type * as HermesApi from '@/hermes'
 import type { CronJob } from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -14,7 +16,7 @@ import {
   $groupOverviews,
   type ActiveGroupOverview,
   publishGroupOverview
-} from '@/plugins/hermes-bots/canonical-group-overview-store'
+} from '@/plugins/hermes-bots/canonical-group-overview'
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import type * as ScreenConnection from '@/plugins/hermes-bots/screen-connection'
@@ -24,6 +26,8 @@ import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
+import { $overviewContributions } from '@/store/overview-contributions'
+import { closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   clearApprovalRequest,
   clearSecretRequest,
@@ -38,8 +42,10 @@ import {
 } from '@/store/session'
 import { $lastApprovalContentPane } from '@/store/session-focus'
 import { $shellChoice } from '@/store/shell-variant'
+import { registerToolPanelPane, unregisterToolPanelPane } from '@/store/tool-panel-panes'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $activeOverviewKey, toggleOverviewPane } from './developer-tool-panel'
 import { OverviewPane } from './overview-pane'
 
 const api = vi.hoisted(() => ({
@@ -139,11 +145,15 @@ afterEach(() => {
   setActiveSessionId(null)
   $lastRoster.set([])
   $groupOverviews.set({})
+  $overviewContributions.set({})
   $lastApprovalContentPane.set(null)
+  $layoutTree.set(null)
+  noteActiveTreeGroup(null)
+  closeOverviewPane()
+  unregisterToolPanelPane('plugin-workspace:hermes-bots:screen:ops')
   $shellChoice.set(null)
   resetLastScreengrabs()
   _resetItemIndexForTests()
-  window.localStorage.clear()
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
@@ -654,5 +664,84 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
     rerender(paneTree())
     expect(container.querySelector('[data-overview-kind="group"]')).not.toBeNull()
     expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Launch crew')
+  })
+
+  it('keeps the active group in Overview when focusing a right-panel plugin tab like Bot Screen', () => {
+    const groupA = makeGroup()
+    publishGroupOverview(groupA)
+    const screenPane = 'plugin-workspace:hermes-bots:screen:ops'
+    registerToolPanelPane(screenPane)
+
+    $layoutTree.set(
+      split('row', [
+        group([groupA.paneId!], { active: groupA.paneId!, id: 'grp-main' }),
+        group([OVERVIEW_PANE_ID, screenPane], { active: OVERVIEW_PANE_ID, id: 'grp-right' })
+      ])
+    )
+    noteActiveTreeGroup('grp-main')
+    expect($lastApprovalContentPane.get()).toBe(groupA.paneId)
+
+    // Clicking Bot Screen in the right tool panel must not overwrite the main content pane.
+    noteActiveTreeGroup('grp-right')
+    $layoutTree.set(
+      split('row', [
+        group([groupA.paneId!], { active: groupA.paneId!, id: 'grp-main' }),
+        group([OVERVIEW_PANE_ID, screenPane], { active: screenPane, id: 'grp-right' })
+      ])
+    )
+    expect($lastApprovalContentPane.get()).toBe(groupA.paneId)
+
+    const { container } = renderPane()
+    expect(container.querySelector('[data-overview-kind="group"]')).not.toBeNull()
+    expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Launch crew')
+  })
+
+  it('tracks activeOverviewKey per group and switches Overview target in a split view instead of closing it', () => {
+    const groupA = makeGroup({
+      key: 'canonical:local:default:room-a',
+      paneId: 'plugin-workspace:hermes-bots:group:room-a',
+      room: { members: [makeMember('ma', 'MA'), makeMember('ada', 'Ada')], name: 'Room A', revision: 1, room_id: 'room-a' }
+    })
+    const groupB = makeGroup({
+      key: 'canonical:local:default:room-b',
+      paneId: 'plugin-workspace:hermes-bots:group:room-b',
+      room: { members: [makeMember('ma', 'MA'), makeMember('ada', 'Ada')], name: 'Room B', revision: 1, room_id: 'room-b' }
+    })
+    publishGroupOverview(groupA)
+    publishGroupOverview(groupB)
+
+    $layoutTree.set(
+      split('row', [
+        group(['workspace', groupA.paneId!], { active: groupA.paneId!, id: 'grp-a' }),
+        group([groupB.paneId!], { active: groupB.paneId!, id: 'grp-b' }),
+        group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-right' })
+      ])
+    )
+    openOverviewPane()
+    setTreePaneHidden(OVERVIEW_PANE_ID, false)
+    noteActiveTreeGroup('grp-b')
+
+    expect($activeOverviewKey.get()).toBe(groupB.key)
+
+    // Clicking Group A's header title while Overview shows Group B switches Overview to Group A without closing it.
+    toggleOverviewPane(groupA.paneId!)
+    expect($activeOverviewKey.get()).toBe(groupA.key)
+
+    const { container } = renderPane()
+    expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Room A')
+
+    // Clicking Group A's header title again while Overview is already open for Group A closes Overview.
+    toggleOverviewPane(groupA.paneId!)
+    expect($activeOverviewKey.get()).toBeNull()
+  })
+
+  it('renders plain non-clickable Purpose heading when context is null (onOpenSettings undefined)', () => {
+    publishGroupOverview(makeGroup({ context: null, onOpenSettings: undefined }))
+
+    const { container } = renderPane()
+    const purpose = container.querySelector<HTMLElement>('[data-section="purpose"]')!
+
+    expect(within(purpose).queryByRole('button', { name: /Purpose/ })).toBeNull()
+    expect(within(purpose).getByText('Purpose')).toBeTruthy()
   })
 })

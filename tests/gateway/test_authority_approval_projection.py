@@ -13,6 +13,7 @@ import pytest
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_controls import AuthorityConnection
 from tests.fixtures.storage_seed import seed_session
+from tests.waiting import async_wait_until
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -111,11 +112,8 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
         viewer = AuthorityConnection(authority, object(), {'user_id': 'owner'})
         live.subscribers['viewer'] = viewer.actor
         try:
-            for _ in range(200):
-                prompts = live.controls.snapshot('s', 1)
-                if prompts:
-                    break
-                await asyncio.sleep(.02)
+            prompts = await async_wait_until(lambda: live.controls.snapshot('s', 1),
+                                             what='the batched schedule card registered on the session')
             prompt = prompts[0]
             assert [job['name'] for job in prompt['jobs']] == ['Check-in', 'Pack'], prompt
             replay = await viewer.dispatch({'id': 1, 'method': 'approval.pending', 'params': {'session_id': 's'}})

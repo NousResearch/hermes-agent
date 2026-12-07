@@ -188,7 +188,7 @@ def resolve_gateway_approval(session_key: str, choice: str,
             entry.result = choice
             if reason:
                 entry.reason = reason
-            if include:
+            if include is not None:  # [] = every job unticked: keeps none, never "all of them"
                 entry.include = list(include)
             entry.event.set()
     return len(targets)
@@ -1074,7 +1074,7 @@ def _kind_field(kind: str, jobs: Optional[list] = None) -> dict:
 
 def _kept_jobs(result: dict, jobs: Optional[list], include) -> dict:
     """An approved result, with the 1-based jobs a batched card's answer kept (``include``)."""
-    if jobs and include:
+    if jobs and include is not None:
         result["include"] = sorted({int(i) for i in include if 1 <= int(i) <= len(jobs)})
     return result
 

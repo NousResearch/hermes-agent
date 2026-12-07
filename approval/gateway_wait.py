@@ -312,4 +312,4 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             "Approval wait ended (state=%s, resolved=%s, choice=%s, request_id=%s, session=%s)",
             state, resolved, choice, entry.data.get("request_id"), session_key)
         decision = _finish(payload, resolved, choice, entry.reason, **extra)
-        return {**decision, "include": entry.include} if entry.include else decision
+        return {**decision, "include": entry.include} if entry.include is not None else decision

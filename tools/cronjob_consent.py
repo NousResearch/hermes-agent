@@ -77,6 +77,9 @@ def approval_when(job: dict[str, Any]) -> str:
     return f"{job.get('schedule_display', '')}{zone}{first}{approval_ends(job)}"
 
 
+_ENDS_WALK_LIMIT = 1000
+
+
 def approval_ends(job: dict[str, Any]) -> str:
     """When a recurring job stops: after its last run, or never on its own. Without it, "every day at
     8am, first run ..." read the same for one run, three runs and forever (patch by @balabommablock-cpu)."""
@@ -85,15 +88,17 @@ def approval_ends(job: dict[str, Any]) -> str:
         return ", runs until you stop it"
     if times == 1:
         return ", 1 run only"
+    if times > _ENDS_WALK_LIMIT:  # walking a model-chosen count would pin a CPU; the count alone is honest
+        return f", {times} runs"
     last = job.get("next_run_at")
     for _ in range(times - 1):
         last = cron_jobs.compute_next_run(job["schedule"], last, timezone=job.get("timezone")) if last else None
     return f", {times} runs, last {_local(last)}" if last else f", {times} runs"
 
 
-def _script_shown(job: dict[str, Any]) -> str:
+def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
-    script = job.get("script") or ""
+    script = job.get(key) or ""
     try:
         path = Path(script).expanduser()
         path = path if path.is_absolute() else get_hermes_home() / "scripts" / path
@@ -126,8 +131,8 @@ def approval_task(job: dict[str, Any]) -> str:
         task = job.get("prompt") or ""  # whole: it is what the user consents to; surfaces page it
         task = f"{task} (skills: {skills})" if task and skills else task or f"skills: {skills}"
         task = f"{task} (after running {_script_shown(job)})" if job.get("script") else task
-    extras = [f"checks {label} {job[key]} first each run" for key, label in
-              (("monitor_script", "script"), ("monitor_url", "URL")) if job.get(key)]
+    extras = [f"checks {_script_shown(job, 'monitor_script')} first each run"] if job.get("monitor_script") else []
+    extras += [f"checks URL {job['monitor_url']} first each run"] if job.get("monitor_url") else []
     extras += [text for text in (
         job.get("workdir") and f"runs in {job['workdir']}",
         job.get("context_from") and f"reads output of {', '.join(job['context_from'])}",
@@ -223,9 +228,13 @@ def outward_reasons(job: dict[str, Any]) -> list[str]:
         reasons.append("it can use every toolset cron jobs get")
     else:
         extra = sorted(set(toolsets) - set(READ_ONLY_TOOLSETS) - {_NO_MCP})
+        servers = enabled_mcp_server_names(load_config_readonly())
+        aliased = sorted(set(toolsets) & servers)  # an MCP server named like a toolset adds its tools to it
         if extra:
             reasons.append(f"it can use {', '.join(extra)}")
-        elif _NO_MCP not in toolsets and enabled_mcp_server_names(load_config_readonly()):
+        elif aliased:
+            reasons.append(f"it can use the MCP server {', '.join(aliased)}")
+        elif _NO_MCP not in toolsets and servers:
             reasons.append("it can use your MCP servers")
     for key in ("deliver", "failure_deliver"):
         if job.get(key) and not _reaches_only_the_user(job, job[key]):
@@ -333,7 +342,7 @@ def undo_line(job: dict[str, Any]) -> str:
 @dataclass
 class _ProposalRound:
     creates: list[dict[str, Any]]
-    decided: dict[tuple, tuple] = field(default_factory=dict)  # key -> (kept, fingerprint shown)
+    decided: dict[str, tuple[bool, str]] = field(default_factory=dict)  # key -> (kept, fingerprint shown)
 
 
 _round: contextvars.ContextVar[Optional[_ProposalRound]] = contextvars.ContextVar("cron_proposal_round", default=None)
@@ -367,8 +376,9 @@ def _creates_in(calls: list) -> list[dict[str, Any]]:
     return found
 
 
-def _key(args: dict[str, Any]) -> tuple:
-    return tuple(str(args.get(k) or "") for k in ("schedule", "name", "prompt", "deliver", "script"))
+def _key(args: dict[str, Any]) -> str:
+    """One proposal's identity: every argument, so calls differing only in ``repeat`` or skills stay apart."""
+    return json.dumps(args, sort_keys=True, default=str)
 
 
 @contextlib.contextmanager
@@ -422,6 +432,9 @@ class NewJobConsent:
         if request and not _runs_code(job) and not _skip_reason(CREATE_KEY):
             if smart.smart_job_review(request, _summary(job)) == "approve":
                 self.tier, self.notice = "asked", undo_line(job)
+                batch = _round.get()
+                if batch is not None:  # saved already: a sibling's shared card must not list it again
+                    batch.decided[self.key] = (True, _fingerprint(job))
                 return None
         self.tier = "proposed"
         return self._proposal_card(job, request)
@@ -458,14 +471,20 @@ class NewJobConsent:
         else:
             description = "\n".join([f"Schedule these {len(group)} jobs (uncheck any you don't want):",
                                      *(f"{i}. {_summary(j)}" for i, (_k, j) in enumerate(group, 1)), _why(request)])
-        result = ask_card(action="create", name=job["name"], description=description,
-                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")",
-                          jobs=[{"index": i, "name": j["name"], "summary": _summary(j)}
-                                for i, (_k, j) in enumerate(group, 1)] if len(group) > 1 else None)
+        try:
+            result = ask_card(action="create", name=job["name"], description=description,
+                              display_target=f"<cronjob_manage> (schedule \"{job['name']}\")",
+                              jobs=[{"index": i, "name": j["name"], "summary": _summary(j)}
+                                    for i, (_k, j) in enumerate(group, 1)] if len(group) > 1 else None)
+        except ScheduleDeclined:  # denied or unanswered: the card's other jobs are answered too, not re-asked
+            if batch is not None:
+                for key, record in group[1:]:
+                    batch.decided[key] = (False, _fingerprint(record))
+            raise
         if result is None:
             return
         include = result.get("include")
-        kept = set(include) if include else set(range(1, len(group) + 1))
+        kept = set(include) if include is not None else set(range(1, len(group) + 1))
         if batch is not None:
             for i, (key, record) in enumerate(group[1:], 2):
                 batch.decided[key] = (i in kept, _fingerprint(record))

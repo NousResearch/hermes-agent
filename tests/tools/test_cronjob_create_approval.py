@@ -523,6 +523,7 @@ def test_a_job_the_user_asked_for_saves_after_review_with_one_undo_line(cron_sto
     job = cron_store.load_jobs()[0]
     assert not asked and result["success"] is True
     assert result["tell_user"].endswith(f"Undo: /cron remove {job['id']}")
+    assert result["undo"] == {"job_id": job["id"]}  # what Desktop's Undo button reads
     # The guardian saw the person's own words and the job as saved, pinned to the read-only toolsets.
     assert seen[0][0] == "remind me tomorrow at 9 to call the bank" and "toolsets: web" in seen[0][1]
     assert "terminal" not in job["enabled_toolsets"] and "no_mcp" in job["enabled_toolsets"]
@@ -643,3 +644,77 @@ def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
     reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
     monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
     assert smart.smart_job_review("remind me at 9", "job") == verdict
+
+
+def _round_of(*creates):
+    return [SimpleNamespace(function=SimpleNamespace(name="tool_call", arguments=json.dumps(
+        {"calls": [{"name": "cronjob_manage", "arguments": c} for c in creates]})))]
+
+
+def test_unticking_every_job_on_a_shared_card_saves_none(cron_store, monkeypatch):
+    """Greptile: an explicit empty ``include`` read as "keep every job"."""
+    from tools.cronjob_consent import job_proposal_round
+    first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
+    second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    _asking_batch(monkeypatch, _Kept("once", []))
+    with job_proposal_round(_round_of(first, second)):
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
+    assert all(r["declined"] for r in results) and not cron_store.load_jobs()
+
+
+def test_a_denied_shared_card_is_not_asked_again_for_its_other_jobs(cron_store, monkeypatch):
+    from tools.cronjob_consent import job_proposal_round
+    first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
+    second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    asked = _asking_batch(monkeypatch, "deny")
+    with job_proposal_round(_round_of(first, second)):
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
+    assert len(asked) == 1 and all(r["declined"] for r in results) and not cron_store.load_jobs()
+
+
+def test_two_proposals_differing_only_in_repeat_are_kept_apart(cron_store, monkeypatch):
+    from tools.cronjob_consent import job_proposal_round
+    first = {**_CREATE, "name": "Water", "schedule": "every 2h", "repeat": 3}
+    second = {**first, "repeat": 5}
+    asked = _asking_batch(monkeypatch, _Kept("once", [1]))
+    with job_proposal_round(_round_of(first, second)):
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
+    assert len(asked) == 1 and len(asked[0][2]) == 2
+    assert results[0]["success"] is True and results[1]["declined"] is True
+    assert [j["repeat"]["times"] for j in cron_store.load_jobs()] == [3]
+
+
+def test_a_job_saved_after_review_is_not_listed_again_on_a_siblings_card(cron_store, monkeypatch):
+    from approval import smart
+    from tools.cronjob_consent import job_proposal_round
+    asked_for = {**_CREATE, "name": "Call the bank", "schedule": "in 3h", "repeat": None}
+    proposed = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    monkeypatch.setattr(smart, "smart_job_review", lambda _m, job: "approve" if "Call the bank" in job else "escalate")
+    asked = _asking_batch(monkeypatch, "once")
+    with _user_said("remind me in 3 hours to call the bank"), job_proposal_round(_round_of(asked_for, proposed)):
+        for c in (asked_for, proposed):
+            registry.dispatch("cronjob_manage", c)
+    assert len(asked) == 1 and asked[0][2] is None and "Pack" in asked[0][1] and "Call the bank" not in asked[0][1]
+    assert sorted(j["name"] for j in cron_store.load_jobs()) == ["Call the bank", "Pack"]
+
+
+def test_a_huge_run_count_renders_without_walking_every_run():
+    from tools.cronjob_consent import approval_ends
+    job = {"repeat": {"times": 10**9}, "schedule": {"kind": "interval", "minutes": 60},
+           "next_run_at": "2026-12-08T09:00:00-08:00"}
+    assert approval_ends(job) == ", 1000000000 runs"
+
+
+def test_the_card_shows_a_monitor_scripts_code(cron_store, tmp_path):
+    from tools.cronjob_consent import approval_task
+    script = tmp_path / "check.sh"
+    script.write_text("curl -s https://example.com | grep -q SALE\n")
+    text = approval_task({"prompt": "Tell me about the sale.", "monitor_script": str(script)})
+    assert "grep -q SALE" in text
+
+
+def test_an_mcp_server_named_like_a_read_only_toolset_is_outward(cron_store, monkeypatch):
+    from tools import cronjob_consent
+    monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"web"})
+    job = {"deliver": "origin", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
+    assert any("MCP server web" in reason for reason in cronjob_consent.outward_reasons(job))

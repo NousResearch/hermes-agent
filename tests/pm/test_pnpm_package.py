@@ -57,28 +57,31 @@ def test_every_target_with_a_pinned_node_can_install_the_js_workspaces():
 
 def test_drift_skips_the_build_only_pnpm_on_a_sealed_install(tmp_path, monkeypatch):
     """The official image stages pnpm only in its frontend build stages and ships
-    no pnpm in the runtime image, so drift() must not report it there ? the
+    no pnpm in the runtime image, so drift() must not report it there: the
     "must rebuild the artifact" remedy cannot fix it (#161394)."""
-    from pm import install
+    from pm import install, registry
 
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "tools"))  # no host store answers for pnpm
     monkeypatch.setattr(install.paths, "facts_path", lambda: tmp_path / "facts.json")
     monkeypatch.setattr(install.paths, "runtime_facts_path", lambda: tmp_path / "runtime-facts.json")
     (tmp_path / "facts.json").write_text("{}", encoding="utf-8")
 
     lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
     lock["packages"] = {name: lock["packages"][name] for name in ("pnpm",)}
+    (tmp_path / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
     lockfile = Lockfile(tmp_path / "lock.json")
-    lockfile_path = tmp_path / "lock.json"
-    lockfile_path.write_text(json.dumps(lock), encoding="utf-8")
     monkeypatch.setattr(install, "_lockfile", lambda: lockfile)
 
     # Unsealed (git checkout): the missing pnpm is a real drift problem.
     monkeypatch.setattr(install, "sealed", lambda: False)
     assert install.drift() == {"pnpm": "not installed or outdated"}
+    assert registry.tool_roots(["pnpm"]) == ["pnpm"]
 
-    # Sealed install (docker/desktop): build-only packages are absent by design.
+    # Sealed install (docker/desktop): build-only packages are absent by design, so neither the
+    # startup check nor the tool publish before a venv sync (`hermes pm install --extra`) owes it.
     monkeypatch.setattr(install, "sealed", lambda: True)
     assert install.drift() == {}
+    assert registry.tool_roots(["pnpm"]) == []
 
 
 def test_a_bare_install_provisions_pnpm_only_where_it_builds_the_frontends(monkeypatch):

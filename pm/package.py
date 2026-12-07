@@ -116,7 +116,8 @@ class Package:
     on_demand: targets where a package that is otherwise required is optional,
         with the reason. It stays available there; nothing requires it up front.
     build_only: a build-stage tool the sealed runtime images deliberately ship
-        without, so drift() must not report it as out of sync on a sealed install.
+        without: optional on a sealed install, so drift, doctor and the
+        tool-publish step before a venv sync never owe it there.
     """
 
     name: str = ""
@@ -168,7 +169,9 @@ class Package:
         return self.gaps.get(target)
 
     def is_optional(self, target: str) -> bool:
-        return self.optional or target in self.on_demand
+        from pm.install import sealed  # install imports this module
+
+        return self.optional or target in self.on_demand or (self.build_only and sealed())
 
     def latest_versions(self, target: str, locked: Optional[str] = None) -> list[str]:
         """Newest-first candidate versions for `target` — the "how do I find

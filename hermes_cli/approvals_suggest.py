@@ -37,7 +37,9 @@ from typing import Iterable, Iterator, Optional
 # reviewed yet): one manual config edit is cheaper than a remembered mistake (#158903).
 #
 # An absolute path in a glob auto-approves whatever file is later written there, so only these directories
-# may anchor one, spelled exactly (no `..`, `.` or `//`): root owns them on every supported host. `/tmp`,
+# may anchor one, spelled exactly (no `..`, `.` or `//`): root owns them on Linux and macOS. (Under Git Bash
+# on Windows, or a terminal running as root, they are writable, but bare `docker` resolves through the same
+# directories, so an absolute anchor adds nothing the bare-name glob doesn't already allow.) `/tmp`,
 # `/opt/<x>` or `/srv` are writable by the agent, and so is `/usr/local/bin` under Homebrew on Intel macOS
 # and `/opt/homebrew/bin` on Apple Silicon. A fixed list holds after the scan; an ownership check at suggest
 # time would not bind what the directory becomes later.

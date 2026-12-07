@@ -372,7 +372,7 @@ class TestRankingAndSafety:
         description = detect_dangerous_command(command)[2]
         assert build_proposals([(command, description)] * 3) == []
 
-    @pytest.mark.parametrize("path", ["/usr/bin/docker", "/bin/docker", "/usr/sbin/docker", "/snap/bin/docker"])
+    @pytest.mark.parametrize("path", ["/usr/bin/docker", "/bin/docker", "/usr/sbin/docker", "/sbin/docker", "/snap/bin/docker"])
     def test_an_absolute_docker_path_in_a_system_bin_dir_keeps_its_glob(self, path):
         proposals = build_proposals([(f"{path} stop web", "docker restart/stop/kill (container lifecycle)")] * 2)
         assert [p.pattern for p in proposals] == [f"{path} stop *"]
@@ -386,7 +386,7 @@ class TestRankingAndSafety:
     ])
     def test_an_absolute_docker_path_the_agent_could_write_is_not_proposed(self, path):
         """An allowlisted path auto-approves whatever file is later written there: only directories
-        root owns on every supported host may anchor a proposal."""
+        root owns on Linux and macOS may anchor a proposal."""
         command = f"{path} restart web"
         assert build_proposals([(command, "docker restart/stop/kill (container lifecycle)")] * 3) == []
 

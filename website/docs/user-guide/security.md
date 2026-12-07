@@ -449,7 +449,7 @@ Safety rules:
   lifecycle as `docker restart *`, `docker stop *` or `docker kill *`, with
   bare `docker` or `docker` in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin` or
   `/snap/bin`, spelled exactly. An entry naming any other path would
-  auto-approve whatever file is later written there, so `/tmp/docker`,
+  auto-approve whatever file is later written there, so `/tmp/docker`, <!-- no-tmp: ok — an agent-writable path suggest refuses -->
   `/opt/…/docker`, `/usr/local/bin/docker` (user-owned under Homebrew) and
   `/usr/bin/../../tmp/docker` are not proposed. Everything else is never proposed, no
   matter how often you approved it: recursive deletes, `sudo` with privilege flags, force pushes,

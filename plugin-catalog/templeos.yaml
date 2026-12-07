@@ -1,7 +1,7 @@
 name: templeos
 title: TempleOS for Hermes
 repo: https://github.com/mojomast/hermes-templeos
-sha: 9f4f55dff055f42ca8f282c4938e444fded1d60b
+sha: 3d18800b9c23d483775e304e7bed9a334bde7c64
 subdir: ""
 description: >-
   TempleOS for Hermes: run a TempleOS-family OS in a local QEMU VM and share one
@@ -56,17 +56,17 @@ maintainer: mojomast
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-version: "0.3.0"
+version: "0.3.1"
 docs_url: https://github.com/mojomast/hermes-templeos#readme
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-1920x1240.png
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-typing.png
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-narrow.png
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-agent-log.png
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-user-driving.png
-  - https://raw.githubusercontent.com/mojomast/hermes-templeos/9f4f55dff055f42ca8f282c4938e444fded1d60b/docs/images/pane-onboarding.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-1920x1240.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-typing.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-narrow.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-agent-log.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-user-driving.png
+  - https://raw.githubusercontent.com/mojomast/hermes-templeos/3d18800b9c23d483775e304e7bed9a334bde7c64/docs/images/pane-onboarding.png
 known_issues:
   - "FAT floppy push is experimental; bake-off did not see hot-added FAT12 as A: on TinkerOS live CD."
   - "Primary host is Linux x86_64. Apple Silicon and Windows are untested."

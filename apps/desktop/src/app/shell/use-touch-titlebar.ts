@@ -17,6 +17,10 @@ export const $portalNativeCaptionBar = computed([$portalShell, $connection], (po
 
 /** Browser touch chrome needs a 44px band, not Electron's compact 34px band. */
 export function useTouchTitlebar(): boolean {
+  // `hostHas` reads the live host marker (the browser bridge writes it after modules evaluate);
+  // the compiler cannot see that change and would pin the first render's answer in its memo cache.
+  'use no memo'
+
   const touch = useMediaQuery(TOUCH_POINTER_QUERY)
 
   return hostHas('touchSizedControls') && touch

@@ -335,20 +335,82 @@ def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
     return None
 
 
-def _redact_workspace_log(text: str) -> str:
-    """Mask workspace log content at file-read strength, then at log strength.
+_WORKSPACE_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>()[\]{},;]+")
+_WORKSPACE_ASSIGNMENT_RE = re.compile(
+    r'''(?<![A-Za-z0-9_./-])(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)'''
+    r'''(?P<separator>[ \t]*[:=][ \t]*)(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)'''
+)
+_WORKSPACE_SECRET_KEY_RE = re.compile(
+    r"(?:api[_. -]?key|token|secret|password|passwd|credential|auth)", re.IGNORECASE
+)
+_WORKSPACE_NETRC_LINE_RE = re.compile(
+    r"^[ \t]*machine\s+\S+.*\blogin\s+\S+.*\bpassword\s+\S+", re.IGNORECASE
+)
+_WORKSPACE_PGPASS_LINE_RE = re.compile(
+    r"^[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:\S+\s*$"
+)
+_WORKSPACE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)(\S+)")
 
-    One mode alone is wrong here. ``force=True`` alone keeps 6 head / 4 tail characters of a
-    prefix-matched credential — a fragment the canonical file-read path never shows, and a shape
-    an agent can write back into ``config.yaml`` as a dead key (#35519). Switching to
-    ``file_read=True`` fixes that but implies ``code_file``, which *disarms* the ENV/JSON
-    assignment passes: ``api_key=<opaque value>`` would come back in cleartext, weaker than the
-    log mask it replaced. ``secret_file=True`` re-arms those passes but also masks ordinary
-    integers such as ``max_tokens=4096``, destroying the diagnostic this function exists to
-    return. Running the file-read pass first and the log pass second yields all three: sentinel
-    for prefix-matched credentials, assignment masking, and readable non-secret values.
-    """
-    return redact_sensitive_text(redact_sensitive_text(text, force=True, file_read=True), force=True)
+
+def _redact_workspace_log(text: str) -> str:
+    """Redact mixed workspace logs without treating arbitrary diagnostics as credential stores."""
+    def _redact_plain_segment(segment: str) -> str:
+        if not segment:
+            return segment
+        # netrc has no assignment syntax. Classify only a complete credential record, not any line
+        # whose prose happens to start with words such as ``default``, ``login`` or ``password``.
+        if _WORKSPACE_NETRC_LINE_RE.search(segment):
+            return redact_sensitive_text(segment, force=True, file_read=True, secret_file=True,
+                                         redact_url_credentials=True)
+        if _WORKSPACE_PGPASS_LINE_RE.fullmatch(segment.strip()):
+            fields = segment.strip().split(":", maxsplit=4)
+            fields[-1] = redact_sensitive_text(
+                f"password={fields[-1]}", force=True, file_read=True, secret_file=True,
+                redact_url_credentials=True,
+            ).removeprefix("password=")
+            return segment[:len(segment) - len(segment.lstrip())] + ":".join(fields)
+
+        def _redact_assignment(match: re.Match) -> str:
+            key = match.group("key")
+            # Metadata such as token_url/auth_url names an endpoint, not a credential value.
+            if not _WORKSPACE_SECRET_KEY_RE.search(key) or key.lower().endswith("url"):
+                return match.group(0)
+            # Isolate the field before invoking secret-file classification, so its credential-store
+            # passes cannot consume timestamps, ports, or the remainder of a log line.
+            key = match.group("key")
+            raw_value = match.group("value")
+            quote = raw_value[0] if raw_value[:1] in {"\"", "'"} else ""
+            bare_value = raw_value[1:-1] if quote and raw_value.endswith(quote) else raw_value
+            redacted_value = redact_sensitive_text(
+                f"{key}={bare_value}",
+                force=True, file_read=True, secret_file=True, redact_url_credentials=True,
+            )
+            masked_value = redacted_value[len(key) + 1:]
+            if quote and masked_value != bare_value:
+                masked_value = f"{quote}{masked_value}{quote}"
+            return (f"{match.group('key_quote')}{key}{match.group('key_quote')}"
+                    f"{match.group('separator')}{masked_value}")
+
+        redacted = _WORKSPACE_ASSIGNMENT_RE.sub(_redact_assignment, segment)
+        redacted = _WORKSPACE_AUTH_HEADER_RE.sub(
+            lambda match: match.group(1) + redact_sensitive_text(
+                f"api_key={match.group(2)}", force=True, file_read=True, secret_file=True,
+                redact_url_credentials=True,
+            ).removeprefix("api_key="),
+            redacted,
+        )
+        return redact_sensitive_text(redacted, force=True, file_read=True, redact_url_credentials=True)
+
+    pieces: list[str] = []
+    for line in text.splitlines(keepends=True):
+        cursor = 0
+        for match in _WORKSPACE_URL_RE.finditer(line):
+            pieces.append(_redact_plain_segment(line[cursor:match.start()]))
+            pieces.append(redact_sensitive_text(match.group(0), force=True, file_read=True,
+                                                redact_url_credentials=True))
+            cursor = match.end()
+        pieces.append(_redact_plain_segment(line[cursor:]))
+    return "".join(pieces)
 
 
 def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str:
@@ -364,10 +426,23 @@ def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str
             try:
                 with path.open("rb") as stream:
                     stream.seek(0, os.SEEK_END)
-                    stream.seek(max(0, stream.tell() - _STDERR_CAP_CHARS * 4))
-                    text = stream.read().decode("utf-8", errors="replace")[-_STDERR_CAP_CHARS:]
-                if text.strip():
-                    return _redact_workspace_log(text.strip())
+                    end = stream.tell()
+                    start = max(0, end - _STDERR_CAP_CHARS * 4)
+                    # If the bounded read begins inside a line, discard that partial first line;
+                    # otherwise an assignment key just before the seek could be dropped while its
+                    # secret value remains visible as an unlabelled token.
+                    if start:
+                        stream.seek(start - 1)
+                        if stream.read(1) != b"\n":
+                            stream.readline()
+                    else:
+                        stream.seek(0)
+                    raw = stream.read(end - stream.tell()).decode("utf-8", errors="replace")
+                if raw.strip():
+                    # Redact before taking the display tail: slicing first can cut off the key or
+                    # token name at the boundary and leave its remaining credential bytes unmatched.
+                    diagnostic = _redact_workspace_log(raw.strip())
+                    return diagnostic[-_STDERR_CAP_CHARS:]
             except OSError:
                 continue
     except OSError:

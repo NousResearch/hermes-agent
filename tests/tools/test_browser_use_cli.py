@@ -877,6 +877,89 @@ class TestBrowserExec:
         diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
         assert "max_tokens=4096" in diagnostic
         assert "port=10100" in diagnostic
+        assert "attempts=3" in diagnostic
+
+    def test_workspace_log_redacts_assignments_after_urls_and_url_credentials(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        (workspace / "run.log").write_text(
+            "CDP ws://127.0.0.1:9222/devtools\n"
+            f"api_key={opaque}\n"
+            f"api_key: {opaque}\n"
+            f'{{"api_key":"{opaque}"}}\n'
+            f"https://example.com/auth?token={opaque}\n"
+            f"machine api.example.com login bot password {opaque}\n"
+        )
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert opaque not in diagnostic
+        assert "«redacted-secret»" in diagnostic
+        assert "?token=***" in diagnostic
+        assert "password «redacted-secret»" in diagnostic
+
+    def test_workspace_log_preserves_urls_and_assignments_adjacent_to_them(self):
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        url_json = '{"url":"https://example.com"}'
+        text = (
+            f'{url_json},api_key={opaque}\n'
+            f"url=https://example.com,api_key={opaque}\n"
+            f"https://example.com/a?q=1,api_key={opaque}\n"
+            "token_url=https://example.com/oauth/token\n"
+            "AUTH_URL=https://example.com/login\n"
+            'auth_url = "https://example.com/callback"\n'
+            f"Authorization: Bearer {opaque}\n"
+        )
+
+        diagnostic = bu_cli._redact_workspace_log(text)
+
+        assert diagnostic.count("api_key=«redacted-secret»") == 3
+        assert "https://example.com/oauth/token" in diagnostic
+        assert "https://example.com/login" in diagnostic
+        assert "https://example.com/callback" in diagnostic
+        assert opaque not in diagnostic
+        assert "HERMESURL" not in diagnostic
+
+    def test_workspace_log_keeps_mixed_diagnostics_readable(self):
+        text = (
+            "2026-12-07T11:41:10Z:ERROR:browser:failed to connect\n"
+            "2001:db8:85a3:0:0:8a2e:370:7334 failed to connect\n"
+            "default route failed at password prompt\n"
+            "login attempt failed: password required\n"
+            "max_tokens=4096 port=10100 attempts=3\n"
+        )
+
+        diagnostic = bu_cli._redact_workspace_log(text)
+
+        assert text == diagnostic
+
+    def test_workspace_log_redacts_credentials_before_bounded_tail_slice(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        token = "sk-" + "A" * 40
+        prefix = "x" * (bu_cli._STDERR_CAP_CHARS * 3 - len(token) - 1)
+        suffix = "z" * (bu_cli._STDERR_CAP_CHARS - 20)
+        (workspace / "stderr.log").write_text(prefix + " " + token + " " + suffix)
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert len(diagnostic) <= bu_cli._STDERR_CAP_CHARS
+        assert "A" * 20 not in diagnostic
+        assert "«redacted:" in diagnostic
+
+    def test_workspace_log_drops_partial_assignment_when_bounded_byte_read_starts_midline(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        secret = "Qz" + "8Lm4Rt9Wv2Xy7Nb5Kc" * 850
+        prefix = "x" * (bu_cli._STDERR_CAP_CHARS // 8 - len("api_key="))
+        log = workspace / "stderr.log"
+        log.write_text(prefix + "api_key=" + secret + "\n" + "ok\n" * 10)
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert secret not in diagnostic
+        assert "ok" in diagnostic
 
     def test_nonzero_with_normal_stderr_does_not_replace_it(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "ordinary error" >&2\nexit 1\n')

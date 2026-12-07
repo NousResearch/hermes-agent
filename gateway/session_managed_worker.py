@@ -493,11 +493,11 @@ async def _note_owner_stop(authority, policy, result):
     dispatcher tick books the run. With the note it books a host loss, which spends none of the
     card's failure budget. A user's Stop carries no cause and is not noted. A busy board holds
     settlement ``LOSS_RECORD_WAIT_S`` at most (the write carries on, tracked); a note that lands
-    late is read by no booking, so the loss counts.
+    after the dispatcher booked the run is dropped (the card moved past the run), and that loss counts.
     """
-    if not (getattr(policy, 'kanban_json', None) and result.get('interrupted')):
+    if not (getattr(policy, 'kanban_json', None) and result.get('interrupted') and result.get('interrupt_message')):
         return
-    # Read at settlement, from the module already loaded (gateway.run is the gateway's own).
+    # A cause comes from the runner's ``_shutdown_interrupt_reason``, which reads these from gateway.run itself.
     from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART, _INTERRUPT_REASON_GATEWAY_SHUTDOWN
     cause = {_INTERRUPT_REASON_GATEWAY_RESTART: 'gateway_restart',
              _INTERRUPT_REASON_GATEWAY_SHUTDOWN: 'gateway_shutdown'}.get(result.get('interrupt_message'))

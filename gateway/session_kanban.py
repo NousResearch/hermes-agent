@@ -339,25 +339,7 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
     Dropped when the card has moved past the run (it says nothing about the current attempt).
     Never raises: the caller's own loss handling must not depend on the board write.
     """
-    try:
-        context = json.loads(policy.kanban_json or 'null')
-        if not context:
-            return
-        from hermes_cli.kanban_db_connect import connect_closing
-        from hermes_cli import kanban_db as kb
-        run_id = int(context['run_id'])
-        with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
-            row = conn.execute('SELECT status, current_run_id FROM tasks WHERE id=?',
-                               (context['task_id'],)).fetchone()
-            if row is None or row[0] != 'running' or row[1] != run_id:
-                return
-            kb._append_event(conn, context['task_id'], 'worker_lost',
-                             {'reason': str(reason)[:200], 'claim_lock': context['claim_lock'],
-                              'run_id': run_id, 'pid': pid, 'bound': bool(bound)},
-                             run_id=run_id)
-    except Exception:
-        import logging
-        logging.getLogger(__name__).exception('kanban worker_lost record failed')
+    _record_run_event(policy, 'worker_lost', {'reason': str(reason)[:200], 'pid': pid, 'bound': bool(bound)})
 
 
 def record_owner_stop(policy, cause):
@@ -366,8 +348,14 @@ def record_owner_stop(policy, cause):
 
     The dispatcher books a loss with this note as a host loss
     (``hermes_cli.kanban_owner_recovery.owner_stop_cause``), not as the card's failure. Same guards
-    as ``record_worker_loss``: dropped when the card has moved past the run, never raises.
+    as ``record_worker_loss``.
     """
+    _record_run_event(policy, 'owner_stop', {'cause': cause})
+
+
+def _record_run_event(policy, kind, fields):
+    """Append ``kind`` (``fields`` plus this attempt's claim and run) to the card's current run.
+    Dropped when the card has moved past the run; a failed write is logged, not raised."""
     try:
         context = json.loads(policy.kanban_json or 'null')
         if not context:
@@ -380,12 +368,11 @@ def record_owner_stop(policy, cause):
                                (context['task_id'],)).fetchone()
             if row is None or row[0] != 'running' or row[1] != run_id:
                 return
-            kb._append_event(conn, context['task_id'], 'owner_stop',
-                             {'cause': cause, 'claim_lock': context['claim_lock'], 'run_id': run_id},
-                             run_id=run_id)
+            kb._append_event(conn, context['task_id'], kind,
+                             {**fields, 'claim_lock': context['claim_lock'], 'run_id': run_id}, run_id=run_id)
     except Exception:
         import logging
-        logging.getLogger(__name__).exception('kanban owner_stop record failed')
+        logging.getLogger(__name__).exception('kanban %s record failed', kind)
 
 
 def _bound_worker_matches(conn, context):

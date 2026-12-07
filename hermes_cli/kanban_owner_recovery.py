@@ -311,7 +311,7 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
-    lost = lost if note else {}  # an unreadable loss record is no evidence
+    lost = lost if note else {}  # as before: a worker_lost with no reason changes nothing
     host_loss = None
     if not (dead.rate_limited or dead.terminal_provider):
         host_loss = owner_stop_cause(conn, task_id, dead.event_payload.get("claimer"))

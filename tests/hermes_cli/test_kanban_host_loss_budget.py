@@ -42,7 +42,7 @@ def board(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(kbd, "_recent_worker_exits", {})  # reap-registry entries never leak between cases
+    monkeypatch.setattr(kbd, "_recent_worker_exits", {})  # reap-registry entries do not leak between cases
     kb.init_db()
     conn = kbc.connect()
     with open_persistence(profile_scope(home=tmp_path), eager=True) as store:

@@ -361,3 +361,14 @@ class TestOffsetLessOneShotFollowsThePin:
         cron_store.set(datetime(2026, 10, 22, 12, 0, tzinfo=NY))
         job = jobs.create_job(prompt="p", schedule=self.WALL_CLOCK, model="fixture", deliver="local")
         assert datetime.fromisoformat(job["next_run_at"]) == datetime(2026, 10, 24, 9, 0, tzinfo=LA)
+
+
+def test_thread_horizon_reads_an_offset_less_one_shot_in_the_pinned_zone(la_profile, cron_store, monkeypatch):
+    """A one-shot 30 minutes out on the pinned zone's clock is inside the Slack thread horizon; read
+    on the profile clock it looked three hours away and the conversation's thread was dropped."""
+    from cron.job_args import _first_fire_within_thread_horizon
+
+    now = datetime(2026, 10, 22, 8, 30, tzinfo=NY)
+    cron_store.set(now)
+    monkeypatch.setattr(hermes_time, "now", lambda: now)
+    assert _first_fire_within_thread_horizon("2026-10-22T09:00:00", "America/New_York") is True

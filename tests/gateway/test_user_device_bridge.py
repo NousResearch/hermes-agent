@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+from tests.waiting import async_wait_until
 from persistence_assembly import close_stores_under
 
 
@@ -231,7 +232,7 @@ async def test_device_requests_settle_only_from_the_declaring_connection(device_
         target=silent, timeout=5)), daemon=True)
     try:
         worker.start()
-        await asyncio.to_thread(lambda: [threading.Event().wait(0.05) for _ in range(40) if not silent.frames])
+        await async_wait_until(lambda: bool(silent.frames), timeout=5, what="device.release request frame")
         rid = silent.frames[0]["id"]
         assert not any(f.get("id") == rid for f in chat.client.frames)
         from gateway.session_authorities import owner_scope

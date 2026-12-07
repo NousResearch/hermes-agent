@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { agentMachine } from '@/app/agent-settings/landing'
 import { useI18n } from '@/i18n'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -30,15 +31,19 @@ export function machineState(
   connectionId: null | string,
   selected: boolean,
   gatewayState: MachineState,
-  roster: null | { sources: readonly RosterSourceReach[] }
+  roster: null | { sources: readonly RosterSourceReach[] },
+  cloud = false
 ): MachineState {
   const machineKey = machineOrderKey(connectionId)
   const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
 
-  // The window's Cloud machine parked on its Sign in again prompt (a refused Nous login) is waiting
-  // on the user, not down or loading: available like the roster says (only a machine-linked row's
-  // refusal reads reachable, `rosterSourceStatus`), and the click retries.
-  if (selected && gatewayState !== 'open' && source?.needsSignIn && source.reachable) {
+  // The window's Cloud machine (*cloud*: its saved row carries the machine link) that is not dialing
+  // is asleep or parked on its Sign in again prompt: waiting on the user, not down or loading. It
+  // reads available from the saved row at once, before any roster (whose machine-linked refusal also
+  // reads reachable, `rosterSourceStatus`), and the user's click or Reconnect retries.
+  const waitingCloud = cloud || Boolean(source?.needsSignIn && source.reachable)
+
+  if (selected && waitingCloud && gatewayState !== 'open' && gatewayState !== 'connecting') {
     return 'open'
   }
 
@@ -81,6 +86,7 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const profiles = useStore($profiles)
   const activeConnection = useStore($activeConnectionId)
   const gatewayState = useStore($gatewayState)
+  const registry = useStore($connectionsRegistry)
   const machines = new Map<string, { connectionId: null | string; label: string }>()
 
   for (const agent of agents) {
@@ -100,7 +106,8 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
 
   return [...machines].map(([machineKey, { connectionId, label }]) => {
     const selected = machineKey === activeMachineKey
-    const state = machineState(connectionId, selected, gatewayState, roster)
+    const saved = registry?.connections.find(row => row.id === connectionId)
+    const state = machineState(connectionId, selected, gatewayState, roster, Boolean(saved?.cloudMachineId))
     const machine = { connectionId, label, selected, state }
     const waitingFor = (waiting: string) => ({ ...machine, tip: `${t.profiles.newProfile} · ${waiting}`, waiting })
 

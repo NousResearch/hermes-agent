@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
+import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
   isMessagingSource,
@@ -866,7 +867,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setMessagingTruncated(prev => (messagingErrors?.length ? prev : messagingCapped))
         }
       } catch (error) {
-        noteSnapshotFailure(owns(), surfaceEmptyError, snapshot)
+        // A refused Cloud sign-in is the one Sign in again prompt (its own notice), not a list
+        // failure: the list stays empty with that prompt, never "Could not load chats".
+        if (!cloudSignInRefusalOf(error)) {
+          noteSnapshotFailure(owns(), surfaceEmptyError, snapshot)
+        }
 
         throw error
       } finally {

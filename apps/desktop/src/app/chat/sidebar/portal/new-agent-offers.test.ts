@@ -43,3 +43,13 @@ it("the window's Cloud machine waiting on a Nous sign-in reads available, not lo
   const handAdded = { sources: [{ connectionId: 'vps', kind: 'remote', needsSignIn: true, reachable: false }] }
   expect(machineState('vps', true, 'idle', handAdded)).toBe('idle')
 })
+
+// Right after boot, before any roster: the window's Cloud machine renders from its saved row as
+// available (Connected), never "Loading…" until the roster's next refresh.
+it("the window's saved Cloud machine reads available before any roster, but shows a live dial", () => {
+  expect(machineState('night-owl', true, 'idle', null, true)).toBe('open')
+  expect(machineState('night-owl', true, 'closed', { sources: [] }, true)).toBe('open')
+  expect(machineState('night-owl', true, 'connecting', null, true)).toBe('connecting')
+  // A hand-added row (no machine link) keeps its own state.
+  expect(machineState('vps', true, 'idle', null, false)).toBe('idle')
+})

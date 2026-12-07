@@ -34,6 +34,11 @@ remove, and outside every database. Backups neither capture nor restore it.
   Windows sharing violations, no non-atomic fallback); and they leave
   ``transition`` in place when the mutation raises or the process dies, so the
   slug stays unavailable until the next owner operation on it recovers.
+* Every published epoch also gives the board database's event history a new
+  generation before turning ``stable``: a restore rewinds the event ids, an
+  import brings another history, a recreate starts over. A signal client that
+  resumes with a cursor and generation from before the operation is therefore
+  told to reset instead of skipping ids that now name different events.
 
 Writers that do not take part (an older Hermes during a mixed upgrade, external
 scripts, anything renaming files outside Hermes) are outside this fence; the
@@ -45,6 +50,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sqlite3
 import tempfile
 import time
 from typing import Any, Callable, Iterator
@@ -410,10 +416,11 @@ def _strict_lock(slug: str) -> Iterator[None]:
 def owner_transition(slug: str, *, needed: Optional[Callable[[], bool]] = None) -> Iterator[Optional[int]]:
     """Run one lifecycle mutation of ``slug`` behind the fence; yields the new epoch.
 
-    Under the strict lock: publish ``(E+1, transition)``, run the body, publish
-    ``(E+1, stable)``. If the body raises, or the process dies, the record stays
-    in ``transition`` (observers answer "unavailable") until the next owner
-    operation on the slug, which always advances past it.
+    Under the strict lock: publish ``(E+1, transition)``, run the body, rotate
+    the board's event generation, publish ``(E+1, stable)``. If the body or the
+    rotation raises, or the process dies, the record stays in ``transition``
+    (observers answer "unavailable") until the next owner operation on the
+    slug, which always advances past it and rotates the generation itself.
 
     ``needed`` (evaluated under the lock) lets an idempotent operation skip the
     epoch when it will not replace the board; the body then runs under the lock
@@ -435,7 +442,26 @@ def owner_transition(slug: str, *, needed: Optional[Callable[[], bool]] = None) 
         epoch = (record[0] if record else 0) + 1
         _publish(normed, epoch, _TRANSITION)
         yield epoch
+        _rotate_event_history(normed)
         _publish(normed, epoch, _STABLE)
+
+
+def _rotate_event_history(slug: str) -> None:
+    """New event-history generation for the slug's live board database, if any.
+
+    Runs while the record still says ``transition``, so no observer is served
+    between the board's change and its new history identity.
+    """
+    home = _kb.kanban_home()
+    path = home / "kanban.db" if slug == _kb.DEFAULT_BOARD else home / "kanban" / "boards" / slug / "kanban.db"
+    if not path.is_file():
+        return
+    try:
+        with _kbc.connect_closing(db_path=path) as conn, _kbc.write_txn(conn):
+            _kb._rotate_event_generation(conn)
+    except (sqlite3.Error, _kbc.KanbanDbCorruptError) as exc:
+        # Restore callers report per-file OSErrors; the slug stays in transition.
+        raise LifecycleError(f"could not rotate the event generation of board {slug!r}: {exc}") from exc
 
 
 def slug_for_db_path(path: Path) -> Optional[str]:
@@ -458,7 +484,11 @@ def slug_for_db_path(path: Path) -> Optional[str]:
 
 @contextlib.contextmanager
 def restore_fence(path: Path) -> Iterator[None]:
-    """Advance the epoch of the board whose database ``path`` is around its restore."""
+    """Advance the epoch of the board whose database ``path`` is around its restore.
+
+    The restored bytes carry the backup's event generation and id sequence;
+    :func:`owner_transition` rotates the generation before the epoch is stable.
+    """
     slug = slug_for_db_path(path)
     if slug is None:
         yield

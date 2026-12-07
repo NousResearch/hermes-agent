@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import zipfile
 from contextlib import closing
 from functools import partial
 from pathlib import Path
@@ -475,6 +476,73 @@ def test_signal_websocket_pushes_reset_when_generation_changes(signal_client):
     assert reset["reset"] is True
     assert reset["generation"] != initial["generation"]
     assert reset["events"] == []
+
+
+def _append_board_tasks(board: str, count: int, title: str) -> int:
+    with closing(kbc.connect(board=board)) as writer:
+        for _ in range(count):
+            kb.create_task(writer, title=title, assignee="qa")
+        return writer.execute("SELECT MAX(id) FROM task_events").fetchone()[0]
+
+
+def _backup_by_snapshot(board, home, tmp_path):
+    from hermes_cli.backup import create_quick_snapshot, restore_quick_snapshot
+
+    snapshot = create_quick_snapshot(label="rewind", hermes_home=home)
+    assert snapshot
+    return lambda: restore_quick_snapshot(snapshot, hermes_home=home)
+
+
+def _backup_by_archive(board, home, tmp_path):
+    from hermes_cli.backup import _import_members
+
+    copy = tmp_path / "backup-kanban.db"
+    with closing(kbc.connect(board=board)) as live, closing(sqlite3.connect(copy)) as dst:
+        live.backup(dst)
+    members = {"config.yaml": b"model: {}\n", f"kanban/boards/{board}/kanban.db": copy.read_bytes()}
+    archive = tmp_path / "backup.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+
+    def restore() -> bool:
+        with zipfile.ZipFile(archive) as zf:
+            errors = _import_members(zf, list(members), "", home, len(members))[2]
+        return errors == []
+
+    return restore
+
+
+@pytest.mark.parametrize("take_backup", [_backup_by_snapshot, _backup_by_archive],
+                         ids=["snapshot-restore", "hermes-import"])
+def test_signal_reconnect_resets_after_backup_restore_rewinds_history(
+    signal_client, signal_home, tmp_path, take_backup,
+):
+    """A backup restore rewinds the board's event history, id sequence included,
+    so new events reuse the ids the restore discarded. A client reconnecting with
+    the cursor and generation it held before the restore must get ``reset``,
+    never resume past ids that now name different events."""
+    board = "rewound"
+    kb.create_board(board)
+    _append_board_tasks(board, 3, "in the backup")
+    restore = take_backup(board, signal_home, tmp_path)
+    cursor = _append_board_tasks(board, 5, "discarded by the restore")
+    with closing(kbc.connect(board=board)) as conn:
+        generation = kb.event_generation(conn)
+
+    assert restore() is True
+    assert _append_board_tasks(board, 8, "new history") > cursor
+
+    path = (
+        "/api/plugins/kanban/events"
+        f"?view=signal&board={board}&since={cursor}"
+        f"&generation={generation}&token=test"
+    )
+    with signal_client.websocket_connect(path) as websocket:
+        frame = websocket.receive_json()
+    assert frame["initial"] is True
+    assert frame["reset"] is True
+    assert frame["generation"] != generation
 
 
 def test_signal_reconnect_detects_internal_history_gap(signal_client):

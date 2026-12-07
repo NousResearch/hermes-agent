@@ -5,7 +5,7 @@ import logging
 import re
 import sqlite3
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
@@ -673,6 +673,19 @@ def _finalize_search_matches(
     return matches
 
 
+@contextmanager
+def _search_admission(holder: StoreHolder):
+    """Hold one of the file's search permits around a message search, so long searches leave pooled readers for
+    ordinary reads. No permit is needed by a handle that never borrows a pooled reader (read-only, non-WAL), or by a
+    thread that already holds one: its search reads on that reader, and waiting for a permit while holding it could
+    leave the admitted searches without a reader to run on."""
+    if not holder._wal_active or holder.read_only or getattr(holder._thread_read_conn, "conn", None) is not None:
+        yield
+        return
+    with holder._read_budget.search_permits:
+        yield
+
+
 def search_messages(
     holder: StoreHolder, query: str, source_filter: list[str] | None = None, exclude_sources: list[str] | None = None,
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
@@ -685,11 +698,8 @@ def search_messages(
     started = time.time()
     searching_from = None
     rows = None
-    # Admission rations pooled readers; a handle that never borrows one (read-only, non-WAL) reads on its own
-    # connection and must not wait behind other holders' searches on the same file.
-    pooled = holder._wal_active and not holder.read_only
     try:
-        with holder._read_budget.search_permits if pooled else nullcontext():
+        with _search_admission(holder):
             searching_from = time.time()
             rows = _search_messages_impl(holder,
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,

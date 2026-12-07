@@ -58,10 +58,9 @@ describe("fetchJSON conditional support", () => {
     });
 
     expect(result).toBe(HTTP_NOT_MODIFIED);
-    expect(fetchMock.mock.calls[0][1]?.headers).toBeInstanceOf(Headers);
-    expect(
-      (fetchMock.mock.calls[0][1]?.headers as Headers).get("if-none-match"),
-    ).toBe('"abc"');
+    const headers = fetchMock.mock.calls[0][1]?.headers;
+    expect(headers).toBeInstanceOf(Headers);
+    expect((headers as Headers).get("if-none-match")).toBe('"abc"');
   });
 
   it("reports the response ETag to the caller on 200", async () => {

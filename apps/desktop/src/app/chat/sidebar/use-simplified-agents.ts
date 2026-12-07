@@ -106,7 +106,7 @@ export function useSimplifiedOwner() {
   const apiScope = useStore($apiRequestScope)
   const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return pinnedConnectionId ?? apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
+  return pinnedConnectionId ?? apiScope.connectionId ?? activeConnection ?? roster?.primaryConnectionId ?? registry?.primary ?? null
 }
 
 /** One display label per machine for every consumer (sidebar, picker, conversation header): the
@@ -161,6 +161,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
+    const idByKey = new Map<string, string>()
 
     for (const agent of roster?.agents ?? []) {
       if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
@@ -168,7 +169,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       }
 
       const id = JSON.stringify([agent.connectionId, agent.profile])
-      agents.set(id, {
+      const entry: SimplifiedAgent = {
         id,
         profile: agent.profile,
         label: agentLabel(metaAll, agent.connectionId, agent.profile, {
@@ -179,26 +180,43 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         gateway: machineLabel(agent.connectionId, agent.connectionLabel),
         connectionKind: agent.connectionKind,
         targetProfile: agent.targetProfile
-      })
+      }
+      agents.set(id, entry)
+      idByKey.set(agentKey(entry), id)
     }
 
+    // If the roster or registry already identifies the local machine as `'local'`, keep profiles
+    // owned by a not-yet-settled `null` owner under `'local'` so `[null, p]` never splits from
+    // `['local', p]` into a duplicate "This device" group.
+    const hasLocalSource =
+      roster?.agents.some(agent => agent.connectionId === 'local') ||
+      roster?.sources.some(source => source.connectionId === 'local') ||
+      registry?.connections.some(connection => connection.id === 'local')
+    const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
+
     for (const profile of profiles) {
-      const id = JSON.stringify([owner, profile.name])
-      agents.set(id, {
+      const key = agentKey({ connectionId: profileOwner, profile: profile.name })
+      const existingId = idByKey.get(key)
+      const existing = existingId ? agents.get(existingId) : undefined
+      const connectionId = existing ? existing.connectionId : profileOwner
+      const id = existingId ?? JSON.stringify([connectionId, profile.name])
+      const entry: SimplifiedAgent = {
         id,
         profile: profile.name,
-        label: agentLabel(metaAll, owner, profile.name, {
+        label: agentLabel(metaAll, connectionId, profile.name, {
           displayName: profile.display_name,
           title: profile.bot_title
         }),
         connectionKind:
-          agents.get(id)?.connectionKind ??
-          roster?.sources.find(source => source.connectionId === owner)?.kind ??
-          registry?.connections.find(connection => connection.id === owner)?.kind,
-        targetProfile: agents.get(id)?.targetProfile,
-        connectionId: owner,
-        gateway: machineLabel(owner)
-      })
+          existing?.connectionKind ??
+          roster?.sources.find(source => source.connectionId === connectionId)?.kind ??
+          registry?.connections.find(connection => connection.id === connectionId)?.kind,
+        targetProfile: existing?.targetProfile,
+        connectionId,
+        gateway: machineLabel(connectionId)
+      }
+      agents.set(id, entry)
+      idByKey.set(key, id)
     }
 
     // Keyed by `agentKey`: read with `sessionsByAgent.get(agentKey(agent))`.
@@ -213,7 +231,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
       // Keep chats reachable while the profile roster is loading or incomplete.
       if (!known.has(key)) {
-        const connectionId = session.connection_id || owner
+        const connectionId = session.connection_id || profileOwner
         const profile = session.profile || 'default'
         const id = JSON.stringify([connectionId, profile])
         known.add(key)

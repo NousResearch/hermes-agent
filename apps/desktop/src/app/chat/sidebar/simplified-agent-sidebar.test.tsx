@@ -37,6 +37,7 @@ import {
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
   $sidebarShowArchived,
+  $sidebarStatusFilter,
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
@@ -1494,5 +1495,18 @@ describe('Portal sidebar', () => {
     mount()
     fireEvent.click(screen.getByRole('button', { name: 'Pinned', expanded: false }))
     expect(pinnedList()).toBeTruthy()
+  })
+
+  it('HADESK-439: never flashes session skeletons when a filter narrows an already-populated list while revalidating', () => {
+    $sessionsLoading.set(true)
+    $sidebarStatusFilter.set(['needs-input'])
+
+    try {
+      const view = mount()
+      expect(view.container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0)
+    } finally {
+      $sidebarStatusFilter.set([])
+      $sessionsLoading.set(false)
+    }
   })
 })

@@ -82,4 +82,138 @@ describe('fleet roster recovery', () => {
     await refreshFleetRoster()
     expect(getAgentRoster).toHaveBeenCalledTimes(2)
   })
+
+  it('HADESK-439: preserves settled machine agents across a transient source failure and drops them when removed or reachable-empty', async () => {
+    vi.useFakeTimers()
+
+    const settled: DesktopAgentRoster = {
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'default',
+          profile: 'default'
+        },
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'ops',
+          profile: 'ops'
+        },
+        {
+          connectionId: 'lab',
+          connectionKind: 'remote',
+          connectionLabel: 'Lab',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      primaryConnectionId: 'lab',
+      sources: [
+        { connectionId: 'local', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'lab', kind: 'remote', label: 'Lab', reachable: true }
+      ]
+    }
+
+    const transientLocalTimeout: DesktopAgentRoster = {
+      agents: [
+        {
+          connectionId: 'lab',
+          connectionKind: 'remote',
+          connectionLabel: 'Lab',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      primaryConnectionId: 'lab',
+      sources: [
+        {
+          connectionId: 'local',
+          error: 'roster enumeration timed out',
+          kind: 'local',
+          label: 'This device',
+          reachable: false
+        },
+        { connectionId: 'lab', kind: 'remote', label: 'Lab', reachable: true }
+      ]
+    }
+
+    const labRemoved: DesktopAgentRoster = {
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }]
+    }
+
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValueOnce(settled)
+      .mockResolvedValueOnce(transientLocalTimeout)
+      .mockResolvedValueOnce(labRemoved)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual([
+      'local:default',
+      'local:ops',
+      'lab:default'
+    ])
+
+    await refreshFleetRoster({ force: true })
+    expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual([
+      'lab:default',
+      'local:default',
+      'local:ops'
+    ])
+    expect($fleetRoster.get()?.sources.find(s => s.connectionId === 'local')?.reachable).toBe(false)
+
+    // Removed source & authoritative reachable update still drop stale agents.
+    await refreshFleetRoster({ force: true })
+    expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual(['local:default'])
+  })
+
+  it('HADESK-439: keeps reference identity on structurally identical roster refreshes', async () => {
+    vi.useFakeTimers()
+
+    const makeFresh = (): DesktopAgentRoster => ({
+      agents: [
+        {
+          connectionId: 'lab',
+          connectionKind: 'remote',
+          connectionLabel: 'Lab',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      primaryConnectionId: 'lab',
+      sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab', reachable: true }]
+    })
+
+    const getAgentRoster = vi.fn().mockResolvedValueOnce(makeFresh()).mockResolvedValueOnce(makeFresh())
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    const before = $fleetRoster.get()
+    const notifications = vi.fn()
+    const off = $fleetRoster.listen(notifications)
+
+    try {
+      await vi.advanceTimersByTimeAsync(60_000)
+      await refreshFleetRoster()
+      expect(getAgentRoster).toHaveBeenCalledTimes(2)
+      expect($fleetRoster.get()).toBe(before)
+      expect(notifications).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
+  })
 })

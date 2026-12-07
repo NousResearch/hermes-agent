@@ -901,3 +901,134 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
   )
   expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
 })
+
+it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {
+  const nullDefault: SimplifiedAgent = {
+    connectionId: null,
+    gateway: 'This device',
+    id: JSON.stringify([null, 'default']),
+    label: 'Hermes',
+    profile: 'default'
+  }
+  const localDefault: SimplifiedAgent = {
+    connectionId: 'local',
+    gateway: 'This device',
+    id: JSON.stringify(['local', 'default']),
+    label: 'Hermes',
+    profile: 'default'
+  }
+  const localOps: SimplifiedAgent = {
+    connectionId: 'local',
+    gateway: 'This device',
+    id: JSON.stringify(['local', 'ops']),
+    label: 'Ops',
+    profile: 'ops'
+  }
+
+  const view = render(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: [nullDefault], owner: null, sessionsByAgent: new Map() }}
+            allSessions={[]}
+            expanded={{}}
+            onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={() => {}}
+            pending={null}
+            query=""
+            renderSessions={() => null}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  const initialGroup = view.container.querySelector('[data-slot="gateway-group"]')
+  const initialCard = view.container.querySelector('[data-slot="agent-group"]')
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+
+  // Settling owner from null -> 'local' must keep the exact mounted machine group & agent card.
+  view.rerender(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: [localDefault], owner: 'local', sessionsByAgent: new Map() }}
+            allSessions={[]}
+            expanded={{}}
+            onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={() => {}}
+            pending={null}
+            query=""
+            renderSessions={() => null}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+  expect(view.container.querySelector('[data-slot="gateway-group"]')).toBe(initialGroup)
+  expect(view.container.querySelector('[data-slot="agent-group"]')).toBe(initialCard)
+
+  // A collapse stored under ["gateway",null] stays honored once the local group settles to "local".
+  view.rerender(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: [localDefault], owner: 'local', sessionsByAgent: new Map() }}
+            allSessions={[]}
+            expanded={{ [JSON.stringify(['gateway', null])]: false }}
+            onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={() => {}}
+            pending={null}
+            query=""
+            renderSessions={() => null}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  expect(view.container.querySelector('[data-slot="gateway-group"]')?.getAttribute('data-open')).toBe('false')
+
+  // Even if mixed null and 'local' agents arrive together, only one "This device" heading renders.
+  view.rerender(
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: [nullDefault, localOps], owner: 'local', sessionsByAgent: new Map() }}
+            allSessions={[]}
+            expanded={{}}
+            onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={() => {}}
+            pending={null}
+            query=""
+            renderSessions={() => null}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+})

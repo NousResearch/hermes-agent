@@ -877,7 +877,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           filtering={filtering}
           onRetry={() => void props.onRetrySessions()}
           pendingSearch={searching && search.pending}
-          showSkeletons={loading && rows.length === 0}
+          showSkeletons={loading && (showArchived ? rows.length === 0 : all.length === 0)}
         />
       </SidebarContent>
       <ProjectDialog />

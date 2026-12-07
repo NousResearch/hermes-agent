@@ -202,10 +202,14 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
 
     # lifecycle actions
     cron_pause = cron_subparsers.add_parser("pause", help="Pause a scheduled job")
-    cron_pause.add_argument("job_id", help="Job ID to pause")
+    cron_pause.add_argument("job_id", nargs="?", help="Job ID to pause")
+    _flag(cron_pause, "--all", dest="all_jobs",
+          help="Pause every active job in this profile (resume them with 'hermes cron resume --all')")
 
     cron_resume = cron_subparsers.add_parser("resume", help="Resume a paused job")
-    cron_resume.add_argument("job_id", help="Job ID to resume")
+    cron_resume.add_argument("job_id", nargs="?", help="Job ID to resume")
+    _flag(cron_resume, "--all", dest="all_jobs",
+          help="Resume the jobs 'pause --all' paused; jobs you paused yourself stay paused")
     cron_resume.add_argument("--at", dest="run_at", help="Re-arm at an ISO-8601 time")
     _flag(cron_resume, "--run-now", help="Re-arm to run now")
 

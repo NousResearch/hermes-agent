@@ -808,8 +808,8 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|runs|incidents|doct
 | `list` | Show scheduled jobs. |
 | `create` / `add` | Create a scheduled job from a prompt, optionally attaching one or more skills via repeated `--skill`. Supports a per-job reasoning pin via `--reasoning-effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>`. |
 | `edit` | Update a job's schedule, prompt, name, delivery, repeat count, or attached skills. Supports `--clear-skills`, `--add-skill`, and `--remove-skill`, plus `--reasoning-effort` (empty string clears the pin). |
-| `pause` | Pause a job without deleting it. |
-| `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. |
+| `pause` | Pause a job without deleting it. `--all` pauses every active job in the profile (see [Pausing every job](../user-guide/features/cron.md#pausing-every-job-cron-pause-all)). |
+| `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. `--all` resumes only the jobs `pause --all` paused; jobs you paused yourself stay paused. |
 | `run` | Trigger a job on the next scheduler tick. |
 | `remove` | Delete a scheduled job. |
 | `status` | Check whether the cron scheduler is running. |

@@ -118,8 +118,9 @@ _WS_WAITING_READ_LIMIT = 8
 # frame that arrives out of order is refused as stale rather than silently mis-applied.
 _WS_CONTROL_METHODS = frozenset({"session.interrupt", "session.redirect", "session.steer",
                                  "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued"})
-# Control frames admitted at once; past it a control verb falls back to the serial lane, so the
-# lane stays bounded and nothing is dropped.
+# Control frames buffered ahead of the control lane; past it the reader parks on
+# ``control_pending.put`` (bounded by ``_WS_READER_PARK_DEADLINE_S``), keeping strict arrival order
+# among control verbs without spilling onto the serial lane.
 _WS_CONTROL_QUEUE_MAX = 8
 # How long the control lane may still be answering after the client left, before the authority
 # closes the connection out from under it.
@@ -499,6 +500,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     dispatcher: asyncio.Task | None = None
     control_dispatcher: asyncio.Task | None = None
     active_serial_req: tuple[Any, Any] | None = None
+    active_control_req: tuple[Any, Any] | None = None
     concurrent_reads: set[asyncio.Task] = set()
     started_reads: set[asyncio.Task] = set()
     concurrent_read_slots = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT)
@@ -668,18 +670,23 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
 
         Two frames the user sent in sequence (Stop, then a correction) still dispatch in that
         order; what they no longer wait behind is everything else on the socket."""
+        nonlocal active_control_req
         while (req := await control_pending.get()) is not stop:
+            req_id = req.get("id") if isinstance(req, dict) else None
+            req_method = req.get("method") if isinstance(req, dict) else None
+            active_control_req = (req_id, req_method)
             try:
                 await _dispatch_one(req)
             except _SendFailed:
                 # A control reply that cannot be written ends the reader exactly as the serial
                 # lane's or a concurrent read's failure does (see ``_dispatch_concurrent_read``).
                 # Without the signal the read loop stays parked in ``receive_text()`` behind a dead
-                # dispatcher, and later control frames pile up in a queue nothing drains until they
-                # spill onto the serial lane.
+                # dispatcher, and later control frames pile up in a queue nothing drains.
                 if not send_failed.done():
                     send_failed.set_result(None)
                 return
+            finally:
+                active_control_req = None
 
     async def _queue_request(req: Any) -> None:
         if _answers_open_request(req):
@@ -688,13 +695,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         if isinstance(req, dict) and req.get("method") in _WS_CONTROL_METHODS:
             # Sorted onto the control lane by the READER, before the serial queue: a frame parked
             # in ``pending`` behind the handler the serial lane is inside is exactly what the
-            # caller's request deadline kills. Past the control bound the verb falls back to the
-            # serial lane — still ordered, never dropped.
-            try:
-                control_pending.put_nowait(req)
-                return
-            except asyncio.QueueFull:
-                pass
+            # caller's request deadline kills. Past the control bound the reader parks on
+            # ``control_pending.put`` (bounded by the stalled-lane watchdog), keeping arrival
+            # order among control verbs instead of spilling ahead onto the serial lane.
+            await _await_bounded_park(control_pending.put(req), "control_pending.put")
+            return
         if isinstance(req, dict) and req.get("method") in _WS_CONCURRENT_READ_METHODS:
             # A read past the waiting cap parks the reader, as the serial lane did; released
             # when its task ends (a read cancelled before it ran releases it too).
@@ -779,11 +784,14 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             if done:
                 raise _SendFailed
             elapsed = time.monotonic() - started_at
-            head_id, head_method = active_serial_req if active_serial_req is not None else (None, None)
+            is_control = stage == "control_pending.put"
+            active_req = active_control_req if is_control else active_serial_req
+            queue_depth = control_pending.qsize() if is_control else pending.qsize()
+            head_id, head_method = active_req if active_req is not None else (None, None)
             _log.warning(
                 "ws dispatch lane stalled peer=%s stage=%s elapsed=%.2fs queue_depth=%d "
                 "head_method=%s head_id=%s — closing",
-                peer, stage, elapsed, pending.qsize(), head_method, head_id,
+                peer, stage, elapsed, queue_depth, head_method, head_id,
             )
             disconnect_reason = "dispatch_lane_stalled"
             if not send_failed.done():

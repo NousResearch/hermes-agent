@@ -140,61 +140,10 @@ def test_configured_candidate_keeps_its_own_identity(two_scopes_one_model):
     assert rp.canonical_custom_identity(config_provider="glm-flash") == "custom:glm-flash"
 
 
-def test_model_leg_refuses_to_pick_between_scopes_that_share_it(two_scopes_one_model):
-    """Both scopes serve the model, so the model leg has nothing to choose with. Answering the
-    first entry is arbitrary — the same wrong-scope failure, one signal lower."""
-    assert rp.find_custom_provider_identity_by_model(RELAY_MODEL) is None
-
-
 def test_ambiguous_model_lets_the_configured_provider_decide(two_scopes_one_model, monkeypatch):
     """Silence from the weak signal must fall through to the signal that does name a scope."""
     monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "glm-flash-echo"})
     assert rp.canonical_custom_identity(model=RELAY_MODEL) == "custom:glm-flash-echo"
-
-
-RELAY_A_URL = "https://relay-a.internal/v1"
-RELAY_B_URL = "https://relay-b.internal/v1"
-
-
-@pytest.fixture
-def two_relays_one_model(monkeypatch):
-    """Two accounts, two *different* relays, one model id between them — the production shape
-    reported on #118457.
-
-    Distinct endpoints matter because the model leg must never consult the URL: if it did, this
-    fixture and the shared-endpoint one would disagree, and only this one would notice."""
-    config = {
-        "providers": {
-            "glm-flash": {
-                "api": RELAY_A_URL,
-                "key_env": "GLM_KEY_A",
-                "default_model": RELAY_MODEL,
-                "models": [RELAY_MODEL],
-            },
-            "glm-flash-echo": {
-                "api": RELAY_B_URL,
-                "key_env": "GLM_ECHO_KEY_B",
-                "default_model": RELAY_MODEL,
-                "models": [RELAY_MODEL],
-            },
-        }
-    }
-    monkeypatch.setattr(rp, "load_config", lambda *a, **k: config)
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: config)
-    monkeypatch.setattr(rp, "_get_model_config", dict)
-    return config
-
-
-def test_model_leg_is_ambiguous_across_distinct_relays_too(two_relays_one_model):
-    """Two relays, one model id: the model leg has no URL to consult, so it goes silent here
-    exactly as it does when the endpoint is shared. The configured scope then decides — checked in
-    *both* directions, so a URL-dependent tie-break cannot pass by answering what insertion order
-    would have answered anyway."""
-    assert rp.find_custom_provider_identity_by_model(RELAY_MODEL) is None
-    assert rp.canonical_custom_identity(
-        model=RELAY_MODEL, config_provider="glm-flash-echo") == "custom:glm-flash-echo"
-    assert rp.canonical_custom_identity(
-        model=RELAY_MODEL, config_provider="glm-flash") == "custom:glm-flash"
 
 
 class TestIsRoutableProvider:

@@ -57,11 +57,12 @@ def test_hermes_cron_pause_all_then_resume_all(three_jobs, capsys):
     assert _states(three_jobs)["mine"] == (False, "paused from /cron")
 
 
-def test_a_viewer_may_send_pause_and_resume_but_not_run():
+def test_a_viewer_may_send_pause_all_and_resume_all_but_no_one_job_write():
     from gateway.session_commands import AuthorityRefusal, _refuse_unsupported
 
     viewer, ref = SimpleNamespace(subscriptions={"s"}), SimpleNamespace(session_id="s")
-    for arg in ("pause all", "resume all", "pause abc123"):
+    for arg in ("pause all", "resume all", "pause --all"):
         _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
-    with pytest.raises(AuthorityRefusal):
-        _refuse_unsupported(viewer, ref, "control", "cron", "run abc123", None)
+    for arg in ("pause abc123", "resume abc123", "run abc123"):
+        with pytest.raises(AuthorityRefusal):
+            _refuse_unsupported(viewer, ref, "control", "cron", arg, None)

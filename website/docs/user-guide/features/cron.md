@@ -360,8 +360,9 @@ scheduler auto-pause) stays paused:
 A job that is running when you pause it finishes that run; pausing only stops future fires. A
 one-shot whose time passed while it was paused cannot be resumed and is listed as still paused.
 Both commands act on the calling profile's jobs only; other profiles are untouched. They run from
-the classic CLI, the TUI and the Desktop composer (`/cron list`, `/cron pause`, `/cron resume`
-are the `/cron` forms Desktop accepts). A job literally named `all` is reached by its ID.
+the classic CLI, the TUI and the Desktop composer; in the TUI and Desktop, `pause all`,
+`resume all` and `/cron list` are the `/cron` forms that run (pausing one job there still points
+you to the classic CLI or the Routines page). A job literally named `all` is reached by its ID.
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
 one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as

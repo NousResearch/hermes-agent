@@ -41,7 +41,7 @@ from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIF
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
+    demote_stale_tail_tools, lean_tail_budget, is_demoted_stub, collect_ghosted_skill_refs, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
@@ -786,23 +786,34 @@ SKILL_PRUNED_MARKER_PREFIX = "[SKILL_PRUNED:"
 _MAX_PRUNED_SKILL_MARKERS = 20
 
 
-def _skill_pruned_marker(skill_name: str) -> str:
-    """Return the canonical prune marker for *skill_name* (shared by emit and check sites)."""
+def _skill_pruned_marker(skill_name: str, file_path: str | None = None) -> str:
+    """Canonical prune marker for *skill_name*; a ``file_path`` load names that file in the reload call."""
+    target = f"name='{skill_name}'" + (f", file_path='{file_path}'" if file_path else "")
     return (
         f"{SKILL_PRUNED_MARKER_PREFIX} content lost in compression; "
-        f"reload with skill_view(name='{skill_name}')]"
+        f"reload with skill_view({target})]"
     )
 
 
-# Anchored on the shared prefix so marker wording changes stay in sync.
+# Anchored on the shared prefix. Parses the original ``skill_view(name='X')`` shape and the ``file_path`` shape.
 _SKILL_PRUNED_MARKER_RE = re.compile(
-    re.escape(SKILL_PRUNED_MARKER_PREFIX) + r"[^\]]*?reload with skill_view\(name='([^']+)'\)",
+    re.escape(SKILL_PRUNED_MARKER_PREFIX)
+    + r"[^\]]*?reload with skill_view\(name='([^']+)'(?:, file_path='([^']+)')?\)",
 )
+
+# A pruned skill reference: (skill name, file_path or None for the SKILL.md itself).
+SkillRef = tuple[str, "str | None"]
+
+
+def _extract_pruned_skill_refs(text: str) -> list[SkillRef]:
+    """``(name, file_path)`` pairs in *text*'s prune markers, in order, deduplicated."""
+    return list(dict.fromkeys(
+        (m.group(1), m.group(2) or None) for m in _SKILL_PRUNED_MARKER_RE.finditer(text or "")))
 
 
 def _extract_pruned_skill_names(text: str) -> list[str]:
     """Return skill names referenced by prune markers in *text*, in order."""
-    return list(dict.fromkeys(m.group(1) for m in _SKILL_PRUNED_MARKER_RE.finditer(text or "")))
+    return list(dict.fromkeys(name for name, _ in _extract_pruned_skill_refs(text)))
 
 
 def _skill_view_failed(content: Any) -> bool:
@@ -813,31 +824,14 @@ def _skill_view_failed(content: Any) -> bool:
         content.startswith("[skill_view] ") and " FAILED" in content.split(" (", 1)[0])
 
 
-def _collect_ghosted_skill_names(turns: list[dict[str, Any]]) -> list[str]:
-    """Skills about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
-    ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline."""
-    from agent.skill_commands import skills_loaded_by_scaffold
-    call_id_to_skill = skill_view_names_by_call_id(turns)
-    names: list[str] = []
-    for msg in turns:
-        content = msg.get("content")
-        text = _content_text_for_contains(content)
-        names += _extract_pruned_skill_names(text)
-        if msg.get("role") == "user":
-            names += skills_loaded_by_scaffold(text)
-        elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
-            names.append(call_id_to_skill.get(str(msg.get("tool_call_id") or ""), ""))
-    return [name for name in dict.fromkeys(names) if name]
-
-
 _PRUNED_SKILLS_SECTION_HEADING = "## Pruned Skills"
 
 
-def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
-    """Deterministically restore prune markers the summarizer dropped.
-    Presence is checked against the canonical marker string; the appended block is plain body text (no
-    handoff prefix/scaffolding) and is redacted like all others."""
-    missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
+def _reinject_pruned_skill_markers(summary: str, skill_names: "list[str | SkillRef]") -> str:
+    """Deterministically restore prune markers the summarizer dropped (*skill_names*: names or ``(name, file_path)``
+    pairs). Presence is checked against the canonical marker; the appended block is plain redacted body text."""
+    markers = [_skill_pruned_marker(*((item, None) if isinstance(item, str) else item)) for item in skill_names]
+    missing = [marker for marker in dict.fromkeys(markers) if marker not in summary]
     if not missing:
         return summary
     # How to react to the markers is the handoff's Skill Safety Rule (``with_skill_safety_rule``), not repeated here.
@@ -862,14 +856,17 @@ _LEAN_RECOVERY_HEADING = "## Context Recovery"
 _SYNTHETIC_USER_ROW_PREFIXES = (
     "[System:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background", "[Your active task list",
     "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "Cronjob Response:",
+    "[Background process",
 )
+_BACKGROUND_NOTICE_ROW_RE = re.compile(r"\[IMPORTANT:\s+(?:\d+\s+)?background\s+process", re.IGNORECASE)
 
 
 def _synthetic_user_row(content: str) -> bool:
     """True for scaffolding user rows that carry no real user words."""
     if not isinstance(content, str) or not content.strip():
         return True
-    return content.lstrip().startswith(_SYNTHETIC_USER_ROW_PREFIXES)
+    stripped = content.lstrip()
+    return stripped.startswith(_SYNTHETIC_USER_ROW_PREFIXES) or bool(_BACKGROUND_NOTICE_ROW_RE.match(stripped))
 
 
 def _typed_user_text(content: str) -> str:
@@ -888,6 +885,8 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
         content = _typed_user_text(_content_text_for_contains(msg.get("content")))
+        from session_rules.turns import steer_marker_text  # a steer row: quote the user's words, not the marker
+        content = steer_marker_text(content) or content
         if _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
@@ -1633,7 +1632,8 @@ def _sum_skill_view(name, args, content, content_len, line_count):
     failed = _result_failure_suffix(content) or (" FAILED" if _skill_view_failed(content) else "")
     # Re-summarizing a stub (fallback summary) keeps that stub's own verdict instead of re-deciding blind.
     keep = SKILL_PRUNED_MARKER_PREFIX in content if _is_summary_stub(content) else not failed
-    marker = " " + _skill_pruned_marker(str(skill)) if skill != "?" and keep else ""
+    file_path = args.get("file_path")
+    marker = " " + _skill_pruned_marker(str(skill), file_path if isinstance(file_path, str) else None) if skill != "?" and keep else ""
     return f"[skill_view] name={skill}{failed} ({content_len:,} chars)" + marker
 
 
@@ -3374,7 +3374,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
-        _pruned_names = _collect_ghosted_skill_names(turns_to_summarize)
+        _pruned_names = collect_ghosted_skill_refs(turns_to_summarize)
         del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
@@ -3555,7 +3555,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # Ghost-skill defense: LLMs paraphrase [SKILL_PRUNED] markers away; collect the names
         # deterministically BEFORE the call (from the turn LIST, not the bounded text), re-inject after.
         _pruned_skill_names = list(dict.fromkeys(
-            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
+            collect_ghosted_skill_refs(turns_to_summarize) + _extract_pruned_skill_refs(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if getattr(self, "tail_mode", "lean") == "lean":

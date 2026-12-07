@@ -26,7 +26,7 @@ from agent.context_compressor import (
     SKILL_PRUNED_MARKER_PREFIX,
     SUMMARY_PREFIX,
     ContextCompressor,
-    _collect_ghosted_skill_names,
+    collect_ghosted_skill_refs,
     _extract_pruned_skill_names,
     _reinject_pruned_skill_markers,
     _skill_pruned_marker,
@@ -91,12 +91,12 @@ class TestSkillPrunedMarkerEmit:
         for content in (failed, failed_stub):
             turns = _skill_view_pair("call_nope", "nope")
             turns[1]["content"] = content
-            assert _collect_ghosted_skill_names(turns) == []
+            assert collect_ghosted_skill_refs(turns) == []
             assert "skill_view(name='nope')" not in _make_compressor()._build_static_fallback_summary(turns)
         # Parallel loads on one assistant row are each listed under their own name.
         pair_one, pair_two = _skill_view_pair("call_1", "one", 300), _skill_view_pair("call_2", "two", 300)
         row = {**pair_one[0], "tool_calls": pair_one[0]["tool_calls"] + pair_two[0]["tool_calls"]}
-        assert _collect_ghosted_skill_names([row, pair_one[1], pair_two[1]]) == ["one", "two"]
+        assert collect_ghosted_skill_refs([row, pair_one[1], pair_two[1]]) == [("one", None), ("two", None)]
 
     def test_marker_extractor_round_trips_the_emitted_marker(self):
         """Emit and check sides share one canonical string.

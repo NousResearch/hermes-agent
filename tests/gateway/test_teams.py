@@ -618,6 +618,28 @@ class TestTeamsMessageHandling:
 
 
     @pytest.mark.anyio
+    async def test_identity_cache_write_failure_does_not_drop_inbound_message(self, monkeypatch):
+        adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+        adapter._app = MagicMock()
+        adapter._app.id = "bot-id"
+        adapter.handle_message = AsyncMock()
+        adapter.set_authorization_check(lambda *_: True)
+
+        def fail_cache_write(_data):
+            raise RuntimeError("cache write failed")
+
+        monkeypatch.setattr(_teams_mod, "_save_mention_cache", fail_cache_write)
+        activity = self._make_activity(
+            text="<at>Hermes</at> hello", from_aad_id="11111111-2222-3333-4444-555555555555",
+            conversation_type="groupChat", activity_id="cache-write-failure")
+        activity.entities = [SimpleNamespace(
+            type="mention", mentioned=SimpleNamespace(id="28:bot-id"))]
+
+        await adapter._on_message(self._make_ctx(activity))
+
+        adapter.handle_message.assert_awaited_once()
+
+    @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):
         from gateway.profile_routing import parse_profile_routes
         # The checkout is nested under ~/.hermes on this host. Keep entry-point bootstrap from
@@ -1199,6 +1221,20 @@ class TestTeamsStandaloneSend:
         assert "<at>Bot</at>" not in unsafe
         assert "unsafe to render" in unsafe
 
+    def test_group_mentions_fails_closed_on_malformed_cached_display_name(self, monkeypatch):
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        target = "19:authorized@thread.v2"
+        monkeypatch.setattr(_teams_mod, "_load_mention_cache", lambda: {
+            "groups": {_teams_mod._mention_group_key("tenant", target): [
+                {"aad_id": aad_id, "display_name": 123},
+            ]},
+        })
+
+        fallback = _teams_mod._group_mentions("[[teams-mention-name:Jane Doe]]", "tenant", target)
+
+        assert fallback.startswith("@Jane Doe")
+        assert "plain text and did not notify/tag anyone" in fallback
+
     def test_explicit_uuid_mention_requires_unique_cached_identity(self, tmp_path, monkeypatch):
         target = "19:authorized@thread.v2"
         cache_path = tmp_path / "teams-mention-identities.json"
@@ -1223,6 +1259,12 @@ class TestTeamsStandaloneSend:
         ambiguous = _teams_mod._group_mentions(token, "tenant", target)
         assert ambiguous.startswith("@Jane Doe")
         assert "plain text and did not notify/tag anyone" in ambiguous
+
+    def test_mention_cache_non_object_json_degrades_to_empty(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(_teams_mod, "_mention_cache_path", lambda: tmp_path / "teams-mention-identities.json")
+        monkeypatch.setattr("utils.read_json_or_empty", lambda _path: [])
+
+        assert _teams_mod._load_mention_cache() == {"version": _teams_mod._MENTION_CACHE_VERSION, "groups": {}}
 
     def test_mention_cache_path_uses_active_hermes_home(self, tmp_path, monkeypatch):
         home = tmp_path / "profile-home"

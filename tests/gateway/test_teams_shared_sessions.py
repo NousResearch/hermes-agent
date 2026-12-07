@@ -113,6 +113,25 @@ def test_teams_channel_threads_share_by_default_and_can_be_isolated():
     )
 
 
+def test_non_teams_thread_isolation_remains_gated_by_global_group_setting():
+    config = GatewayConfig(group_sessions_per_user=False, thread_sessions_per_user=True)
+    alice = _source(user_id="alice", thread_id="thread-1", platform=TELEGRAM)
+    bob = _source(user_id="bob", thread_id="thread-1", platform=TELEGRAM)
+
+    assert session_isolation_policy(alice, config) == (False, True)
+    assert build_session_key(alice, False, True) == build_session_key(bob, False, True)
+
+    from session_rules.route_entries import Platform as RoutePlatform
+    from session_rules.route_entries import SessionSource as RouteSource
+    from session_rules.route_entries import build_session_key as route_build_session_key
+
+    route_alice = RouteSource(platform=RoutePlatform.TELEGRAM, chat_id="chat-1", chat_type="group",
+                              thread_id="thread-1", user_id="alice")
+    route_bob = RouteSource(platform=RoutePlatform.TELEGRAM, chat_id="chat-1", chat_type="group",
+                            thread_id="thread-1", user_id="bob")
+    assert route_build_session_key(route_alice, False, True) == route_build_session_key(route_bob, False, True)
+
+
 def test_telegram_still_uses_global_group_policy():
     config = _config({"group_sessions_per_user": False})
     alice = _source(user_id="alice", platform=TELEGRAM)

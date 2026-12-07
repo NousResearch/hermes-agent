@@ -123,6 +123,8 @@ def _load_mention_cache() -> dict:
         data = read_json_or_empty(_mention_cache_path())
     except (OSError, ValueError, TypeError):
         data = {}
+    if not isinstance(data, dict):
+        data = {}
     raw_groups = data.get("groups")
     if data.get("version") != _MENTION_CACHE_VERSION or not isinstance(raw_groups, dict):
         return {"version": _MENTION_CACHE_VERSION, "groups": {}}
@@ -196,7 +198,9 @@ def _group_mentions(message: str, tenant_id: str, chat_id: str) -> str:
             additions.append((match, "@recipient"))
             degraded = True
             continue
-        found = [r for r in records if isinstance(r, dict) and r.get("display_name", "").casefold() == safe_name.casefold()
+        found = [r for r in records if isinstance(r, dict)
+                 and isinstance(r.get("display_name"), str)
+                 and r["display_name"].casefold() == safe_name.casefold()
                  and isinstance(r.get("aad_id"), str) and _AAD_OBJECT_ID_RE.fullmatch(r["aad_id"])]
         if len(found) == 1:
             canonical_name = found[0]["display_name"]
@@ -729,8 +733,8 @@ class TeamsAdapter(BasePlatformAdapter):
                 and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
             try:
                 _remember_group_member(str(source.guild_id or self._tenant_id), conv_id, aad_object_id, sender_name)
-            except OSError:
-                logger.warning("[teams] Could not persist group mention identity")
+            except Exception:  # health: allow BLE001 -- identity-cache failures must not drop inbound messages
+                logger.warning("[teams] Could not persist group mention identity; continuing inbound dispatch")
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []

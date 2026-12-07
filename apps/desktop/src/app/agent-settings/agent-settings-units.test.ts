@@ -95,3 +95,14 @@ it('lays list rows on the shared settings row padding', () => {
     expect(body).toContain('var(--portal-settings-row-pad)')
   }
 })
+
+it('seats the agent sheet below the Windows/Linux native caption band', () => {
+  const css = stripComments(read('agent-settings.css'))
+  const rule =
+    /:root\[data-shell='portal'\]\[data-window-controls-end\][^{]*\.agent-sheet\[data-sheet-motion='right'\]\s*\{([^}]*)\}/.exec(
+      css
+    )
+
+  // The floating sheet's top edge and its × row start under `- □ ×`, keeping the 5px gap.
+  expect(rule?.[1]).toContain('inset-block-start: calc(var(--portal-workspace-inset-top) + 0.3125rem);')
+})

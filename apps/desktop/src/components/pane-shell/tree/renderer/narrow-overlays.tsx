@@ -66,9 +66,10 @@ interface OverlayStyleInput {
  *  20rem — capped for tiny screens. The top inset keeps the tab strip below the band on the browser
  *  host and in the redesign, else below the native window controls (macOS traffic lights); the
  *  spacer the overlay draws keeps that band draggable, mirroring TreeGroup's reservation. The
- *  redesign's left overlay is a sheet (portal-shell.css places it past the rail): the chat sidebar
- *  takes the sheet token; any other pane (a plugin's) keeps the width it declared, within the room
- *  a sheet may take. */
+ *  redesign's overlays are sheets (portal-shell.css places the left one past the rail): the right
+ *  one starts on the frame's top inset, which carries the Windows/Linux caption clearance there,
+ *  while the chat sidebar takes the sheet token; any other pane (a plugin's) keeps the width it
+ *  declared, within the room a sheet may take. */
 export function overlayStyle({
   chatSidebar,
   overlayWidth,
@@ -91,8 +92,18 @@ export function overlayStyle({
 
   const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
 
-  // The redesign's global/developer rails take space outside this overlay's layout root.
-  return portal ? { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', paddingTop, width } : { paddingTop, width }
+  if (portal) {
+    // The frame's top inset already carries the Windows/Linux caption clearance (portal-shell.css,
+    // `data-window-controls-end`); on macOS and the browser it stays the ordinary 6px band. Reading
+    // it keeps a right overlay's tab strip and close controls on the same seat as the docked frame.
+    return {
+      maxWidth: 'var(--portal-sheet-end-max-width, 100%)',
+      paddingTop: 'var(--portal-workspace-inset-top)',
+      width
+    }
+  }
+
+  return { paddingTop, width }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap

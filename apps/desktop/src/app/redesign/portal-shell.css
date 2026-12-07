@@ -167,6 +167,17 @@
   z-index: var(--portal-layer-page);
 }
 
+/* Windows/Linux/WSLg native caption buttons hold the window's top-end corner. Raise the frame's
+   top inset to clear the band (the taller of the logical band and Electron's physical overlay, so
+   low zoom never overhangs either) — a docked right panel's header close/toggle, a page toolbar and
+   Simple mode's sidebar toggle then sit fully below `- □ ×`. The same inset already seats the
+   compact frame, so a narrow window clears the band too. macOS keeps its traffic lights on the
+   leading edge, and the browser reports no native chrome: neither carries the attribute, so
+   nothing moves there. */
+:root[data-shell='portal'][data-window-controls-end] {
+  --portal-workspace-inset-top: max(var(--titlebar-band-height, 2.125rem), var(--window-native-top, 0rem));
+}
+
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
    is that background. */
 :root[data-shell='portal'] [data-tree-group][data-zone-page] :is([data-page-surface], .page-search-body) {

@@ -103,6 +103,21 @@ export function titlebarControlsYNudge({
  *  that corner (macOS keeps its lights at the start; the browser has none). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
+/** Whether native caption buttons (min/max/close) hold the window's trailing top corner:
+ *  Windows, Linux and WSLg, unless fullscreen hides them. macOS seats its traffic lights at the
+ *  leading edge (`nativeChrome.start`), and the browser reports no native chrome at all, so right-
+ *  side sheets and overlays can clear this band without touching those hosts. Mirrors
+ *  `windowControlsRect` (pane-shell/geometry) and the native chrome geometry (electron/native-chrome). */
+export function windowControlsAtEnd(
+  connection: Pick<HermesConnection, 'isFullscreen' | 'nativeChrome' | 'nativeOverlayWidth'> | null | undefined
+): boolean {
+  if (!connection || connection.isFullscreen) {
+    return false
+  }
+
+  return (connection.nativeChrome?.end ?? connection.nativeOverlayWidth ?? 0) > 0
+}
+
 /** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,

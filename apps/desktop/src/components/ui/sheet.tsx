@@ -360,6 +360,7 @@ function RightSheetContent({
           className
         )}
         data-sheet-motion="right"
+        data-sheet-side="right"
         data-slot="sheet-content"
         forceMount
         // The body stays mounted through the exit; inert keeps a dismissed form from taking Enter or typing.
@@ -416,6 +417,7 @@ function StaticSheetContent({
             'inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom',
           className
         )}
+        data-sheet-side={side}
         data-slot="sheet-content"
         ref={attachRef}
         {...props}

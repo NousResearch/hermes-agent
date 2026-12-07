@@ -22,6 +22,7 @@ import {
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   TOUCH_TITLEBAR_HEIGHT,
+  windowControlsAtEnd,
   windowLightsInRail
 } from './titlebar'
 import { installTitlebarBandProperty, titlebarHeightNow, useTitlebarHeight } from './use-touch-titlebar'
@@ -88,6 +89,83 @@ describe('bandEndsAtWindow', () => {
     expect(bandEndsAtWindow(144)).toBe(false)
     // macOS (lights at the start) and the browser report no overlay.
     expect(bandEndsAtWindow(0)).toBe(true)
+  })
+})
+
+describe('windowControlsAtEnd', () => {
+  it('is true only while native caption buttons hold the trailing edge', () => {
+    // Windows/Linux/WSLg: the caption overlay sits at the window's end.
+    expect(
+      windowControlsAtEnd({ isFullscreen: false, nativeChrome: { end: 144, start: 0, top: 60 }, nativeOverlayWidth: 144 })
+    ).toBe(true)
+
+    // macOS keeps its traffic lights at the start and reports no trailing overlay.
+    expect(
+      windowControlsAtEnd({ isFullscreen: false, nativeChrome: { end: 0, start: 66, top: 45 }, nativeOverlayWidth: 0 })
+    ).toBe(false)
+
+    // Browser: no native chrome at all.
+    expect(windowControlsAtEnd({ isFullscreen: false, nativeOverlayWidth: 0 })).toBe(false)
+
+    // Fullscreen hides the buttons on every platform.
+    expect(
+      windowControlsAtEnd({ isFullscreen: true, nativeChrome: { end: 144, start: 0, top: 0 }, nativeOverlayWidth: 144 })
+    ).toBe(false)
+    expect(windowControlsAtEnd(null)).toBe(false)
+  })
+
+  it('publishes the trailing-edge marker on the root and clears it for macOS/the browser/fullscreen', () => {
+    const root = document.createElement('html')
+    const marked = () => root.hasAttribute('data-window-controls-end')
+    const stop = installTitlebarBandProperty(root)
+
+    $connection.set({
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 60 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as HermesConnection)
+    expect(marked()).toBe(true)
+
+    // macOS: the lights are at the start; a right-side sheet must not move.
+    $connection.set({
+      isFullscreen: false,
+      nativeChrome: { end: 0, start: 66, top: 45 },
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as HermesConnection)
+    expect(marked()).toBe(false)
+
+    $connection.set({
+      isFullscreen: true,
+      nativeChrome: { end: 0, start: 0, top: 0 },
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as HermesConnection)
+    expect(marked()).toBe(false)
+
+    // Browser connection: no native overlay.
+    $connection.set({ nativeChrome: undefined, nativeOverlayWidth: 0 } as unknown as HermesConnection)
+    expect(marked()).toBe(false)
+
+    // The removed chrome leaves the window clear (e.g. the last window closes).
+    $connection.set(null)
+    expect(marked()).toBe(false)
+
+    stop()
+    $connection.set(null)
+  })
+
+  it('falls back to nativeOverlayWidth before nativeChrome arrives', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+
+    $connection.set({ isFullscreen: false, nativeOverlayWidth: 138 } as HermesConnection)
+    expect(root.hasAttribute('data-window-controls-end')).toBe(true)
+
+    stop()
+    expect(root.hasAttribute('data-window-controls-end')).toBe(false)
+    $connection.set(null)
   })
 })
 

@@ -65,5 +65,12 @@ it('a classic narrow overlay keeps main’s width style', () => {
   const input = { chatSidebar: false, overlayWidth: '16rem', side: 'right' as const, titlebarHeight: 40, wcOverlap: null }
 
   expect(overlayStyle({ ...input, portal: false })).toEqual({ paddingTop: undefined, width: 'min(16rem, 85vw)' })
-  expect(overlayStyle({ ...input, portal: true })).toMatchObject({ maxWidth: 'var(--portal-sheet-end-max-width, 100%)' })
+  // The redesign's right overlay starts on the workspace frame's top inset, which carries the
+  // Windows/Linux caption clearance (portal-shell.css, data-window-controls-end) and stays the
+  // ordinary 6px band on macOS/the browser.
+  expect(overlayStyle({ ...input, portal: true })).toEqual({
+    maxWidth: 'var(--portal-sheet-end-max-width, 100%)',
+    paddingTop: 'var(--portal-workspace-inset-top)',
+    width: 'min(16rem, 85vw)'
+  })
 })

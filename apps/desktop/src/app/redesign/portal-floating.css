@@ -267,6 +267,16 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* Windows/Linux/WSLg: the native caption buttons own the window's top-right corner. A sheet is
+   portalled to the body, so it seats itself below that band — top edge and close button alike —
+   while staying flush to the end and bottom. With both inset edges set, `height: auto` fills the
+   space between them. macOS (lights on the left) and the browser never carry the attribute, so
+   their sheets keep the full-height sheet geometry. */
+:root[data-shell='portal'][data-window-controls-end] [data-slot='sheet-content'][data-sheet-side='right'] {
+  inset-block-start: var(--portal-workspace-inset-top);
+  height: auto;
+}
+
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {
   background-color: var(--portal-surface-scrim);
 }

@@ -1,7 +1,7 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
+import { portalBandLeadingInset, titlebarBandHeight, windowControlsAtEnd, windowTopDragInset } from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -58,9 +58,14 @@ export const $portalBandStart = computed([$connection, $widthClass, $portalShell
   )
 )
 
-/** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start
- *  as `--portal-band-start`. The shell scopes `--titlebar-height` (zero inside content, the band on its
- *  own chrome), so body-portalled surfaces — find bar, toast stack, palette HUDs, page toolbars — read these root
+/** Publishes the band on <html> as `--titlebar-band-height`, the redesign's leading cluster start
+ *  as `--portal-band-start`, and the native chrome facts as `--window-native-*` /
+ *  `--window-controls-right`. `data-window-controls-end` marks hosts whose native min/max/close
+ *  buttons hold the window's trailing top corner (Windows/Linux/WSLg): right-side sheets, the
+ *  narrow overlays and the workspace frame read it to stay clear of `- □ ×`. macOS (lights at the
+ *  leading edge), the browser and fullscreen never carry it, so their layout does not move. The
+ *  shell scopes `--titlebar-height` (zero inside content, the band on its own chrome), so
+ *  body-portalled surfaces — find bar, toast stack, palette HUDs, page toolbars — read these root
  *  values instead of guessing a classic fallback. Called at boot beside `installShellAttribute`, so
  *  they follow runtime shell flips and fullscreen changes. */
 export function installTitlebarBandProperty(root: HTMLElement = document.documentElement): () => void {
@@ -75,6 +80,12 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
     root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
     root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+
+    if (windowControlsAtEnd(connection)) {
+      root.setAttribute('data-window-controls-end', '')
+    } else {
+      root.removeAttribute('data-window-controls-end')
+    }
   })
 
   return () => {
@@ -84,5 +95,6 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     root.style.removeProperty('--window-native-start')
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
+    root.removeAttribute('data-window-controls-end')
   }
 }

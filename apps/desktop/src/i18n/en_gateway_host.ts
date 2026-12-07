@@ -64,7 +64,7 @@ export const enGatewayHost: GatewayHostTranslations = {
     section: 'Your computer',
     title: 'Execution on this computer',
     description:
-      'Let agents on your other machines and Hermes Cloud run commands, read and edit files, and use apps on this computer. Hermes’s command approvals still apply.',
+      'Let agents running elsewhere, such as on Hermes Cloud, run commands, read and edit files, and use apps on this computer. Hermes’s command approvals still apply.',
     modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:

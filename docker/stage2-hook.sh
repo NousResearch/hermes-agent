@@ -110,9 +110,27 @@ HERMES_GID="${HERMES_GID:-${PGID:-}}"
 # image's passwd always starts at 10000), ~35 min on a TrueNAS ixVolume, and a
 # FUSE mount inside it can hang the walk forever (#77072, #35025). Point the
 # passwd home at an empty private dir for the UID change instead, and re-own
-# the old UID's files ourselves only when the volume shows that UID last ran
-# here (its top-level dir is still the old UID's), staying on that filesystem.
-# A volume a remapped boot already migrated is skipped without a walk.
+# the old UID's files ourselves, staying on that filesystem, until a walk has
+# completed for this UID.
+#
+# The volume records that walk explicitly: UID_REMAP_MARKER in the home holds
+# the UID its files were last re-owned to, written only after the walk
+# finished. No other evidence counts — the home's own owner proves nothing (a
+# host-owned root can already be the new UID with restored old-UID files below
+# it, and a walk stopped part-way leaves the same picture). A boot under any
+# other UID drops the record, since its files were never re-owned.
+UID_REMAP_MARKER=".hermes-uid-remap"
+
+uid_remap_marker() { printf '%s/%s' "$(getent passwd hermes | cut -d: -f6)" "$UID_REMAP_MARKER"; }
+
+# Drop a record naming another UID than the one this boot runs hermes as.
+forget_other_uid_remap() {
+    marker=$(uid_remap_marker)
+    if [ -L "$marker" ] || { [ -e "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" != "$(id -u hermes)" ]; }; then
+        rm -f "$marker" 2>/dev/null || true
+    fi
+}
+
 remap_hermes_uid() {
     new_uid="$1"
     old_uid=$(id -u hermes)
@@ -133,19 +151,30 @@ remap_hermes_uid() {
     usermod -d "$original_home" hermes
     rm -rf "$staging"
     [ "$usermod_rc" -eq 0 ] || return "$usermod_rc"
-    if [ -d "$original_home" ] && [ ! -L "$original_home" ] && \
-       [ "$(stat -c %u "$original_home" 2>/dev/null)" = "$old_uid" ]; then
-        echo "[stage2] Re-owning $original_home files from UID $old_uid to $new_uid (first boot with this UID)"
-        # -depth: the top-level dir, the marker this check reads, is re-owned last, so a boot
-        # stopped mid-walk leaves it on the old UID and the next boot finishes the walk.
-        find "$original_home" -xdev -depth -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null || \
-            echo "[stage2] Warning: re-owning files under $original_home failed (rootless container?) — continuing"
+    [ -d "$original_home" ] && [ ! -L "$original_home" ] || return 0
+    marker="$original_home/$UID_REMAP_MARKER"
+    if [ ! -L "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$new_uid" ]; then
+        return 0
+    fi
+    rm -f "$marker" 2>/dev/null || true
+    echo "[stage2] Re-owning $original_home files from UID $old_uid to $new_uid (no completed re-own to this UID recorded)"
+    if ! find "$original_home" -xdev -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null; then
+        echo "[stage2] Warning: re-owning files under $original_home failed (rootless container?) — continuing"
+        return 0
+    fi
+    # noclobber: a marker planted since the rm is refused, never followed.
+    if (set -C && printf '%s\n' "$new_uid" > "$marker") 2>/dev/null; then
+        chown -h "$new_uid" "$marker" 2>/dev/null || true
+    else
+        echo "[stage2] Warning: could not record the re-own in $marker — the next boot walks again"
     fi
 }
 
 if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID" != "$(id -u hermes)" ]; then
     echo "[stage2] Changing hermes UID to $HERMES_UID"
     remap_hermes_uid "$HERMES_UID"
+else
+    forget_other_uid_remap
 fi
 if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID" && [ "$HERMES_GID" != "$(id -g hermes)" ]; then
     echo "[stage2] Changing hermes GID to $HERMES_GID"

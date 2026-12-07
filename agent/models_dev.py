@@ -776,24 +776,58 @@ def _provider_override_section(provider: str, *, config: Optional[dict[str, Any]
     return next((section for section in (overrides.get(key) if key else None for key in candidates) if isinstance(section, dict)), None)
 
 
-def _explicit_model_override(provider: str, model: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-    """Explicit per-provider+model override dict (exact, then case-insensitive skipping the ``_default`` sentinel), or None."""
-    model_key = (model or "").strip()
-    section = _provider_override_section(provider, config=config) if model_key else None
-    if section is None:
+def _alias_override_section(
+    override_provider: Optional[str], *, config: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Exact ``model_overrides`` section for a raw provider alias, or None."""
+    alias_key = (override_provider or "").strip()
+    if not alias_key:
+        return None
+    overrides = _load_model_overrides(config=config) if config is not None else _load_model_overrides()
+    section = overrides.get(alias_key) if overrides else None
+    return section if isinstance(section, dict) else None
+
+
+def _override_entry_in_section(section: Optional[dict[str, Any]], model_key: str) -> Optional[dict[str, Any]]:
+    """Exact, then case-insensitive per-model override dict inside one section (skipping ``_default``)."""
+    if section is None or not model_key:
         return None
     entry = section.get(model_key)
     if isinstance(entry, dict):
         return entry
     model_lower = model_key.lower()
-    return next((mdata for mid, mdata in section.items() if isinstance(mid, str) and mid != "_default" and mid.lower() == model_lower and isinstance(mdata, dict)), None)
+    return next(
+        (mdata for mid, mdata in section.items() if isinstance(mid, str) and mid != "_default" and mid.lower() == model_lower and isinstance(mdata, dict)),
+        None,
+    )
 
 
-def _default_model_override(provider: str, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-    """Fill-gap ``_default`` override: per-provider first, then global; or None."""
-    section = _provider_override_section(provider, config=config)
-    if section is not None and isinstance(section.get("_default"), dict):
-        return section["_default"]
+def _explicit_model_override(
+    provider: str, model: str, *, config: Optional[dict[str, Any]] = None, override_provider: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Explicit per-provider+model override dict (exact, then case-insensitive skipping the ``_default`` sentinel), or None."""
+    model_key = (model or "").strip()
+    if not model_key:
+        return None
+    canon = _override_entry_in_section(_provider_override_section(provider, config=config), model_key)
+    alias = _override_entry_in_section(_alias_override_section(override_provider, config=config), model_key)
+    if canon is not None and alias is not None:
+        return {**canon, **alias}
+    return alias if alias is not None else canon
+
+
+def _default_model_override(
+    provider: str, *, config: Optional[dict[str, Any]] = None, override_provider: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Fill-gap ``_default`` override: raw-alias layered over canonical provider, else global; or None."""
+    canon_section = _provider_override_section(provider, config=config)
+    canon_default = canon_section.get("_default") if canon_section is not None and isinstance(canon_section.get("_default"), dict) else None
+    alias_section = _alias_override_section(override_provider, config=config)
+    alias_default = alias_section.get("_default") if alias_section is not None and isinstance(alias_section.get("_default"), dict) else None
+    if canon_default is not None and alias_default is not None:
+        return {**canon_default, **alias_default}
+    if alias_default is not None or canon_default is not None:
+        return alias_default if alias_default is not None else canon_default
     overrides = (
         _load_model_overrides(config=config)
         if config is not None
@@ -805,10 +839,13 @@ def _default_model_override(provider: str, *, config: Optional[dict[str, Any]] =
 
 def _override_for(
     provider: str, model: str, *, catalog_hit: bool, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Explicit override if any; else the ``_default`` only on a catalog miss."""
-    explicit = _explicit_model_override(provider, model, config=config)
-    return explicit if explicit is not None or catalog_hit else _default_model_override(provider, config=config)
+    explicit = _explicit_model_override(provider, model, config=config, override_provider=override_provider)
+    if explicit is not None or catalog_hit:
+        return explicit
+    return _default_model_override(provider, config=config, override_provider=override_provider)
 
 
 def _override_int(override: dict[str, Any], key: str) -> Optional[int]:
@@ -927,6 +964,9 @@ _CLAUDE_BARE_OR_PREFIXED_PROVIDERS = frozenset({
 # Multi-vendor aggregators where Anthropic Claude IDs always carry the ``anthropic/`` vendor prefix.
 _CLAUDE_PREFIXED_PROVIDERS = frozenset({"openrouter", "ai-gateway", "vercel", "kilocode", "kilo"})
 _BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"^(?:[a-z]{2,6}\.)?anthropic\.")
+# Named Bedrock model ARNs embed the underlying model id after ``foundation-model/`` or
+# system-defined ``inference-profile/``; opaque ``application-inference-profile/`` ARNs do not.
+_BEDROCK_NAMED_ARN_RE = re.compile(r"^arn:[^:]+:bedrock:[^:]*:[^:]*:(?:foundation-model|inference-profile)/")
 # Claude 3+ and named Claude 4+/5+/Fable/Mythos families all accept native image input;
 # retired text-only Claude 1/2/instant slugs are deliberately excluded.
 _CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
@@ -934,36 +974,37 @@ _CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
 )
 
 
-def _claude_vision_fill_gap_metadata(
+def _is_claude_vision_fill_gap(
     provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
-) -> Optional[dict[str, Any]]:
-    """Fill-gap vision base for modern Claude 3+ models missing from models.dev (cold/offline
-    cache, dated snapshots, ``-fast``/``:thinking`` SKUs, or newly launched releases; HADESK-6 /
-    #128928). Runs only on a catalog miss so real catalog data and explicit ``model_overrides``
-    stay authoritative; claims only vision so unknown limits/reasoning stay untouched."""
+) -> bool:
+    """True when *provider* + *model* names a modern Claude 3+ multimodal slug for capability
+    fill-gap on a catalog miss (cold/offline cache, dated snapshots, ``-fast``/``:thinking`` SKUs,
+    Bedrock named ARNs, or newly launched releases; HADESK-6 / #128928). Applied only to
+    ``get_model_capabilities`` so ``get_model_info`` never fabricates a synthetic model record."""
     raw_provider = (provider or "").strip().lower()
     mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
     slug = (model or "").strip().lower()
     if not slug:
-        return None
+        return False
     if raw_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS:
+        if raw_provider in {"bedrock", "amazon-bedrock"} or mdev_provider == "amazon-bedrock":
+            slug = _BEDROCK_NAMED_ARN_RE.sub("", slug)
         if slug.startswith("anthropic/"):
             slug = slug.split("/", 1)[1]
         else:
             slug = _BEDROCK_ANTHROPIC_PREFIX_RE.sub("", slug)
     elif raw_provider in _CLAUDE_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_PREFIXED_PROVIDERS:
         if not slug.startswith("anthropic/"):
-            return None
+            return False
         slug = slug.split("/", 1)[1]
     else:
-        return None
-    if not _CLAUDE_MULTIMODAL_SLUG_RE.match(slug):
-        return None
-    return {**_UNKNOWN_MODEL_BASE, "modalities": {"input": ["text", "image"], "output": ["text"]}}
+        return False
+    return bool(_CLAUDE_MULTIMODAL_SLUG_RE.match(slug))
 
 
 def _apply_overrides(
     provider: str, model: str, entry: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """Catalog/builtin metadata, patched by the plugin's declaration, then by the explicit user override.
     ``_UNKNOWN_MODEL_BASE`` is the base on a catalog miss; a fill-gap ``_default`` applies only when no
@@ -973,12 +1014,11 @@ def _apply_overrides(
     declared = _provider_model_capabilities(provider, model)
     if declared:
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)
-    override = _override_for(provider, model, catalog_hit=base is not None, config=config)
+    override = _override_for(
+        provider, model, catalog_hit=base is not None, config=config, override_provider=override_provider,
+    )
     if base is None:
-        base = (
-            _relay_vision_marker_metadata(provider, model)
-            or _claude_vision_fill_gap_metadata(provider, model, config=config)
-        )
+        base = _relay_vision_marker_metadata(provider, model)
     return base if override is None else _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, override)
 
 
@@ -991,6 +1031,7 @@ def _entry_supports_vision(entry: dict[str, Any]) -> bool:
 
 def get_model_capabilities(
     provider: str, model: str, *, allow_network: bool = False, config: Optional[dict[str, Any]] = None,
+    override_provider: Optional[str] = None,
 ) -> Optional[ModelCapabilities]:
     """Capability metadata from the models.dev cache, or None if unresolvable. EXPLICIT ``model_overrides``
     patch catalog fields; ``_default`` fills the gap only for models the catalog does not know. Unspecified
@@ -1007,16 +1048,28 @@ def get_model_capabilities(
         entry is None
         and _builtin_model_metadata(provider, model, config=config) is None
     )
-    raw = _apply_overrides(provider, model, entry, config=config)
+    raw = _apply_overrides(provider, model, entry, config=config, override_provider=override_provider)
     if raw is None:
+        if _is_claude_vision_fill_gap(provider, model, config=config):
+            return ModelCapabilities(
+                supports_tools=bool(_UNKNOWN_MODEL_BASE.get("tool_call", False)),
+                supports_vision=True,
+                supports_reasoning=None,
+                context_window=_extract_limit(_UNKNOWN_MODEL_BASE, "context") or 200000,
+                max_output_tokens=None,
+                model_family="",
+            )
         return None
+    supports_vision: Optional[bool] = (
+        None
+        if unknown_base and "attachment" not in raw and "modalities" not in raw
+        else _entry_supports_vision(raw)
+    )
+    if supports_vision is None and _is_claude_vision_fill_gap(provider, model, config=config):
+        supports_vision = True
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),
-        supports_vision=(
-            None
-            if unknown_base and "attachment" not in raw and "modalities" not in raw
-            else _entry_supports_vision(raw)
-        ),
+        supports_vision=supports_vision,
         supports_reasoning=None if unknown_base and "reasoning" not in raw else bool(raw.get("reasoning", False)),
         context_window=_extract_limit(raw, "context") or 200000,
         max_output_tokens=_extract_limit(raw, "output"),

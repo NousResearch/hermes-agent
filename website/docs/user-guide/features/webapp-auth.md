@@ -182,6 +182,7 @@ dashboard:
 | Env var | Overrides | Format |
 |---------|-----------|--------|
 | `HERMES_DASHBOARD_OAUTH_CLIENT_ID` | `dashboard.oauth.client_id` | `agent:{instance_id}` |
+| `HERMES_DASHBOARD_PORTAL_URL` | `dashboard.oauth.portal_url` | Portal base URL (optional; defaults to production Portal) |
 
 `dashboard.oauth.token_leeway` (`config.yaml` only) sets the clock-skew tolerance in seconds applied to the Portal access token's `exp`/`nbf`/`iat` claims during JWT verification (default `60` per RFC 7519 §4.1.4–4.1.6; `0` enforces strict verification; invalid values fail closed to `0`).
 
@@ -288,7 +289,7 @@ Like the Nous provider, it auto-loads and registers itself only once configured.
 
 ### Configuration
 
-Configure an **issuer** and a public PKCE **client_id** (no client secret). The plugin discovers `authorization_endpoint`, `token_endpoint`, and `jwks_uri` from `{issuer}/.well-known/openid-configuration`.
+Configure an **issuer** and a **client_id**. The plugin discovers `authorization_endpoint`, `token_endpoint`, and `jwks_uri` from `{issuer}/.well-known/openid-configuration`. Both **public PKCE clients** (no secret) and **confidential clients** (with `client_secret` layered on top of PKCE) are supported.
 
 **`config.yaml`** (canonical):
 
@@ -300,6 +301,7 @@ dashboard:
       issuer: "https://auth.example.com/application/o/hermes/"   # required
       client_id: "hermes-webapp"                                 # required
       scopes: "openid profile email"                             # optional (default)
+      # client_secret: ""                                        # optional; prefer HERMES_DASHBOARD_OIDC_CLIENT_SECRET in .env
       id_token_leeway: 60                                        # optional; seconds of clock-skew tolerance
 ```
 
@@ -308,12 +310,11 @@ dashboard:
 | Env var | Overrides | Notes |
 |---------|-----------|-------|
 | `HERMES_DASHBOARD_OIDC_ISSUER` | `dashboard.oauth.self_hosted.issuer` | OIDC issuer URL (required) |
-| `HERMES_DASHBOARD_OIDC_CLIENT_ID` | `dashboard.oauth.self_hosted.client_id` | Public PKCE client ID (required) |
+| `HERMES_DASHBOARD_OIDC_CLIENT_ID` | `dashboard.oauth.self_hosted.client_id` | OIDC client ID (required) |
+| `HERMES_DASHBOARD_OIDC_CLIENT_SECRET` | `dashboard.oauth.self_hosted.client_secret` | Optional secret for confidential clients (always layered on top of PKCE; keep in `.env` or secret store rather than `config.yaml`) |
 | `HERMES_DASHBOARD_OIDC_SCOPES` | `dashboard.oauth.self_hosted.scopes` | Default: `openid profile email` |
 
-In your IdP, register a **public** client using Authorization Code + PKCE (`S256`) and add `<webapp.public_url>/auth/callback` (or `http://<host>:<port>/auth/callback`) as an allowed redirect URI.
-
-> Confidential clients (with a `client_secret`) are not supported yet — configure a public PKCE client.
+In your IdP, register an Authorization Code + PKCE (`S256`) client and add `<webapp.public_url>/auth/callback` (or `http://<host>:<port>/auth/callback`) as an allowed redirect URI. Leave `client_secret` blank for a public client; when set, Hermes authenticates at the token endpoint using `client_secret_post` if the IdP advertises it exclusively, otherwise HTTP Basic (RFC 6749 §2.3.1), while still sending PKCE.
 
 ### Claims verification
 

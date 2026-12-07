@@ -145,14 +145,14 @@ export async function renameSessionPreferringRpc(
   // slice, not recents — a recents-only lookup misses them and the rename
   // falls through to the active gateway profile instead of the owning bot
   // profile (#126732). Resolve across every sidebar slice.
-  const matchedRow = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))
-  const resolvedProfile = (profile ?? '').trim() || matchedRow?.profile || undefined
-  const rowOwner = matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined
-  const resolvedOwner =
-    ownerRoute ??
-    (rowOwner
-      ? { ...rowOwner, profile: resolvedProfile || rowOwner.profile }
-      : undefined)
+  const requestedProfile = (profile ?? '').trim()
+  const matchedRow = ownerLookupSessionRows().find(
+    s =>
+      sessionMatchesStoredId(s, storedSessionId) &&
+      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+  )
+  const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
+  const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
   const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile)

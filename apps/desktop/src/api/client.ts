@@ -1136,6 +1136,50 @@ export function sessionReadOwnerPin(id: string, profile?: ProfileScope): { conne
   }
 }
 
+/** Profile-aware connection pin for session-scoped MUTATIONS and mutation
+ *  snapshots. Unlike `sessionReadOwnerPin`, this compares the requested profile
+ *  against the cached owner's real profile before redirecting, so a copied or
+ *  imported profile sharing the same session id never sends an explicitly
+ *  scoped write to another profile's gateway. */
+export function sessionMutationOwnerPin(
+  id: string,
+  profile?: ProfileScope
+): { connectionId?: string; profile?: string } {
+  if (profile && typeof profile === 'object' && String(profile.connectionId ?? '').trim()) {
+    return {}
+  }
+
+  const owner = _sessionOwnerResolver?.(id)
+
+  if (!owner || typeof owner === 'string') {
+    return {}
+  }
+
+  const connectionId = String(owner.connectionId ?? '').trim()
+
+  if (!connectionId || connectionId === (ambientOwnerConnectionId() ?? 'local')) {
+    return {}
+  }
+
+  const targetProfile = String(owner.targetProfile || '').trim()
+  const ownerProfile = String(owner.profile || '').trim()
+  const resolvedProfile = targetProfile || ownerProfile
+  const requested = typeof profile === 'string' ? profile.trim() : profile?.profile?.trim() || ''
+
+  if (requested) {
+    if (!resolvedProfile || (requested !== targetProfile && requested !== ownerProfile)) {
+      return {}
+    }
+
+    return { connectionId }
+  }
+
+  return {
+    connectionId,
+    ...(resolvedProfile ? { profile: resolvedProfile } : {})
+  }
+}
+
 /** The backend a gateway FILE request naming session `id` must go to: the owner's
  *  backend-facing profile, plus its connection when that is not the ambient one.
  *  Null when no owner profile is known. A file route looks `session_id` up in

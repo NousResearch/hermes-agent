@@ -17,6 +17,7 @@ vi.mock('./client', () => ({
   getApiRequestProfile: vi.fn(() => null),
   hermesApi: vi.fn(),
   profileScoped: vi.fn(() => ({})),
+  sessionMutationOwnerPin: vi.fn(() => ({})),
   sessionReadOwnerPin: vi.fn(() => ({}))
 }))
 

@@ -270,3 +270,54 @@ it('pins mutation-snapshot and mutateSessionHttp to the known remote owner when 
     }
   ])
 })
+
+it('does not redirect a bare-profile edit onto another profile owner sharing the same session id', async () => {
+  const seen: Array<{ connectionId?: null | string; method?: string; path: string; profile?: null | string }> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    seen.push({
+      connectionId: request.connectionId,
+      method: request.method,
+      path: request.path,
+      profile: request.profile
+    })
+
+    if (!request.method || request.method === 'GET') {
+      return { exists: true, runtime_generation: 4, runtime_revision: 2 } as never
+    }
+
+    return { ok: true } as never
+  })
+
+  // Cached owner holds `shared-id` on `remote-b` under `agent-a`, while caller explicitly edits `work`.
+  setSessionOwnerResolver(id =>
+    id === 'shared-id' ? { connectionId: 'remote-b', profile: 'agent-a' } : undefined
+  )
+
+  try {
+    await getSessionMutationSnapshot('shared-id', 'work')
+    await setSessionArchived('shared-id', true, 'work')
+  } finally {
+    setSessionOwnerResolver(null)
+  }
+
+  expect(seen).toEqual([
+    {
+      connectionId: 'owner',
+      method: undefined,
+      path: '/api/sessions/shared-id/mutation-snapshot?profile=work',
+      profile: 'work'
+    },
+    {
+      connectionId: 'owner',
+      method: undefined,
+      path: '/api/sessions/shared-id/mutation-snapshot?profile=work',
+      profile: 'work'
+    },
+    {
+      connectionId: 'owner',
+      method: 'PATCH',
+      path: '/api/sessions/shared-id',
+      profile: 'work'
+    }
+  ])
+})

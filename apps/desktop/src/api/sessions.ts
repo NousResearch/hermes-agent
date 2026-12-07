@@ -31,6 +31,7 @@ import {
   hermesApi,
   type ProfileScope,
   profileScoped,
+  sessionMutationOwnerPin,
   sessionReadOwnerPin
 } from './client'
 
@@ -455,28 +456,6 @@ export function mutateSessionFenced<T>(
 
     return send({})
   })
-}
-
-function sessionMutationOwnerPin(
-  id: string,
-  profile?: ProfileScope
-): { connectionId?: string; profile?: string } {
-  const pin = sessionReadOwnerPin(id, profile)
-
-  if (!pin.connectionId) {
-    return {}
-  }
-
-  // Only redirect bare-profile / unscoped writes when the known owner matches
-  // the requested profile (or caller omitted profile), so an explicit profile
-  // mismatch never silently rewrites another profile's row.
-  const requested = typeof profile === 'string' ? profile.trim() : profile?.profile?.trim() || ''
-
-  if (requested && pin.profile && requested !== pin.profile) {
-    return {}
-  }
-
-  return pin
 }
 
 export function mutateSessionHttp<T>(

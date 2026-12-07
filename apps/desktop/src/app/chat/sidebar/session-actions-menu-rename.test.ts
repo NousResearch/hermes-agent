@@ -195,3 +195,19 @@ it('preserves connection_id from a cached remote-only session row when ownerRout
     mutate.mockRestore()
   }
 })
+
+it('does not combine a cached remote connection from another profile with an explicitly requested profile', async () => {
+  const mutate = vi.spyOn(sessionApi, 'mutateSessionHttp').mockResolvedValue({ title: 'Renamed work' })
+  $selectedStoredSessionId.set('local-active-chat')
+  $sessions.set([
+    { connection_id: 'remote-b', id: 'shared-id', profile: 'agent-a', title: 'Remote copy' } as never
+  ])
+
+  try {
+    await renameSessionPreferringRpc('shared-id', 'Renamed work', 'work')
+    expect(mutate).not.toHaveBeenCalled()
+    expect(renameSession).toHaveBeenCalledWith('shared-id', 'Renamed work', 'work')
+  } finally {
+    mutate.mockRestore()
+  }
+})

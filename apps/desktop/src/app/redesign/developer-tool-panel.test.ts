@@ -483,3 +483,60 @@ it('evacuateToolsFromSessions preserves the active visible tab of an existing ri
   expect(right.panes).toContain('terminal')
   expect(right.active).toBe('portal-overview')
 })
+
+it('evacuateToolsFromSessions preserves a single visible tool already standing right of chat', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'portal-overview'], { active: 'portal-overview', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['files'], { active: 'files', id: 'grp-files' })
+    ])
+  )
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'files')!
+  expect(right.panes).toContain('portal-overview')
+  expect(right.active).toBe('files')
+})
+
+it('evacuateToolsFromSessions preserves a visible non-tool plugin tab in the confirmed right panel', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'terminal'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['portal-overview', 'files', 'plugin:notes'], { active: 'plugin:notes', id: 'grp-right' })
+    ])
+  )
+  setTreePaneHidden('terminal', true)
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'plugin:notes')!
+  expect(right.panes).toContain('terminal')
+  expect(right.active).toBe('plugin:notes')
+})
+
+it('evacuateToolsFromSessions leaves a user-tiled Browser zone untouched when repairing sessions', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'portal-overview'], { active: 'portal-overview', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['preview-tile:web'], { active: 'preview-tile:web', id: 'grp-browser' })
+    ])
+  )
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  expect(findGroupOfPane(tree, 'preview-tile:web')?.panes).toEqual(['preview-tile:web'])
+  expect(findGroupOfPane(tree, 'portal-overview')?.id).not.toBe(findGroupOfPane(tree, 'preview-tile:web')?.id)
+})

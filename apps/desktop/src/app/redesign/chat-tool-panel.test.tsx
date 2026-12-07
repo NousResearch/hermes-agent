@@ -2,9 +2,17 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { DEFAULT_TREE, DEMO_TREE } from '@/app/contrib/layout-presets'
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import {
+  $activePresetId,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  applyTree,
+  noteActiveTreeGroup
+} from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $fileBrowserOpen } from '@/store/layout'
@@ -42,6 +50,7 @@ function reset() {
     $routeCollapsedPanes.set(new Set())
     $hiddenTreePanes.set(new Set())
     $narrowViewport.set(false)
+    $activePresetId.set('default')
     $layoutTree.set(null)
     noteActiveTreeGroup(null)
   })
@@ -236,6 +245,47 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     act(() => $narrowViewport.set(false))
 
     expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
+  })
+
+  it('evacuates tools trapped in sessions when switching to an unvisited chat with no remembered tools', () => {
+    act(() => {
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+      $fileBrowserOpen.set(true)
+    })
+
+    focus('chat-unvisited')
+
+    const tree = $layoutTree.get()!
+    expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(openTools()).toEqual([])
+    expect(tree.type).toBe('split')
+    const row = tree as Extract<typeof tree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const filesIndex = row.children.findIndex(child => allPaneIds(child).includes('files'))
+    expect(filesIndex).toBeGreaterThan(mainIndex)
+  })
+
+  it('skips automatic evacuation while the borrowed onboarding demo layout is active', () => {
+    act(() => {
+      $layoutTree.set(DEFAULT_TREE)
+      applyTree(DEMO_TREE, 'demo')
+    })
+
+    // Focusing an onboarding chat in wide Portal must keep DEMO_TREE as one solo group.
+    focus('chat-onboarding')
+
+    const tree = $layoutTree.get()!
+    expect(tree.type).toBe('group')
+
+    if (tree.type === 'group') {
+      expect(tree.tabStrip).toBe('never')
+      expect(tree.active).toBe('workspace')
+    }
   })
 })
 

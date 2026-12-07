@@ -785,6 +785,10 @@ DANGEROUS_PATTERNS = [
     # redirection/tee patterns above because it mutates the file directly. See #14639.
     (rf'\bsed\s+-[^\s]*i.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', "in-place edit of Hermes config/env"),
     (rf'\bsed\s+--in-place\b.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', "in-place edit of Hermes config/env (long flag)"),
+    # sed's `w` script command writes the pattern space to a file without -i; the
+    # redirection/tee/cp and sed -i rules above do not cover it.
+    (rf'\bsed\b[^;|&\n]*?(?<![A-Za-z_])w\s*["\']?{_SENSITIVE_WRITE_TARGET}', "write to sensitive credential/SSH/shell-rc path via sed w"),
+    (rf'\bsed\b[^;|&\n]*?(?<![A-Za-z_])w\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "write to project env/config via sed w"),
     # perl/ruby -i: the flag may be its own token after other flags (`-p -i -e`), combined (`-pi`), or carry a backup
     # suffix (`-i.bak`), so match any flag token containing `i` anywhere; `perl -e '...'` (no -i) does not trip.
     # perl -i and ruby -i perform the same in-place mutation as sed -i but are not caught by the -e/-c

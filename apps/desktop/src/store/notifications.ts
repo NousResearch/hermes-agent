@@ -293,6 +293,30 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+// Electron wraps invoke failures as "Error invoking remote method '<name>': Error: <detail>".
+// String slicing instead of a regex: the detail is library input, and a pattern over it
+// backtracks on long adversarial messages.
+function unwrappedIpcErrorDetail(raw: string, multiline: boolean): string | undefined {
+  const prefix = "Error invoking remote method '"
+  const marker = "': Error: "
+  const prefixAt = raw.indexOf(prefix)
+
+  if (prefixAt < 0) {
+    return undefined
+  }
+
+  const markerAt = raw.indexOf(marker, prefixAt + prefix.length)
+
+  if (markerAt < 0) {
+    return undefined
+  }
+
+  const start = markerAt + marker.length
+  const detail = multiline ? raw.slice(start) : raw.slice(start).split('\n', 1)[0]
+
+  return detail ? detail : undefined
+}
+
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
@@ -333,13 +357,13 @@ export function readableError(
   if (sshGatewayAttachErrorKind(error)) {
     const message =
       decodeSshGatewayAttachIpcMessage(raw)?.message ??
-      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      unwrappedIpcErrorDetail(raw, true) ??
       raw
 
     return { message, category: 'other' }
   }
 
-  const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
+  const unwrapped = unwrappedIpcErrorDetail(raw, false) ?? raw
   const cleaned = cleanErrorText(unwrapped)
   const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
   const classified = summarizeErrorMessage(rawDetail, fallback)

@@ -1047,7 +1047,7 @@ hermes kanban schedule t_1234 "vendor reopens Monday" --until 2026-10-19T09:00:0
 ```
 
 A worker sets the same deadline with the tool's `until` field, or by writing
-`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. A stamp without an offset is machine-local, and a
+`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. A stamp without an offset is read in the configured Hermes `timezone` (server-local when none is set), and a
 date alone means local midnight. A deadline that cannot be read is refused rather than parked, so
 a timed park never quietly becomes one nobody wakes. A park with no deadline is an event-park:
 only `hermes kanban unblock` ends it. Parks made before this timer existed have their

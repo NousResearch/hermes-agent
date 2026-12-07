@@ -246,3 +246,26 @@ def test_upgrade_backfill_reads_the_latest_park_on_text_event_ids(kanban_home):
         kbs.backfill_scheduled_deadlines(conn)
         assert kb.get_task(conn, t).scheduled_until == int(
             datetime.datetime.fromisoformat(FUTURE).timestamp())
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs a POSIX process timezone switch")
+def test_naive_deadline_uses_the_configured_hermes_timezone(kanban_home, monkeypatch):
+    """Workers see times in the configured Hermes zone (the one cron uses), so a
+    naive deadline means that zone, not the host's."""
+    import hermes_time
+
+    (kanban_home / "config.yaml").write_text("timezone: Asia/Hong_Kong\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_TIMEZONE", raising=False)
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    hermes_time.reset_cache()
+    try:
+        with kbc.connect() as conn:
+            t = kb.create_task(conn, title="wait", assignee="ops")
+            assert kb.schedule_task(conn, t, reason="SCHEDULED_UNTIL=2026-10-20T09:00:00")
+            assert kb.get_task(conn, t).scheduled_until == int(
+                datetime.datetime.fromisoformat("2026-10-20T09:00:00+08:00").timestamp())
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+        hermes_time.reset_cache()

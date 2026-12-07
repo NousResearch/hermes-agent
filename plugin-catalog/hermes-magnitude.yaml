@@ -1,7 +1,7 @@
 name: hermes-magnitude
 title: Magnitude
 repo: https://github.com/TamsiBesson/hermes-magnitude
-sha: 538a06a95f7a92090293c1a2b3655f9de2e0374d
+sha: 5f67b61555f4d69f9621fefcd3a44bc5e150b52d
 description: >-
   Run local AI models bigger than your RAM, like a 180B model on a 64 GB Mac.
   Magnitude (magnitude.dev, Apache-2.0) keeps the hot experts of MoE models in
@@ -19,17 +19,17 @@ description: >-
   Magnitude edits the profile's model and local_runtime settings and can stop
   Hermes' own llama-server to free memory; models are downloaded from Hugging
   Face only when the user asks; Magnitude may update itself through its own
-  updater. No telemetry, no credentials. Independent plugin, not affiliated
-  with Magnitude AI.
+  updater. No telemetry; no credentials are asked for, read or stored.
+  Independent plugin, not affiliated with Magnitude AI.
 maintainer: TamsiBesson
 tier: community
 category: models
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/TamsiBesson/hermes-magnitude#readme
-version: "0.5.0"
-image: https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/538a06a95f7a92090293c1a2b3655f9de2e0374d/docs/banner.png
+version: "0.5.1"
+image: https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/5f67b61555f4d69f9621fefcd3a44bc5e150b52d/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/538a06a95f7a92090293c1a2b3655f9de2e0374d/docs/preview.png
+  - https://raw.githubusercontent.com/TamsiBesson/hermes-magnitude/5f67b61555f4d69f9621fefcd3a44bc5e150b52d/docs/preview.png
 platforms: [linux, macos]
 capabilities:
   provides_tools: []

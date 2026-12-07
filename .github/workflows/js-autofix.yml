@@ -57,6 +57,9 @@ concurrency:
 jobs:
   generate-patch:
     name: Generate oxlint --fix patch
+    # Gated off on forks: this job needs a Blacksmith runner, which this fork does not have, so it
+    # would sit queued forever. Runs only in the upstream repo.
+    if: github.repository == 'NousResearch/hermes-agent'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:

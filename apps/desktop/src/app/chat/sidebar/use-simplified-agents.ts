@@ -78,6 +78,13 @@ export function agentKey(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile'
   return agentSidebarKey(agentOwner(agent))
 }
 
+/** Stable listed-row identity: normalizes only the machine ID (`null` and `'local'` share
+ *  `'local'`) while preserving `agent.profile`, so sibling rows targeting the same backend
+ *  profile (such as an alias row `research -> default` beside `default`) keep distinct keys. */
+export function agentRowKey(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile'>): string {
+  return JSON.stringify([machineOrderKey(agent.connectionId), agent.profile])
+}
+
 /** The key of the agent a chat belongs to. A row names the profile its backend serves; a row with no
  *  machine is the serving owner's. */
 export function sessionAgentKey(row: SessionInfo, owner: string | null): string {
@@ -161,7 +168,6 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
-    const idByKey = new Map<string, string>()
 
     for (const agent of roster?.agents ?? []) {
       if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
@@ -169,7 +175,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       }
 
       const id = JSON.stringify([agent.connectionId, agent.profile])
-      const entry: SimplifiedAgent = {
+      agents.set(id, {
         id,
         profile: agent.profile,
         label: agentLabel(metaAll, agent.connectionId, agent.profile, {
@@ -180,9 +186,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         gateway: machineLabel(agent.connectionId, agent.connectionLabel),
         connectionKind: agent.connectionKind,
         targetProfile: agent.targetProfile
-      }
-      agents.set(id, entry)
-      idByKey.set(agentKey(entry), id)
+      })
     }
 
     // If the roster or registry already identifies the local machine as `'local'`, keep profiles
@@ -195,28 +199,23 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
 
     for (const profile of profiles) {
-      const key = agentKey({ connectionId: profileOwner, profile: profile.name })
-      const existingId = idByKey.get(key)
-      const existing = existingId ? agents.get(existingId) : undefined
-      const connectionId = existing ? existing.connectionId : profileOwner
-      const id = existingId ?? JSON.stringify([connectionId, profile.name])
-      const entry: SimplifiedAgent = {
+      const id = JSON.stringify([profileOwner, profile.name])
+      const existing = agents.get(id)
+      agents.set(id, {
         id,
         profile: profile.name,
-        label: agentLabel(metaAll, connectionId, profile.name, {
+        label: agentLabel(metaAll, profileOwner, profile.name, {
           displayName: profile.display_name,
           title: profile.bot_title
         }),
         connectionKind:
           existing?.connectionKind ??
-          roster?.sources.find(source => source.connectionId === connectionId)?.kind ??
-          registry?.connections.find(connection => connection.id === connectionId)?.kind,
+          roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
+          registry?.connections.find(connection => connection.id === profileOwner)?.kind,
         targetProfile: existing?.targetProfile,
-        connectionId,
-        gateway: machineLabel(connectionId)
-      }
-      agents.set(id, entry)
-      idByKey.set(key, id)
+        connectionId: profileOwner,
+        gateway: machineLabel(profileOwner)
+      })
     }
 
     // Keyed by `agentKey`: read with `sessionsByAgent.get(agentKey(agent))`.

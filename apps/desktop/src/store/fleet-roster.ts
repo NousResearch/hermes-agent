@@ -73,8 +73,9 @@ function sameFleetRoster(a: DesktopAgentRoster | null, b: DesktopAgentRoster): b
 }
 
 /** Carry settled agents forward when a source fails transiently (`!reachable` and not an explicit
- *  `connect-on-demand` deferral), while still dropping removed connections and accepting
- *  authoritative updates from reachable sources. Keeps reference identity on no-op refreshes. */
+ *  `connect-on-demand` deferral), while still dropping removed connections, respecting Electron's
+ *  same-install deduplication on failover, and accepting authoritative updates from reachable
+ *  sources. Keeps reference identity on no-op refreshes. */
 export function reconcileFleetRoster(
   previous: DesktopAgentRoster | null,
   incoming: DesktopAgentRoster
@@ -93,10 +94,45 @@ export function reconcileFleetRoster(
     )
 
     if (failedWithoutAgents.size > 0) {
-      const carried = previous.agents.filter(agent => failedWithoutAgents.has(agent.connectionId))
+      const prevInstallBySource = new Map(
+        previous.sources.filter(source => source.installId).map(source => [source.connectionId, source.installId!])
+      )
+      const incomingInstallBySource = new Map(
+        incoming.sources.filter(source => source.installId).map(source => [source.connectionId, source.installId!])
+      )
+      const incomingInstallProfiles = new Set<string>()
+
+      for (const agent of incoming.agents) {
+        const installId = incomingInstallBySource.get(agent.connectionId)
+
+        if (installId) {
+          incomingInstallProfiles.add(`${installId}\0${agent.profile}`)
+        }
+      }
+
+      const carried = previous.agents.filter(agent => {
+        if (!failedWithoutAgents.has(agent.connectionId)) {
+          return false
+        }
+
+        const installId = prevInstallBySource.get(agent.connectionId)
+
+        return !installId || !incomingInstallProfiles.has(`${installId}\0${agent.profile}`)
+      })
 
       if (carried.length > 0) {
-        candidate = { ...incoming, agents: [...incoming.agents, ...carried] }
+        const carriedConnections = new Set(carried.map(agent => agent.connectionId))
+        const sources = incoming.sources.map(source => {
+          if (source.installId || !carriedConnections.has(source.connectionId)) {
+            return source
+          }
+
+          const priorInstallId = prevInstallBySource.get(source.connectionId)
+
+          return priorInstallId ? { ...source, installId: priorInstallId } : source
+        })
+
+        candidate = { ...incoming, agents: [...incoming.agents, ...carried], sources }
       }
     }
   }

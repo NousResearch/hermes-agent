@@ -181,6 +181,68 @@ describe('fleet roster recovery', () => {
     expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual(['local:default'])
   })
 
+  it('HADESK-439: skips carried rows when another reachable connection represents the same installId and profile', async () => {
+    const initial: DesktopAgentRoster = {
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'ops',
+          profile: 'ops'
+        }
+      ],
+      primaryConnectionId: 'local',
+      sources: [
+        { connectionId: 'local', installId: 'inst-shared', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'remote-home', installId: 'inst-shared', kind: 'remote', label: 'Home', reachable: true }
+      ]
+    }
+    // Poll 2: local times out (Electron omits installId on failed sources) while remote-home is also unreachable.
+    const bothTimedOut: DesktopAgentRoster = {
+      agents: [],
+      primaryConnectionId: 'local',
+      sources: [
+        { connectionId: 'local', error: 'timeout', kind: 'local', label: 'This device', reachable: false },
+        { connectionId: 'remote-home', error: 'timeout', kind: 'remote', label: 'Home', reachable: false }
+      ]
+    }
+    // Poll 3: remote-home recovers and serves the same installId + listed profile `ops` with a different targetProfile.
+    const remoteRecoveredDifferentTarget: DesktopAgentRoster = {
+      agents: [
+        {
+          connectionId: 'remote-home',
+          connectionKind: 'remote',
+          connectionLabel: 'Home',
+          handle: 'ops',
+          profile: 'ops',
+          targetProfile: 'default'
+        }
+      ],
+      primaryConnectionId: 'local',
+      sources: [
+        { connectionId: 'local', error: 'timeout', kind: 'local', label: 'This device', reachable: false },
+        { connectionId: 'remote-home', installId: 'inst-shared', kind: 'remote', label: 'Home', reachable: true }
+      ]
+    }
+
+    const getAgentRoster = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(bothTimedOut)
+      .mockResolvedValueOnce(remoteRecoveredDifferentTarget)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    await refreshFleetRoster({ force: true })
+    // During Poll 2 local's settled agent stays carried (with its installId retained for later dedupe).
+    expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual(['local:ops'])
+
+    // On Poll 3 remote-home answers for inst-shared + profile `ops` (even with targetProfile `default`), so local:ops drops.
+    await refreshFleetRoster({ force: true })
+    expect($fleetRoster.get()?.agents.map(a => `${a.connectionId}:${a.profile}`)).toEqual(['remote-home:ops'])
+  })
+
   it('HADESK-439: keeps reference identity on structurally identical roster refreshes', async () => {
     vi.useFakeTimers()
 

@@ -54,7 +54,13 @@ import {
   startSimplifiedAgentSession
 } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
-import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
+import {
+  agentKey,
+  agentOwner,
+  agentRowKey,
+  type SimplifiedAgent,
+  type useSimplifiedAgents
+} from '../use-simplified-agents'
 
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
@@ -589,7 +595,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         deviceOpen={deviceOpen}
         forcedOpen={Boolean(query) || Boolean(props.filtering)}
         hidden={isHidden(agent)}
-        key={agentKey(agent)}
+        key={agentRowKey(agent)}
         listed={
           collapsedSessions.length > 0 ||
           Boolean(props.hasMore?.(agent)) ||
@@ -664,10 +670,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             return null
           }
 
-          const gatewayId = JSON.stringify(['gateway', connectionId])
-          const localAliasId =
-            machineKey === 'local' ? JSON.stringify(['gateway', connectionId === null ? 'local' : null]) : null
-          const expandedOpen = props.expanded[gatewayId] ?? (localAliasId ? props.expanded[localAliasId] : undefined)
+          const gatewayId = JSON.stringify(['gateway', machineKey])
+          const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
+          const expandedOpen = props.expanded[gatewayId] ?? (legacyLocalId ? props.expanded[legacyLocalId] : undefined)
           const open = Boolean(query) || Boolean(props.filtering) || (expandedOpen ?? true)
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)

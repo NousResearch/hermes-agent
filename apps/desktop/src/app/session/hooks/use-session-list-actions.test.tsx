@@ -1645,4 +1645,46 @@ describe('HADESK-439: settled empty lists do not flash loading skeletons on idle
       endGatewaySwitch(token)
     }
   })
+
+  it('still surfaces $sessionsLoadError on rejected or retryable-error refreshes over a settled empty list', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    listSidebarSessions
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ ...sidebar({ sessions: [] }), errors: [{ error: 'boom', profile: 'default' }] })
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+
+    // Rejected refresh over a settled empty list still offers Retry without flashing skeletons.
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Retryable scan failure over a settled empty list keeps Retry visible.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Subsequent healthy refresh clears the error banner.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+  })
 })

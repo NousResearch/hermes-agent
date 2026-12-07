@@ -93,11 +93,7 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
         const label = credentialRowLabel(key, info)
 
         return (
-          <div
-            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
-            id={credentialElementId(key)}
-            key={key}
-          >
+          <div className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')} id={credentialElementId(key)} key={key}>
             <CredentialKeyCard
               expanded={openKey === key}
               info={info}

@@ -3,7 +3,12 @@ import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { capabilityScoped, hermesApi, type OwnerScope, sessionFileOwnerScope } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
-import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  type DesktopFsSessionScope,
+  isReadFileErrorResult,
+  readDesktopFileDataUrl
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
 import { capitalize } from '@/lib/text'

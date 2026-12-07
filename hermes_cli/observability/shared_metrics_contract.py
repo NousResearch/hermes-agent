@@ -22,7 +22,7 @@ from .shared_metrics_prepared_compaction import (
 )
 from .shared_metrics_desktop_contract import (
     DESKTOP_ACTION_IDS, DESKTOP_ACTION_USE_MARK, DESKTOP_ACTION_USE_METRIC, DESKTOP_ACTION_VIAS,
-    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS,
+    DESKTOP_BUTTON_ACTION_IDS, DESKTOP_KEYBIND_ACTION_IDS, desktop_connection_dimension_values,
 )
 from .shared_metrics_group_chats import GROUP_CHAT_SNAPSHOT_FIELDS
 from .shared_metrics_busy import BUSY_ARRIVAL_DISPOSITIONS, BUSY_ARRIVAL_METRIC, BUSY_PEAK_FIELD, BUSY_WAIT_BUCKETS
@@ -1043,6 +1043,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     DESKTOP_DISLIKE_METRIC: {
         "direction": DESKTOP_DISLIKE_DIRECTIONS, "signal": DESKTOP_DISLIKE_SIGNALS, "target": DESKTOP_DISLIKE_TARGET_VALUES,
     },
+    **desktop_connection_dimension_values(SIZE_BUCKETS, YES_NO),
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_METRIC: {"tool_name": BUILTIN_TOOL_NAMES | RETIRED_TOOL_NAMES},

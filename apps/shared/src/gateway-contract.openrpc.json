@@ -3841,6 +3841,24 @@
       }
     },
     {
+      "name": "shared_metrics.desktop_connections",
+      "summary": "Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SharedMetricsDesktopDailyResult"
+        }
+      }
+    },
+    {
       "name": "shared_metrics.desktop_daily",
       "summary": "Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry.",
       "params": [
@@ -44186,6 +44204,182 @@
           "count"
         ],
         "title": "SharedMetricsDesktopActionDay",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionInventory": {
+        "additionalProperties": false,
+        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "properties": {
+          "saved_ssh": {
+            "default": 0,
+            "title": "Saved Ssh",
+            "type": "integer"
+          },
+          "saved_remote": {
+            "default": 0,
+            "title": "Saved Remote",
+            "type": "integer"
+          },
+          "saved_cloud": {
+            "default": 0,
+            "title": "Saved Cloud",
+            "type": "integer"
+          },
+          "distinct_backends": {
+            "default": 0,
+            "title": "Distinct Backends",
+            "type": "integer"
+          },
+          "primary_kind": {
+            "default": "unknown",
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh",
+              "unknown"
+            ],
+            "title": "Primary Kind",
+            "type": "string"
+          },
+          "launch_mode": {
+            "default": "unknown",
+            "enum": [
+              "last_used",
+              "primary",
+              "unknown"
+            ],
+            "title": "Launch Mode",
+            "type": "string"
+          },
+          "token_auth": {
+            "default": 0,
+            "title": "Token Auth",
+            "type": "integer"
+          },
+          "oauth_auth": {
+            "default": 0,
+            "title": "Oauth Auth",
+            "type": "integer"
+          },
+          "cloud_synced": {
+            "default": 0,
+            "title": "Cloud Synced",
+            "type": "integer"
+          },
+          "cloud_manual": {
+            "default": 0,
+            "title": "Cloud Manual",
+            "type": "integer"
+          },
+          "access_headers": {
+            "default": 0,
+            "title": "Access Headers",
+            "type": "integer"
+          }
+        },
+        "title": "SharedMetricsDesktopConnectionInventory",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "launch",
+              "switch"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "failed_activate",
+              "failed_dial",
+              "failed_sign_in",
+              "ok",
+              "timed_out"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "trigger",
+          "outcome",
+          "count"
+        ],
+        "title": "SharedMetricsDesktopConnectionSwitch",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionsParams": {
+        "additionalProperties": false,
+        "description": "One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD)\nonly latches a resend and is never recorded; the backend buckets every count.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionInventory"
+          },
+          "used_kinds": {
+            "items": {
+              "enum": [
+                "cloud",
+                "local",
+                "remote",
+                "ssh"
+              ],
+              "type": "string"
+            },
+            "title": "Used Kinds",
+            "type": "array"
+          },
+          "used_count": {
+            "default": 0,
+            "title": "Used Count",
+            "type": "integer"
+          },
+          "switches": {
+            "items": {
+              "$ref": "#/components/schemas/SharedMetricsDesktopConnectionSwitch"
+            },
+            "title": "Switches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "SharedMetricsDesktopConnectionsParams",
         "type": "object"
       },
       "SharedMetricsDesktopDailyParams": {

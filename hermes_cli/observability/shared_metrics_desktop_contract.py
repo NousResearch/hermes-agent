@@ -75,3 +75,37 @@ DESKTOP_IA_ACTION_IDS = frozenset(
 )
 DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | DESKTOP_IA_ACTION_IDS | {"other"}
 DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut", "state"})
+
+# Saved machine connections (Electron's connection registry, apps/desktop/electron/connection-registry.ts)
+# and how connecting to them went, one report per finished Desktop day. Counts only: never a label,
+# host, URL, user, key path or id. The local connection always exists, so only the others are counted.
+DESKTOP_CONNECTIONS_METRIC = "hermes.desktop.connections"
+DESKTOP_CONNECTION_SWITCH_METRIC = "hermes.desktop.connection_switch"
+DESKTOP_CONNECTION_KINDS = frozenset({"cloud", "local", "remote", "ssh"})
+# remote_auth: how the saved remote-URL and Cloud connections sign in (none saved -> none).
+DESKTOP_CONNECTION_AUTH = frozenset({"mixed", "none", "oauth", "token"})
+# cloud_source: Cloud machines saved by the account sync, by hand, or both.
+DESKTOP_CLOUD_SOURCES = frozenset({"manual", "mixed", "none", "synced"})
+DESKTOP_LAUNCH_MODES = frozenset({"last_used", "primary", "unknown"})
+# launch = the saved connection restored at app start; switch = the user picked another one.
+DESKTOP_CONNECTION_TRIGGERS = frozenset({"launch", "switch"})
+# Where a switch ended: it landed, or which stage failed first (a timeout at any stage is timed_out).
+DESKTOP_CONNECTION_OUTCOMES = frozenset({"failed_activate", "failed_dial", "failed_sign_in", "ok", "timed_out"})
+
+
+def desktop_connection_dimension_values(size_buckets: frozenset[str], yes_no: frozenset[str]) -> dict:
+    """The two connection metrics' closed dimension sets (bucket sets come from the contract)."""
+    saved = ("saved_total_bucket", "saved_ssh_bucket", "saved_remote_bucket", "saved_cloud_bucket")
+    return {
+        DESKTOP_CONNECTIONS_METRIC: {
+            **dict.fromkeys(saved, size_buckets),
+            "distinct_backends_bucket": size_buckets, "used_count_bucket": size_buckets,
+            **{f"used_{kind}": yes_no for kind in sorted(DESKTOP_CONNECTION_KINDS)},
+            "primary_kind": DESKTOP_CONNECTION_KINDS | {"unknown"}, "launch_mode": DESKTOP_LAUNCH_MODES,
+            "remote_auth": DESKTOP_CONNECTION_AUTH, "cloud_source": DESKTOP_CLOUD_SOURCES, "access_headers": yes_no,
+        },
+        DESKTOP_CONNECTION_SWITCH_METRIC: {
+            "count_bucket": size_buckets, "kind": DESKTOP_CONNECTION_KINDS, "outcome": DESKTOP_CONNECTION_OUTCOMES,
+            "trigger": DESKTOP_CONNECTION_TRIGGERS,
+        },
+    }

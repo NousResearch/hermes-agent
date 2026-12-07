@@ -310,7 +310,7 @@ _MEMORY_CEILING_PATTERNS = (
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
 )
 
-# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under a generic message.
+# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under generic/INVALID_REQUEST_BODY wording.
 _CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
 # Structured codes identifying the same rejection at the source, before an
 # OpenAI-compatible proxy flattens the body and drops the wording.
@@ -1600,8 +1600,9 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
-    # Malformed message array before overflow: input can be tiny and compression
-    # cannot fix it. litellm/Bedrock proxies use errorCode=INVALID_REQUEST_BODY.
+    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
+        return _V_CONTEXT_OVERFLOW
+    # Malformed message array (litellm/Bedrock errorCode=INVALID_REQUEST_BODY): tiny input, compression can't fix it.
     if any(p in msg for p in _INVALID_MESSAGE_BODY_PATTERNS) or code == "invalid_request_body":
         logger.warning(
             "Malformed message array 400 (invalid request body) classified as format_error, NOT context "
@@ -1610,12 +1611,9 @@ def _classify_400(c: _Ctx) -> Verdict:
             "error=%.200s", c.num_messages, c.approx_tokens, msg,
         )
         return _V_FORMAT_ERROR
-    # Memory ceiling / overflow by code: _by_status runs before _by_error_code, so a
-    # 400 whose wording a proxy stripped would fall through to format_error.
+    # Memory ceiling by code: _by_status runs first, so a 400 whose wording a proxy stripped skips _by_error_code.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
-    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
-        return _V_CONTEXT_OVERFLOW
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
     verdict = _first_match(msg, _400_TAIL_RULES)

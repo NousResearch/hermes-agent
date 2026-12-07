@@ -155,6 +155,7 @@ export function trimSnapshot(raw: unknown): CloudMachinesSnapshot {
 
   return {
     accounts: (Array.isArray(body.accounts) ? body.accounts : []).map(trimAccountSnapshot).filter(e => e.account.id),
+    canDisconnect: body.canDisconnect === true,
     portalBaseUrl: text(body.portalBaseUrl, ''),
     self: { machineId: typeof self.machineId === 'string' && self.machineId ? self.machineId : null }
   }

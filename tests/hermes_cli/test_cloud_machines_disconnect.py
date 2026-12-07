@@ -3,16 +3,90 @@
 Reuses the local mock Nous Portal and gateway fixtures from ``test_cloud_machines``.
 """
 
-from tests.hermes_cli.test_cloud_machines import (  # noqa: F401
+import json
+import threading
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from tests.hermes_cli.test_cloud_machines import (
     INSTALL,
     TEAM_A,
     _install_login,
     _machine,
+    _Portal,
     _refresh,
     _rows,
-    gateway,
-    portal,
 )
+
+
+@pytest.fixture(name="portal")
+def _portal_fixture():
+    from http.server import BaseHTTPRequestHandler
+    from urllib.parse import parse_qs
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._answer("GET")
+
+        def do_POST(self):
+            self._answer("POST")
+
+        def _answer(self, method):
+            server = self.server
+            assert isinstance(server, _Portal)
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            form = {k: v[0] for k, v in parse_qs(raw).items()}
+            server.seen.append({"method": method, "path": self.path, "form": form,
+                                "auth": self.headers.get("Authorization", "")})
+            if self.path.split("?")[0] == "/api/oauth/token":
+                status, body = 200, {"access_token": f"pass-{form.get('audience', '')}-{len(server.seen)}", "expires_in": 600}
+            else:
+                bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+                status, body = server.listings.get(bearer, (401, {"error": "invalid_token"}))
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_args):
+            pass
+
+    server = _Portal(("127.0.0.1", 0), Handler)
+    server.listings, server.seen, server.delay = {}, [], 0.0
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server, f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+@pytest.fixture(name="gateway")
+def _gateway_fixture(tmp_path, monkeypatch, portal):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from hermes_cli.cloud_agents import accounts, machines, passes
+    from hermes_cli.web_routers import cloud
+
+    for cache in (machines._listings, machines._relisting, machines._landed, machines.no_exchange, machines.no_scope,
+                  machines.no_pass, accounts._install_orgs, passes._passes):
+        cache.clear()
+    home = tmp_path / "hermes"
+    home.mkdir()
+    for name in ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "HERMES_DASHBOARD_PUBLIC_URL", "HERMES_HOSTING"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal[1])
+    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
+        "portal_base_url": portal[1], "client_id": "hermes-cli", "token_type": "Bearer",
+        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
+        "agent_key": INSTALL, "agent_key_expires_at": expires}}}))
+    app = FastAPI()
+    app.include_router(cloud.router)
+    return TestClient(app), home
 
 
 def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_others(gateway, portal):
@@ -39,6 +113,7 @@ def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_oth
     assert set(_rows(home)) == {by_machine["m2"]["id"]}
 
     snap = _refresh(http).json()
+    assert snap["canDisconnect"] is True
     assert set(_rows(home)) == {by_machine["m2"]["id"]}
     listed = {m["id"]: m for m in snap["accounts"][0]["machines"]}
     assert listed["m1"]["connectionId"] is None and listed["m1"]["disconnected"] is True

@@ -68,7 +68,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
   const machines = useCloudMachines(bridge)
   const [disconnectTarget, setDisconnectTarget] = useState<CloudDisconnectTarget | null>(null)
   const [disconnectingId, setDisconnectingId] = useState<null | string>(null)
-  const canDisconnect = Boolean(window.hermesDesktop?.connections?.remove)
+  const canRemove = Boolean(window.hermesDesktop?.connections?.remove)
 
   const load = useMemo(
     () =>
@@ -115,11 +115,13 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
     }
   }, [activeConnectionId, bridge, copy.disconnectFailed, disconnectTarget, machines])
 
+  const canDisconnectDiscovered = canRemove && Boolean(snapshot?.canDisconnect)
+
   const use: CloudUseMachine = {
     activeConnectionId,
     connectingId,
     disconnectingId,
-    onDisconnect: canDisconnect ? setDisconnectTarget : undefined,
+    onDisconnect: canDisconnectDiscovered ? setDisconnectTarget : undefined,
     onUse
   }
 
@@ -139,7 +141,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
                   action={
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       <UseMachineAction connectionId={connection.id} url={connection.url} use={use} />
-                      {canDisconnect && (
+                      {canRemove && (
                         <Button
                           disabled={connectingId !== null || disconnectingId !== null}
                           onClick={() =>

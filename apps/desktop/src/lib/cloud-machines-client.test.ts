@@ -43,6 +43,7 @@ describe('createCloudMachinesClient', () => {
     const snapshot = await client.snapshot()
 
     expect(api.mock.calls[0][0]).toMatchObject({ connectionId: 'local', path: '/api/cloud/machines' })
+    expect(snapshot.canDisconnect).toBe(false)
     expect(snapshot.self).toEqual({ machineId: 'm1' })
     expect(snapshot.accounts[0].account.source).toBe('install')
     expect(snapshot.accounts[0].machines[0]).toMatchObject({
@@ -94,6 +95,7 @@ describe('createCloudMachinesClient', () => {
   it('connects a disconnected machine via POST /api/cloud/agents/{id}/connect and publishes the snapshot', async () => {
     const api = fakeApi(() => ({
       ...wireSnapshot,
+      canDisconnect: true,
       accounts: [
         {
           ...wireSnapshot.accounts[0],
@@ -119,6 +121,7 @@ describe('createCloudMachinesClient', () => {
       method: 'POST',
       path: '/api/cloud/agents/m1/connect?account=u1%3Aorg-a'
     })
+    expect(snapshot.canDisconnect).toBe(true)
     expect(snapshot.accounts[0].machines[0]).toMatchObject({ connectionId: 'conn-m1', disconnected: false })
     expect(seen).toHaveBeenCalledTimes(1)
     stop()

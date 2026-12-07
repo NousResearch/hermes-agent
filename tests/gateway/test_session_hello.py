@@ -286,3 +286,78 @@ def test_the_skin_is_resolved_once_per_skin_state_and_its_etag_follows_the_conte
     edited = server.resolve_skin_with_etag()
     assert len(calls) == 2 and edited[1] != first[1]
     assert server.skin_etag({}) == ""
+
+
+@pytest.mark.asyncio
+async def test_client_hello_routes_sibling_profile_watermarks_without_leaking_launch_profile(tmp_path, monkeypatch):
+    """On a host-scoped (multiplexed) connection, session_profiles routes each watermark to its
+    sibling authority inside that sibling's owner scope, never leaking a colliding launch-profile
+    session's events or open_requests; a profile-bound connection refuses another profile per entry."""
+    from gateway import session_hello
+    from gateway.session_authorities import async_owner_scope
+
+    seen_scopes = []
+
+    class _SiblingConn:
+        def __init__(self, profile_id, windows):
+            self.transport = _Transport()
+            self.actor = SimpleNamespace(profile_id=profile_id)
+            self.authority = SimpleNamespace(profile_id=profile_id, retiring=False, sessions={})
+            self._windows = windows
+            self._siblings = {}
+
+        def _sibling_for(self, profile):
+            if profile == self.actor.profile_id:
+                return None
+            if profile not in self._siblings:
+                raise AuthorityRefusal("profile_mismatch")
+            return self._siblings[profile]
+
+        async def events_since(self, ref, params):
+            seen_scopes.append((self.actor.profile_id, ref.profile_id, ref.session_id))
+            window = self._windows.get(ref.session_id)
+            if window is None:
+                raise AuthorityRefusal("not_found")
+            return window
+
+    # Patch async_owner_scope to record entering the sibling authority without touching real ~/.hermes.
+    entered = []
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _fake_scope(authority):
+        entered.append(authority.profile_id)
+        yield
+
+    monkeypatch.setattr("gateway.session_authorities.async_owner_scope", _fake_scope)
+
+    work_frame = {"type": "message.delta", "session_id": "work-only", "seq": 3, "payload": {"text": "WORK"},
+                  "replay_epoch": "epoch-work"}
+    work_shared = {"type": "message.delta", "session_id": "shared-id", "seq": 2, "payload": {"text": "WORK_SHARED"},
+                   "replay_epoch": "epoch-work-2"}
+    launch_conn = _SiblingConn("default", {
+        "shared-id": _window(latest=5, open_requests=[
+            {"id": "srq-launch", "method": "approval", "params": {"session_id": "shared-id"}}
+        ]),
+    })
+    work_conn = _SiblingConn("work", {
+        "work-only": _window([work_frame], latest=3),
+        "shared-id": _window([work_shared], latest=2),
+    })
+    launch_conn._siblings["work"] = work_conn
+
+    result = await session_hello.hello(launch_conn, None, {
+        "capabilities": {"server_requests": True},
+        "watermarks": {"work-only": 2, "shared-id": 1, "denied": 0},
+        "session_profiles": {"work-only": "work", "shared-id": "work", "denied": "other"},
+    })
+    by_id = {w["session_id"]: w for w in result["per_session_replay"]}
+    assert by_id["work-only"]["error"] is None
+    assert by_id["work-only"]["events"] == [work_frame]
+    assert by_id["shared-id"]["error"] is None
+    assert by_id["shared-id"]["events"] == [work_shared]
+    assert result["open_requests"] == []  # launch-profile open_request must NOT leak
+    assert by_id["denied"]["error"] == "profile_mismatch"
+    assert entered == ["work", "work"]
+    assert seen_scopes == [("work", "work", "work-only"), ("work", "work", "shared-id")]
+    _ = async_owner_scope

@@ -45,6 +45,11 @@ class ClientHelloParams(Params):
     #: per-session ``session.events.since`` call sends as ``replay_epoch`` (an older legacy endpoint
     #: refuses any other key, so it is sent only when the client has it).
     session_epochs: dict[str, str] = Field(default_factory=dict, max_length=MAX_HELLO_SESSIONS)
+    #: ``session_id`` → owning profile name/id when the session belongs to a sibling profile on a
+    #: host-scoped (multiplexed) connection. Omitted entries route to the connection's launch
+    #: profile; a profile-bound connection naming another profile gets ``profile_mismatch`` for
+    #: that entry only.
+    session_profiles: dict[str, str] = Field(default_factory=dict, max_length=MAX_HELLO_SESSIONS)
 
 
 class SessionReplaySnapshot(CanonicalEventsResult):

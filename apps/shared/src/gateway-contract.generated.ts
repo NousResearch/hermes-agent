@@ -5693,6 +5693,7 @@ export interface ClientHelloParams {
   replay_epoch?: string | null
   watermarks?: Record<string, number>
   session_epochs?: Record<string, string>
+  session_profiles?: Record<string, string>
 }
 /** The ``client.hello`` answer — capabilities, skin identity, every session's replay and the open server→client requests, in ONE response. */
 export interface SessionResumedResult {

@@ -43,10 +43,13 @@ async def hello(connection, ref, params):
         # Refused before anything else in the declaration took effect, as ``client.capabilities`` does.
         raise AuthorityRefusal("invalid_params", field="capabilities.client", detail=exc.problem) from exc
     epochs = params.get("session_epochs") or {}
+    profiles = params.get("session_profiles") or {}
     replay, open_requests, seen = [], [], set()
     # Insertion order of ``watermarks`` is the client's own cursor order; nothing here re-sorts it.
     for session_id, last_seen in (params.get("watermarks") or {}).items():
-        entry, waiting = await _session_replay(connection, session_id, last_seen, epochs.get(session_id))
+        entry, waiting = await _session_replay(
+            connection, session_id, last_seen, epochs.get(session_id), profiles.get(session_id)
+        )
         replay.append(entry)
         for request in waiting:
             key = str(request.get("id"))
@@ -58,7 +61,7 @@ async def hello(connection, ref, params):
             "per_session_replay": replay, "open_requests": open_requests}
 
 
-async def _session_replay(connection, session_id, last_seen, epoch):
+async def _session_replay(connection, session_id, last_seen, epoch, profile=None):
     """One session's window through the owner's own ``session.events.since`` handler.
 
     Returns ``(entry, open_requests)``: the entry is the contract's per-session snapshot (its own
@@ -68,14 +71,28 @@ async def _session_replay(connection, session_id, last_seen, epoch):
     session_id = str(session_id)
     if type(last_seen) is not int or last_seen < 0:
         return {**_EMPTY_WINDOW, "session_id": session_id, "error": "invalid_params"}, []
+    if profile is not None and not isinstance(profile, str):
+        return {**_EMPTY_WINDOW, "session_id": session_id, "error": "invalid_params"}, []
+    target = connection
+    if isinstance(profile, str) and profile:
+        try:
+            target = connection._sibling_for(profile) or connection
+        except AuthorityRefusal as exc:
+            return {**_EMPTY_WINDOW, "session_id": session_id, "error": exc.reason}, []
     from gateway.session_contract import SessionRef
-    ref = SessionRef(connection.actor.profile_id, session_id)
+    ref = SessionRef(target.actor.profile_id, session_id)
     call: dict[str, object] = {"last_seen": last_seen}
     if isinstance(epoch, str) and epoch:
         call["replay_epoch"] = epoch
     try:
-        await _adopt_before_restore(connection, ref)
-        result = await connection.events_since(ref, call)
+        if target is not connection:
+            from gateway.session_authorities import async_owner_scope
+            async with async_owner_scope(target.authority):
+                await _adopt_before_restore(target, ref)
+                result = await target.events_since(ref, call)
+        else:
+            await _adopt_before_restore(target, ref)
+            result = await target.events_since(ref, call)
     except AuthorityRefusal as exc:
         return {**_EMPTY_WINDOW, "session_id": session_id, "error": exc.reason}, []
     waiting = result.get("open_requests") or []

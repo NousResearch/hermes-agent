@@ -234,3 +234,38 @@ async def test_normal_traffic_never_triggers_reader_park_watchdog(rig, monkeypat
     assert 1011 not in sock.close_codes
     assert "teardown" in log
     assert not [r for r in caplog.records if r.levelno == logging.WARNING and "stalled" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_overflowed_control_verbs_stay_ordered_and_trigger_watchdog_when_wedged(rig, monkeypatch, caplog):
+    """Control verbs past ``_WS_CONTROL_QUEUE_MAX`` do not jump ahead onto the serial lane."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_CONTROL_QUEUE_MAX", 2)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.1, raising=False)
+
+    gates["session.interrupt"] = release = asyncio.Event()
+    started["session.interrupt"] = interrupt_started = asyncio.Event()
+    caplog.set_level(logging.WARNING, logger=ws_mod.__name__)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("int-0", "session.interrupt"))
+        await asyncio.wait_for(interrupt_started.wait(), timeout=2.0)
+        # Fill the 2-slot control queue plus one more verb that parks on control_pending.put.
+        for idx in range(3):
+            sock.inbound.put_nowait(rpc(f"steer-{idx}", "session.steer"))
+
+        await asyncio.wait_for(task, timeout=2.0)
+
+        # steer-2 must NOT have jumped ahead onto the serial lane while int-0 held the control lane.
+        assert log == ["start:int-0", "cancelled:int-0", "teardown"], log
+        assert sock.close_codes == [1011], sock.close_codes
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "control_pending.put" in msg and "head_method=session.interrupt" in msg and "head_id=int-0" in msg
+            for msg in warnings
+        ), warnings
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

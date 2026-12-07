@@ -9,7 +9,7 @@ import {
   JsonRpcGatewayClient,
   type ServerRequest,
   type ServerRequestHandler,
-  type UserDeviceDescriptor
+  type UserDeviceDeclaration
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
@@ -444,7 +444,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   /** Never to This device's own gateway: its tools already run here. */
-  protected override userDevice(): null | Promise<null | UserDeviceDescriptor> {
+  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
     const target = this.dialTarget()
 
     return target && reachesOtherMachine(target) ? deviceDeclaration() : null

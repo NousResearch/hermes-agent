@@ -12,7 +12,7 @@
 import type {
   DeviceAuthorizeResult,
   DeviceGrantScope,
-  UserDeviceDescriptor,
+  UserDeviceDeclaration,
   UserDeviceMode,
   UserDeviceState
 } from '@hermes/shared'
@@ -97,11 +97,15 @@ export async function setUserDeviceMode(mode: UserDeviceMode): Promise<void> {
   }
 }
 
-/** What a connection to another machine declares: the descriptor, or null when the setting is Off. */
-export async function deviceDeclaration(): Promise<null | UserDeviceDescriptor> {
+/**
+ * What a connection to another machine declares: the descriptor with the setting, Off included, so
+ * a backend that (re)connects while Off reports "turned off" rather than "not connected". Main still
+ * refuses every request while Off. Null only when there is no bridge to declare.
+ */
+export async function deviceDeclaration(): Promise<null | UserDeviceDeclaration> {
   const state = await loadUserDevice()
 
-  return state && state.mode !== 'off' ? { ...state.descriptor, mode: state.mode } : null
+  return state ? { ...state.descriptor, mode: state.mode } : null
 }
 
 /** A connection that declares; a setting change re-declares on every live one. */

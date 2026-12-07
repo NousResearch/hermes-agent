@@ -104,3 +104,21 @@ def test_windows_update_relaunch_keeps_the_host_after_its_record_is_gone(sticky_
     update_cmd_windows._relaunch_paused_gateways({}, token["unmapped"])
 
     assert _respawned_home(monkeypatch, sticky_named_profile, spawned[0]) == sticky_named_profile.resolve()
+
+
+def test_host_restart_helper_restarts_the_host(sticky_named_profile, monkeypatch):
+    """``/restart`` on the host: its detached helper runs a selector-less ``gateway restart`` on the root."""
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    monkeypatch.setenv("HERMES_HOME", str(sticky_named_profile))  # the host gateway runs on the root
+    helper_env = GatewayShutdownMixin._restart_watcher_env()
+    for key in list(os.environ):
+        if key not in helper_env:
+            monkeypatch.delenv(key)
+    for key, value in helper_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["hermes", "gateway", "restart"])
+    from hermes_cli.main import _apply_profile_override
+
+    _apply_profile_override()
+    assert Path(os.environ["HERMES_HOME"]).resolve() == sticky_named_profile.resolve()

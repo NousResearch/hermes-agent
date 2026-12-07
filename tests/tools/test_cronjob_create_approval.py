@@ -789,3 +789,34 @@ def test_a_relative_time_moving_while_the_card_waits_does_not_ask_again(cron_sto
         results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
     assert len(asked) == 1 and all(r["success"] for r in results)
     assert sorted(j["name"] for j in cron_store.load_jobs()) == ["Check-in", "Pack"]
+
+
+def test_a_shared_card_lists_at_most_ten_jobs_so_the_cli_can_toggle_each(cron_store, monkeypatch):
+    """Greptile: the classic CLI toggles with digits 1-9 and 0; an eleventh job goes on the next card."""
+    from tools.cronjob_consent import job_proposal_round
+    creates = [{**_CREATE, "name": f"Job {i}", "schedule": f"in {i + 1}h", "repeat": None} for i in range(11)]
+    asked = _asking_batch(monkeypatch, "once")
+    with job_proposal_round(_round_of(*creates)):
+        for c in creates:
+            registry.dispatch("cronjob_manage", c)
+    assert [len(jobs or [None]) for _k, _d, jobs, _p in asked] == [10, 1]
+    assert len(cron_store.load_jobs()) == 11
+
+
+def test_one_assistant_message_is_one_proposal_round_across_terminal_groups(monkeypatch):
+    """Greptile: create -> terminal -> create used to bind a round per group and show two cards."""
+    from agent import terminal_approval_batch, tool_executor
+    from tools import cronjob_consent
+    create = SimpleNamespace(function=SimpleNamespace(name="cronjob_manage", arguments=json.dumps(_CREATE)))
+    other = SimpleNamespace(function=SimpleNamespace(name="cronjob_manage", arguments=json.dumps(
+        {**_CREATE, "name": "Pack"})))
+    shell = SimpleNamespace(function=SimpleNamespace(name="terminal", arguments="{}"))
+    seen = []
+    monkeypatch.setattr(terminal_approval_batch, "terminal_approval_runs", lambda _a, calls: [calls[:1], calls[1:2], calls[2:]])
+    monkeypatch.setattr(terminal_approval_batch, "terminal_approval_batch", lambda *_a: contextlib.nullcontext())
+    monkeypatch.setattr(tool_executor, "_execute_tool_calls_sequential",
+                        lambda *_a, **_k: seen.append(cronjob_consent._round.get()))
+    tool_executor.execute_tool_calls_sequential(SimpleNamespace(), SimpleNamespace(tool_calls=[create, shell, other]),
+                                                [], "task", finalize=False)
+    assert len(seen) == 3 and seen[0] is not None and all(r is seen[0] for r in seen)
+    assert len(seen[0].creates) == 2

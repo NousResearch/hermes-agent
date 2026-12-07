@@ -78,6 +78,7 @@ def approval_when(job: dict[str, Any]) -> str:
 
 
 _ENDS_WALK_LIMIT = 1000
+_CARD_JOBS_MAX = 10  # the classic CLI toggles a job with its digit, 1-9 and 0
 
 
 def approval_ends(job: dict[str, Any]) -> str:
@@ -470,7 +471,7 @@ class NewJobConsent:
                     record = _dry_run(args)
                     if record is not None and not outward_reasons(record):
                         siblings.append((_key(args), record))
-        group = [(self.key, job), *siblings]
+        group = [(self.key, job), *siblings[:_CARD_JOBS_MAX - 1]]  # the rest get the next card
         if len(group) == 1:
             description = f"Schedule {_summary(job)}\n{_why(request)}"
         else:
@@ -483,7 +484,7 @@ class NewJobConsent:
                                     for i, (_k, j) in enumerate(group, 1)] if len(group) > 1 else None)
         except ScheduleDeclined:  # denied or unanswered: the card's other jobs are answered too, not re-asked
             if batch is not None:
-                for key, record in group[1:]:
+                for key, record in group:
                     batch.decided[key] = (False, _fingerprint(record))
             raise
         if result is None:
@@ -491,7 +492,7 @@ class NewJobConsent:
         include = result.get("include")
         kept = set(include) if include is not None else set(range(1, len(group) + 1))
         if batch is not None:
-            for i, (key, record) in enumerate(group[1:], 2):
+            for i, (key, record) in enumerate(group, 1):  # this job too: a later card must not list it again
                 batch.decided[key] = (i in kept, _fingerprint(record))
         if 1 not in kept:
             raise _declined("The user left this job out on the schedule card; nothing was saved. Do not retry it.")

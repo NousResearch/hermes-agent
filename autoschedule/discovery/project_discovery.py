@@ -473,7 +473,7 @@ class ProjectDiscoveryEngine:
 
             # Get last commit
             result = subprocess.run(
-                ["git", "log", "-1", "--format=%H|%s|%an|%ad"],
+                ["git", "log", "-1", "--format=%H%x1f%s%x1f%an%x1f%ad"],
                 cwd=root_path,
                 capture_output=True,
                 text=True,
@@ -481,7 +481,13 @@ class ProjectDiscoveryEngine:
                 check=False,
             )
             if result.returncode == 0:
-                parts = result.stdout.strip().split("|", 3)
+                # 0x1F (ASCII unit separator) cannot occur in a subject, author
+                # or date, so a pipe in the commit subject cannot shift the
+                # positional fields. `|` did exactly that: with `split("|", 3)`
+                # a subject containing a pipe still produced four parts but put
+                # the subject's tail into the author and the author into the
+                # date - silently, since the length check still passed.
+                parts = result.stdout.strip().split("\x1f", 3)
                 if len(parts) == 4:
                     metadata["last_commit"] = {
                         "hash": parts[0],

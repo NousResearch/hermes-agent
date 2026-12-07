@@ -98,6 +98,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
+import { $unitalkAgent, refreshUnitalkAgent } from '@/store/unitalk-agent'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -536,6 +537,10 @@ export const host = {
     model: readonlyAtom<string>($currentModel),
     /** Profile the live gateway is routed to. */
     profile: readonlyAtom<string>($activeGatewayProfile),
+    /** Signed-in Unitalk agent name (`/api/instance` → `instance.agentName`),
+     *  the presentation name of the `default` profile. Null while signed out
+     *  or still loading. */
+    unitalkAgentName: readonlyAtom<null | string>(computed($unitalkAgent, state => state.name)),
     /** Window geometry ({ width, height, narrow }). */
     viewport: readonlyAtom<ViewportRect>($viewport)
   },
@@ -549,6 +554,10 @@ export const host = {
   /** Toast into the app's notification stack. */
   notify,
   notifyError,
+
+  /** Re-fetch the signed-in Unitalk agent name (`/api/instance`); in-flight
+   *  reads are shared. Resolves when settled, never throws. */
+  refreshUnitalkAgent: () => refreshUnitalkAgent(),
 
   // NOTE: every host door is async-safe — wrapped so a sync throw from an
   // internal helper (e.g. no desktop bridge in a plain browser) becomes a

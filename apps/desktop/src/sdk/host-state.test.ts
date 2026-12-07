@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $gatewayState } from '@/store/session'
 import { $sessionStates, dropSessionState, publishSessionState } from '@/store/session-states'
+import { $unitalkAgent, resetUnitalkAgent } from '@/store/unitalk-agent'
 
 import { clearProfileBackend, profileBackendFeatures, setProfileBackend } from './profile-backend'
 
@@ -258,5 +259,19 @@ describe('host profile-backend entries', () => {
     expect(host.setProfileBackend).toBe(setProfileBackend)
     expect(host.clearProfileBackend).toBe(clearProfileBackend)
     expect(host.profileBackendFeatures).toBe(profileBackendFeatures)
+  })
+})
+
+describe('host.state.unitalkAgentName', () => {
+  afterEach(() => {
+    resetUnitalkAgent()
+  })
+
+  it('mirrors the signed-in Unitalk agent name from the store', () => {
+    $unitalkAgent.set({ error: null, name: null, status: 'loading' })
+    expect(host.state.unitalkAgentName.get()).toBeNull()
+
+    $unitalkAgent.set({ error: null, name: 'med-inc', status: 'ready' })
+    expect(host.state.unitalkAgentName.get()).toBe('med-inc')
   })
 })

@@ -8,6 +8,7 @@
  */
 
 import { host, useValue, Wordmark } from '@hermes/plugin-sdk'
+import { useEffect } from 'react'
 
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
@@ -63,7 +64,18 @@ export function BotChatEmpty({ sessionId }: { sessionId: string }) {
   const roster = useValue($lastRoster)
   const allMeta = useValue($botMeta)
   useValue(host.state.focusedStoredSessionId)
+  // The signed-in Unitalk agent name is the `default` profile's real identity —
+  // the one the sidebar and Settings already show. Load it here so an empty
+  // default chat names the agent, not the generic placeholder.
+  const agentName = useValue(host.state.unitalkAgentName)
   const bot = botForChat(roster, sessionId)
+  const isDefaultProfile = (bot?.name ?? '').trim().toLowerCase() === 'default'
+
+  useEffect(() => {
+    if (bot && isDefaultProfile && !agentName) {
+      void host.refreshUnitalkAgent?.()
+    }
+  }, [bot, isDefaultProfile, agentName])
 
   if (!bot) {
     return null
@@ -73,7 +85,7 @@ export function BotChatEmpty({ sessionId }: { sessionId: string }) {
   // the gateway it came from, so a plain by-name read misses the entry a
   // source-scoped bot's avatar actually lives under.
   const meta = botRosterMeta(bot, allMeta)
-  const name = displayName(bot, meta)
+  const name = isDefaultProfile && agentName ? agentName : displayName(bot, meta)
   const { color, image, shape } = botAppearance(bot.name, meta)
   // Same rule the rows use: keep a real photo or pet, drop the SVG backfill so
   // the math face can animate.

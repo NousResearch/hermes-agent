@@ -1,7 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { MarkdownTextContent } from './markdown-text'
+import { MarkdownImage, MarkdownTextContent } from './markdown-text'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const initialHermesDesktop = desktopWindow.hermesDesktop
@@ -65,5 +65,41 @@ describe('MarkdownTextContent local images', () => {
     await new Promise(resolve => setTimeout(resolve, 25))
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(screen.queryByRole('img')).toBeNull()
+  })
+
+  it.each([
+    '\\/attacker.example/share/pixel.png',
+    '/\\attacker.example\\share\\pixel.png',
+    '\\\\attacker.example\\share\\pixel.png',
+    '//attacker.example/share/pixel.png',
+    'file://attacker.example/share/pixel.png'
+  ])('MarkdownImage directly mounts no img for blocked remote target %s', async src => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,AAAA')
+    desktopWindow.hermesDesktop = { readFileDataUrl } as unknown as Window['hermesDesktop']
+
+    render(<MarkdownImage alt="pixel" src={src} />)
+
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
+  it('keeps an explicit click-to-open link for UNC media attachments without auto-reading', async () => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,AAAA')
+    const openExternal = vi.fn().mockResolvedValue({ ok: true })
+    desktopWindow.hermesDesktop = { openExternal, readFileDataUrl } as unknown as Window['hermesDesktop']
+
+    render(<MarkdownTextContent isRunning={false} text="[chart](#media:%5C%5Cnas%5Cshare%5Cchart.png)" />)
+
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(screen.queryByRole('img')).toBeNull()
+
+    const link = screen.getByRole('link', { name: 'Open chart.png' })
+    fireEvent.click(link)
+
+    expect(openExternal).toHaveBeenCalledWith('\\\\nas\\share\\chart.png')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
   })
 })

@@ -112,6 +112,7 @@ export function mediaMarkdownHref(path: string): string {
 
 const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
 const LOCAL_FILESYSTEM_IMAGE_TARGET_RE = /^(?:\/(?!(?:[/\\]|%2f|%5c))|~\/|[a-z]:[\\/])/i
+const REMOTE_UNC_OR_MIXED_PREFIX_RE = /^(?:[\\/]{2}|[\\/](?:%2f|%5c))/i
 
 /** Whether a markdown or tool image path targets the local filesystem rather
  *  than a remote UNC/SMB share (`\\host\share`, `file://host/...`,
@@ -145,10 +146,27 @@ export function isLocalFilesystemImageTarget(target: string): boolean {
 
     const nativePath = fileUrlToNativePath(trimmed)
 
-    return Boolean(nativePath && !/^(?:[\\/]{2}|[\\/](?:%2f|%5c))/i.test(nativePath))
+    return Boolean(nativePath && !REMOTE_UNC_OR_MIXED_PREFIX_RE.test(nativePath))
   }
 
   return LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(trimmed)
+}
+
+/** Whether a candidate image/media src names a remote UNC/SMB or remote-host
+ *  `file://` path (including mixed `\/`, `/\`, and percent-encoded separator
+ *  prefixes) that must not be auto-fetched on render. */
+export function isBlockedRemoteFileMediaPath(target: string): boolean {
+  const trimmed = target.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  if (REMOTE_UNC_OR_MIXED_PREFIX_RE.test(trimmed)) {
+    return true
+  }
+
+  return isFileMediaPath(trimmed) && !isLocalFilesystemImageTarget(trimmed)
 }
 
 export function mediaImageMarkdownHref(path: string): string {

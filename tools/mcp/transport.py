@@ -46,6 +46,7 @@ from tools.mcp.runtime import (
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
+from tools.mcp.request_budget import build_request_budget
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -119,6 +120,23 @@ def _mcp_proxy_mounts(httpx_mod, url: str, ssl_verify, client_cert, server_name:
     return mounts or None
 
 
+def _budget_transport_factory(httpx_mod, admit):
+    class _BudgetTransport(httpx_mod.AsyncBaseTransport):
+        def __init__(self, inner):
+            self._inner = inner
+
+        async def handle_async_request(self, request):
+            local_response = await admit(request)
+            if local_response is not None:
+                return local_response
+            return await self._inner.handle_async_request(request)
+
+        async def aclose(self):
+            await self._inner.aclose()
+
+    return _BudgetTransport
+
+
 def _build_mcp_http_client(
     httpx_mod,
     url: str,
@@ -131,13 +149,21 @@ def _build_mcp_http_client(
     strict_redirect_headers: bool = False,
     configured_header_names: Optional[set] = None,
     rejection_sink: Optional[dict] = None,
+    request_budget: Optional[dict] = None,
     server_name: str = "",
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
-    inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
+    transport = _make_mcp_body_cap_transport(httpx_mod, httpx_mod.AsyncHTTPTransport(verify=effective_verify))
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
+    budget = build_request_budget(request_budget, url, httpx_mod, rejection_sink)
+    if budget is not None:
+        admit, remember_cooldown = budget
+        wrap = _budget_transport_factory(httpx_mod, admit)
+        transport = wrap(transport)
+        if mounts is not None:
+            mounts = {pattern: wrap(inner) if inner is not None else None for pattern, inner in mounts.items()}
     build_client = _make_redirect_header_stripper(
         httpx_mod,
         httpx_mod.URL(url),
@@ -147,11 +173,16 @@ def _build_mcp_http_client(
     kwargs: dict = {
         "follow_redirects": True,
         "timeout": timeout,
-        "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
+        "transport": transport,
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
+    hooks = {}
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        hooks["response"] = [_make_http_rejection_recorder(rejection_sink)]
+    if budget is not None:
+        hooks.setdefault("response", []).append(remember_cooldown)
+    if hooks:
+        kwargs["event_hooks"] = hooks
     return build_client(**kwargs)
 
 

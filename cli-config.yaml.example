@@ -1653,6 +1653,9 @@ platform_toolsets:
 # HTTP servers (connect to a URL):
 #   url: the MCP server endpoint
 #   headers: HTTP headers (e.g., for authentication)
+#   request_budget: {per_minute: 60, per_hour: 600}  # optional
+#     Streamable HTTP on POSIX. Processes in the same profile share the
+#     endpoint's rolling quota and its HTTP 429 Retry-After cooldown.
 #
 # Optional per-server settings:
 #   timeout: tool call timeout in seconds (default: 120)

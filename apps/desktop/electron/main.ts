@@ -15171,7 +15171,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   merged.sort((a, b) => recency(b) - recency(a))
   const archivedOnly = searchParams.get('archived') === 'only'
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0 }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
 }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.

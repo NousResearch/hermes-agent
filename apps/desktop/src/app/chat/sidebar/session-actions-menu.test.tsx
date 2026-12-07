@@ -133,6 +133,7 @@ vi.mock('@/store/session', () => ({
   $unreadFinishedSessionIds: atom<string[]>([]),
   getSessionOwnerHints: vi.fn(() => []),
   markSessionRead: vi.fn(),
+  ownerLookupSessionRows: vi.fn(() => []),
   sessionMatchesStoredId: vi.fn(() => false),
   sessionPinId: vi.fn((s: { id: string }) => s.id),
   setSessions: vi.fn()

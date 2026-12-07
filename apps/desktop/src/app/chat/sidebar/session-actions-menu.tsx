@@ -75,7 +75,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, closeAllOpenSessionTiles, requestForOwnedSession } from '@/store/session-states'
 import { ackStoredSessionId } from '@/store/session-unread'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
@@ -145,13 +145,17 @@ export async function renameSessionPreferringRpc(
   // slice, not recents — a recents-only lookup misses them and the rename
   // falls through to the active gateway profile instead of the owning bot
   // profile (#126732). Resolve across every sidebar slice.
-  const resolvedProfile =
-    (profile ?? '').trim() ||
-    ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))?.profile ||
-    undefined
+  const requestedProfile = (profile ?? '').trim()
+  const matchedRow = ownerLookupSessionRows().find(
+    s =>
+      sessionMatchesStoredId(s, storedSessionId) &&
+      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+  )
+  const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
+  const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(ownerRoute, scope.profile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
@@ -160,8 +164,8 @@ export async function renameSessionPreferringRpc(
         .find(
           tile =>
             tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === ownerRoute?.connectionId &&
-            tile.ownerRoute?.profile === ownerRoute?.profile
+            tile.ownerRoute?.connectionId === resolvedOwner?.connectionId &&
+            tile.ownerRoute?.profile === resolvedOwner?.profile
         )?.runtimeId
 
   const gateway = activeGateway()
@@ -187,8 +191,8 @@ export async function renameSessionPreferringRpc(
     }
   }
 
-  return ownerRoute
-    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, ownerRoute)
+  return resolvedOwner
+    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, resolvedOwner)
     : renameSession(storedSessionId, title, resolvedProfile)
 }
 

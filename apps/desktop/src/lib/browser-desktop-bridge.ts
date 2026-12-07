@@ -19,6 +19,7 @@ import {
 import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
 import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
 import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
@@ -33,7 +34,7 @@ import { $connection } from '@/store/session'
 import { windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
-import { tagRegistrySessionResponse } from '../../electron/profile-session-routing'
+import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
 
 /**
  * Install a capability-limited Desktop bridge when the real renderer is served
@@ -109,6 +110,10 @@ export function installBrowserDesktopBridge(): boolean {
   // new chat read as two owners, which split one gateway's sessions into an unowned group and a
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor)
+    }
+
     const owner = request.connectionId || LOCAL_CONNECTION_ID
     const response = await browserApi<T>(bootstrapFor(owner), request)
 

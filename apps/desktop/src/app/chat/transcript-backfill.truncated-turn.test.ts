@@ -185,6 +185,42 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
       expect(recovered.applied).toBe(true)
       expect(countPrompts(recovered.messages, 'new command')).toBe(1)
     })
+
+    it('inserts uncovered sealed rows and overlays the live projection row on a prompt-omitted page', () => {
+      const projection: ChatMessage = {
+        id: 'assistant-inflight-live',
+        role: 'assistant',
+        pending: true,
+        parts: [{ type: 'text', text: 'Drafting summary' }]
+      }
+      const base = [...toChatMessages(newestPageRows), projection]
+      const tail: ChatMessage[] = [
+        { id: 'user-sub-long', role: 'user', parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+        {
+          id: 'assistant-sealed-1',
+          role: 'assistant',
+          pending: false,
+          parts: [liveTool('call-40'), liveTool('call-41'), liveTool('call-42')]
+        },
+        {
+          id: 'assistant-stream-2',
+          role: 'assistant',
+          pending: true,
+          parts: [liveTool('call-43', { pending: true }), { type: 'text', text: 'Drafting summary' }]
+        }
+      ]
+
+      const recovered = mergeInFlightMessages(base, tail, { keepPending: true })
+
+      expect(recovered.applied).toBe(true)
+      expect(recovered.streamId).toBe('assistant-inflight-live')
+      expect(countPrompts(recovered.messages)).toBe(0)
+      expect(recovered.messages.at(-1)?.id).toBe('assistant-inflight-live')
+      const allToolIds = recovered.messages.flatMap(message =>
+        message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+      )
+      expect(allToolIds).toEqual(['call-40', 'call-41', 'call-42', 'call-43'])
+    })
   })
 
   describe('warm reopen and background refresh on a prompt-omitted page', () => {

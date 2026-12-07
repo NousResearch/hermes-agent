@@ -3,17 +3,27 @@ import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
+import { $layoutEditRevealsHidden } from '@/components/pane-shell/edit-mode'
+import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activeTreeGroup,
   $hiddenTreePanes,
   $hoveredTreeGroup,
   $layoutTree,
-  shownPanesInGroup,
+  $narrowViewport,
+  isCollapsePane,
+  setTreeGroupTabStrip,
   tabStripTargetGroup,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import {
+  $workspaceMode,
+  $workspaceOwnerKey,
+  resolveRememberedActivePane,
+  workspaceScopeKey
+} from '@/components/pane-shell/workspace-scope'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
@@ -36,54 +46,92 @@ import {
   SETTINGS_ROUTE
 } from '../routes'
 
-/** Whether `view.toggleTabStrip` can act on a live zone from this window-wide menu.
- *  Classic keeps it everywhere; in the redesign, full pages (overlays and workspace pages)
- *  and Portal-fixed zones (chat, sidebar, side panel) have no toggleable tab strip, while
- *  docked zones that still honor `tabStrip` mode keep the row so a hidden strip stays reachable. */
-function useTabStripToggleAvailable(primaryOnly: boolean): boolean {
+/** Action for `view.toggleTabStrip` in this window-wide menu, or null when no
+ *  toggleable tab strip is reachable. Classic keeps the store's toggle everywhere;
+ *  in the redesign, full pages (overlays and workspace pages) and Portal-fixed zones
+ *  (chat, sidebar, side panel) omit the row, while docked zones that honor `tabStrip`
+ *  mode toggle against the exact same displayed panes used to qualify them. */
+function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
   const portal = usePortalShell()
   const { pathname } = useLocation()
   const workspaceIsPage = useStore($workspaceIsPage)
   const tree = useStore($layoutTree)
+  const workspaceMode = useStore($workspaceMode)
+  const workspaceOwnerKey = useStore($workspaceOwnerKey)
+  const hiddenPanes = useStore($hiddenTreePanes)
+  const narrow = useStore($narrowViewport)
+  const revealsHidden = useStore($layoutEditRevealsHidden)
+  const routeCollapsed = useStore($routeCollapsedPanes)
   useStore($activeTreeGroup)
   useStore($hoveredTreeGroup)
-  useStore($hiddenTreePanes)
-  useStore($routeCollapsedPanes)
   useStore($registryVersion)
 
   if (primaryOnly) {
-    return false
+    return null
   }
 
   if (!portal) {
-    return true
+    return () => void toggleTargetZoneTabStrip()
   }
 
-  if (isOverlayView(appViewForPath(pathname))) {
-    return false
+  const page = workspaceIsPage || isWorkspacePageRoute(pathname)
+
+  if (isOverlayView(appViewForPath(pathname)) || page) {
+    return null
   }
 
   const target = tabStripTargetGroup()
 
   if (!target) {
-    return false
+    return null
   }
 
-  const active = target.active ?? shownPanesInGroup(target)[0]
+  const registered = registry.getArea('panes')
+  const paneFor = (id: string) => registered.find(c => c.id === id)
+  // Match TreeGroup's paneShown visibility rule, including edit-mode reveal of toggle-hidden panes.
+  const shown = target.panes.filter(id => {
+    const pane = paneFor(id)
+
+    return (
+      Boolean(pane) &&
+      (revealsHidden || !hiddenPanes.has(id)) &&
+      !routeCollapsed.has(id) &&
+      !(narrow && paneChrome(pane).collapsible)
+    )
+  })
+  const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
+  const active = shown.includes(target.active)
+    ? target.active
+    : (resolveRememberedActivePane(memoryKey, shown) ?? shown[0])
 
   if (!active) {
-    return false
+    return null
   }
 
-  const activePane = registry.getArea('panes').find(c => c.id === active)
-  const page = workspaceIsPage || isWorkspacePageRoute(pathname)
+  const activePane = paneFor(active)
 
-  return !isPortalZoneStripless(target, {
-    active,
-    headerVeto: paneChrome(activePane).headerVeto,
-    tree,
-    workspaceIsPage: page
-  })
+  if (
+    isPortalZoneStripless(target, {
+      active,
+      headerVeto: paneChrome(activePane).headerVeto,
+      tree,
+      workspaceIsPage: page
+    })
+  ) {
+    return null
+  }
+
+  return () => {
+    const visible = tabStripVisibleForZone({
+      active,
+      isCollapsePane,
+      mode: target.tabStrip,
+      paneFor,
+      shown
+    })
+
+    setTreeGroupTabStrip(target.id, visible ? 'never' : 'always')
+  }
 }
 
 /** Bare right-click on app chrome: the window verbs (the old shell fallback). */
@@ -94,7 +142,7 @@ function shellSections(
   primaryOnly: boolean,
   statusbarStrip: boolean,
   profileRail: boolean,
-  tabStrip: boolean
+  onToggleTabStrip: (() => void) | null
 ): ReactNode[][] {
   const newChat = renderActionItem(kit, {
     icon: 'add',
@@ -165,12 +213,12 @@ function shellSections(
       // The pointer-only way back to a hidden tab strip: right-clicking the
       // shell reaches this menu from anywhere, including a zone that has no
       // chrome left to right-click.
-      tabStrip
+      onToggleTabStrip
         ? renderActionItem(kit, {
             icon: 'layout-menubar',
             key: 'shell-tabstrip',
             label: t.keybinds.actions['view.toggleTabStrip'],
-            onSelect: () => void toggleTargetZoneTabStrip()
+            onSelect: onToggleTabStrip
           })
         : null,
       settings
@@ -185,12 +233,14 @@ export function ShellMenuItems({ kit, primaryOnly = false }: { kit: MenuKit; pri
   const { t } = useI18n()
   const statusbarStrip = useStore($statusbarStripAvailable)
   const profileRail = useStore($profileRailAvailable)
-  const tabStrip = useTabStripToggleAvailable(primaryOnly)
+  const onToggleTabStrip = useTabStripToggleAction(primaryOnly)
 
-  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, tabStrip).map((section, index) => (
-    <div className="contents" key={index}>
-      {index > 0 && <kit.Separator />}
-      {section}
-    </div>
-  ))
+  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
+    (section, index) => (
+      <div className="contents" key={index}>
+        {index > 0 && <kit.Separator />}
+        {section}
+      </div>
+    )
+  )
 }

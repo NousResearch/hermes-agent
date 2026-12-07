@@ -279,6 +279,11 @@ export const zhHantAssistant = {
       copyFullResponse: '複製完整回覆',
       readAloudFullResponseHint: '按住 Shift 點擊：朗讀完整回覆',
       contentRefusedNotice: '此訊息被模型的安全篩選器拒絕 — 請改用其他問題重試。',
+      failedTurnRetry: {
+        before: '你的請求未被處理。',
+        action: '再次傳送',
+        after: '，如果你仍希望我執行它。'
+      },
       editMessage: '編輯訊息',
       pinPrompts: '固定提示',
       unpinPrompts: '取消固定提示',

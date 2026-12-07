@@ -7,6 +7,7 @@ import type {
   HermesApiRequest,
   HermesConnection
 } from '@/global'
+import { reachCloudMachine } from '@/lib/browser-cloud-open'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -351,6 +352,11 @@ export function createBrowserConnectionBridge({
             }
           }
         }
+
+        // Bring-up (the store gives it the source-switch budget): a Cloud machine is reached first by
+        // a request the user made, which wakes a sleeping one within its cold start, and a refused
+        // Nous login comes back as itself instead of a socket closed before its handshake.
+        await reachCloudMachine(relays!, payload.connectionId!)
 
         return relays!.connection(payload.connectionId!, payload.profile)
       }

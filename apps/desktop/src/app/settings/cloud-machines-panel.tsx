@@ -14,6 +14,7 @@ import { Loader } from '@/components/ui/loader'
 import type { DesktopRegistryConnection } from '@/global'
 import { Check, Cloud, Loader2, MoreHorizontal, RefreshCw } from '@/lib/icons'
 import { notifyError } from '@/store/notifications'
+import { startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
 
 import type {
@@ -204,7 +205,17 @@ function CloudAccountCard({ bridge, entry, publish, snapshot, use }: CloudAccoun
         }
       />
       <AccountMachines bridge={bridge} copy={copy} entry={entry} publish={publish} snapshot={snapshot} use={use} />
-      {scopeRequired && <ListRow description={copy.scopeRequiredHint} title={copy.signInAgain} />}
+      {scopeRequired && (
+        <ListRow
+          action={
+            <Button onClick={() => startManualProviderOAuth('nous')} size="sm" variant="outline">
+              {copy.signInNous}
+            </Button>
+          }
+          description={copy.scopeRequiredHint}
+          title={copy.signInAgain}
+        />
+      )}
     </SettingsCard>
   )
 }

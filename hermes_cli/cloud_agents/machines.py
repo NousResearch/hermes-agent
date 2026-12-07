@@ -23,6 +23,7 @@ of the snapshot and every install listing settles it.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -68,14 +69,30 @@ no_scope: dict[str, float] = {}
 SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"
 _SCOPE_MESSAGE = "Sign in to Nous again to open machines from this account."
+#: Accounts whose machine-pass exchange the portal refused for scope, by a digest of the login it
+#: refused: a listing may still succeed with that login (it is not proof of the scope), and the next
+#: sign-in is a new token, so the mark clears itself without a sign-in hook.
+no_pass: dict[str, str] = {}
 
 
-def note_refusal(account_id: str, exc: CloudAgentsError) -> None:
-    """Remember what a portal refusal says about *account_id* (no exchange, or no Cloud scope)."""
+def _login_digest(session: Session) -> str:
+    return hashlib.sha256(session.token.encode()).hexdigest()
+
+
+def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Session] = None) -> None:
+    """Remember what a portal refusal says about *account_id* (no exchange, or no Cloud scope).
+    With *session* (a refused machine-pass exchange), the refused login is remembered too."""
     if exc.code == "exchange_unsupported":
         no_exchange.add(account_id)
     elif exc.code == SCOPE_REFUSED:
         no_scope[account_id] = time.time()
+        if session is not None:
+            no_pass[account_id] = _login_digest(session)
+
+
+def pass_refused(account_id: str, session: Session) -> bool:
+    """The portal refused a machine pass for this very login (it lacks the Cloud scope)."""
+    return no_pass.get(account_id) == _login_digest(session)
 
 
 def listing(account_id: str) -> AccountListing:
@@ -250,8 +267,11 @@ def _state(entry: AccountListing) -> str:
     return "ready" if entry.listed_at is not None else "idle"
 
 
-def _account_snapshot(account: Account, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+def _account_snapshot(account: Account, session: Session, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
     entry = listing(account.id)
+    if entry.error_code is None and pass_refused(account.id, session):
+        # Listed fine, but this login cannot open them: the card asks for a new sign-in.
+        entry = replace(entry, error_code=SCOPE_REQUIRED)
     machines = [_machine(m, account.id, rows, is_self) for m in entry.machines]
     if entry.listed_at is not None:
         machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
@@ -270,7 +290,7 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
         _settle_install(install)
     rows = store.read_registry()["connections"]
     return {"portalBaseUrl": accounts.portal_base_url(),
-            "accounts": [_account_snapshot(a, rows, is_self) for a, _s in pairs],
+            "accounts": [_account_snapshot(a, s, rows, is_self) for a, s in pairs],
             "self": {"machineId": is_self.machine_id}}
 
 
@@ -280,3 +300,4 @@ def forget(account_id: str) -> None:
         _landed.pop(account_id, None)
     no_exchange.discard(account_id)
     no_scope.pop(account_id, None)
+    no_pass.pop(account_id, None)

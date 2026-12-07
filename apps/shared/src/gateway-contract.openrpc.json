@@ -50936,7 +50936,7 @@
       },
       "VaultUpdateParams": {
         "additionalProperties": false,
-        "description": "A field left out keeps its stored value; ``secret`` is partial (a blank password keeps the\nsaved one). ``kind`` is fixed at creation. The result carries only the id.",
+        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id.",
         "properties": {
           "profile": {
             "anyOf": [

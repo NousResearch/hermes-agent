@@ -805,7 +805,7 @@ function toolPreviewTarget(toolName: string, args: Record<string, unknown>, resu
 
 function toolImageUrl(args: Record<string, unknown>, result: Record<string, unknown>): string {
   const candidate =
-    firstStringField(result, ['image_url', 'url', 'path', 'image_path']) ||
+    firstStringField(result, ['image_url', 'screenshot_path', 'url', 'path', 'image_path']) ||
     firstStringField(args, ['image_url', 'url', 'path'])
 
   if (!candidate) {

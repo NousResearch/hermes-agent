@@ -2,7 +2,7 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { mediaDisplayLabel, mediaKind, mediaMarkdownHref } from '@/lib/media'
+import { mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
@@ -213,26 +213,25 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 // Markdown links whose target is a filesystem path on the agent's machine:
 // `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
 // `[todo](~/todo.md)`, `[log](C:\logs\run.txt)`. Negative lookbehind keeps
-// image syntax (`![alt](path)`) on its existing inline pipeline. Plain
+// image syntax (`![alt](path)`) on FILE_IMAGE_RE below so images keep their
+// alt text and render through MarkdownImage instead of file cards. Plain
 // targets exclude `)`/whitespace, matching how LLMs actually emit these;
 // CommonMark angle-bracket destinations (`[notes](<~/My Notes/todo.md>`) are
 // matched separately so paths with spaces route to the preview pipeline too
 // (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
 const FILE_LINK_RE =
-  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
+  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
-// Image markdown whose source is a path on the agent's machine in a shape
-// Streamdown's URL hardening blocks (`file:` URLs, `~/`, Windows drive and
-// UNC paths; a drive letter parses as a URL scheme): `![chart](D:\out\a.png)`
-// rendered "Image blocked". These ride the `#media:` door instead, which
-// resolves the path at view time like any delivered file. A POSIX `/…` source
-// already passes hardening and stays on the inline image path.
-const LOCAL_IMAGE_SOURCE = String.raw`(?:file:|~\/|[a-z]:[\\/]|\\\\)`
-
-const LOCAL_IMAGE_MARKDOWN_RE = new RegExp(
-  String.raw`!\[([^\]\n]*(?:\\.[^\]\n]*)*)\]\(\s*(<${LOCAL_IMAGE_SOURCE}[^>\n]+>|${LOCAL_IMAGE_SOURCE}[^\s)\n]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
-  'gi'
-)
+// Markdown images whose target is a filesystem path on the agent's machine:
+// `![shot](/tmp/shot.png)`, `![shot](file:///tmp/shot.png)`,
+// `![shot](~/Desktop/shot.png)`, `![shot](C:\Users\me\shot.png)`,
+// `![shot](</tmp/Screenshot 2026-12-07.png>)`. Streamdown's rehype-sanitize
+// and rehype-harden strip `file:`/`C:`/`\\` and block `~/` relative image
+// URLs into `[Image blocked: ...]` before MarkdownImage ever runs, and
+// percent-encode spaces inside `<...>`. Routing them through `#media-image:`
+// preserves alt text and literal spaces while resolving the image at view time.
+const FILE_IMAGE_RE =
+  /!\[(?<alt>[^\]\n]*)\]\((?<target>(?:<(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)[^>]*>)|(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)[^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/gi
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task
 // brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here
@@ -523,22 +522,20 @@ function escapeUnknownHtmlLikeTags(text: string): string {
 // reads the file directly, remote fetches it over the authenticated /api/fs
 // bridge — so the same transcript works from every machine that opens it.
 function routeFileLinksToPreview(text: string): string {
-  return text.replace(FILE_LINK_RE, (match: string, ...args: unknown[]) => {
+  const withImages = text.replace(FILE_IMAGE_RE, (_match: string, ...args: unknown[]) => {
+    const groups = args.at(-1) as { alt: string; target: string }
+    const target = groups.target.replace(/^<|>$/g, '')
+
+    return `[${groups.alt}](${mediaImageMarkdownHref(target)})`
+  })
+
+  return withImages.replace(FILE_LINK_RE, (_match: string, ...args: unknown[]) => {
     const groups = args.at(-1) as { label: string; target: string }
     const target = groups.target.replace(/^<|>$/g, '')
 
     const href = mediaKind(target) === 'file' ? previewMarkdownHref(target) : mediaMarkdownHref(target)
 
     return `[${groups.label}](${href})`
-  })
-}
-
-function rewriteLocalImageMarkdown(text: string): string {
-  return text.replace(LOCAL_IMAGE_MARKDOWN_RE, (_, alt: string, destination: string) => {
-    const path = destination.startsWith('<') && destination.endsWith('>') ? destination.slice(1, -1) : destination
-    const label = alt || mediaDisplayLabel(path)
-
-    return `[${label}](${mediaMarkdownHref(path)})`
   })
 }
 
@@ -603,7 +600,7 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
       autoLinkRawUrls(
         routeFileLinksToPreview(
           escapeUnknownHtmlLikeTags(
-            rewriteLocalImageMarkdown(segment)
+            segment
               .replace(/`{3,}/g, '')
               .replace(CITATION_TRANSPORT_MARKER_RE, '')
               .replace(CITATION_MARKER_RE, marker => {

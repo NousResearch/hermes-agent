@@ -203,6 +203,7 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('`![Iceland](file:///tmp/iceland.png)`')
     expect(output).toContain('![Iceland](D:\\out\\iceland.png)')
     expect(output).not.toContain('#media:')
+    expect(output).not.toContain('#media-image:')
   })
 
   it('strips orphan numeric citation markers outside code spans', () => {

@@ -143,7 +143,8 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
     returns ``None``: single-use consent covers only the leader's execution,
     so the caller must issue a fresh prompt. Hooks fire with ``coalesced=True``
     so observers see the follower's lifecycle without a duplicate prompt."""
-    _ctx._fire_approval_hook("pre_approval_request", **payload, coalesced=True)
+    hook_kwargs = {**payload, **_ctx.approval_hook_identity(payload, request_id=leader.data["request_id"])}
+    _ctx._fire_approval_hook("pre_approval_request", **hook_kwargs, coalesced=True)
     # The leader's captured timeout (when stamped), so a config edit mid-wait can't end the follower first.
     state = _poll_event(leader.event, session_key, timeout_s=leader.data.get("timeout_s"),
                         interrupt_log="Coalesced approval wait interrupted — "
@@ -163,7 +164,7 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
         # The post hook fires for the fresh prompt's own lifecycle, not here.
         return None
     extra = {"cancelled": cancelled} if cancelled else {}
-    return _finish(payload, resolved, choice, getattr(leader, "reason", None), coalesced=True, **extra)
+    return _finish(hook_kwargs, resolved, choice, getattr(leader, "reason", None), coalesced=True, **extra)
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
@@ -227,6 +228,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         adopted = _await_coalesced_leader(session_key, leader, payload)
         if adopted is not None:
             return adopted
+
+    # Only a prompt that will be sent uses our entry's ID, not the leader's.
+    payload.update(_ctx.approval_hook_identity(payload, request_id=entry.data["request_id"]))
 
     def _drop_entry(state: str) -> str | None:
         """Leave the queue and return the choice committed so far. Reading ``entry.result`` and

@@ -359,6 +359,7 @@ def request_elicitation_consent(message: str, description: str, *,
     # wait settles for observers on the early fail-closed return too.
     hook_kwargs = dict(command=message, description=description, pattern_key="mcp_elicitation",
                        pattern_keys=["mcp_elicitation"], session_key=session_key, surface=surface)
+    hook_kwargs.update(_ctx.approval_hook_identity(hook_kwargs))
     _ctx._fire_approval_hook("pre_approval_request", **hook_kwargs)
     hook_choice = "cancelled"
     try:

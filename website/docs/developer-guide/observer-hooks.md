@@ -261,6 +261,25 @@ Approval hooks describe dangerous-command approval prompts:
 Common fields include `command`, `description`, `pattern_key`,
 `pattern_keys`, `session_key`, and `surface`.
 
+- `request_id` is the same on the pre and post hooks for one prompt; on the
+  gateway, it matches the `request_id` sent to the client (coalesced followers
+  use the leader's ID until they get their own prompt).
+- `request_digest` is the same on the pre and post hooks and is the SHA-256 of
+  compact, sorted-key JSON containing `request_id` and the six fields above
+  as the observer sees them; it is for correlation, not a signature or an
+  authorization input.
+
+Plugin transports report their existing `ApprovalRequest` ID and digest,
+which use the transport's canonical fields instead. On other surfaces, if
+generating the identity fails, the hooks still fire without the unavailable
+ID or digest; the approval decision is unaffected.
+
+A gateway follower whose leader was answered `once` emits a pre hook with the leader's
+ID and `coalesced=True` but no post, then re-prompts under its own ID; a `surface="smart"`
+pre hook has no post when the verdict escalates to a human prompt, which emits its own pair.
+The observer digest hashes only fields already in the hook payload, exposing no additional
+input data; where observers receive unredacted text, the digest hashes that same text.
+
 `post_approval_response` also includes `choice`, with values such as `once`,
 `session`, `always`, `deny`, `timeout`, and `cancelled` (nobody answered: the prompt
 was withdrawn — turn interrupted or ended — or never reached the user on the CLI).

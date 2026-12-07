@@ -6,8 +6,12 @@ gate in :mod:`approval.gate`.
 """
 
 import contextvars
+import hashlib
+import json
 import logging
 import os
+import uuid
+
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
@@ -52,6 +56,26 @@ def _is_interactive_cli() -> bool:
     """True for an interactive CLI/ACP session (contextvar first, env fallback)."""
     ctx_val = _hermes_interactive_ctx.get()
     return is_truthy_value(ctx_val) if ctx_val is not None else env_var_enabled("HERMES_INTERACTIVE")
+
+
+def approval_hook_identity(hook_kwargs: dict, request_id: str | None = None) -> dict:
+    """Bind the ID to the text the observer saw (already redacted where applicable).
+
+    This digest is for correlation, not a signature or an authorization input.
+    Nothing in the approval decision reads it. If identity creation fails, the
+    hooks still fire with whatever identity fields could be computed.
+    """
+    identity = {}
+    try:
+        identity["request_id"] = uuid.uuid4().hex if request_id is None else request_id
+        fields = {key: hook_kwargs[key] for key in (
+            "command", "description", "pattern_key", "pattern_keys", "session_key", "surface",
+        )}
+        canonical = json.dumps({**fields, **identity}, sort_keys=True, separators=(",", ":"))
+        identity["request_digest"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    except Exception:
+        logger.debug("Approval hook identity generation failed", exc_info=True)
+    return identity
 
 
 def _fire_approval_hook(hook_name: str, **kwargs) -> None:

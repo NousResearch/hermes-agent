@@ -1537,6 +1537,35 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('warns when a non-sending command cannot drop the image it was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) => {
+            if (method === 'slash.exec') {
+              return Promise.resolve({ type: 'exec', output: 'done' })
+            }
+
+            return method === 'image.detach' ? Promise.reject(new Error('socket closed')) : Promise.resolve({})
+          })
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    createSlashHandler(ctx)('/zzz', {
+      attachments: [],
+      expand: (text: string) => text,
+      images: [{ path: '/a.png', sid: 'sess' }]
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('warning: could not drop a.png — it may still be sent')
+    })
+  })
+
   it('keeps the images a sending command carries into the turn', async () => {
     patchUiState({ sid: 'sess' })
     const ctx = buildCtx({

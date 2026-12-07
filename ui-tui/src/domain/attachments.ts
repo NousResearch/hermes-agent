@@ -17,6 +17,9 @@ import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
  */
 export const imageToken = (index: number) => t('libText.attachments.imageToken', index)
 
+/** The file name of a staged image, for messages that must stay one line. */
+export const imageName = (path: string) => path.split(/[\\/]/).pop() || path
+
 export const imageAttachments = (value: string, tokens: ComposerToken[]): ImageAttachment[] =>
   tokens.flatMap(token => token.kind === 'image' && token.mime && value.includes(token.label)
     ? [{ path: token.path, mime: token.mime }] : [])

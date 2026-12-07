@@ -13,7 +13,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
-import { droppedTokens, imageToken, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
+import { droppedTokens, imageName, imageToken, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 import { useInputHistory } from '../hooks/useInputHistory.js'
@@ -270,7 +270,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         return Promise.resolve()
       }
 
-      const name = path.split(/[\\/]/).pop() || path
+      const name = imageName(path)
 
       return gw.request<{ detached?: boolean }>('image.detach', { path, session_id: target })
         .then(reply => {

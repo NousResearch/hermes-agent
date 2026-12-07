@@ -2,6 +2,7 @@ import type { SlashExecResponse } from '@hermes/shared/gateway-types'
 import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
+import { imageName } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { launchWidget } from '../sdk/host.js'
@@ -108,12 +109,25 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       // By PATH, not by `attachments`: that list is built by `imageAttachments`, which drops every
       // token without a MIME hint — and the gateway's attach replies carry none. `images` also
       // remembers which session each was staged in, so a switch or fork cannot mis-target the drop.
+      // A refusal is reported: the composer is already cleared, so silence would read as success.
       for (const image of submission?.images ?? []) {
         const target = image.sid ?? sid
 
-        if (target) {
-          void gw.request('image.detach', { path: image.path, session_id: target }).catch(() => undefined)
+        if (!target) {
+          continue
         }
+
+        const name = imageName(image.path)
+
+        void gw.request<{ detached?: boolean }>('image.detach', { path: image.path, session_id: target })
+          .then(reply => {
+            if (reply?.detached === false) {
+              sys(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+            }
+          })
+          .catch(() => {
+            sys(`warning: could not drop ${name} — it may still be sent`)
+          })
       }
     }
 

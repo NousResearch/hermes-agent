@@ -50,6 +50,7 @@ describe('quickComposerReducer', () => {
   it('starts visible, empty, DISCONNECTED, and targeting the current chat', () => {
     expect(initialQuickComposerState).toEqual({
       connected: false,
+      defaultTarget: QUICK_TARGET_CURRENT,
       draft: '',
       error: null,
       lastSubmitText: '',
@@ -218,6 +219,71 @@ describe('quickComposerReducer', () => {
     expect(state.draft).toBe('')
     expect(state.target).toBe(QUICK_TARGET_CURRENT)
     expect(state.visible).toBe(false)
+  })
+
+  it('a summon resets the picker to the saved default target', () => {
+    const { state } = run([connect, { defaultTarget: QUICK_TARGET_NEW, type: 'shown' }])
+
+    expect(state.defaultTarget).toBe(QUICK_TARGET_NEW)
+    expect(state.target).toBe(QUICK_TARGET_NEW)
+  })
+
+  it('a summon from an older shell without a payload keeps the last known default', () => {
+    const { state } = run([
+      connect,
+      { defaultTarget: QUICK_TARGET_NEW, type: 'defaults' },
+      { target: 's1', type: 'target' },
+      { type: 'dismiss' },
+      { type: 'shown' }
+    ])
+
+    expect(state.target).toBe(QUICK_TARGET_NEW)
+  })
+
+  it('with a new-session default, a plain submit goes to a new session', () => {
+    const { sent } = run([
+      connect,
+      { defaultTarget: QUICK_TARGET_NEW, type: 'shown' },
+      { draft: 'start fresh', type: 'edit' },
+      { type: 'submit' }
+    ])
+
+    expect(sent).toEqual([{ target: QUICK_TARGET_NEW, text: 'start fresh' }])
+  })
+
+  it('dismiss resets the picker to the default target, not always the current chat', () => {
+    const { state } = run([
+      connect,
+      { defaultTarget: QUICK_TARGET_NEW, type: 'shown' },
+      { target: 's1', type: 'target' },
+      { type: 'dismiss' }
+    ])
+
+    expect(state.target).toBe(QUICK_TARGET_NEW)
+  })
+
+  it('a picked session that vanishes falls back to the default target', () => {
+    const { state } = run([
+      connect,
+      { defaultTarget: QUICK_TARGET_NEW, type: 'shown' },
+      { target: 's2', type: 'target' },
+      { connected: true, sessions: [{ id: 's1', title: 'Fix the build' }], type: 'state' }
+    ])
+
+    expect(state.target).toBe(QUICK_TARGET_NEW)
+  })
+
+  it('a late settings read adopts the default only while the user has not picked a target', () => {
+    const untouched = run([connect, { defaultTarget: QUICK_TARGET_NEW, type: 'defaults' }])
+    expect(untouched.state.target).toBe(QUICK_TARGET_NEW)
+
+    const picked = run([
+      connect,
+      { target: 's1', type: 'target' },
+      { defaultTarget: QUICK_TARGET_NEW, type: 'defaults' }
+    ])
+    expect(picked.state.defaultTarget).toBe(QUICK_TARGET_NEW)
+    expect(picked.state.target).toBe('s1')
   })
 
   it('blur dismisses without sending', () => {
@@ -466,7 +532,13 @@ describe('Quick Entry settings bridge', () => {
   const initialHermesDesktop = desktopWindow.hermesDesktop
   const initialState = $quickEntry.get()
 
-  const status = (shortcut: string): QuickEntryStatus => ({ enabled: true, error: null, registered: true, shortcut })
+  const status = (shortcut: string): QuickEntryStatus => ({
+    defaultTarget: 'current',
+    enabled: true,
+    error: null,
+    registered: true,
+    shortcut
+  })
 
   afterEach(() => {
     if (initialHermesDesktop) {
@@ -497,6 +569,21 @@ describe('Quick Entry settings bridge', () => {
     const adopted = $quickEntry.get()
     await saveQuickEntrySettings({ enabled: false })
     expect($quickEntry.get()).toBe(adopted)
+  })
+
+  it('reads and writes the default target, treating an older shell without it as current', async () => {
+    const getSettings = vi
+      .fn()
+      .mockResolvedValue({ enabled: true, error: null, registered: true, shortcut: 'Alt+Space' })
+    const setSettings = vi.fn().mockResolvedValue({ ...status('Alt+Space'), defaultTarget: 'new' })
+
+    desktopWindow.hermesDesktop = { quickEntry: { getSettings, setSettings } } as unknown as Window['hermesDesktop']
+
+    await loadQuickEntrySettings()
+    expect($quickEntry.get().defaultTarget).toBe('current')
+    await saveQuickEntrySettings({ defaultTarget: 'new' })
+    expect(setSettings).toHaveBeenCalledWith({ defaultTarget: 'new' })
+    expect($quickEntry.get().defaultTarget).toBe('new')
   })
 
   it('changes nothing where the shell has no Quick Entry bridge', async () => {

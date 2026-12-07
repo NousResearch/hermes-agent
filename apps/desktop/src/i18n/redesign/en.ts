@@ -249,6 +249,9 @@ export const enRedesign: RedesignOverlay = {
       gateway: 'Machine connection...',
       sessions: 'Search archived chats...'
     },
+    quickEntry: {
+      defaultTargetNew: 'New chat'
+    },
     appearance: {
       reactionsDesc: 'iMessage-style emoji tapbacks — react to messages, and the agent can react to yours.',
       tipsDesc:

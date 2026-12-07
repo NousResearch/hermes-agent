@@ -1084,6 +1084,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       active: string
       takenBy: string
       invalidShortcut: string
+      defaultTargetTitle: string
+      defaultTargetDesc: string
+      defaultTargetCurrent: string
+      defaultTargetNew: string
     }
     credentials: {
       pasteKey: string

@@ -2,16 +2,20 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { isSubmitEnter } from '@/lib/ime'
+import { cn } from '@/lib/utils'
 import {
   $quickEntry,
   canUseQuickEntry,
   loadQuickEntrySettings,
   QUICK_ENTRY_DEFAULT_SHORTCUT,
+  quickEntryDefaultTarget,
   saveQuickEntrySettings
 } from '@/store/quick-entry'
 
+import { CONTROL_TEXT } from './constants'
 import { ListRow, ToggleRow } from './primitives'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
@@ -101,6 +105,26 @@ export function QuickEntrySettings() {
         description={q.shortcutDesc}
         id={settingElementId(SETTING_IDS.advanced.quickEntryShortcut)}
         title={q.shortcutTitle}
+      />
+      <ListRow
+        action={
+          <Select
+            disabled={!state.enabled}
+            onValueChange={value => void saveQuickEntrySettings({ defaultTarget: quickEntryDefaultTarget(value) })}
+            value={state.defaultTarget}
+          >
+            <SelectTrigger aria-label={q.defaultTargetTitle} className={cn('h-8', CONTROL_TEXT)}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="current">{q.defaultTargetCurrent}</SelectItem>
+              <SelectItem value="new">{q.defaultTargetNew}</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+        description={q.defaultTargetDesc}
+        id={settingElementId(SETTING_IDS.advanced.quickEntryDefaultTarget)}
+        title={q.defaultTargetTitle}
       />
     </>
   )

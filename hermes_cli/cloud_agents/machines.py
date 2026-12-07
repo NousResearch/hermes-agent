@@ -64,7 +64,7 @@ no_exchange: set[str] = set()
 #: login made before the scope existed), with when the portal said so. The account shows
 #: ``errorCode: cloud_scope_required`` (``canConnect``/``canCreate`` false) and re-lists on the normal
 #: schedule, not on every snapshot, until a listing succeeds. The portal adds the scope only at a
-#: consented sign-in, never on refresh: ``hermes portal login`` (or the Providers page) clears it.
+#: consented sign-in, never on refresh: ``hermes auth add nous`` (or the Providers page) clears it.
 no_scope: dict[str, float] = {}
 SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"

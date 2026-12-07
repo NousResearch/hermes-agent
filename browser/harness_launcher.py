@@ -53,7 +53,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     (#157913). ``activate`` is an ``ACTIVATE_*`` mode of the screenshot module at ``shot_path``."""
     read: set[str] = set()
     as_approved = _approval_check(pins, read)
-    _helpers_from_source(as_approved)
+    _helpers_from_source(as_approved, lambda: _require_read(pins, read))
     if pins is not None:
         _pin_env(as_approved, harness_only=True)
         _pin_daemon(pins)
@@ -96,15 +96,17 @@ def _require_read(pins: Pins, read: set[str]) -> None:
                      "again.")
 
 
-def _helpers_from_source(as_approved: Callable[[str, bytes], bytes]) -> None:
-    """The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it."""
+def _helpers_from_source(as_approved: Callable[[str, bytes], bytes], all_read: Callable[[], None]) -> None:
+    """The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it, and
+    only after ``all_read`` passes: the harness loads .env before the helpers, so they never run without it."""
     get_code = importlib.machinery.SourceFileLoader.get_code
 
     def helpers_get_code(self, fullname):
         if fullname != _HELPERS_MODULE:
             return get_code(self, fullname)
-        return compile(as_approved("agent_helpers.py", self.get_data(self.path)), self.path, "exec",
-                       dont_inherit=True)
+        source = as_approved("agent_helpers.py", self.get_data(self.path))
+        all_read()
+        return compile(source, self.path, "exec", dont_inherit=True)
     importlib.machinery.SourceFileLoader.get_code = helpers_get_code
 
 

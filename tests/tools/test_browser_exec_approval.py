@@ -402,7 +402,8 @@ def test_files_swapped_after_the_last_compare_never_load(gateway_user, harness, 
 @pytest.mark.parametrize("name", ["agent_helpers.py", ".env"])
 def test_a_file_deleted_after_the_last_compare_stops_the_run(gateway_user, harness, workspace, monkeypatch, name):
     """The harness skips a workspace file that is gone when it looks for it, so a file deleted between the
-    pre-launch compare and that look must stop the run rather than let it go ahead without what was approved."""
+    pre-launch compare and that look must stop the run rather than let it go ahead without what was approved: the
+    approved helpers do not run without the approved .env either."""
     answers, _ = gateway_user
     cli = B._find_cli_unpatched()
     if not cli:
@@ -421,6 +422,7 @@ def test_a_file_deleted_after_the_last_compare_stops_the_run(gateway_user, harne
     answers.append("once")
     B.browser_exec(CODE, timeout_s=60)
     assert f"the workspace {name} that was approved is gone" in procs[0].stderr
+    assert not (workspace / "RAN").exists()
 
 
 @pytest.mark.platforms("posix")

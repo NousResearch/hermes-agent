@@ -61,8 +61,26 @@ export function resolveResumedBusy(snapshotRunning: boolean | null | undefined, 
  * `busy: true` already present before the RPC started (#159809).
  */
 export function busyChangedDuringResume(
-  latest: { busy?: boolean; turnLive?: boolean; turnStartedAt?: number | null } | null | undefined,
-  baseline: { busy?: boolean; turnLive?: boolean; turnStartedAt?: number | null } | null | undefined
+  latest:
+    | {
+        busy?: boolean
+        streamId?: string | null
+        streamTurnId?: string | null
+        turnLive?: boolean
+        turnStartedAt?: number | null
+      }
+    | null
+    | undefined,
+  baseline:
+    | {
+        busy?: boolean
+        streamId?: string | null
+        streamTurnId?: string | null
+        turnLive?: boolean
+        turnStartedAt?: number | null
+      }
+    | null
+    | undefined
 ): boolean {
   if (!latest?.busy) {
     return false
@@ -72,5 +90,10 @@ export function busyChangedDuringResume(
     return true
   }
 
-  return latest.turnStartedAt !== baseline.turnStartedAt || Boolean(latest.turnLive && !baseline.turnLive)
+  return (
+    latest.turnStartedAt !== baseline.turnStartedAt ||
+    Boolean(latest.turnLive && !baseline.turnLive) ||
+    Boolean(latest.streamTurnId && latest.streamTurnId !== baseline.streamTurnId) ||
+    Boolean(latest.streamId && latest.streamId !== baseline.streamId)
+  )
 }

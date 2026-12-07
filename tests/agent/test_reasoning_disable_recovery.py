@@ -209,3 +209,8 @@ def test_listed_level_is_one_the_entry_clamp_keeps(monkeypatch):
     _recover(agent, _LLAMACPP_TEMPLATE_400.replace("low, high, xhigh", "low, high"))
     assert clamp_chat_reasoning(_wire_reasoning_config(agent), agent.model, agent.base_url) == {"enabled": True, "effort": "high"}
 
+
+def test_unsupported_levels_list_is_not_read_as_accepted():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort 'high' rejected, unsupported levels: medium, low") == ()
+    assert rejection_listed_efforts("unsupported levels: medium; supported levels: low, high") == ("low", "high")

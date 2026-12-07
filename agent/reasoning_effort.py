@@ -247,7 +247,7 @@ def route_effort(
 # The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is
 # not supported by the chat template, supported levels: low, high, xhigh', #164122): the levels the
 # template renders distinctly. Closed-set enum wordings ("must be one of") keep the route default.
-_REJECTION_LEVEL_LIST_RE = re.compile(r"supported levels?\s*:\s*([\w ,]+)")
+_REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,]+)")  # never "unsupported levels:"
 
 
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:

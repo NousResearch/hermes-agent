@@ -194,3 +194,61 @@ def test_build_print_reads_the_registered_entry_requirements(paired_gateway):
     assert after.ready is True and before.differs(after) and not after.differs(before)
     assert platform_build_print(platform, config, None).ready is None  # config-only print: not taken
     assert Path(home / ".env").read_text(encoding="utf-8") == ""
+
+
+def test_multiplex_primary_build_print_scopes_home_and_secrets(tmp_path, monkeypatch):
+    """Under multiplex (including a gateway launched from a named profile), ``_primary_build_print``
+    and ``_read_primary_platforms`` evaluate ``check_fn`` inside the default profile's runtime scope
+    so ``get_hermes_home()`` and ``get_secret()`` read the default profile, not the launch profile."""
+    from agent.secret_scope import get_secret
+    from gateway.config import GatewayConfig
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / "root"
+    work = root / "profiles" / "work"
+    for d in (root, work):
+        d.mkdir(parents=True)
+        (d / "config.yaml").write_text(f"platforms:\n  {_NAME}:\n    enabled: true\n", encoding="utf-8")
+        (d / ".env").write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("HERMES_HOME", str(work))
+    monkeypatch.setenv("HERMES_DEFAULT_HOME", str(root))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setattr("gateway.run_platform_reconcile.load_platform_config_strict",
+                        lambda: GatewayConfig(platforms={Platform(_NAME): PlatformConfig(enabled=True)}))
+
+    seen: list[tuple[str, str]] = []
+
+    def check_fn():
+        home = get_hermes_home()
+        tok = get_secret("PAIRCHAT_SECRET", "")
+        seen.append((str(home), tok))
+        return (home / "pairing.json").exists() and tok == "ok-secret"
+
+    platform_registry.register(PlatformEntry(
+        name=_NAME, label="Pair Chat", adapter_factory=lambda cfg: None,
+        check_fn=check_fn, source="plugin",
+    ))
+    try:
+        runner = GatewayRunner(GatewayConfig(platforms={Platform(_NAME): PlatformConfig(enabled=True)},
+                                             multiplex_profiles=True))
+        platform = Platform(_NAME)
+        cfg = PlatformConfig(enabled=True)
+
+        # Before pairing.json + secret exist in default root: ready is False, evaluated under root.
+        bp_before = runner._primary_build_print(platform, cfg)
+        assert bp_before.ready is False
+        assert seen[-1] == (str(root), "")
+
+        # Populate default root (work remains empty) and read via _read_primary_platforms.
+        (root / "pairing.json").write_text("{}\n", encoding="utf-8")
+        (root / ".env").write_text("PAIRCHAT_SECRET=ok-secret\n", encoding="utf-8")
+        _fresh, prints, _blocked, _installed = runner._read_primary_platforms(root, [])
+        assert prints[platform][1].ready is True
+        assert bp_before.differs(prints[platform][1])
+        assert seen[-1] == (str(root), "ok-secret")
+    finally:
+        platform_registry.unregister(_NAME)
+

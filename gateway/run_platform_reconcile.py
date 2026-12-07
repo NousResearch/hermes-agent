@@ -65,7 +65,7 @@ class BuildPrint:
     can share a manifest name; it used to be the registration alone, so a platform another plugin took
     over kept its old adapter); ``env`` = the profile ``.env`` values the platform owns
     (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
-    config. ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
     ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
     taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
     (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
@@ -569,8 +569,14 @@ class GatewayPlatformReconcileMixin:
         return not self._multiplex_on() or _platform_has_bot_credential(platform, platform_config)
 
     def _primary_build_print(self, platform, platform_config) -> BuildPrint:
-        """Blocking. Always taken unscoped (boot and reconcile alike), so equal inputs hash equal."""
-        return platform_build_print(platform, platform_config, self._primary_platform_home())
+        """Blocking. Under multiplex, runs inside the primary profile's runtime scope so ``check_fn``
+        sees that profile's ``get_hermes_home()`` and secrets at boot and on reconcile alike."""
+        home = self._primary_platform_home()
+        if self._multiplex_on():
+            from gateway.run import _profile_runtime_scope
+            with _profile_runtime_scope(home):
+                return platform_build_print(platform, platform_config, home)
+        return platform_build_print(platform, platform_config, home)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
@@ -651,6 +657,7 @@ class GatewayPlatformReconcileMixin:
             with _profile_runtime_scope(home):
                 fresh = load_platform_config_strict()
                 wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
+                prints = {p: (c, platform_build_print(p, c, home)) for p, c in wanted}
         else:
             undo = self._apply_dotenv_changes(home)
             try:
@@ -659,7 +666,7 @@ class GatewayPlatformReconcileMixin:
                 undo()  # the running adapters keep reading the environment they were built from
                 raise
             wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
-        prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
+            prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
     def _apply_dotenv_changes(self, home: Path):

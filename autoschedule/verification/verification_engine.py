@@ -161,7 +161,14 @@ class VerificationEngine:
         branch via the str-mixin enum equality; unknown spellings fall through
         to the SKIPPED path below.
         """
-        start = time.time()
+        # Monotonic, not wall-clock: this duration is RETURNED on
+        # VerificationResult. `time.time()` loses sub-microsecond resolution at
+        # the current epoch (75% of consecutive samples measured identical, so a
+        # fast check rounded to exactly 0.0) and steps BACKWARDS under an NTP
+        # correction, which produced negative durations for a check that plainly
+        # ran. `time.monotonic()` has neither property. Same shape as the two
+        # fixes already landed in autoschedule/discovery/project_discovery.py.
+        start = time.monotonic()
 
         try:
             if vr_type == VerificationType.UNIT_TESTS:
@@ -202,7 +209,7 @@ class VerificationEngine:
                 error=str(e),
             )
 
-        result.duration_seconds = time.time() - start
+        result.duration_seconds = time.monotonic() - start
         return result
 
     def _run_unit_tests(self, project: Project) -> VerificationResult:

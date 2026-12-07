@@ -228,7 +228,7 @@ def _fetch_part(
     range_header = f"bytes={start}-{end}"
     expected_len = end - start + 1
     budget_token = r2._ACTIVE_BUDGET.set(parent_budget)
-    cancel_token = r2._ACTIVE_CANCELS.set(parent_cancels)
+    cancel_token = r2._ACTIVE_CANCELS.set((*parent_cancels, cancel))
     try:
         for attempt in range(1, DOWNLOAD_PART_ATTEMPTS + 1):
             if r2._is_cancelled(cancel):

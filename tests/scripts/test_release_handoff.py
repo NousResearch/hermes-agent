@@ -447,3 +447,79 @@ def test_fetch_propagates_outer_time_budget_to_concurrent_file_workers(tmp_path,
         assert not [p for p in dest.iterdir() if p.name.startswith(".")]
     finally:
         close()
+
+
+@pytest.mark.parametrize("phase", ["headers", "body", "silent"])
+def test_fetch_cancels_unbudgeted_trickling_single_stream_sibling_on_failure(tmp_path, monkeypatch, request, phase):
+    import threading
+    import time
+    from tests.scripts.test_release_r2 import _R2StubHandler, _stalling_tcp_server
+
+    request.getfixturevalue("r2_server")
+    commit, tag = "a" * 40, "v1.2.3"
+    built = tmp_path / "built"
+    built.mkdir()
+    (built / "a-trickle.msix").write_bytes(b"x" * 100)
+    (built / "b-fatal.msix").write_bytes(b"fatal package")
+    handoff.stage(tag, commit, "win32-x64", built, ["*.msix"])
+
+    trickling = threading.Event()
+
+    def trickle_sibling(conn, release):
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        trickling.set()
+        if phase == "silent":
+            release.wait(timeout=10.0)
+            return
+        if phase == "headers":
+            stream = b"HTTP/1.1 200 OK\r\nX-Pad: " + b"a" * 80 + b"\r\nContent-Length: 100\r\n\r\n" + b"x" * 100
+        else:
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+            stream = b"x" * 100
+        for idx in range(len(stream)):
+            if release.wait(0.05):
+                return
+            try:
+                conn.sendall(stream[idx:idx + 1])
+            except OSError:
+                return
+
+    port, _accepted, close = _stalling_tcp_server(trickle_sibling)
+    real_connection = r2._connection
+    original_get = _R2StubHandler.do_GET
+
+    def route_trickle(url, timeout):
+        if url.endswith("/a-trickle.msix"):
+            return real_connection(
+                f"http://127.0.0.1:{port}/hermes-releases/releases/tag/{tag}/a-trickle.msix",
+                timeout,
+            )
+        return real_connection(url, timeout)
+
+    def fail_after_trickle_starts(handler):
+        if handler.path.endswith("/b-fatal.msix"):
+            assert trickling.wait(timeout=5.0)
+            handler._send(404, b"NoSuchKey")
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(r2, "_connection", route_trickle)
+    monkeypatch.setattr(_R2StubHandler, "do_GET", fail_after_trickle_starts)
+    dest = tmp_path / "downloaded"
+    try:
+        started = time.monotonic()
+        with pytest.raises(r2.R2RequestError) as raised:
+            handoff.fetch(tag, commit, ["win32-x64"], dest, ["*.msix"])
+        elapsed = time.monotonic() - started
+        assert raised.value.status == 404
+        assert elapsed < 3.0, f"unbudgeted {phase} trickle blocked batch cancellation for {elapsed:.2f}s"
+        assert not (dest / "a-trickle.msix").exists()
+        assert not (dest / "handoff-win32-x64.json").exists()
+        assert not [p for p in dest.iterdir() if p.name.startswith(".")]
+    finally:
+        close()

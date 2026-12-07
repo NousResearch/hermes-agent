@@ -220,13 +220,14 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
         )
     else:
         conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
-    if _ACTIVE_BUDGET.get() is not None:
+    if _ACTIVE_BUDGET.get() is not None or _ACTIVE_CANCELS.get():
         conn.response_class = _BudgetedResponse
     return conn
 
 
 _RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 _DOWNLOAD_SINGLE_READ_TIMEOUT = 60.0
+_CANCEL_POLL_INTERVAL = 0.25
 _REAL_SLEEP = time.sleep
 _REAL_MONOTONIC = time.monotonic
 
@@ -288,10 +289,11 @@ def _effective_timeout(default: float) -> float:
 
 
 class _BudgetedSocketReader(io.RawIOBase):
-    """Give every socket wait only the time the active budget has left.
+    """Give every socket wait only the time the active budget has left and observe cancellation.
 
     A socket timeout bounds one wait, not one read: a peer that trickles header or body bytes keeps
-    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline."""
+    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline or ignores
+    batch cancellation."""
 
     def __init__(self, sock, raw: io.RawIOBase) -> None:
         super().__init__()
@@ -301,8 +303,30 @@ class _BudgetedSocketReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer) -> int | None:
-        self._sock.settimeout(_effective_timeout(self._timeout))
-        return self._raw.readinto(buffer)
+        if not _ACTIVE_CANCELS.get():
+            self._sock.settimeout(_effective_timeout(self._timeout))
+            return self._raw.readinto(buffer)
+        idle_deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        while True:
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            if idle_deadline is None:
+                idle_remaining = _CANCEL_POLL_INTERVAL
+            else:
+                idle_remaining = idle_deadline - time.monotonic()
+                if idle_remaining <= 0:
+                    raise TimeoutError("timed out")
+            self._sock.settimeout(min(_effective_timeout(idle_remaining), _CANCEL_POLL_INTERVAL))
+            try:
+                return self._raw.readinto(buffer)
+            except TimeoutError:
+                if _is_cancelled():
+                    raise _DownloadCancelled()
+                budget = _ACTIVE_BUDGET.get()
+                if budget is not None and budget.deadline <= time.monotonic():
+                    raise TimeoutError("R2 request time budget exhausted") from None
+                if idle_deadline is not None and idle_deadline <= time.monotonic():
+                    raise
 
     def close(self) -> None:
         self._raw.close()

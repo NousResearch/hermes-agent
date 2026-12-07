@@ -299,6 +299,21 @@ describe('generic new session default routing', () => {
     )
   })
 
+  it("keeps /new from a profile-only chat on that profile's legacy door, not the active remote", async () => {
+    const { result, requestGateway } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    setSessions([{ id: 'legacy-chat', profile: 'chosen' } as never])
+    const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'legacy-chat')
+
+    await act(() => slash.result.current('/new'))
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+    await act(() => result.current.createBackendSessionForSend())
+
+    expect(ensureGatewayProfile).toHaveBeenCalledWith('chosen', { forceLegacyRoute: true })
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'chosen' }))
+  })
+
   it.each([
     { connectionId: 'lab', profile: 'research' },
     { connectionId: 'local', profile: 'personal' }

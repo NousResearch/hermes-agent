@@ -15,6 +15,23 @@ afterEach(() => {
 })
 
 describe('default profile preference', () => {
+  it('keeps a pick made while the startup read is pending; a newly saved default expires it', async () => {
+    preference.$defaultProfileRoute.set(null)
+    const read = deferred<DesktopProfileRoute>()
+    const saved = { connectionId: 'lab', profile: 'research' }
+    const profile = { getDefault: vi.fn(() => read.promise), setDefault: vi.fn(async () => saved) }
+    vi.stubGlobal('window', { hermesDesktop: { profile } })
+
+    const loading = preference.refreshDefaultProfile()
+    preference.noteProfilePick()
+    read.resolve({ connectionId: null, profile: 'personal' })
+    await loading
+    expect(preference.profilePickedInWindow()).toBe(true)
+
+    await preference.setDefaultProfile(saved)
+    expect(preference.profilePickedInWindow()).toBe(false)
+  })
+
   it('subscribes before loading, mirrors cross-window changes, and tears down', async () => {
     const oldRoute = { connectionId: null, profile: 'personal' }
     const nextRoute = { connectionId: 'lab', profile: 'research' }

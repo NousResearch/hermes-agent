@@ -319,13 +319,19 @@ describe('retry belongs to its fresh-draft intent', () => {
     expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'ops' }))
   })
 
-  it('invalidates a failed ops retry when generic New Session selects already-active legacy personal', async () => {
+  it.each([false, true])('invalidates a failed ops retry when generic New Session selects legacy personal (landed pick first: %s)', async landedPickFirst => {
     fixture.activeProfile = 'personal'
     $activeGatewayProfile.set('personal')
     setConnection(connection('personal') as never)
     $defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
     const actions = mountActions()
     render(<SwitchChrome />)
+
+    if (landedPickFirst) {
+      await act(async () => selectProfile('personal'))
+      await act(async () => {})
+    }
+
     fixture.ensureProfile.mockRejectedValueOnce(new Error('ops unavailable'))
     act(() => selectProfile('ops'))
     await screen.findByRole('button', { name: 'Retry' })

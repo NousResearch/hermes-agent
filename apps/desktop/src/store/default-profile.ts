@@ -9,11 +9,12 @@ export const $defaultProfileRoute = atom<DesktopProfileRoute | null>(null)
 let revision = 0
 
 // The saved default is the startup profile, and the target of a generic New
-// session only until this window picks an owner itself (a profile switch, an
-// agent's New chat, `/profile`). After that pick, generic New session follows
-// the window's own selection instead of yanking it back to the default. The
-// pick remembers the default it overrode, so a newer default (saved here or in
-// another window) is the newest choice and applies again.
+// session only until this window picks an owner itself (a profile switch that
+// landed, an agent's New chat, `/profile`, `/new` in a chat). After that pick,
+// generic New session follows the window's own selection instead of yanking it
+// back to the default. The pick remembers the default it overrode: saving a
+// newer default (here or in another window) is the newest choice and applies
+// again, while loading or renaming the same preference keeps the pick.
 let pickedOver: DesktopProfileRoute | null | undefined
 
 /** This window explicitly chose a new-chat owner. */
@@ -21,16 +22,26 @@ export function noteProfilePick(): void {
   pickedOver = $defaultProfileRoute.get()
 }
 
+/** A pick is in flight (a profile switch not yet landed): the default applies meanwhile. */
+export function clearProfilePick(): void {
+  pickedOver = undefined
+}
+
 /** Whether this window picked a new-chat owner since the current default was set. */
 export function profilePickedInWindow(): boolean {
   return pickedOver !== undefined && pickedOver === $defaultProfileRoute.get()
 }
 
-function publish(route: DesktopProfileRoute | null): void {
+function publish(route: DesktopProfileRoute | null, keepsPick = false): void {
   const current = $defaultProfileRoute.get()
 
   if (current?.connectionId !== route?.connectionId || current?.profile !== route?.profile) {
+    const held = keepsPick && profilePickedInWindow()
     $defaultProfileRoute.set(route)
+
+    if (held) {
+      pickedOver = route
+    }
   }
 }
 
@@ -44,8 +55,10 @@ export async function refreshDefaultProfile(): Promise<DesktopProfileRoute | nul
   const requestRevision = ++revision
   const route = await withTimeout(getDefault(), 5_000, 'Timed out loading the default profile')
 
+  // Reading the stored preference is not a new choice: a pick made while the
+  // read was pending survives it.
   if (requestRevision === revision) {
-    publish(route)
+    publish(route, true)
   }
 
   return $defaultProfileRoute.get()
@@ -71,7 +84,7 @@ export async function setDefaultProfile(route: DesktopProfileRoute): Promise<Des
 /** This window rewrote the startup route (profile rename or delete). */
 export function noteDefaultProfileRoute(route: DesktopProfileRoute | null): void {
   revision += 1
-  publish(route)
+  publish(route, true)
 }
 
 export function subscribeDefaultProfile(): (() => void) | undefined {

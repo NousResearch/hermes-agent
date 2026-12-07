@@ -39,6 +39,7 @@ import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
+import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
@@ -64,6 +65,7 @@ import { ArtifactCard } from './artifact-card'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
+import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
@@ -308,6 +310,41 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
   return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
 }
 
+interface TrackedLinkInput {
+  children: ReactNode
+  className?: string
+  props: Omit<ComponentProps<'a'>, 'children' | 'className' | 'href'>
+  target: string
+  text: string
+}
+
+/** A GitHub pull request or Linear issue link: a short label led by its live state glyph, with a
+ *  hover card. A bare URL (or a label that only restates the reference) is shortened; any other
+ *  authored label is kept as written. `null` for every other link. */
+function trackedLinkPreview({ children, className, props, target, text }: TrackedLinkInput) {
+  const prRef = parseGithubPrUrl(target)
+
+  if (prRef) {
+    return (
+      <GithubPrLink className={className} href={target} label={text} prRef={prRef} {...props}>
+        {children}
+      </GithubPrLink>
+    )
+  }
+
+  const issueRef = parseLinearIssueUrl(target)
+
+  if (issueRef) {
+    return (
+      <LinearIssueLink className={className} href={target} issueRef={issueRef} label={text} {...props}>
+        {children}
+      </LinearIssueLink>
+    )
+  }
+
+  return null
+}
+
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
   const mediaPath = mediaPathFromMarkdownHref(href)
 
@@ -397,16 +434,10 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     }
   }
 
-  // A GitHub pull-request link: `PR #N` with its live state and a hover card. A bare URL (or a label
-  // that only restates the PR) is shortened; any other authored label is kept as written.
-  const prRef = parseGithubPrUrl(target)
+  const tracked = trackedLinkPreview({ children, className, props, target, text })
 
-  if (prRef) {
-    return (
-      <GithubPrLink className={className} href={target} label={text} prRef={prRef} {...props}>
-        {children}
-      </GithubPrLink>
-    )
+  if (tracked) {
+    return tracked
   }
 
   // Always pass the link's own text as the fallback label so a bare URL stays

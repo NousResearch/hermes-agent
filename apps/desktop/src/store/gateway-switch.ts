@@ -4,6 +4,7 @@ import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
+import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
@@ -313,6 +314,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // Narrowed: account/marketplace/onboarding caches are global, not gateway-
   // scoped, so a mode swap must not refetch them.
   invalidateProfileScopedQueries()
-  // PR link previews hold another gateway's answers (private repositories included): drop them.
+  // PR and Linear issue link previews hold another gateway's answers (private ones included): drop them.
   resetGithubPrPreviews()
+  resetLinearIssuePreviews()
 }

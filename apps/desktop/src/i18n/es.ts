@@ -44,6 +44,21 @@ export const esOverrides = {
     branch: 'Rama',
     privateRepo: 'Repositorio privado'
   },
+  linearIssueLink: {
+    stateTriage: 'Triaje',
+    stateBacklog: 'Backlog',
+    stateUnstarted: 'Por hacer',
+    stateStarted: 'En curso',
+    stateCompleted: 'Hecho',
+    stateCanceled: 'Cancelado',
+    priorityUrgent: 'Urgente',
+    priorityHigh: 'Alta',
+    priorityMedium: 'Media',
+    priorityLow: 'Baja',
+    priority: 'Prioridad',
+    assignee: 'Responsable',
+    labels: 'Etiquetas'
+  },
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',

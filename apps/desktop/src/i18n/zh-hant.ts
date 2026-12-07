@@ -25,6 +25,21 @@ export const zhHantOverrides = {
     branch: '分支',
     privateRepo: '私有儲存庫'
   },
+  linearIssueLink: {
+    stateTriage: '分流',
+    stateBacklog: '待辦池',
+    stateUnstarted: '待處理',
+    stateStarted: '進行中',
+    stateCompleted: '已完成',
+    stateCanceled: '已取消',
+    priorityUrgent: '緊急',
+    priorityHigh: '高',
+    priorityMedium: '中',
+    priorityLow: '低',
+    priority: '優先級',
+    assignee: '負責人',
+    labels: '標籤'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {

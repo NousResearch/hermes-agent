@@ -102,6 +102,8 @@ def build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> d
     """Translate Hermes/OpenRouter-style reasoning config to Gemini thinkingConfig."""
     if not isinstance(reasoning_config, dict):
         return None
+    if reasoning_config.get("native") or str(reasoning_config.get("effort") or "").strip().lower() in ("default", "auto", "native"):
+        return None
     normalized_model = (model or "").strip().lower().removeprefix("google/")
     # Gemini-only; Gemma/PaLM on the same provider 400 on the field even as ``{"includeThoughts": False}``. (#17426)
     if not normalized_model.startswith("gemini"):

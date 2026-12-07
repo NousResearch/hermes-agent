@@ -354,7 +354,7 @@ class GatewayConfigLoadersMixin:
 
     def _resolve_session_reasoning_config(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
-        model: str = "",
+        model: str = "", fallback_entry: Optional[dict] = None,
     ) -> dict | None:
         """Session ``/reasoning --session`` > per-model ``agent.reasoning_overrides`` > global.
 
@@ -369,7 +369,12 @@ class GatewayConfigLoadersMixin:
         from gateway.session_setting_commands import local_policy
         if (policy := local_policy(self, source)) is not None:
             # A local session runs its frozen (or followed) level, not the profile's.
-            return policy.current_reasoning_config(self, resolved_session_key)
+            return policy.current_reasoning_config(
+                self, resolved_session_key, fallback_entry=fallback_entry, model=model)
+        if fallback_entry is not None:
+            from agent.fallback_reasoning import resolve_fallback_entry_reasoning_config
+            from gateway.run import _load_gateway_config
+            return resolve_fallback_entry_reasoning_config(_load_gateway_config(), model, fallback_entry)
         return self._load_reasoning_config(model)
 
     def _set_session_reasoning_override(self, session_key: str, reasoning_config: Optional[dict]) -> None:

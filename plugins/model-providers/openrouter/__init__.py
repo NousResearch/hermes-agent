@@ -183,14 +183,24 @@ class OpenRouterProfile(ProviderProfile):
             if _anthropic_reasoning_is_mandatory(model):
                 cfg = reasoning_config or {}
                 effort = cfg.get("effort")
-                if cfg.get("enabled", True) is not False and effort and effort != "none":
+                if (
+                    cfg.get("enabled", True) is not False
+                    and not cfg.get("native")
+                    and effort
+                    and str(effort).strip().lower() not in ("none", "default", "auto", "native")
+                ):
                     top_level["verbosity"] = effort
             elif reasoning_config is not None:
-                clamped = self._clamp_reasoning_to_catalog(
-                    dict(reasoning_config), model
+                is_native = bool(
+                    reasoning_config.get("native")
+                    or str(reasoning_config.get("effort") or "").strip().lower() in ("default", "auto", "native")
                 )
-                if clamped is not None:
-                    extra_body["reasoning"] = clamped
+                if not is_native:
+                    clamped = self._clamp_reasoning_to_catalog(
+                        dict(reasoning_config), model
+                    )
+                    if clamped is not None:
+                        extra_body["reasoning"] = clamped
             else:
                 extra_body["reasoning"] = {"enabled": True, "effort": "medium"}
         # xAI's prompt cache is pinned per backend server via this header.

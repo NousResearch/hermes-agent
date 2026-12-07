@@ -154,6 +154,37 @@ def is_router_timeout_shim(response: Any) -> bool:
     return not _has_positive_completion_tokens(getattr(response, "usage", None))
 
 
+def _is_native_reasoning_intent(rc: Any) -> bool:
+    if not isinstance(rc, dict):
+        return False
+    return bool(rc.get("native") or str(rc.get("effort") or "").strip().lower() in ("default", "auto", "native"))
+
+
+def _apply_unregistered_reasoning(
+    extra_body: dict[str, Any],
+    params: dict[str, Any],
+    reasoning_config: dict | None,
+    thinking_off: bool,
+    is_openrouter: bool,
+    native_intent: bool,
+) -> None:
+    # An endpoint claimed by a profile (providers.profile_for_host) takes its verbatim payload.
+    if params.get("profile_endpoint", False):
+        if params.get("endpoint_reasoning") is not None:
+            extra_body["reasoning"] = params["endpoint_reasoning"]
+        return
+    if native_intent and (is_openrouter or reasoning_config is None):
+        return
+    _effort = (
+        (reasoning_config.get("effort", "medium") or "medium")
+        if reasoning_config and isinstance(reasoning_config, dict)
+        else "medium"
+    )
+    # Honor explicit "thinking off" like the profile path — never re-enable it.
+    off = thinking_off or _effort == "none"
+    extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else _effort}
+
+
 def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_url: str | None = None) -> dict | None:
     """Clamp Hermes' extended effort set (``ultra``) to the OpenAI-compat wire vocabulary.
 
@@ -514,7 +545,11 @@ class ChatCompletionsTransport(ProviderTransport):
 
         is_kimi = params.get("is_kimi", False)
         supports_reasoning = params.get("supports_reasoning", False)
+        is_openrouter = params.get("is_openrouter", False)
         reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
+        native_intent = _is_native_reasoning_intent(reasoning_config)
+        if not is_openrouter and native_intent:
+            reasoning_config = None
         _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat)
 
         # Kimi / TokenHub by host (agents with no registered profile): top-level reasoning_effort (unless thinking disabled).
@@ -532,7 +567,6 @@ class ChatCompletionsTransport(ProviderTransport):
             api_kwargs["reasoning_effort"] = tokenhub_effort(_e)
 
         extra_body: dict[str, Any] = {}
-        is_openrouter = params.get("is_openrouter", False)
         base_url = params.get("base_url")
         if is_openrouter and params.get("provider_preferences"):
             extra_body["provider"] = params["provider_preferences"]
@@ -545,15 +579,7 @@ class ChatCompletionsTransport(ProviderTransport):
             extra_body["thinking"] = {"type": "disabled" if thinking_off else "enabled"}
 
         if supports_reasoning:
-            # An endpoint claimed by a profile (providers.profile_for_host) takes its verbatim payload.
-            if params.get("profile_endpoint", False):
-                if params.get("endpoint_reasoning") is not None:
-                    extra_body["reasoning"] = params["endpoint_reasoning"]
-            else:
-                _effort = (reasoning_config.get("effort", "medium") or "medium") if reasoning_config and isinstance(reasoning_config, dict) else "medium"
-                # Honor explicit "thinking off" like the profile path — never re-enable it.
-                off = thinking_off or _effort == "none"
-                extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else _effort}
+            _apply_unregistered_reasoning(extra_body, params, reasoning_config, thinking_off, is_openrouter, native_intent)
 
         if str(params.get("provider_name") or "").strip().lower() == "gemini":
             raw_thinking_config = _build_gemini_thinking_config(model, reasoning_config)
@@ -580,6 +606,9 @@ class ChatCompletionsTransport(ProviderTransport):
         api_kwargs = _base_kwargs(model, sanitized, tools, params, profile=profile)
 
         reasoning_config = _reasoning_config_for_model(model, params.get("reasoning_config"), params.get("base_url"))
+        p_name = (getattr(profile, "name", "") or "").strip().lower()
+        if p_name not in ("nous", "openrouter") and _is_native_reasoning_intent(reasoning_config):
+            reasoning_config = None
         # Profiles fronting several backends override get_max_tokens() per model.
         _apply_max_tokens(api_kwargs, model, reasoning_config, params, compat, profile_max=profile.get_max_tokens(model))
 

@@ -1,18 +1,19 @@
 """hermes fallback — manage the fallback provider chain (tried in order when the primary fails).
 
-Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``, ``check``
-(readiness, in :mod:`hermes_cli.fallback_check`).
+Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``,
+``check`` (readiness, in :mod:`hermes_cli.fallback_check`), ``heuristics``, ``resolve``.
 """
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.fallback_check import cmd_fallback_check
-from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.fallback_config import get_stored_fallback_rules
 
-# Normalized fallback chain (merges legacy ``fallback_model``); always a fresh copy.
-_read_chain = get_fallback_chain
+# Declarative fallback chain (stores raw rules, preserves inactive heuristics); always a fresh copy.
+_read_chain = get_stored_fallback_rules
 
 
 _MISSING_ACTIVE_PROVIDER = object()
@@ -25,15 +26,57 @@ def _identity(entry: dict[str, Any]):
 
 
 def _write_chain(config: dict[str, Any], chain: list[dict[str, Any]]) -> None:
-    """Persist the chain to ``fallback_providers``; drop the legacy key so there is one source of truth."""
-    config["fallback_providers"] = chain
-    config.pop("fallback_model", None)
+    """Persist entries without ``_from_fallback_model`` to ``fallback_providers``.
+
+    Preserves remaining legacy ``_from_fallback_model`` entries in ``fallback_model``
+    (dropping ``fallback_model`` once none remain).
+    """
+    fp_entries: list[dict[str, Any]] = []
+    fm_entries: list[dict[str, Any]] = []
+    for entry in chain:
+        copied = copy.deepcopy(entry)
+        if copied.pop("_from_fallback_model", False):
+            fm_entries.append(copied)
+        else:
+            fp_entries.append(copied)
+    config["fallback_providers"] = fp_entries
+    if fm_entries:
+        config["fallback_model"] = fm_entries
+    else:
+        config.pop("fallback_model", None)
 
 
 def _format_entry(entry: dict[str, Any]) -> str:
     """One-line human-readable rendering of a fallback entry."""
     base = entry.get("base_url")
-    return f"{entry.get('model', '?')}  (via {entry.get('provider', '?')}){f'  [{base}]' if base else ''}"
+    base_str = f"  [{base}]" if base else ""
+    criteria_str = ""
+    if entry.get("criteria_matched"):
+        rank = f" #{entry.get('criteria_rank')}" if entry.get("criteria_rank") else ""
+        criteria_str = f"  [heuristic: {entry['criteria_matched']}{rank}]"
+    elif (
+        entry.get("criteria")
+        or entry.get("heuristic")
+        or str(entry.get("model", "")).startswith(("auto:", "heuristic:", "criteria:"))
+    ):
+        try:
+            from hermes_cli.fallback_heuristics import parse_fallback_criteria
+            desc = parse_fallback_criteria(entry).describe()
+        except (ValueError, TypeError, KeyError):
+            desc = "heuristic rule"
+        criteria_str = f"  [heuristic: {desc}]"
+    reasoning_str = ""
+    effort = entry.get("reasoning_effort")
+    if effort is not None and str(effort).strip().lower() != "default":
+        reasoning_str = f"  [thinking: {effort}]"
+    model_name = entry.get("model")
+    if not model_name or str(model_name).startswith(("auto:", "heuristic:", "criteria:")):
+        model_name = "auto"
+    provider_label = entry.get("provider")
+    if not provider_label and entry.get("providers"):
+        raw_p = entry["providers"]
+        provider_label = ",".join(str(p) for p in raw_p) if isinstance(raw_p, list) else str(raw_p)
+    return f"{model_name}  (via {provider_label or '?'}){criteria_str}{reasoning_str}{base_str}"
 
 
 def _extract_fallback_from_model_cfg(model_cfg: Any) -> Optional[dict[str, Any]]:
@@ -134,7 +177,10 @@ def cmd_fallback_list(args) -> None:
         return
     print()
     if primary := _describe_primary(config):
-        print(f"  Primary:   {primary}\n")
+        print(f"  Primary:    {primary}")
+    from hermes_cli.fallback_config import is_fallback_heuristics_enabled
+    heuristics_status = "enabled" if is_fallback_heuristics_enabled(config) else "disabled (default)"
+    print(f"  Heuristics: {heuristics_status}\n")
     _print_chain("Fallback chain", chain)
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
@@ -233,8 +279,135 @@ def cmd_fallback_clear(args) -> None:
         print("  Cancelled — no change.")
         return
     _write_chain(config, [])
+    config.pop("fallback_model", None)
     save_config(config)
     print("\n  Fallback chain cleared.\n")
+
+
+def cmd_fallback_heuristics(args) -> None:
+    """Turn fallback heuristics on or off, or display current status."""
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.fallback_config import is_fallback_heuristics_enabled
+
+    action = getattr(args, "heuristics_action", None)
+    if action is None:
+        rem = getattr(args, "args", None)
+        if rem and len(rem) > 0:
+            action = rem[0]
+
+    action_norm = str(action or "").strip().lower()
+    cfg = load_config()
+
+    if action_norm in ("on", "enable", "true", "1"):
+        cfg["fallback_heuristics"] = True
+        save_config(cfg)
+        print("\n  Fallback heuristics: ENABLED")
+        print("  Dynamic heuristics in fallback_providers will now resolve on failure.\n")
+        return
+
+    if action_norm in ("off", "disable", "false", "0"):
+        cfg["fallback_heuristics"] = False
+        save_config(cfg)
+        print("\n  Fallback heuristics: DISABLED (default)")
+        print("  Only explicit static fallback models will be used.\n")
+        return
+
+    current = is_fallback_heuristics_enabled(cfg)
+    status_str = "ENABLED" if current else "DISABLED (default)"
+    print(f"\n  Fallback heuristics: {status_str}")
+    print("  To enable:   hermes fallback heuristics on")
+    print("  To disable:  hermes fallback heuristics off\n")
+
+
+def _build_resolve_rule_from_args(args) -> Optional[dict[str, Any]]:
+    """Build an ad-hoc heuristic rule dict from CLI flags, or None when no criteria flags were passed."""
+    flag_map = (
+        ("provider", "provider"),
+        ("providers", "providers"),
+        ("exclude_providers", "exclude_providers"),
+        ("exclude_models", "exclude_models"),
+        ("sort_by", "sort_by"),
+        ("min_context", "min_context"),
+        ("max_context", "max_context"),
+        ("min_params", "min_params"),
+        ("max_params", "max_params"),
+        ("max_cost", "max_cost"),
+        ("vendor", "vendor"),
+        ("name_filter", "filter"),
+        ("max_candidates", "max_candidates"),
+    )
+    criteria: dict[str, Any] = {}
+    for attr, key in flag_map:
+        val = getattr(args, attr, None)
+        if val is not None:
+            criteria[key] = val
+    for attr, key in (
+        ("free_only", "free_only"),
+        ("paid_only", "paid_only"),
+        ("exclude_primary_provider", "exclude_primary_provider"),
+    ):
+        if getattr(args, attr, False):
+            criteria[key] = True
+    one_per = getattr(args, "one_per_provider", None)
+    if one_per is not None:
+        criteria["one_per_provider"] = bool(one_per)
+    require_tools = getattr(args, "require_tools", None)
+    if require_tools is not None:
+        criteria["require_tools"] = bool(require_tools)
+    heuristic = getattr(args, "criteria", None)
+    if not criteria and not heuristic:
+        return None
+    rule: dict[str, Any] = {}
+    if heuristic:
+        rule["heuristic"] = heuristic
+    if criteria:
+        rule["criteria"] = criteria
+    return rule
+
+
+def _resolve_preview_candidates(args, config: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """Resolve either an ad-hoc CLI heuristic rule or the configured fallback chain (preview)."""
+    from hermes_cli.fallback_config import _primary_route_from_config, get_fallback_chain
+    from hermes_cli.fallback_heuristics import parse_fallback_criteria, resolve_fallback_entry
+
+    rule = _build_resolve_rule_from_args(args)
+    if rule is None:
+        preview_cfg = dict(config)
+        preview_cfg["fallback_heuristics"] = True
+        return get_fallback_chain(preview_cfg), "configured fallback chain (heuristics preview)"
+
+    primary_provider, primary_model = _primary_route_from_config(config)
+    if primary_provider and primary_model:
+        rule["_exclude_routes"] = [(primary_provider, primary_model)]
+    if primary_provider:
+        crit_block = dict(rule.get("criteria") or {})
+        crit_block.setdefault("current_provider", primary_provider)
+        rule["criteria"] = crit_block
+    desc = parse_fallback_criteria(rule).describe()
+    resolved = resolve_fallback_entry(
+        rule,
+        force_refresh=bool(getattr(args, "refresh", False)),
+        config=config,
+    )
+    return resolved, desc
+
+
+def cmd_fallback_resolve(args) -> None:
+    """Dry-run heuristic model fallback resolution without making any LLM inference calls."""
+    from hermes_cli.config import load_config
+
+    config = load_config()
+    candidates, description = _resolve_preview_candidates(args, config)
+    if getattr(args, "json_output", False):
+        print(json.dumps({"criteria": description, "candidates": candidates}, indent=2))
+        return
+    print(f"\n  Heuristic preview ({description}):")
+    if not candidates:
+        print("    No matching candidates found.\n")
+        return
+    for idx, entry in enumerate(candidates, 1):
+        print(f"    {idx}. {_format_entry(entry)}")
+    print()
 
 
 def cmd_fallback(args) -> None:
@@ -243,7 +416,7 @@ def cmd_fallback(args) -> None:
     handler = _SUBCOMMANDS.get(sub)
     if handler is None:
         print(f"Unknown fallback subcommand: {sub}")
-        print("Use one of: list, add, remove, clear, check")
+        print("Use one of: list, add, remove, clear, check, heuristics, resolve")
         raise SystemExit(2)
     handler(args)
 
@@ -252,4 +425,6 @@ _SUBCOMMANDS = {
     **dict.fromkeys((None, "", "list", "ls"), cmd_fallback_list), "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove), "clear": cmd_fallback_clear,
     "check": cmd_fallback_check,
+    **dict.fromkeys(("heuristics", "heuristic"), cmd_fallback_heuristics),
+    "resolve": cmd_fallback_resolve,
 }

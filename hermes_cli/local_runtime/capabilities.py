@@ -13,6 +13,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+from agent.local_engine_registry import BUILTIN, get_engine, split_model_id
 from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES as _LLAMACPP_ALIASES
 
 # Image formats the managed server's decoder actually handles. llama.cpp decodes with stb_image:
@@ -35,6 +36,12 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
 
         return is_managed_endpoint(base_url)
     return False
+
+
+def is_plugin_engine_model(model_id: str) -> bool:
+    """True when ``model_id`` names a model of a registered plugin engine (``<engine>:<model>``). Its
+    route is provider ``custom`` at the engine's own URL, so the managed-endpoint test can't see it."""
+    return bool(model_id) and split_model_id(model_id)[0] != BUILTIN
 
 
 def _managed_entry(provider: str, base_url: str, model_id: str):
@@ -80,6 +87,22 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
     nothing is known (caller keeps falling through)."""
     if not model_id:
         return None
+
+    engine_name, raw_id = split_model_id(model_id)
+    if engine_name != BUILTIN:
+        # Another local engine's model: that engine is the authority; the llama.cpp probes don't apply.
+        engine = get_engine(engine_name)
+        if engine is None:
+            return None
+        try:
+            from agent.local_engine_call import QUICK_CALL_TIMEOUT_S, call_engine
+
+            caps = call_engine(engine, f"capabilities {raw_id}", lambda: engine.capabilities(raw_id), QUICK_CALL_TIMEOUT_S)
+            vision = caps.get("vision")  # absent ({} included) = unknown: defaults apply
+            return None if vision is None else bool(vision)
+        except Exception:  # health: allow BLE001 -- a plugin engine's capability probe failing reads as "unknown", never breaks image routing
+            logger.warning("local engine %s capabilities failed", engine_name, exc_info=True)
+            return None
 
     with suppress(Exception):
         from hermes_cli.local_runtime.bootstrap import assets_dir, staged_model_ids

@@ -5195,10 +5195,10 @@ def resolve_provider_client(
                 explicit_base_url = None
                 explicit_api_key = None
     from agent.auxiliary_local_runtime import bare_llamacpp_endpoint
-    local = bare_llamacpp_endpoint(original_provider, explicit_base_url, explicit_api_key)
+    local = bare_llamacpp_endpoint(original_provider, explicit_base_url, explicit_api_key, model)
     if local is not None:
         if not local[0]:
-            logger.warning("resolve_provider_client: %s requested but no local llama.cpp server is running", original_provider)
+            logger.warning("resolve_provider_client: %s requested but its local server is not serving", original_provider)
             return None, None
         explicit_base_url, explicit_api_key = local
     # Model for concrete providers: caller ``model`` → catalog default (empty for OAuth-gated providers whose
@@ -5770,7 +5770,7 @@ def _get_cached_client(
     # A bare llama.cpp alias keys on the live local endpoint: a restarted server (new port/key)
     # must not be served the old client, and a stopped one resolves to nothing, not a cloud client.
     from agent.auxiliary_local_runtime import bare_llamacpp_endpoint
-    local = bare_llamacpp_endpoint(provider, base_url, api_key)
+    local = bare_llamacpp_endpoint(provider, base_url, api_key, model)
     if local is not None:
         if not local[0]:
             return None, None

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
+from agent.local_engine_turn import ready_engine_for_turn
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import flatten_message_text
@@ -1373,6 +1374,9 @@ def build_turn_context(
     ):
         agent._flush_messages_to_session_db(conversation_history, conversation_history)
 
+    # A plugin engine's chat readies its engine every turn, beside the pre_llm_call hooks (all surfaces);
+    # a down engine ends the turn here (EngineTurnUnavailable), before compaction asks the model anything.
+    ready_engine_for_turn(agent)
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []

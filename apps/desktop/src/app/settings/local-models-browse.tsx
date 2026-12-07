@@ -32,6 +32,9 @@ import { useScopedLocalModelsOwner } from './local-models-owner'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { ListRow, Pill } from './primitives'
 
+/** Anchor the Add model dialog and the no-recommendation action scroll to. */
+export const LOCAL_MODEL_BROWSE_ID = 'local-model-browse'
+
 function fitTone(fit: HFFileGroup['fit']): 'destructive' | 'muted' | 'success' | 'warn' {
   if (fit === 'fits-gpu') {
     return 'success'
@@ -204,7 +207,7 @@ export function LocalModelsBrowseSection(): ReactElement {
       icon={Search}
       title={copy.browseTitle}
     >
-      <div className="global-settings-card-body" id="local-model-browse">
+      <div className="global-settings-card-body" id={LOCAL_MODEL_BROWSE_ID}>
         <p className="text-[0.75rem] text-muted-foreground">{copy.browseHint}</p>
 
         <SearchField

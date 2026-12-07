@@ -15,19 +15,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryClient } from '@/lib/query-client'
 import { deferred } from '@/test/deferred'
 import type { LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineModel, LocalEngineView } from '@/types/local-engines'
 
 import type { LocalModelsOwner } from './local-runtime-jobs'
 
 // The BACKEND is the authority: a staged registry the poll reads from, so
 // transitions arrive the way production sees them — via a poll response,
 // never by mutating the cache directly.
-const backend = vi.hoisted(() => ({ jobs: [] as LocalRuntimeJob[] }))
+const backend = vi.hoisted(() => ({ engines: [] as unknown[], jobs: [] as LocalRuntimeJob[] }))
 
 vi.mock('@/hermes', () => ({
   getLocalModelsJobs: vi.fn(async (): Promise<{ jobs: LocalRuntimeJob[] }> => ({
     jobs: structuredClone(backend.jobs)
   })),
-  getLocalModelsStatus: vi.fn(async () => ({ enabled: true, update_available: false }))
+  getLocalModelsStatus: vi.fn(async () => ({ enabled: true, update_available: false })),
+  listLocalEngines: vi.fn(async (): Promise<{ engines: unknown[] }> => ({ engines: structuredClone(backend.engines) }))
 }))
 
 vi.mock('@/i18n', () => ({
@@ -39,8 +41,9 @@ vi.mock('@/store/notifications', () => ({
   notifyError: vi.fn()
 }))
 
-const { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } = await import('./local-runtime-jobs')
-const { getLocalModelsJobs } = await import('@/hermes')
+const { localEnginesQueryOptions, localModelsKey, localModelsOwner, watchLocalRuntimeJobs } =
+  await import('./local-runtime-jobs')
+const { getLocalModelsJobs, listLocalEngines } = await import('@/hermes')
 const { $connection } = await import('@/store/session')
 const { notify, notifyError } = await import('@/store/notifications')
 
@@ -65,6 +68,7 @@ beforeEach((): void => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } })
   vi.clearAllMocks()
   backend.jobs = []
+  backend.engines = []
   queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
 })
 
@@ -232,5 +236,148 @@ describe('local runtime jobs store — pause/settle contract', () => {
       [0, 100],
       [100, 200]
     ])
+  })
+})
+
+function engine(models: Partial<LocalEngineModel>[] = []): LocalEngineView {
+  return {
+    availability: { installed: true, reason: null, update_available: false, version: '1' },
+    can_add_models: true,
+    display_name: 'Ollama',
+    models: models.map((m: Partial<LocalEngineModel>): LocalEngineModel => ({
+      context_length: null,
+      detail: null,
+      display_name: 'M',
+      id: 'm',
+      qualified_id: 'ollama:m',
+      size_bytes: null,
+      state: 'unloaded',
+      vision: null,
+      ...m
+    })),
+    name: 'ollama',
+    status: { detail: null, server_running: true, stopped: false }
+  }
+}
+
+describe('local engines query', () => {
+  const owner: LocalModelsOwner = { connectionId: 'A', profile: 'work' }
+  const key: QueryKey = localModelsKey(owner, 'engines')
+
+  // The interval callback the observer would evaluate after a read.
+  function intervalAfterRead(opts: ReturnType<typeof localEnginesQueryOptions>): number | false {
+    const query = queryClient.getQueryCache().find<LocalEngineView[]>({ exact: true, queryKey: key })
+    const interval = opts.refetchInterval as (q: NonNullable<typeof query>) => number | false
+
+    return interval(query!)
+  }
+
+  it('reads every engine for the owner it was minted for', async () => {
+    backend.engines = [engine([{ state: 'loaded' }])]
+
+    const engines = await queryClient.fetchQuery(localEnginesQueryOptions(owner))
+
+    expect(engines).toEqual(backend.engines)
+    expect(listLocalEngines).toHaveBeenCalledExactlyOnceWith(owner)
+  })
+
+  it('refuses to read for an owner whose legacy endpoint is gone', async () => {
+    const stale: LocalModelsOwner = { connectionId: null, legacyBaseUrl: 'http://old.example', profile: 'work' }
+
+    await expect(queryClient.fetchQuery(localEnginesQueryOptions(stale))).rejects.toThrow()
+    expect(listLocalEngines).not.toHaveBeenCalled()
+  })
+
+  it('polls every 5s while a model is loading and stops once nothing is', async () => {
+    const opts = localEnginesQueryOptions(owner)
+    backend.engines = [engine([{ state: 'loading' }])]
+    await queryClient.fetchQuery(opts)
+    expect(intervalAfterRead(opts)).toBe(5_000)
+
+    backend.engines = [engine([{ state: 'loaded' }, { id: 'n', state: 'unloaded' }])]
+    await queryClient.fetchQuery({ ...opts, staleTime: 0 })
+    expect(intervalAfterRead(opts)).toBe(false)
+  })
+
+  it('polls while an engine-action job of this owner runs, not for other kinds or owners', async () => {
+    const opts = localEnginesQueryOptions(owner)
+    backend.engines = [engine([{ state: 'unloaded' }])]
+    await queryClient.fetchQuery(opts)
+    const jobsKey: QueryKey = localModelsKey(owner, 'jobs')
+
+    queryClient.setQueryData(jobsKey, [job({ kind: 'engine-action', status: 'running' })])
+    expect(intervalAfterRead(opts)).toBe(5_000)
+
+    queryClient.setQueryData(jobsKey, [job({ kind: 'engine-action', status: 'done' })])
+    expect(intervalAfterRead(opts)).toBe(false)
+
+    queryClient.setQueryData(jobsKey, [job({ kind: 'model-download', status: 'running' })])
+    expect(intervalAfterRead(opts)).toBe(false)
+
+    queryClient.setQueryData(jobsKey, [])
+    queryClient.setQueryData(localModelsKey({ connectionId: 'B', profile: 'work' }, 'jobs'), [
+      job({ kind: 'engine-action', status: 'running' })
+    ])
+    expect(intervalAfterRead(opts)).toBe(false)
+  })
+
+  it('stops polling when the legacy owner went stale', async () => {
+    const stale: LocalModelsOwner = { connectionId: null, legacyBaseUrl: 'http://old.example', profile: 'work' }
+    const staleKey: QueryKey = localModelsKey(stale, 'engines')
+    queryClient.setQueryData(staleKey, [engine([{ state: 'loading' }])])
+
+    const query = queryClient.getQueryCache().find<LocalEngineView[]>({ exact: true, queryKey: staleKey })!
+    const interval = localEnginesQueryOptions(stale).refetchInterval as (q: typeof query) => number | false
+
+    expect(interval(query)).toBe(false)
+  })
+
+  it.each(['engine-action', 'model-activate'] as const)(
+    'a settled %s job re-reads the engine list',
+    async (kind): Promise<void> => {
+      const jobsOwner: LocalModelsOwner = { connectionId: 'A', profile: 'work' }
+      backend.engines = [engine([{ state: 'unloaded' }])]
+      const observer = new QueryObserver(queryClient, localEnginesQueryOptions(jobsOwner))
+      const unsubscribe = observer.subscribe((): void => {})
+
+      try {
+        await vi.waitFor((): void => expect(listLocalEngines).toHaveBeenCalledTimes(1))
+        backend.jobs = [job({ job_id: 'ea', kind, status: 'running' })]
+        watchLocalRuntimeJobs(jobsOwner)
+        await vi.waitFor((): void =>
+          expect(queryClient.getQueryData<readonly LocalRuntimeJob[]>(localModelsKey(jobsOwner, 'jobs'))).toHaveLength(
+            1
+          )
+        )
+
+        backend.engines = [engine([{ state: 'loaded' }])]
+        backend.jobs = [job({ job_id: 'ea', kind, status: 'done' })]
+        watchLocalRuntimeJobs(jobsOwner)
+
+        await vi.waitFor((): void => expect(observer.getCurrentResult().data).toEqual(backend.engines))
+        expect(listLocalEngines).toHaveBeenCalledTimes(2)
+      } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it('toasts an engine-action outcome with the engine message, not an install toast', async () => {
+    backend.jobs = [job({ job_id: 'ea', kind: 'engine-action', status: 'running' })]
+    await pollTick()
+    backend.jobs = [job({ detail: 'qwen3 loaded', job_id: 'ea', kind: 'engine-action', status: 'done' })]
+    await pollTick()
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'success', message: 'qwen3 loaded' })
+    )
+
+    backend.jobs = [job({ job_id: 'eb', kind: 'engine-action', status: 'running' })]
+    await pollTick()
+    backend.jobs = [job({ error: 'no GPU', job_id: 'eb', kind: 'engine-action', status: 'error' })]
+    await pollTick()
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'no GPU' }),
+      expect.any(String)
+    )
   })
 })

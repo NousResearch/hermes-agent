@@ -1,5 +1,6 @@
 import { useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
+import { useQuery } from '@tanstack/react-query'
 import { type FC, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
@@ -13,16 +14,17 @@ import { Loader } from '@/components/ui/loader'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { getLocalModelsStatus } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { localEnginesQueryOptions, useLocalModelsOwner } from '@/store/local-runtime-jobs'
 import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { type DraftingTool, sessionDraftingTool } from '@/store/tool-drafting'
-import type { LocalModelLoadProgress } from '@/types/hermes'
 
 // A status line is scaffolding like any other — "Editing" while the model
 // drafts a call is the same kind of line as "Explored 3 files" once it has run,
@@ -59,6 +61,49 @@ const HintText: FC<{ children: ReactNode }> = ({ children }) => (
 // Provider slug of the managed local server (inventory.py's _local_runtime_row).
 const LOCAL_PROVIDER_SLUG = 'llamacpp'
 
+// The load a status row narrates. `percent` is null when the source only knows
+// "loading" (a plugin engine reports a state, not a byte-accurate percent).
+type LocalLoad = { model: string; percent: null | number }
+
+const ENGINE_LOAD_POLL_MS = 1_500
+
+/** Plugin-engine models are qualified `<engine>:<model>`; llama.cpp ids stay bare. */
+function isEngineQualifiedId(model: string): boolean {
+  const engine = model.split(':', 1)[0]
+
+  return model.includes(':') && engine !== '' && engine !== LOCAL_PROVIDER_SLUG
+}
+
+/** Load state of a plugin-engine model, read from the engines list rather than
+ * llama.cpp's /status (which never mentions it). The query only runs for a
+ * qualified model on the local provider, so every other user pays nothing; and
+ * the model must appear in the engines list to count, so a bare llama.cpp id
+ * that merely contains a colon falls through to /status. While a turn is busy
+ * the list re-reads on a short cadence: a stopped engine's model flips to
+ * `loading` mid-turn, after the list was last read. */
+function useEngineModelLoad(active: boolean): LocalLoad | null {
+  const model = useStore($currentModel)
+  const provider = useStore($currentProvider)
+  const owner = useLocalModelsOwner()
+  const enabled = $localModelsEnabled.get() && provider === LOCAL_PROVIDER_SLUG && isEngineQualifiedId(model)
+  const options = localEnginesQueryOptions(owner)
+
+  // The app's shared client, passed explicitly: this hook sits under every
+  // transcript, including trees mounted without a QueryClientProvider.
+  const { data } = useQuery(
+    { ...options, enabled, refetchInterval: active ? ENGINE_LOAD_POLL_MS : options.refetchInterval },
+    queryClient
+  )
+
+  if (!enabled) {
+    return null
+  }
+
+  const entry = data?.flatMap(engine => engine.models).find(candidate => candidate.qualified_id === model)
+
+  return entry?.state === 'loading' ? { model, percent: null } : null
+}
+
 /** Renderer-side load synthesis: poll the local-models status while a turn
  * is busy with NO progress frame from the backend. The backend's wait loop
  * only narrates the MAIN chat request — a model load triggered while the
@@ -66,10 +111,11 @@ const LOCAL_PROVIDER_SLUG = 'llamacpp'
  * call (title generation autoloads the same model), never gets a frame,
  * and the load looked like nothing was happening. The status route reads
  * the same SSE snapshot, so this bar carries the identical percent. */
-function useLocalModelLoad(active: boolean): (LocalModelLoadProgress & { model: string }) | null {
+function useLocalModelLoad(active: boolean): LocalLoad | null {
   const model = useStore($currentModel)
   const provider = useStore($currentProvider)
-  const [progress, setProgress] = useState<(LocalModelLoadProgress & { model: string }) | null>(null)
+  const [progress, setProgress] = useState<LocalLoad | null>(null)
+  const engineLoad = useEngineModelLoad(active)
 
   // Behind the --local launch flag, and only while the managed local server
   // is the current provider: a remote model never waits on a local load, so
@@ -92,7 +138,7 @@ function useLocalModelLoad(active: boolean): (LocalModelLoadProgress & { model: 
         const entry = status.loading?.[model]
 
         if (!cancelled) {
-          setProgress(entry ? { ...entry, model } : null)
+          setProgress(entry ? { model, percent: entry.percent } : null)
         }
       } catch {
         if (!cancelled) {
@@ -116,7 +162,7 @@ function useLocalModelLoad(active: boolean): (LocalModelLoadProgress & { model: 
     }
   }, [enabled, active, model])
 
-  return progress
+  return engineLoad ?? progress
 }
 
 /** Wait hint with a real progress bar for managed-local model loads and

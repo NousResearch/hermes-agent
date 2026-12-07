@@ -23,6 +23,7 @@ import {
   useState
 } from 'react'
 
+import { modelEngineDisplayId, modelEngineLabel, ModelEnginePill } from '@/components/model-engine-pill'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
@@ -519,8 +520,7 @@ export function ModelCatalogMenu({
       ? current.provider === 'moa' && row.preset === current.model
       : row.kind === 'custom'
         ? false
-        : catalogProviderMatches(row.provider, current.provider) &&
-          familyModelIds(row.family).includes(current.model)
+        : catalogProviderMatches(row.provider, current.provider) && familyModelIds(row.family).includes(current.model)
 
   const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
 
@@ -1066,9 +1066,10 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const { name, tag } = modelDisplayParts(modelEngineDisplayId(provider, family.id))
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
+  const engineLabel = modelEngineLabel(provider, family.id)
   const limit = familyLimit(provider, family, isCurrent)
 
   // Live per-model $/Mtok pricing (Nous Portal and other providers that ship
@@ -1205,6 +1206,7 @@ function ModelFamilyRow({
             <HighlightMatches foldSeparators query={search} text={name} />
           </span>
           {tag ? <ModelChip>{tag}</ModelChip> : null}
+          {engineLabel ? <ModelEnginePill label={engineLabel} /> : null}
           {decoration.badge ? (
             <Badge className="shrink-0 uppercase tracking-wide" data-model-menu-row-badge="" size="xs" variant="muted">
               {decoration.badge}
@@ -1231,7 +1233,7 @@ function ModelFamilyRow({
             ) : null}
             {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
             {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-            {settings.map((setting) => (
+            {settings.map(setting => (
               <ModelChip key={setting} setting>
                 {setting}
               </ModelChip>
@@ -1515,7 +1517,10 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
 
 // Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
 function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
-  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+  const basis = usageBasis(
+    group.provider,
+    group.families.map(family => family.id)
+  )
 
   return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }

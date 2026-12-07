@@ -132,6 +132,37 @@ models** section on the same page searches all of Hugging Face:
   your library without copying it (the original stays where it is), and
   it's usable immediately.
 
+## Engines
+
+An **engine** is the program that actually runs a model on your machine. llama.cpp
+is built in and is what the rest of this page describes. A plugin can add others
+(for example an Ollama-style server); their models then appear on the same page
+and in the model picker's **Local** group, labelled with the engine that serves
+them. Chats on any of them use the `llamacpp` provider ("Local" in Desktop); a
+model from a plugin engine is stored as `<engine>:<model>` (for example
+`strata:qwen3`), while llama.cpp models keep their plain ids.
+
+Each model runs on the engine it belongs to, so you choose the engine by choosing
+the model. The Local Models page has a section per engine with:
+
+- **Start** and **Stop** for the engine's server.
+- **Load** to put a model into memory ahead of time, and **Eject** to free that
+  memory. A chat on a model that is not loaded loads it first, which can take a
+  moment; if the engine is still starting you get a "try again shortly" message.
+- **Use** to make a model the default for new chats.
+- **Add model** and **Remove**, for engines that support adding models themselves.
+
+If you disable or uninstall an engine plugin, models you picked from it stop
+working in that profile; pick another model with `/model`. When another profile
+still has the engine, the error says the engine "isn't installed or enabled in
+this profile"; otherwise the request goes to llama.cpp, which reports the model
+as unknown. Engines belong to the
+profile whose plugins are enabled, so each profile lists its own.
+
+When several engines share one GPU, `local_runtime.share_gpu` (see
+[Configuration](#configuration)) controls whether Hermes ejects a plugin engine's
+loaded models to make room for a llama.cpp model you are about to chat with.
+
 ## Using your own llama-server
 
 If a llama-server is already running on your machine, Hermes detects it
@@ -158,7 +189,20 @@ local_runtime:
   backend: auto      # auto | cuda | metal | vulkan | hip | cpu
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (the default probe is :8080 only)
+  share_gpu: evict   # evict | off
 ```
+
+`share_gpu` decides what happens when several local engines (llama.cpp and any
+engine a plugin adds) share one GPU. With `evict` (the default), Hermes ejects
+plugin engines' loaded models, least recently used first, when the llama.cpp
+model you are about to chat with would not fit beside them, and stops as soon
+as enough memory is free. Chats on a plugin engine's model do not evict
+automatically; an engine that wants room for its own model asks for it itself
+(see [Local Engine Plugins](../developer-guide/local-engine-plugin.md)). When
+an engine does ask, only other engines' models are ever ejected. `off` never
+ejects anything: you free memory yourself
+with **Eject** on the Local Models page. With no plugin engine installed the
+setting has no effect.
 
 Running `llama-server` yourself on a fixed port works with the same
 `model.provider: llamacpp` selection — either list the port in

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 
 import { NEW_CHAT_ROUTE } from '@/app/routes'
 import {
+  localEnginesQueryOptions,
   localModelsCatalogOptions,
   localModelsHardwareOptions,
   localModelsKey,
@@ -17,6 +18,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { isActiveStatus } from './local-models-actions'
 import { LocalModelsBrowseSection } from './local-models-browse'
+import { LLAMACPP_ENGINE, LocalModelsEnginesSection, visibleEngineModels } from './local-models-engines-section'
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
 import { LocalModelsModelsSection } from './local-models-models-section'
 import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-models-owner'
@@ -48,6 +50,9 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   const { data: status } = useLocalModelsStatus(owner, true, true)
   const { data: hardware } = useQuery(localModelsHardwareOptions(owner))
   const { data: catalog } = useQuery(localModelsCatalogOptions(owner))
+  // A server without the engines routes (or a failing read) just means "no plugin engines": the pane
+  // stays the llama.cpp pane. Only the quickstart hero decision waits for this read (below).
+  const { data: engines, isPending: enginesPending } = useQuery(localEnginesQueryOptions(owner))
   // Quickstart escape hatch: true once the user asks for the full pane
   // (model list, HF browser) instead of the one-button setup card.
   const [configure, setConfigure] = useState<boolean>(false)
@@ -98,7 +103,13 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // its progress has a home even after a remount.
   const qJob = runningQuickstart ?? null
 
-  const needsSetup = !status.runtime_installed || status.models.length === 0
+  // A plugin engine that already serves models means setup is done, whatever llama.cpp's state. The hero
+  // waits for the engines read (a failed read counts as no plugin models); a running quickstart does not.
+  const pluginHasModels: boolean = (engines ?? []).some(
+    engine => engine.name !== LLAMACPP_ENGINE && visibleEngineModels(engine).length > 0
+  )
+
+  const needsSetup = (!status.runtime_installed || status.models.length === 0) && !pluginHasModels
   // The setup hero is reserved for an automatic recommendation. A
   // spilled model remains visible below, but setup must not silently choose it.
   const heroModel = catalog.find(c => c.recommended && c.fits) ?? null
@@ -114,7 +125,12 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
     (job: LocalRuntimeJob): boolean => job.kind === 'runtime-install' && job.status === 'error'
   )
 
-  if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
+  if (
+    (qJob || (needsSetup && !configure && heroModel && !enginesPending)) &&
+    !otherActiveJob &&
+    !installStarting &&
+    !failedInstall
+  ) {
     return (
       <LocalModelsQuickstart
         header={header}
@@ -128,9 +144,16 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   const sections = (
     <>
+      <LocalModelsEnginesSection engines={engines} jobs={jobs} loading={enginesPending} />
       <LocalModelsRuntimeSection jobs={jobs} lastError={lastError} status={status} />
       <LocalModelsHardwareSection hardware={hardware} />
-      <LocalModelsModelsSection catalog={catalog} jobs={jobs} lastError={lastError} status={status} />
+      <LocalModelsModelsSection
+        catalog={catalog}
+        engines={engines ?? []}
+        jobs={jobs}
+        lastError={lastError}
+        status={status}
+      />
       <LocalModelsBrowseSection />
     </>
   )

@@ -287,10 +287,14 @@ def _probe_managed_runtime(provider: str, model: str, cfg: Optional[dict[str, An
     on whether it can see (its /props reports modalities). Cloud catalogs have never
     heard of a local GGUF, so without this every local model reads as text-only and
     screenshots detour to a cloud auxiliary."""
-    from hermes_cli.local_runtime.capabilities import is_managed_provider, managed_model_supports_vision
+    from hermes_cli.local_runtime.capabilities import (
+        is_managed_provider, is_plugin_engine_model, managed_model_supports_vision,
+    )
 
-    managed = is_managed_provider(provider, _resolve_inference_base_url(cfg, provider) or "")
-    return managed_model_supports_vision(model) if managed else None
+    # A plugin engine's model is answered by its engine whatever the route says (provider custom).
+    if is_plugin_engine_model(model) or is_managed_provider(provider, _resolve_inference_base_url(cfg, provider) or ""):
+        return managed_model_supports_vision(model)
+    return None
 
 
 def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:

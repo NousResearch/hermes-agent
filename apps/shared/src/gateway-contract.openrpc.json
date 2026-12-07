@@ -26064,6 +26064,26 @@
         "title": "ModelDisconnectResult",
         "type": "object"
       },
+      "ModelEngine": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/inventory.py::_model_engines`` \u2014 the plugin engine serving one qualified Local model id.",
+        "properties": {
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "engine_label": {
+            "title": "Engine Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "engine_label"
+        ],
+        "title": "ModelEngine",
+        "type": "object"
+      },
       "ModelOptionProvider": {
         "additionalProperties": true,
         "description": "One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field\nthe builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path).",
@@ -26378,6 +26398,21 @@
             ],
             "default": null,
             "title": "Usage Free Models"
+          },
+          "model_engines": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ModelEngine"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Engines"
           },
           "limit": {
             "anyOf": [

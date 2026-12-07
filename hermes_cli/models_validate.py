@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import Any, Callable, Optional
 
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE
+from agent.local_engine_registry import engine_model_ids, split_model_id
 from utils import base_url_host_matches
 from hermes_constants import openrouter_variant_base
 
@@ -577,9 +579,19 @@ def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     and the composer picker could never succeed for a non-catalog model. A staged id accepts
     (case-insensitive: typing matches the file name, the router registers the preset id);
     anything else falls through to the live listing, which stays authoritative for ids that
-    were never downloaded here."""
+    were never downloaded here. An ``<engine>:<model>`` id names another local engine's model: it
+    accepts only when that engine lists it (exact match, the engine owns its id's case)."""
     from hermes_cli.local_runtime.bootstrap import staged_model_ids
 
+    lookup = req.lookup.strip()
+    engine_name = split_model_id(lookup)[0]
+    if engine_name != _BUILTIN_ENGINE:
+        if lookup in engine_model_ids(engine_name):
+            return _accept_with_note(
+                f"Note: `{req.requested}` is served by a local engine, not the managed llama.cpp "
+                "listing — accepted."
+            )
+        return None
     staged = {sid.lower() for sid in staged_model_ids()}
     if req.lookup.strip().lower() in staged:
         return _accept_with_note(

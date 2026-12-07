@@ -26,6 +26,7 @@ from gateway.session import (
     SessionStore,
     sanitize_model_override,
 )
+from tests._fixtures.local_engine import FakeEngine
 
 OVERRIDE = {
     "model": "gpt-5o",
@@ -224,3 +225,20 @@ def test_sanitize_model_override():
         "provider": "openai",
         "base_url": "https://api.openai.example/v1",
     }
+
+
+def test_rehydrate_engine_model_follows_the_engines_live_endpoint(store_factory, hermes_home, register_local_engine):
+    """A ``<engine>:<model>`` session re-resolves through its engine; the persisted loopback URL (an
+    earlier boot's port) is not kept, and the engine's key replaces any other."""
+    register_local_engine(FakeEngine("strata"))
+    store = store_factory()
+    session_key = store.get_or_create_session(_make_source()).session_key
+    store.set_model_override(session_key, {
+        "model": "strata:q", "provider": "llamacpp", "base_url": "http://127.0.0.1:51489/v1"})
+
+    runner = _make_runner(store_factory())
+    runner._rehydrate_session_model_override(session_key)
+
+    override = runner._session_model_overrides[session_key]
+    assert override["base_url"] == "http://127.0.0.1:9"
+    assert override["api_key"] == "k"

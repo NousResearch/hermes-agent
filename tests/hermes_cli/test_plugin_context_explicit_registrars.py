@@ -109,3 +109,56 @@ def test_make_scoped_provider_registrar_still_builds_a_working_method(row, monke
         if handle is not None:
             handle.dispose()
     assert registry.snapshot_registration(name, scope=manager.scope_key) is None
+
+
+def _local_engine(name: str):
+    from agent.local_engine import EngineAvailability, EngineEndpoint, EngineStatus, LocalEngine
+
+    class Engine(LocalEngine):
+        @property
+        def name(self):
+            return name
+
+        def availability(self):
+            return EngineAvailability(installed=True)
+
+        def status(self):
+            return EngineStatus(server_running=False)
+
+        def list_models(self):
+            return []
+
+        def ensure_ready(self, model_id, budget_s):
+            return EngineEndpoint("http://127.0.0.1:9", "k")
+
+        load = eject = lambda self, model_id: ""
+        start = stop = lambda self: ""
+
+    return Engine()
+
+
+def test_register_local_engine_is_visible_in_the_plugins_scope_and_llamacpp_is_refused(tmp_path, caplog):
+    from agent import local_engine_registry as reg
+
+    manager = PluginManager()
+    ctx = PluginContext(PluginManifest(name="probe", source="user"), manager)
+    strata = _local_engine("strata")
+    handle = ctx.register_local_engine(strata)
+    try:
+        assert handle is not None and handle.kind == "local_engine"
+        assert reg.get_engine("strata") is strata
+        other_home = tmp_path / "other-profile"
+        other_home.mkdir()
+        with plugins_loader._plugin_home_scope(other_home):
+            assert reg.get_engine("strata") is None
+
+        with caplog.at_level("WARNING"):
+            assert ctx.register_local_engine(_local_engine("LlamaCpp")) is None
+        assert "Plugin 'probe' local engine rejected" in caplog.text and "reserved" in caplog.text
+        assert reg.snapshot_registration("llamacpp", scope=manager.scope_key) is None
+        assert reg.get_engine("llamacpp").display_name == "llama.cpp"
+    finally:
+        if handle is not None:
+            handle.dispose()
+        reg._reset_for_tests()
+    assert reg.get_engine("strata") is None

@@ -39,6 +39,7 @@ import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 import type { HermesGateway } from '../hermes'
 import { startManualOnboarding } from '../store/onboarding'
 
+import { modelEngineDisplayId, modelEngineLabel, ModelEnginePill } from './model-engine-pill'
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
 import { Badge } from './ui/badge'
@@ -381,6 +382,7 @@ function ModelResults({
           // real load percent inline (keyed by exact model id — remote
           // providers never match).
           const loadProgress = loadingModels[model]
+          const engineLabel = modelEngineLabel(provider, model)
 
           return (
             <CommandItem
@@ -400,8 +402,9 @@ function ModelResults({
               value={`${provider.slug}:${model}`}
             >
               <span className={cn('min-w-0 flex-1 truncate', dimmed && !isCurrent && 'text-muted-foreground')}>
-                <HighlightMatches foldSeparators query={search} text={model} />
+                <HighlightMatches foldSeparators query={search} text={modelEngineDisplayId(provider, model)} />
               </span>
+              {engineLabel && <ModelEnginePill label={engineLabel} onPrimary={isCurrent} />}
               {loadProgress && (
                 <span className="flex shrink-0 items-center gap-1.5" title={copy.loadingIntoMemory}>
                   <span className="h-1 w-16 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">

@@ -8,9 +8,13 @@ keeps working for moved bodies."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from agent.local_engine import EngineBusy, EngineUnavailable
+from agent.local_engine_gpu import loaded_models, make_room, share_gpu_mode, touch
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, engines, get_engine, known_engine_names, split_model_id
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
@@ -794,18 +798,101 @@ class LocalRuntimeUnavailableError(ValueError):
         self.retryable = retryable
 
 
-def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
+def _engine_missing(engine_name: str) -> LocalRuntimeUnavailableError:
+    return LocalRuntimeUnavailableError(f"The local engine '{engine_name}' isn't installed or enabled in this "
+                                        "profile. Pick another model with /model.")
+
+
+def _unregistered_engine_prefix(model: str) -> Optional[str]:
+    """``strata`` for ``strata:q`` when an engine ``strata`` is registered in another profile of this
+    process but not this one, and ``strata:q`` is not a staged llama.cpp id (those may contain ':'):
+    the model belongs to an engine plugin disabled here and must not be sent to llama.cpp. A prefix no
+    profile registered is llama.cpp's, e.g. an external llama-server's Ollama-style ``qwen3:8b``."""
+    prefix, sep, rest = (model or "").partition(":")
+    prefix = prefix.strip().lower()
+    if not (sep and rest and prefix in known_engine_names()):
+        return None
+    try:
+        from hermes_cli.local_runtime.bootstrap import staged_model_ids
+        if model in staged_model_ids():
+            return None
+    except Exception:  # fail closed: an unreadable models dir leaves the prefix "unregistered", never sends it to llama.cpp
+        logger.debug("staged llama.cpp model listing failed for %r", model, exc_info=True)
+    return prefix
+
+
+_ENGINE_READY_BUDGET_S = 20.0  # how long a plugin engine may take to make a model servable for a turn
+
+
+def _resolve_engine_runtime(rp, engine_name: str, model_id: str, requested_provider: str,
+                            explicit_api_key: Optional[str]) -> dict[str, Any]:
+    """Runtime for a model served by a plugin local engine: the engine readies it and names the endpoint."""
+    engine = get_engine(engine_name)
+    if engine is None:
+        raise _engine_missing(engine_name)
+    from agent.local_engine_call import READY_GRACE_S, call_engine
+
+    budget_s = _ENGINE_READY_BUDGET_S
+    try:
+        # The framework enforces the budget: a plugin that hangs past it (plus a grace) is unavailable.
+        endpoint = call_engine(engine, f"ensure_ready {model_id}",
+                               lambda: engine.ensure_ready(model_id, budget_s=budget_s), budget_s + READY_GRACE_S)
+    except (EngineUnavailable, EngineBusy) as exc:
+        raise LocalRuntimeUnavailableError(str(exc), retryable=isinstance(exc, EngineBusy)) from exc
+    touch(engine.name, model_id)
+    runtime = rp._runtime("custom", "chat_completions", endpoint.base_url,
+                          (explicit_api_key or "").strip() or endpoint.api_key or "no-key-required",
+                          source="local-runtime", requested_provider=requested_provider)
+    runtime["local_engine"] = engine.name
+    return runtime
+
+
+_VRAM_HEADROOM = 1.1  # a loaded model needs its weights plus KV cache and compute buffers
+
+
+def _share_gpu_with_llamacpp(model_id: str, config: dict[str, Any]) -> None:
+    """Eject other engines' loaded models when the llama.cpp model about to serve this chat won't fit
+    beside them. Costs nothing unless ``share_gpu`` is ``evict`` and a plugin engine has a model loaded,
+    so a llama.cpp-only install never pays for an engine listing. Never fails the chat turn."""
+    try:
+        touch(_BUILTIN_ENGINE, model_id)
+        if share_gpu_mode(config) != "evict" or not any(e.name != _BUILTIN_ENGINE for e in engines()):
+            return
+        if not loaded_models(exclude=_BUILTIN_ENGINE):
+            return
+        builtin = get_engine(_BUILTIN_ENGINE)
+        model = next((m for m in builtin.list_models() if m.id == model_id), None) if builtin else None
+        if model is None or model.state == "loaded" or not model.size_bytes:
+            return
+        make_room(_BUILTIN_ENGINE, math.ceil(model.size_bytes / 2**20 * _VRAM_HEADROOM))
+    except Exception:  # health: allow BLE001 -- freeing GPU memory is best effort; the chat goes on
+        logger.warning("making GPU room for %s failed", model_id, exc_info=True)
+
+
+def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str],
+                              target_model: Optional[str] = None) -> dict[str, Any]:
     """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
     No server => say so and stop; falling through to the generic custom path would surface "local
     server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
+    message (server off → point at the switch; else the setup pane). A model qualified with a
+    registered plugin engine (``<engine>:<model>``) resolves through that engine instead."""
     rp = _rp()
+    model = rp._effective_model(rp._get_model_config(), target_model)
+    engine_name, model_id = split_model_id(model)
+    if engine_name != _BUILTIN_ENGINE:
+        return _resolve_engine_runtime(rp, engine_name, model_id, requested_provider, explicit_api_key)
+    if (missing := _unregistered_engine_prefix(model)) is not None:
+        raise _engine_missing(missing)
+    from hermes_cli.local_runtime.engine import SERVER_OFF_MESSAGE, SERVER_STARTING_MESSAGE
+    config: dict[str, Any] = {}
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        config = rp.load_config()
+        endpoint = resolve_llamacpp_endpoint(config=config)
     except Exception:
         endpoint = None
     if endpoint:
+        _share_gpu_with_llamacpp(model_id, config)
         return rp._runtime("custom", "chat_completions", endpoint["base_url"],
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)
@@ -814,14 +901,10 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     except Exception:
         enabled = False
     if enabled:
-        raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
-                                           "starting — try again in a moment, or switch to another "
-                                           "model with /model.", retryable=True)
+        raise LocalRuntimeUnavailableError(SERVER_STARTING_MESSAGE, retryable=True)
     # Every chat surface (messaging, TUI, Webapp) shows this sentence, so it names both places a
     # user can start the server and no Desktop-only pane; the Desktop client links its pane itself.
-    raise LocalRuntimeUnavailableError("The local model server is turned off. Start it from the Hermes "
-                                       "desktop app or `hermes model` → Local models, or switch to "
-                                       "another model with /model.")
+    raise LocalRuntimeUnavailableError(SERVER_OFF_MESSAGE)
 
 
 def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
@@ -914,7 +997,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     if requested_norm in _LLAMACPP_ALIASES and not explicit_base_url:
         custom_provider = rp._get_named_custom_provider(requested_provider)
         if not custom_provider:
-            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key)
+            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key, target_model)
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:

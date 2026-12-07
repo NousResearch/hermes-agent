@@ -108,6 +108,42 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+describe('ModelPickerDialog engine pill', () => {
+  it('tags a plugin-engine model with its engine label and leaves a bare llama.cpp id untagged', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      ...OPTIONS,
+      providers: [
+        {
+          slug: 'llamacpp',
+          name: 'Local',
+          models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:qwen4-35b-a3b'],
+          model_engines: { 'strata:qwen4-35b-a3b': { engine: 'strata', engine_label: 'Strata' } },
+          authenticated: true
+        }
+      ]
+    })
+    renderPicker()
+
+    // The pill names the engine, so the row shows the engine's own id, not `strata:` again.
+    const engineRow = (await screen.findByText('qwen4-35b-a3b')).closest('[cmdk-item]')
+    expect(screen.queryByText('strata:qwen4-35b-a3b')).toBeNull()
+    const bareRow = screen.getByText('Qwen3.6-27B-UD-Q4_K_XL').closest('[cmdk-item]')
+
+    expect(engineRow?.querySelector('[data-model-engine-pill]')?.textContent).toBe('Strata')
+    expect(bareRow).not.toBeNull()
+    expect(bareRow?.querySelector('[data-model-engine-pill]')).toBeNull()
+  })
+
+  it('draws no pill for a provider row that lists no engines', async () => {
+    renderPicker()
+
+    const row = (await screen.findByText('Hermes-4.5')).closest('[cmdk-item]')
+
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('[data-model-engine-pill]')).toBeNull()
+  })
+})
+
 describe('ModelPickerDialog download rows', () => {
   it('shows an in-flight download as a disabled progress row in the Local group', async () => {
     setRuntimeJobs([DOWNLOAD_JOB])

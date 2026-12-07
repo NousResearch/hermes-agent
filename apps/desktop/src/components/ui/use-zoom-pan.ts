@@ -36,6 +36,12 @@ const DRAG_THRESHOLD = 4
 const SWIPE_DISTANCE = 80
 const SWIPE_IDLE_MS = 250
 
+// One trackpad gesture, shared by every viewer: a swipe that steps to the next
+// image lands on a NEW viewer (its own hook instance) while the same gesture
+// keeps sending wheel events. Per-instance state would forget it already
+// stepped and skip another image every 80px.
+const swipeGesture: { dx: number; fired: boolean; timer: null | number } = { dx: 0, fired: false, timer: null }
+
 interface UseZoomPanOptions {
   enabled?: boolean
   maxScale?: number
@@ -179,20 +185,17 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     zoomAt(1 / BUTTON_STEP)
   }, [zoomAt])
 
-  // Swipe bookkeeping lives in a ref: it spans many wheel events and never renders.
-  const swipe = useRef<{ dx: number; fired: boolean; timer: null | number }>({ dx: 0, fired: false, timer: null })
-
   // A horizontal two-finger swipe (trackpad) is navigation, not zoom: it
   // steps once per gesture when the caller listens, and otherwise does nothing.
   const onHorizontalWheel = useCallback((deltaX: number) => {
-    const state = swipe.current
+    const state = swipeGesture
 
     if (state.timer !== null) {
       window.clearTimeout(state.timer)
     }
 
     state.timer = window.setTimeout(() => {
-      swipe.current = { dx: 0, fired: false, timer: null }
+      Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
     }, SWIPE_IDLE_MS)
 
     if (state.fired || !onSwipe) {

@@ -335,12 +335,25 @@ describe('ZoomableImage gallery', () => {
     expect(shown()).toBe('https://e.x/c.png')
     expect((screen.getByRole('button', { name: 'Next image' }) as HTMLButtonElement).disabled).toBe(true)
 
-    await act(async () => {
-      within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
-        new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
-      )
-    })
+    const swipeBack = async () => {
+      await act(async () => {
+        within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
+        )
+      })
+    }
+
+    // One swipe steps once, even while it keeps scrolling over the image it
+    // landed on; the next step needs a pause between gestures.
+    await swipeBack()
     expect(shown()).toBe('https://e.x/b.png')
+    await swipeBack()
+    expect(shown()).toBe('https://e.x/b.png')
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+    await swipeBack()
+    expect(shown()).toBe('https://e.x/a.png')
 
     await act(async () => {
       fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })

@@ -86,6 +86,8 @@ class _Turn:
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
         self.seen, self.answered, self.gapped = set(), set(), False
+        # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
+        self.reasoned = False
 
     @property
     def shown(self):
@@ -98,6 +100,7 @@ class _Turn:
     def close_segment(self):
         self.seen |= {self.shown.strip(), self.spoken.strip()}
         self._shown, self._spoken = [], []
+        self.reasoned = False
 
 
 class GatewayAgent:
@@ -1031,7 +1034,9 @@ class GatewayAgent:
     def _close_segment(self, starts, separator=False):
         """A segment boundary: the ``text: None`` separator, or a later boundary when it fell in a gap."""
         turn = self._turn
-        if self.stream_delta_callback is not None and (separator or any(turn._shown)):
+        if turn is None:
+            return
+        if self.stream_delta_callback is not None and (separator or any(turn._shown) or turn.reasoned):
             self.stream_delta_callback(None)
         turn.close_segment()
 
@@ -1130,6 +1135,8 @@ class GatewayAgent:
 
     def _on_reasoning(self, payload, stream_callback, starts):
         if self.reasoning_callback is not None:
+            if self._turn is not None:
+                self._turn.reasoned = True
             self.reasoning_callback(payload.get("text") or "")
 
     def _on_reasoning_available(self, payload, stream_callback, starts):

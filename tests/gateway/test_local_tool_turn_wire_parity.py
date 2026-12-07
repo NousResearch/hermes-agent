@@ -267,3 +267,28 @@ def test_gateway_agent_does_not_reprint_already_streamed_interim():
 
     agent._on_interim({"text": "Unstreamed codex reply.", "already_streamed": False}, None, {})
     assert printed == ["Unstreamed codex reply."]
+
+
+def test_gateway_agent_closes_reasoning_box_before_tool_without_pre_tool_text():
+    """No pre-tool text means no ``message.delta {text: None}``; the classic CLI still closes the
+    reasoning box it opened before printing tool lines (main's in-process boundary)."""
+    from hermes_cli.gateway_agent import GatewayAgent, _Turn
+
+    agent = object.__new__(GatewayAgent)
+    agent._turn = _Turn("sid")
+    calls: list = []
+    agent.stream_delta_callback = calls.append
+    agent._reasoning_callback = lambda text: calls.append(("reasoning", text))
+    agent.tool_progress_callback = lambda event, name, *a, **k: calls.append((event, name))
+    agent._usage_stale = False
+
+    agent._on_reasoning({"text": "Read the notes first."}, None, {})
+    agent._on_tool_start({"name": "read_file", "tool_id": "call_1"}, None, {})
+    agent._on_reasoning({"text": "Now answer."}, None, {})
+    agent._on_delta({"text": "Done."}, None, {})
+    agent._on_tool_start({"name": "read_file", "tool_id": "call_2"}, None, {})
+    agent._on_tool_start({"name": "read_file", "tool_id": "call_3"}, None, {})
+
+    assert calls == [("reasoning", "Read the notes first."), None, ("tool.started", "read_file"),
+                     ("reasoning", "Now answer."), "Done.", None, ("tool.started", "read_file"),
+                     ("tool.started", "read_file")]

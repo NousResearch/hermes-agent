@@ -9,16 +9,19 @@ import { envVar } from './test-utils'
 
 const getEnvVars = vi.fn()
 const setEnvVar = vi.fn()
+const deleteEnvVar = vi.fn()
 
 stubResizeObserver()
 
 vi.mock('@/hermes', () => ({
-  deleteEnvVar: vi.fn(),
+  deleteEnvVar: (key: string, profile?: string) => deleteEnvVar(key, profile),
   getEnvVars: (profile?: null | string) => getEnvVars(profile),
   revealEnvVar: vi.fn(),
   setApiRequestProfile: () => undefined,
   setEnvVar: (key: string, value: string, profile?: string) => setEnvVar(key, value, profile)
 }))
+
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
@@ -230,6 +233,84 @@ describe('KeysSettings', () => {
       expect(target?.classList).toContain('setting-field-highlight')
     })
     expect(screen.getByText('Crawl and extract websites.')).toBeTruthy()
+  })
+
+  it('replaces and removes a set custom key in the selected "Applies to" profile', async () => {
+    // Custom rows ride the same credential lifecycle as known keys, so the
+    // shared settings scope must reach both the write and the delete — a
+    // custom key edited for profile-b must never land in the active profile.
+    $settingsScopeOverride.set('profile-b')
+    setEnvVar.mockResolvedValue({ ok: true })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    getEnvVars.mockResolvedValue({
+      MY_SERVICE_TOKEN: envVar('custom', { is_password: true, is_set: true, redacted_value: 'abcd...wxyz' })
+    })
+
+    try {
+      const { container } = render(
+        <MemoryRouter initialEntries={['/settings']}>
+          <KeysSettings view="custom" />
+        </MemoryRouter>
+      )
+
+      expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+
+      // Set: shown masked and read-only until the user chooses to replace it.
+      const masked = container.querySelector('input[readonly]') as HTMLInputElement
+
+      expect(masked).toBeTruthy()
+      expect(masked.value).not.toContain('secret')
+
+      // Replace.
+      fireEvent.focus(masked)
+      fireEvent.change(container.querySelector('input[type="password"]') as HTMLInputElement, {
+        target: { value: 'rotated-secret' }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'rotated-secret', 'profile-b'))
+
+      // Remove.
+      fireEvent.focus(container.querySelector('input[readonly]') as HTMLInputElement)
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b'))
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('drops a pending custom key when the settings target switches profile', async () => {
+    // A name added (but not yet saved) for profile-b is a draft of profile-b.
+    // After re-targeting it must not linger as a row whose Save writes into
+    // profile-c, and the add form must accept the same name again there.
+    $settingsScopeOverride.set('profile-b')
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/settings']}>
+          <KeysSettings view="custom" />
+        </MemoryRouter>
+      )
+
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+      fireEvent.change(await screen.findByLabelText('Variable name'), { target: { value: 'pending_key' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+      expect(await screen.findByText('PENDING')).toBeTruthy()
+
+      await act(async () => {
+        $settingsScopeOverride.set('profile-c')
+      })
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-c'))
+
+      await waitFor(() => expect(screen.queryByText('PENDING')).toBeNull())
+      fireEvent.change(await screen.findByLabelText('Variable name'), { target: { value: 'pending_key' } })
+      expect(screen.getByRole('button', { name: 'Add' }).hasAttribute('disabled')).toBe(false)
+      expect(setEnvVar).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
   })
 
   it('drops an unsaved credential edit when the settings target switches profile', async () => {

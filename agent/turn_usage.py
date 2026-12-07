@@ -11,6 +11,8 @@ model/provider. Logger name stays ``agent.conversation_loop`` for caplog parity.
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -195,6 +197,62 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
+    # Per-call attribution must happen here, before a later turn rotates the
+    # credential/provider and makes fire-level totals ambiguous.
+    from cron.scheduler import _utcnow_iso_ms, _write_usage_audit
+
+    def _audit_id(value, fallback="unknown"):
+        text = str(value or "").strip()
+        return text if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", text) else fallback
+
+    def _safe_provider(value):
+        text = str(value or "").strip().casefold()
+        allowed = {
+            "openai-codex", "anthropic", "claude-oauth", "openai",
+            "deepseek", "openrouter", "local", "nous",
+        }
+        return text if text in allowed else "unknown"
+
+    _pool = getattr(agent, "_credential_pool", None)
+    _credential_id = getattr(agent, "_credential_pool_entry_id", None)
+    try:
+        _entries = _pool.entries() if _pool is not None and callable(getattr(_pool, "entries", None)) else []
+        _entry = next((entry for entry in _entries if entry.id == _credential_id), None)
+    except Exception as _audit_exc:
+        logger.warning("usage_audit credential lookup failed: %s", type(_audit_exc).__name__)
+        _entry = None
+    _credential_label = (
+        "credential-" + uuid.uuid5(uuid.NAMESPACE_URL, str(_credential_id)).hex[:12]
+        if _credential_id else "unavailable"
+    )
+    _auth_type = str(
+        getattr(_entry, "auth_type", "")
+        or getattr(_entry, "auth_mode", "")
+        or getattr(agent, "auth_mode", "")
+    ).casefold()
+    _auth_mode = "oauth" if "oauth" in _auth_type else ("api_key" if _auth_type else "unknown")
+    _fallback_used = bool(getattr(agent, "_fallback_activated", False))
+    _primary = getattr(agent, "_primary_runtime", None) or {}
+    _write_usage_audit({
+        "ts": _utcnow_iso_ms(),
+        "entry_type": "invocation",
+        "job_id": _audit_id(getattr(agent, "_usage_audit_job_id", None)),
+        "job_name": str(getattr(agent, "_usage_audit_job_name", ""))[:160],
+        "provider": _safe_provider(getattr(agent, "provider", None)),
+        "auth_mode": _auth_mode,
+        "model": _audit_id(getattr(agent, "model", None)),
+        "credential_label": _credential_label,
+        "routing_step": "fallback" if _fallback_used else "primary",
+        "fallback_from": _safe_provider(_primary.get("provider")) if _fallback_used else None,
+        "fallback_route": _safe_provider(getattr(agent, "provider", None)) if _fallback_used else None,
+        "decision": "executed",
+        "decision_reason": "provider_fallback" if _fallback_used else "primary_route",
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "outcome": "success",
+    })
+
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.
     _completed_compaction_pending = bool(

@@ -2381,17 +2381,78 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         session_db=session_db, persistence=persistence,
     )
 
+def _write_usage_suppression(job: dict, job_id: str, reason: str) -> None:
+    _write_usage_audit({
+        "ts": _utcnow_iso_ms(),
+        "entry_type": "suppression",
+        "job_id": job_id,
+        "provider": "none",
+        "model": None,
+        "auth_mode": "none",
+        "credential_label": "unavailable",
+        "routing_step": "none",
+        "fallback_from": None,
+        "decision": "suppressed",
+        "decision_reason": reason,
+        "outcome": "suppressed",
+        "deliver_target": job.get("deliver"),
+    })
+
+
 
 class _FireAudit:
     """One usage_audit.jsonl line per fire (created once the agent exists; fire id + start clock)."""
 
-    def __init__(self, job: dict, job_id: str, model: str):
-        self.job, self.job_id, self.model = job, job_id, model
+    def __init__(self, job: dict, job_id: str, model: str, agent):
+        self.job, self.job_id, self.model, self.agent = job, job_id, model, agent
         self.fire_id = uuid.uuid4().hex
         self.t_start = time.monotonic()
 
     def write(self, result: dict, error: Optional[str]) -> None:
+        def safe_provider(value):
+            text = str(value or "").strip().casefold()
+            allowed = {
+                "openai-codex", "anthropic", "claude-oauth", "openai",
+                "deepseek", "openrouter", "local", "nous",
+            }
+            return text if text in allowed else "unknown"
+
+        pool = getattr(self.agent, "_credential_pool", None)
+        credential_id = getattr(self.agent, "_credential_pool_entry_id", None)
+        try:
+            pool_entries = pool.entries() if pool is not None and callable(getattr(pool, "entries", None)) else []
+            pool_entry = next((entry for entry in pool_entries if entry.id == credential_id), None)
+        except Exception as exc:
+            logger.warning("usage_audit credential lookup failed: %s", type(exc).__name__)
+            pool_entry = None
+        credential_label = (
+            "credential-" + uuid.uuid5(uuid.NAMESPACE_URL, str(credential_id)).hex[:12]
+            if credential_id
+            else "unavailable"
+        )
+        provider = safe_provider(getattr(self.agent, "provider", None))
+        auth_type = str(
+            getattr(pool_entry, "auth_type", "")
+            or getattr(pool_entry, "auth_mode", "")
+            or getattr(self.agent, "auth_mode", "")
+        ).casefold()
+        auth_mode = "oauth" if "oauth" in auth_type else ("api_key" if auth_type else "unknown")
+        fallback_used = bool(getattr(self.agent, "_fallback_activated", False))
+        primary = getattr(self.agent, "_primary_runtime", None) or {}
+        fallback_from = safe_provider(primary.get("provider")) if fallback_used else None
+        error_code = 429 if error and re.search(r"(?:^|\D)429(?:\D|$)", str(error)) else None
+        outcome = "unavailable" if error_code == 429 else ("failed" if error else "success")
         _write_usage_audit({
+            "entry_type": "fire_summary",
+            "provider": provider,
+            "auth_mode": auth_mode,
+            "credential_label": credential_label,
+            "routing_step": "fallback" if fallback_used else "primary",
+            "fallback_from": fallback_from,
+            "decision": "executed",
+            "decision_reason": "provider_fallback" if fallback_used else "primary_route",
+            "outcome": outcome,
+            "error_code": error_code,
             "ts": _utcnow_iso_ms(),
             "job_id": self.job_id,
             "fire_id": self.fire_id,
@@ -2402,7 +2463,7 @@ class _FireAudit:
             "deliver_target": self.job.get("deliver"),
             "model": self.model or None,
             "duration_ms": int((time.monotonic() - self.t_start) * 1000),
-            "error": error})
+            "error": ("rate_limited" if error_code == 429 else ("failed" if error else None))})
 
 
 
@@ -2447,6 +2508,7 @@ def run_job(
     try:
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
+            _write_usage_suppression(job, job_id, "preflight_gate")
             return early
         prompt_text = prompt or ""
         from run_agent import AIAgent
@@ -2464,6 +2526,7 @@ def run_job(
         model = jc.model
         setup = _resolve_cron_agent_setup(job, job_id, job_name, jc)
         if setup.blocked is not None:
+            _write_usage_suppression(job, job_id, "route_blocked")
             return setup.blocked
         model = setup.model
 
@@ -2471,7 +2534,9 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
-        _audit = _FireAudit(job, job_id, model)
+        agent._usage_audit_job_id = job_id
+        agent._usage_audit_job_name = job_name
+        _audit = _FireAudit(job, job_id, model, agent)
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,

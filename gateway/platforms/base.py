@@ -1141,6 +1141,7 @@ MEDIA_DELIVERY_EXTS: tuple[str, ...] = (
     ".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp",  # video (embed inline where supported)
     ".mp3", ".m2a", ".wav", ".ogg", ".opus", ".m4a", ".flac",  # audio (voice/audio where supported)
     ".pdf", ".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".epub",  # documents (file attachments)
+    ".stl", ".step", ".stp", ".glb", ".obj", ".3mf", ".iges", ".igs",  # 3D/CAD (BigtechOS design agent)
     ".xlsx", ".xls", ".ods", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml",  # spreadsheets/data
     ".kmz", ".kml", ".geojson", ".gpx",  # geospatial / GIS
     ".pptx", ".ppt", ".odp", ".key",  # presentations

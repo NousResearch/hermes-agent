@@ -315,6 +315,29 @@ interface SessionRowProps extends Omit<
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
 
+/** Room a chat's … menu needs to the right of its button: English's ~224px menu, longer locales'
+ *  labels, the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
+const ROW_MENU_ROOM_PX = 320
+const ROW_MENU_BESIDE = { align: 'start', side: 'right' } as const
+const ROW_MENU_BELOW = { align: 'end', side: 'bottom' } as const
+
+/** HADESK-467: a chat's … menu opens to the right of the button, top-aligned to it, so it never
+ *  covers the chats under the row; a window with no room there keeps the below/end drop. Decided on
+ *  each open (pointer or keyboard), before the menu mounts. */
+function useRowMenuPlacement() {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const [placement, setPlacement] = useState<typeof ROW_MENU_BESIDE | typeof ROW_MENU_BELOW>(ROW_MENU_BESIDE)
+
+  const onOpenChange = (next: boolean) => {
+    if (next) {
+      const right = triggerRef.current?.getBoundingClientRect().right ?? 0
+      setPlacement(window.innerWidth - right >= ROW_MENU_ROOM_PX ? ROW_MENU_BESIDE : ROW_MENU_BELOW)
+    }
+  }
+
+  return { onOpenChange, placement, triggerRef }
+}
+
 /** A row of a list the user can arrange: dragged by the row itself, or moved with Alt+Up/Down. */
 function SortableSessionRow(props: SessionRowProps) {
   return <SessionRow {...props} sortable={useSortableBindings(sessionRowKey(props.row))} />
@@ -398,6 +421,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
   const carryable = !ambiguous && Boolean(row.id)
+  const menu = useRowMenuPlacement()
 
   const actions = {
     archived: Boolean(row.archived),
@@ -574,11 +598,12 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       {button}
       {!ambiguous && (
         <Tooltip>
-          <SessionActionsMenu {...actions}>
+          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
             <TooltipTrigger asChild>
               <Button
                 aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
                 className="portal-row-action"
+                ref={menu.triggerRef}
                 size="icon-xs"
                 variant="ghost"
               >

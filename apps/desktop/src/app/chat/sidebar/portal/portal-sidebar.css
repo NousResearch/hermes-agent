@@ -680,7 +680,7 @@ button.portal-section-title:hover {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 0;
+  inset: calc(var(--portal-sidebar-chat-fill-gap) / 2) 0;
   border-radius: inherit;
   opacity: 0;
   pointer-events: none;
@@ -713,9 +713,18 @@ button.portal-section-title:hover {
 }
 
 .portal-session-item[data-dragging] > .portal-session-row {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
   color: var(--portal-sidebar-row-selected-ink);
   cursor: grabbing;
+}
+
+/* The rule traces the fill, not the taller row box under it. */
+.portal-session-item[data-dragging] > .portal-session-row::before,
+.portal-session-item[data-dragging] > .portal-session-row::after {
+  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
+}
+
+.portal-session-item[data-dragging] > .portal-session-row:not([aria-current='page'])::before {
+  opacity: 1;
 }
 
 .portal-session-row[aria-current='page'] {

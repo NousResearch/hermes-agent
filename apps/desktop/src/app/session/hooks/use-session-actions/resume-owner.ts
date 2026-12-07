@@ -215,7 +215,7 @@ export function isSameSelectedSession(
   const runtimeId = activeRuntimeId ?? mappedRuntimeId
 
   if (!runtimeId) {
-    return true
+    return false
   }
 
   const bound = statesByRuntimeId.get(runtimeId)?.owner ?? runtimeSessionOwner(runtimeId)

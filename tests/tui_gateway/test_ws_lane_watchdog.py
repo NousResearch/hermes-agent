@@ -269,3 +269,66 @@ async def test_overflowed_control_verbs_stay_ordered_and_trigger_watchdog_when_w
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_lane", ["session.interrupt", "session.transcript"])
+async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, monkeypatch, caplog, other_lane):
+    """A control or concurrent-read reply that fails while the watchdog awaits the socket close must
+    not erase the stall: teardown still cancels the stuck serial handler instead of waiting on it."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_DISPATCH_QUEUE_MAX", 2)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.1, raising=False)
+
+    gates["session.resume"] = release_serial = asyncio.Event()
+    started["session.resume"] = serial_started = asyncio.Event()
+    gates[other_lane] = release_other = asyncio.Event()
+    started[other_lane] = other_started = asyncio.Event()
+    other_done = asyncio.Event()
+
+    async def yielding_close(code: int = 1000) -> None:
+        sock.close_codes.append(code)
+        if code == 1011:
+            # The other lane's handler finishes mid-close; its reply then fails on the closed transport.
+            release_other.set()
+            await other_done.wait()
+
+    sock.close = yielding_close
+    original_dispatch = ws_mod._dispatch_request
+
+    async def dispatch(authority, req, method, transport):
+        try:
+            return await original_dispatch(authority, req, method, transport)
+        finally:
+            if method == other_lane:
+                other_done.set()
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
+    caplog.set_level(logging.INFO, logger=ws_mod.__name__)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        # The other lane's handler starts first: a concurrent read is spawned by the serial dispatcher.
+        sock.inbound.put_nowait(rpc("other-1", other_lane))
+        await asyncio.wait_for(other_started.wait(), timeout=2.0)
+        sock.inbound.put_nowait(rpc("stuck-1", "session.resume"))
+        await asyncio.wait_for(serial_started.wait(), timeout=2.0)
+        for idx in range(ws_mod._WS_DISPATCH_QUEUE_MAX + 2):
+            sock.inbound.put_nowait(rpc(f"poll-{idx}", "session.info"))
+
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except TimeoutError:
+            pytest.fail("a reply failing during the stalled close erased the stall; teardown hung on the serial handler")
+
+        assert "done:other-1" in log, log
+        assert "cancelled:stuck-1" in log, log
+        assert "teardown" in log, log
+        assert sock.close_codes == [1011], sock.close_codes
+        infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+        assert any("reason=dispatch_lane_stalled" in msg for msg in infos), infos
+    finally:
+        release_serial.set()
+        release_other.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

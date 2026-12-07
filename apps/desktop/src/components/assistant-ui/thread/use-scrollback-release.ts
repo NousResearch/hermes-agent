@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, startTransition, useEffect, useRef } from 'react'
+import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react'
 
 /**
  * Pages a reader scrolled back through (Show earlier, top-edge paging) stay
@@ -42,9 +42,11 @@ interface ScrollbackReleaseOptions {
 
 /**
  * Release scrolled-back pages once the reader rests at the live bottom. The cut
- * lands as a transition at the TOP of the transcript while the view is pinned
- * at the bottom, so use-stick-to-bottom keeps following; nothing here writes
- * scrollTop. A busy moment waits another delay instead of giving up.
+ * lands as one synchronous commit at the TOP of the transcript while the view is
+ * pinned at the bottom, so use-stick-to-bottom keeps following and an urgent
+ * scroll-up, Show earlier, or text selection can never interrupt and rebase a
+ * stale shrink. Nothing here writes scrollTop. A busy moment waits another
+ * delay instead of giving up.
  */
 export function useScrollbackRelease({
   followingBottom,
@@ -64,19 +66,27 @@ export function useScrollbackRelease({
     }
 
     let timer = 0
+    let cancelled = false
 
     const attempt = () => {
+      if (cancelled) {
+        return
+      }
+
       if (isBusyRef.current()) {
         timer = window.setTimeout(attempt, SCROLLBACK_RELEASE_DELAY_MS)
 
         return
       }
 
-      startTransition(() => setRenderBudget(budget => Math.min(budget, paneBudget)))
+      setRenderBudget(budget => Math.min(budget, paneBudget))
     }
 
     timer = window.setTimeout(attempt, SCROLLBACK_RELEASE_DELAY_MS)
 
-    return () => window.clearTimeout(timer)
-  }, [paneBudget, release, setRenderBudget])
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [paneBudget, release, renderBudget, setRenderBudget])
 }

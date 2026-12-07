@@ -1609,7 +1609,7 @@ export function hydrateContributedPanes(): void {
 
 function commit(next: LayoutNode | null) {
   if (next) {
-    next = followTabOpeners($layoutTree.get(), next) // closing a just-opened tab returns to its opener
+    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
     $layoutTree.set(next)
     persist(next)
   }

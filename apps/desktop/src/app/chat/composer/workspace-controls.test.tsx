@@ -161,4 +161,55 @@ describe('ComposerWorkspaceControls', () => {
 
     expect($startWorkSessionRequest.get()).toMatchObject({ openTab: true, path: null })
   })
+
+  it('moves a worktree chat back to its project root but skips a pick of the folder it is already in', async () => {
+    $projectTree.set([
+      {
+        id: 'proj-1',
+        label: 'Hermes Desktop',
+        path: '/home/user/hermes-desktop',
+        repos: [
+          {
+            groups: [
+              { id: 'main', isMain: true, label: 'main', path: '/home/user/hermes-desktop', sessions: [] },
+              { id: 'retry', label: 'retry', path: '/home/user/hermes-desktop-retry', sessions: [] }
+            ],
+            id: '/home/user/hermes-desktop',
+            label: 'hermes-desktop',
+            path: '/home/user/hermes-desktop',
+            sessionCount: 0
+          }
+        ],
+        sessionCount: 3
+      }
+    ])
+    const onChangeCwd = vi.fn(async () => {})
+
+    const { rerender } = render(
+      <ComposerWorkspaceControls
+        busy={false}
+        cwd="/home/user/hermes-desktop-retry"
+        disabled={false}
+        onChangeCwd={onChangeCwd}
+        sessionId="sess-1"
+      />
+    )
+
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/hermes-desktop', 'sess-1'))
+
+    rerender(
+      <ComposerWorkspaceControls
+        busy={false}
+        cwd="/home/user/hermes-desktop/"
+        disabled={false}
+        onChangeCwd={onChangeCwd}
+        sessionId="sess-1"
+      />
+    )
+    fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hermes Desktop' }))
+    expect(onChangeCwd).toHaveBeenCalledTimes(1)
+  })
 })

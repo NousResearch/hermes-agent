@@ -20,6 +20,7 @@ import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { isSamePath } from '@/lib/path-compare'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
@@ -184,13 +185,16 @@ export function ComposerProjectPill({
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
               const isCurrent = !isHome && project.id === activeProjectId
+              // A worktree or subfolder chat belongs to the project without
+              // sitting at its root, so picking the project still moves it.
+              const atProjectRoot = !isHome && isSamePath(projectCwd, effectiveCwd)
 
               return (
                 <DropdownMenuItem
                   disabled={busy}
                   key={project.id}
                   onSelect={() => {
-                    if (isCurrent) {
+                    if (atProjectRoot) {
                       return
                     }
 

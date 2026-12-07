@@ -1,5 +1,5 @@
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
-import { cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
+import { clearCloudSignInRefused, cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
@@ -47,8 +47,10 @@ export async function redialParkedCloudWindowMachine(): Promise<void> {
     return
   }
 
-  // A new ask of the user's: a real failure the last one met no longer stands until this one meets it.
+  // A new ask of the user's: neither a real failure nor a refusal the last one met stands until this
+  // one meets it (a cancelled sign-in must not block the next click); a refusal it meets stops it.
   noteCloudDialFailure(row.id, null)
+  clearCloudSignInRefused(row.id)
   // One user act keeps reaching inside the budget only while the machine is cold-starting (an attempt
   // that joined the app start's dial can time out mid-start). A refused login stops it (its prompt is
   // up), and so does a real failure (stopped, access lost): it is shown with its reason, never retried.

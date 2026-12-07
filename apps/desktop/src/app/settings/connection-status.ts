@@ -1,7 +1,7 @@
 import type { ConnectionState } from '@hermes/shared'
 
 import type { DesktopAgentRoster, DesktopRegistryConnection } from '@/global'
-import { machineState, type MachineState } from '@/store/machine-status'
+import { type MachineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 
 /** A saved connection's state as the app already knows it (18563:12574 OFFLINE / CONNECTED). */
 export type ConnectionStatus = 'offline' | 'online' | 'pending'
@@ -9,8 +9,8 @@ export type ConnectionStatus = 'offline' | 'online' | 'pending'
 interface ConnectionFacts {
   /** The connection this window is on: its own socket says how it is. */
   activeConnectionId: null | string
-  /** The saved row carries a Hermes Cloud machine link (`cloudMachineId`). */
-  cloud?: boolean
+  /** Its saved row's facts (`machineRowFacts`): a Hermes Cloud link, a real failure its dial met. */
+  row?: MachineRowFacts
   gatewayState: ConnectionState
   /** The fleet probe: every other saved connection's reachability and the agents it serves. */
   roster: DesktopAgentRoster | null
@@ -35,11 +35,11 @@ export function connectionStatus(connectionId: string, facts: ConnectionFacts): 
   const selected = connectionId === facts.activeConnectionId
   const source = facts.roster?.sources.find(entry => entry.connectionId === connectionId)
 
-  if (!selected && !facts.cloud && (!source || source.error === 'connect-on-demand')) {
+  if (!selected && !facts.row?.cloud && (!source || source.error === 'connect-on-demand')) {
     return null
   }
 
-  return MACHINE_STATUS[machineState(connectionId, selected, facts.gatewayState, facts.roster, facts.cloud)]
+  return MACHINE_STATUS[machineState(connectionId, selected, facts.gatewayState, facts.roster, facts.row)]
 }
 
 /** How many agents the fleet probe found on a reachable connection; null when it does not know. */

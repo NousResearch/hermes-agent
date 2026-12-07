@@ -629,11 +629,11 @@ export function useGatewayBoot({
           refreshRevision = dialRevision
         }
 
-        cloudPrimary.notePrimaryDialOutcome(null)
+        cloudPrimary.notePrimaryDialOutcome(null, wakeRecovery.isRouteCurrent(attempt))
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
-        cloudPrimary.notePrimaryDialOutcome(err)
+        cloudPrimary.notePrimaryDialOutcome(err, wakeRecovery.isRouteCurrent(attempt))
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.

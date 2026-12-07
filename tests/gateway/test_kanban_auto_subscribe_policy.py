@@ -110,6 +110,38 @@ async def test_idempotent_create_preserves_explicit_delivery_mode(tmp_path, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode,expected", [(None, ["chat1"]), ("all", ["chat1", "chat9"])])
+async def test_slash_create_under_foreign_parent_subscribes_only_this_chat(tmp_path, monkeypatch,
+                                                                           mode, expected):
+    """#146837: `/kanban create --parent` from one chat must not also report to the chat that
+    owns the parent; ``kanban.inherit_parent_subs: all`` keeps the old copy."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_notify as kbn
+    from hermes_cli.config import atomic_config_write
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    atomic_config_write(home / "config.yaml", {"kanban": {"inherit_parent_subs": mode}} if mode else {})
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    with _profile_runtime_scope(home):
+        with kbc.connect() as conn:
+            parent = kb.create_task(conn, title="owned elsewhere")
+            kbn.add_notify_sub(conn, task_id=parent, platform="telegram", chat_id="chat9",
+                               delivery_mode="notify+wake")
+        event = MessageEvent(text=f'/kanban create "child" --assignee alice --parent {parent}',
+                             source=_source())
+        assert "subscribed" in (await runner._handle_kanban_command(event)).lower()
+        with kbc.connect() as conn:
+            child = next(task for task in kb.list_tasks(conn) if task.title == "child")
+            assert sorted(s["chat_id"] for s in kbn.list_notify_subs(conn, child.id)) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["command", "subscription"])
 async def test_unavailable_config_backend_does_not_stop_gateway(tmp_path, monkeypatch, phase):
     from gateway.platforms.event import MessageEvent

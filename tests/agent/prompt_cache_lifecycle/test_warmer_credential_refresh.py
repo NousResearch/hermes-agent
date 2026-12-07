@@ -10,7 +10,9 @@ the wire (``httpx.Client.send``) and the OAuth refresh POST are stand-ins.
 import json
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -238,3 +240,264 @@ def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
     with pytest.raises(Exception, match="connection attempts failed"):
         warmer._send(run)
     assert len(sent) == 1 and agent._anthropic_api_key == ARMED
+
+
+def _warm_decision():
+    """A keep-alive that is cheaper than the miss it prevents, so admission is about the run, not the price."""
+    return SimpleNamespace(action="warm", warm_cost=0.01, miss_cost=0.10, expected_savings=0.09)
+
+
+def _refresh_priced(warmer, run, monkeypatch):
+    """Run ``_refresh`` with a fixed warm decision and without folding the reply into the clock."""
+    monkeypatch.setattr(warmer, "_evaluate", lambda _: _warm_decision())
+    monkeypatch.setattr(warmer, "_record", lambda *_args: "test complete")
+    warmer._refresh(run)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "expiry"])
+def test_refresh_does_not_send_after_losing_admission_during_credential_refresh(wire, monkeypatch, stop):
+    """Regression for #163794: renewal runs before the reservation, so a cancel or a missed refresh
+    deadline during that renewal sends nothing, reserves nothing, and leaves no in-flight timestamp."""
+    sent, accepted = wire
+    accepted.add(ARMED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    monkeypatch.setattr(warmer, "_evaluate", lambda _: _warm_decision())
+
+    def refresh():
+        if stop == "cancel":
+            warmer.cancel("turn started")
+        else:
+            run.refresh_deadline_at = 0
+
+    monkeypatch.setattr(agent, "_refresh_request_credentials", refresh)
+    warmer._refresh(run)
+
+    assert not sent
+    assert run.budget.used == 0 and run.budget.spent_usd == 0
+    assert run.tool_warms == 0 and warmer.last_sent_at is None
+
+
+@pytest.mark.parametrize("stop", ["cancel", "expiry"])
+def test_refresh_does_not_renew_after_losing_admission_while_waiting_for_the_credential_lock(
+        wire, monkeypatch, stop):
+    """A cancel or a missed deadline while waiting for the credential lock is visible before any
+    renewal (#163794). The keep-alive is not renewed, sent, or reserved."""
+    from agent import client_lifecycle
+
+    sent, accepted = wire
+    accepted.add(ARMED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    monkeypatch.setattr(warmer, "_evaluate", lambda _: _warm_decision())
+
+    @contextmanager
+    def lock(_agent):
+        if stop == "cancel":
+            warmer.cancel("turn started")
+        else:
+            run.refresh_deadline_at = 0
+        yield
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
+    monkeypatch.setattr(agent, "_refresh_request_credentials",
+                        lambda: pytest.fail("renewed a stale keep-alive"))
+    warmer._refresh(run)
+
+    assert not sent
+    assert run.budget.used == 0 and run.budget.spent_usd == 0
+    assert warmer.last_sent_at is None
+
+
+def test_refresh_does_not_renew_after_a_tool_wait_ends_on_an_idle_budget_that_cannot_pay(wire, monkeypatch):
+    """The tool wait can end while the keep-alive waits for the credential lock. Admission then draws
+    on the idle budget, before any renewal, and refuses when that budget cannot pay (#163794)."""
+    from agent import client_lifecycle
+
+    sent, _accepted = wire
+    agent = _agent()
+    warmer, run = _armed(agent)
+    agent._executing_tools = True
+    run.budget.spent_usd = 0.10
+    monkeypatch.setattr(warmer, "_evaluate", lambda _: _warm_decision())
+
+    @contextmanager
+    def lock(_agent):
+        agent._executing_tools = False
+        yield
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
+    monkeypatch.setattr(agent, "_refresh_request_credentials",
+                        lambda: pytest.fail("renewed a keep-alive with no idle budget"))
+    warmer._refresh(run)
+
+    assert not sent
+    assert run.budget.ended and run.budget.used == 0 and run.budget.spent_usd == 0.10
+    assert run.tool_warms == 0 and warmer.last_sent_at is None
+
+
+def test_refresh_draws_the_idle_budget_when_the_tool_wait_ends_before_renewal(wire, monkeypatch):
+    """The same wait, when the idle budget can still pay: renewal runs, and the reservation is the
+    idle one taken immediately before dispatch, not the tool wait that already ended."""
+    from agent import client_lifecycle
+
+    sent, accepted = wire
+    accepted.add(ARMED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    agent._executing_tools = True
+    renewed = []
+
+    @contextmanager
+    def lock(_agent):
+        agent._executing_tools = False
+        yield
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
+    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: renewed.append(True))
+    _refresh_priced(warmer, run, monkeypatch)
+
+    assert renewed == [True]
+    assert [request.headers["Authorization"] for request in sent] == [f"Bearer {ARMED}"]
+    assert run.budget.used == 1 and run.budget.spent_usd == _warm_decision().warm_cost
+    assert run.tool_warms == 0 and run.tool_spent_usd == 0
+    assert warmer.last_sent_at is None
+
+
+@pytest.mark.parametrize("stop", ["cancel", "expiry", "unlock"])
+def test_401_does_not_resend_after_losing_admission_during_renewal(wire, monkeypatch, stop):
+    """A judged 401 renews under the credential lock, then rechecks admission before the resend.
+    Cancel or expiry during that renewal, or a cancel as the lock is released, sends nothing more."""
+    from agent import client_lifecycle, credential_auth_recovery
+
+    sent, accepted = wire
+    accepted.add(RENEWED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
+    cancelled_on_unlock = []
+    lock = client_lifecycle.credential_refresh_lock(agent)
+
+    @contextmanager
+    def credential_lock(_agent):
+        with lock:
+            yield
+        if stop == "unlock" and agent._anthropic_api_key == RENEWED:
+            warmer.cancel("turn started")
+            cancelled_on_unlock.append(True)
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", credential_lock)
+
+    def renew(*_args):
+        if stop == "cancel":
+            warmer.cancel("turn started")
+        elif stop == "expiry":
+            run.refresh_deadline_at = 0
+        else:
+            assert agent._adopt_anthropic_token(RENEWED)
+        return SimpleNamespace(refreshed=True)
+
+    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401", renew)
+    _refresh_priced(warmer, run, monkeypatch)
+
+    assert len(sent) == 1
+    assert warmer.last_sent_at is None
+    assert cancelled_on_unlock == ([True] if stop == "unlock" else [])
+
+
+def test_401_does_not_renew_after_losing_admission_under_the_credential_lock(wire, monkeypatch):
+    """Cancellation while waiting for the 401 renewal's credential lock is rechecked before any
+    renewal, so a stale keep-alive neither refreshes the key nor resends."""
+    from agent import client_lifecycle, credential_auth_recovery
+
+    sent, _accepted = wire
+    agent = _agent()
+    warmer, run = _armed(agent)
+    lock_entered = []
+    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
+
+    @contextmanager
+    def lock(_agent):
+        if sent:
+            lock_entered.append(True)
+            warmer.cancel("turn started")
+        yield
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
+    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401",
+                        lambda *_args: pytest.fail("renewed a cancelled keep-alive"))
+    _refresh_priced(warmer, run, monkeypatch)
+
+    assert len(sent) == 1
+    assert lock_entered == [True]
+    assert warmer.last_sent_at is None
+    assert run.budget.used == 1  # the request that 401'd was reserved; nothing further was
+
+
+@pytest.mark.parametrize("idle_exhausted,tool_finished,cancel_on_unlock", [
+    (False, "renewal", False),
+    (True, "renewal", False),
+    (True, "401", False),
+    (True, "unlock", False),
+    (False, "renewal", True),
+])
+def test_401_retry_uses_the_current_budget_after_the_tool_wait_ends(
+        wire, monkeypatch, idle_exhausted, tool_finished, cancel_on_unlock):
+    """The resend is admitted against the budget in force after the credential lock, not the tool
+    wait the first send drew on. An idle budget that cannot pay, or a cancel as the lock is
+    released, does not resend; a tool wait that ends before the 401 is even classified does not renew."""
+    from agent import client_lifecycle, credential_auth_recovery
+
+    sent, accepted = wire
+    accepted.add(RENEWED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    agent._executing_tools = True
+    decision = _warm_decision()
+    run.budget.spent_usd = decision.miss_cost if idle_exhausted else 0
+    renewals = []
+    if tool_finished == "401":
+        sent.on_send = lambda: setattr(agent, "_executing_tools", False)
+
+    lock = client_lifecycle.credential_refresh_lock(agent)
+
+    @contextmanager
+    def credential_lock(_agent):
+        with lock:
+            yield
+        if renewals:
+            if tool_finished == "unlock":
+                agent._executing_tools = False
+            if cancel_on_unlock:
+                warmer.cancel("turn started")
+
+    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", credential_lock)
+    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
+
+    def renew(*_args):
+        renewals.append(True)
+        if tool_finished == "renewal":
+            agent._executing_tools = False
+        assert agent._adopt_anthropic_token(RENEWED)
+        return SimpleNamespace(refreshed=True)
+
+    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401", renew)
+    monkeypatch.setattr(warmer, "_evaluate", lambda _: decision)
+    monkeypatch.setattr(warmer, "_record", lambda *_args: "test complete")
+    warmer._refresh(run)
+
+    assert renewals == ([] if tool_finished == "401" else [True])
+    bearers = [request.headers["Authorization"] for request in sent]
+    if cancel_on_unlock:
+        assert bearers == [f"Bearer {ARMED}"]
+        assert run.budget.used == 0 and run.budget.spent_usd == 0
+        assert run.tool_warms == 1 and run.tool_spent_usd == decision.warm_cost
+    elif idle_exhausted:
+        assert bearers == [f"Bearer {ARMED}"]
+        assert run.budget.ended and run.budget.used == 0
+        assert run.budget.spent_usd == decision.miss_cost
+        assert run.tool_warms == 1 and run.tool_spent_usd == decision.warm_cost
+    else:
+        assert bearers == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
+        assert run.budget.used == 1 and run.budget.spent_usd == decision.warm_cost
+        assert run.tool_warms == 0 and run.tool_spent_usd == 0

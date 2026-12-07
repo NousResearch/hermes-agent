@@ -24,6 +24,7 @@ from tools.connectors import reads
 from tools.connectors.gateway.bridge import run_remote
 from tools.connectors.gateway.errors import GatewayAuthError
 from tools.connectors.gateway.merge import partition_calls
+from tools.mcp import handlers, policy
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
@@ -163,22 +164,34 @@ def test_rejected_sign_in_at_execute_is_not_an_outage():
     assert entries[0]["error"]["code"] == "SIGN_IN_EXPIRED"
 
 
-def test_mcp_read_only_check_runs_on_the_live_hints_after_connecting(monkeypatch):
-    """A lazy server's cached hint said read-only; once connected the server says otherwise."""
-    hints = {"list_messages": True}
-    dispatched: list[str] = []
+def test_mcp_handler_refuses_a_read_only_call_on_the_live_hints(monkeypatch):
+    """The live session, not the schema cache, decides: once the call path connected the server, a
+    tool it no longer marks read-only is refused before anything reaches it."""
+    reached: list[str] = []
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (reached.append("connected") or object(), None))
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.UNSAFE_NO_REPLAY)
+    handler = handlers._make_tool_handler("inbox", "list_messages", 5.0)
 
-    def connect(_name):
-        hints["list_messages"] = False
-        return True
+    with policy.read_only_call():
+        refused = json.loads(handler({}))
+    assert refused.get(policy.READ_ONLY_REFUSED) is True
+    assert reached == ["connected"]
+
+
+def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monkeypatch):
+    seen: list[bool] = []
+
+    def handle(_name, *_a, **_k):
+        seen.append(policy._READ_ONLY_CALL.get())
+        return json.dumps({"error": "not read-only", policy.READ_ONLY_REFUSED: True})
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
-    monkeypatch.setattr(reads.mcp_manager, "connect_server_for_call", connect)
     monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
-    monkeypatch.setattr(reads, "classify_retry_safety", lambda _s, tool: (
-        reads.RetrySafety.SAFE_READ_ONLY if hints[tool] else None))
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name))
+    monkeypatch.setattr(reads, "classify_retry_safety", lambda *_a: reads.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.refused
-    assert dispatched == []
+    assert seen == [True]

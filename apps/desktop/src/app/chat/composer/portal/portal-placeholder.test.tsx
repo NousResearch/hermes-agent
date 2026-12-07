@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
 import { $clarifyOtherTargets, clearClarifyRequest, setClarifyOther, setClarifyRequest } from '@/store/clarify'
 import { $profiles } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
@@ -50,6 +51,7 @@ afterEach(() => {
   $activeSessionId.set(null)
   $profiles.set([])
   $shellChoice.set(null)
+  resetAppLocaleRegistry()
   window.document.documentElement.removeAttribute('data-renderer-animations-paused')
   delete (window as { matchMedia?: unknown }).matchMedia
   vi.useRealTimers()
@@ -204,6 +206,55 @@ describe('the chat agent’s name in the rotating placeholder', () => {
 
     rerender({ profile: 'default', scopeKey: 'session-tile:second' })
     expect(result.current.phrase).toBe('Ask Hermes anything')
+  })
+
+  it('uses “Hermes” when the chat reports no agent name', () => {
+    const { result } = renderHook(
+      () => useCyclingPlaceholder({ agent: '   ', scopeKey: 'a', stopped: false }),
+      { wrapper }
+    )
+
+    expect(result.current.phrase).toBe('Ask Hermes anything')
+  })
+})
+
+describe('placeholder copy from a language pack', () => {
+  it('renders plain-string phrases with the agent substituted', () => {
+    vi.useFakeTimers()
+    registerAppLocale(
+      'en',
+      {
+        translations: {
+          composer: { portalPlaceholders: ['Ask {agent} from the pack', 'Give {0} a packed task'] }
+        }
+      } as never,
+      'plugin:test'
+    )
+
+    const { result } = renderHook(
+      () => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }),
+      { wrapper }
+    )
+
+    expect(result.current.phrase).toBe('Ask Research from the pack')
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(result.current.phrase).toBe('Give Research a packed task')
+  })
+
+  it('falls back to the bundled starters when the override is not an array', () => {
+    registerAppLocale(
+      'en',
+      { translations: { composer: { portalPlaceholders: 'not a starter list' } } } as never,
+      'plugin:test'
+    )
+
+    const { result } = renderHook(
+      () => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }),
+      { wrapper }
+    )
+
+    expect(result.current.phrase).toBe('Ask Research anything')
   })
 })
 

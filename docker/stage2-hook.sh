@@ -874,4 +874,11 @@ if [ -f /etc/hermes/chromium-executable-path ]; then
     fi
 fi
 
+# --- Chromium trusts the host's locally added CAs ---
+# A sandbox host that re-signs HTTPS at its egress proxy (Azure) adds its root
+# to /usr/local/share/ca-certificates; Chromium ignores the system store, so
+# the root becomes a CACertificates policy (as root: /etc is the policy home).
+"$INSTALL_DIR/.venv/bin/python" -I "$INSTALL_DIR/docker/chromium_local_ca_policy.py" \
+    || echo "[stage2] Warning: could not write Chromium's local CA policy; HTTPS behind an intercepting proxy will fail in the browser"
+
 echo "[stage2] Setup complete; starting user services"

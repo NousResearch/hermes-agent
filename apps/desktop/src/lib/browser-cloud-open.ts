@@ -1,10 +1,8 @@
-import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
 import { cloudSignInAnswered } from '@/lib/cloud-signin'
-import { dismissNotification, notify } from '@/store/notifications'
+import { CLOUD_WAKE_TIMEOUT_MS, wakingWhile } from '@/lib/cloud-waking'
 
 /**
  * A user's open of a Hermes Cloud machine from the Webapp, before its socket is dialed: one relayed
@@ -15,13 +13,6 @@ import { dismissNotification, notify } from '@/store/notifications'
  * `cloud_signin_required`, `CloudSignInRequiredError`), which a socket refused before its handshake
  * cannot carry.
  */
-
-/** The longest an open waits for a scale-to-zero machine's cold start. */
-export const CLOUD_WAKE_TIMEOUT_MS = 120_000
-/** An answer slower than this is a cold start: the user is told the machine is waking. */
-const WAKING_NOTICE_AFTER_MS = 1_500
-
-const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
 
 /** What the open must stop on: a refused Nous login, or this page's own sign-in gate. Anything
  *  else (a timeout, a relay error) is left to the dial, which reports it as it always has. */
@@ -56,22 +47,16 @@ export function reachCloudMachine(relays: BrowserSavedConnections, connectionId:
 }
 
 async function reachOnce(relays: BrowserSavedConnections, connectionId: string, label: string): Promise<void> {
-  const noticeId = `cloud-waking:${connectionId}`
-
-  const notice = setTimeout(
-    () => notify({ durationMs: CLOUD_WAKE_TIMEOUT_MS, id: noticeId, kind: 'info', message: copy().waking(label) }),
-    WAKING_NOTICE_AFTER_MS
-  )
-
   try {
-    await browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
+    await wakingWhile(
+      connectionId,
+      label,
+      browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
+    )
     cloudSignInAnswered(connectionId)
   } catch (error) {
     if (stopsTheOpen(error)) {
       throw error
     }
-  } finally {
-    clearTimeout(notice)
-    dismissNotification(noticeId)
   }
 }

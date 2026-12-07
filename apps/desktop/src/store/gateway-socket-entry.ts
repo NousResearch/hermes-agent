@@ -4,7 +4,9 @@ import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { cloudSignInRefusalOf, offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { wakingWhile } from '@/lib/cloud-waking'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
 import { $notifications, dismissNotification } from '@/store/notifications'
 
@@ -176,8 +178,12 @@ export async function dialRoute(
   entry: Pick<Secondary, 'connectionId' | 'profile'>,
   wake: boolean
 ): Promise<HermesConnection> {
+  const dial = getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+  const cloudRow = wake ? $connectionsRegistry.get()?.connections.find(row => row.id === entry.connectionId) : undefined
+
   try {
-    return await getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+    // The user's open of a Cloud machine waits out its cold start saying so, as the Webapp's does.
+    return await (cloudRow?.cloudMachineId ? wakingWhile(cloudRow.id, cloudRow.label || cloudRow.id, dial) : dial)
   } catch (error) {
     throw (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
   }

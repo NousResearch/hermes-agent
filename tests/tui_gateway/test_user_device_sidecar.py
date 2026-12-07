@@ -106,3 +106,17 @@ def test_device_requests_are_never_replayed_to_a_resuming_client(tmp_path):
     finally:
         server_requests.cancel(sid)
         done.wait(5)
+
+
+def test_a_sidecar_chat_shared_with_a_web_viewer_still_finds_the_desktop(tmp_path):
+    """The chat's transport is a FanoutTransport (web viewer + Desktop): the declaring peer is the device."""
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    from tui_gateway.transport import FanoutTransport
+    desktop = _DesktopSocket()
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    assert user_device_sidecar.note(sid, FanoutTransport(_DesktopSocket(), desktop))["device_id"] == "testdevice01"
+    from gateway.user_device_bridge import session_route
+    assert session_route(user_device_sidecar._OWNER, sid).transport is desktop  # requests go to Desktop only
+

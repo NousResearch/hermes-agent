@@ -545,8 +545,14 @@ def test_session_gateway_runtime_bare_auto_ignores_billing_base_url():
     assert _stored_runtime(meta) == GatewayRuntime()
 
 
-def test_restore_session_model_restores_billing_provider_fallback():
+def test_restore_session_model_restores_billing_provider_fallback(monkeypatch):
     """End-to-end: _restore_session_model uses billing_provider fallback."""
+    # A resolved credential for the billing provider: keyless re-resolution now rolls the
+    # whole restore back to ambient (see test_resume_restore_rollback.py), which would
+    # mask the route-selection behavior this test pins.
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda **kw: {"api_key": "minimax-test-key", "base_url": "https://api.minimax.io/anthropic"})
     stub = _make_stub()
     stub._restore_session_model({
         "model": "glm-4.7",

@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,7 +26,6 @@ import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
-import { requestStartHomeSession } from '@/store/projects'
 import {
   $projectTree,
   openProjectAddFolder,
@@ -35,6 +35,7 @@ import {
   projectNameForCwd,
   projectRootCwd,
   refreshProjectTree,
+  requestStartHomeSession,
   scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
@@ -107,6 +108,7 @@ export function ComposerProjectPill({
   const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
   const pickableProjects = projects
+    .filter(project => !project.isNoProject)
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 
@@ -128,7 +130,7 @@ export function ComposerProjectPill({
     }
 
     const [dir] = await selectDesktopPaths({
-      defaultPath: effectiveCwd,
+      defaultPath: effectiveCwd || undefined,
       directories: true,
       multiple: false,
       title: t.rightSidebar.changeCwdTitle
@@ -151,7 +153,11 @@ export function ComposerProjectPill({
             type="button"
             variant="ghost"
           >
-            <FolderOpen className="size-3 shrink-0 opacity-70" />
+            {isHome ? (
+              <Codicon className="shrink-0 opacity-70" name="home" size="0.75rem" />
+            ) : (
+              <FolderOpen className="size-3 shrink-0 opacity-70" />
+            )}
             <span className="truncate">{label}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
@@ -162,23 +168,34 @@ export function ComposerProjectPill({
           {fullPath}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={busy} onSelect={() => requestStartHomeSession({ openTab: true })}>
-          <FolderOpen className="size-3.5 shrink-0 opacity-70" />
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => {
+            if (!isHome) {
+              requestStartHomeSession({ openTab: true })
+            }
+          }}
+        >
+          <Codicon className="shrink-0 opacity-70" name="home" size="0.875rem" />
           <span className="min-w-0 flex-1 truncate">{t.sidebar.projects.home}</span>
           {isHome && <Check className="size-3.5 shrink-0 opacity-80" />}
         </DropdownMenuItem>
         {onChangeCwd && pickableProjects.length > 0 && (
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
-              const isCurrent = project.id === activeProjectId
+              const isCurrent = !isHome && project.id === activeProjectId
 
               return (
                 <DropdownMenuItem
                   disabled={busy}
                   key={project.id}
                   onSelect={() => {
+                    if (isCurrent) {
+                      return
+                    }
+
                     if (!project.isAuto) {
-                      void setActiveProject(project.id)
+                      void setActiveProject(project.id).catch(() => undefined)
                     }
 
                     void onChangeCwd(projectCwd, sessionId ?? undefined)

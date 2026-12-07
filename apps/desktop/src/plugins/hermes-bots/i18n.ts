@@ -182,6 +182,7 @@ const en: BotsMessages = {
     headingTip: 'Drop bots here · double-click to rename',
     emptyHint: 'Drag bots here',
     moveTo: 'Move to section',
+    saveFailed: name => `Could not save section for “${name}”`,
     newSectionEllipsis: 'New section…',
     removeFromSection: 'Remove from section',
     deleted: (name, count) =>
@@ -613,6 +614,7 @@ const ja: BotsMessages = {
     headingTip: 'ここにボットをドロップ · ダブルクリックで名前を変更',
     emptyHint: 'ここにボットをドラッグ',
     moveTo: 'セクションへ移動',
+    saveFailed: name => `「${name}」のセクションを保存できませんでした`,
     newSectionEllipsis: '新しいセクション…',
     removeFromSection: 'セクションから外す',
     deleted: (name, count) =>
@@ -1040,6 +1042,7 @@ const zh: BotsMessages = {
     headingTip: '将机器人拖放到此处 · 双击重命名',
     emptyHint: '将机器人拖到此处',
     moveTo: '移动到分区',
+    saveFailed: name => `无法保存「${name}」的分区`,
     newSectionEllipsis: '新建分区…',
     removeFromSection: '移出分区',
     deleted: (name, count) => (count === 0 ? `已删除“${name}”` : `已删除“${name}” — ${count} 个机器人已移至未分类`),
@@ -1457,6 +1460,7 @@ const zhHant: BotsMessages = {
     headingTip: '將機器人拖放到此處 · 雙擊重新命名',
     emptyHint: '將機器人拖到此處',
     moveTo: '移動到分區',
+    saveFailed: name => `無法儲存「${name}」的分區`,
     newSectionEllipsis: '新增分區…',
     removeFromSection: '移出分區',
     deleted: (name, count) => (count === 0 ? `已刪除「${name}」` : `已刪除「${name}」— ${count} 個機器人已移至未分類`),

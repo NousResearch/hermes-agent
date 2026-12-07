@@ -29,7 +29,7 @@ class BedrockTokenRefreshTests(unittest.TestCase):
         self.now = 1000.0
         self.commands = {}
         self.config = self.enterContext(patch('hermes_cli.config.load_config_readonly', side_effect=self.load_config))
-        self.enterContext(patch('agent.command_token_source.time.monotonic', side_effect=lambda: self.now))
+        self.enterContext(patch('agent.command_token_source.hermes_time.deadline_clock', side_effect=lambda: self.now))
         self.mint = self.enterContext(patch('agent.command_token_source._mint', return_value=('fresh', 120.0)))
         self.enterContext(patch.dict('os.environ', {
             'HERMES_HOME': '/tmp/hermes-refresh-launch',

@@ -223,6 +223,15 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         ("deepseek-flash", "deepseek-v4-flash", "deepseek-chat", "deepseek-reasoner"): ("0.15", "0.60", "0.003"),
         "deepseek-v4-pro": ("0.66", "1.98", "0.022"),
     }),
+    # Vertex AI Model Garden partner models (MaaS) price at the partner's flat rates on the global
+    # endpoint; the routes above resolve these ids to provider "google", so without this row a Vertex
+    # DeepSeek session prices as "unknown" and every cost surface (status bar, insights) reads empty.
+    # Source: https://cloud.google.com/model-garden/partner-models/pricing
+    ("google", "https://cloud.google.com/model-garden/partner-models/pricing",
+     "vertex-partner-models-2026-12-04", {
+        "deepseek-v4.1-flash-1017-maas": ("0.30", "1.20", "0.006"),
+        "deepseek-v4.1-flash-maas": ("0.30", "1.20", "0.03"),
+    }),
     ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-11-18", {
         "gemini-4-neon": ("3.00", "15.00", "0.15"),
     }),

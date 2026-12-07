@@ -1423,6 +1423,11 @@ class CLITuiMixin:
     def _tui_submit_buffer(self, event, buf):
         """Submit the composer: inline commands, busy routing or ``_pending_input``."""
         from cli import _looks_like_slash_command
+        # A collapsed paste must become its real text HERE, before anything routes the submission.
+        # The expansion used to run only on the long-term history copy (after ``buf.reset``), so the
+        # routed payload kept the ``[Pasted text #N: ... -> file]`` placeholder and the model
+        # received a file reference instead of what was pasted.
+        self._inline_pastes(buf)
         text = buf.text.strip()
         has_images = bool(self._attached_images)
         if not (text or has_images):

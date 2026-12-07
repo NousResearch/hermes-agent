@@ -1,5 +1,8 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
+
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
+import { CloudSignInRequiredError } from '@/lib/cloud-signin-refusal'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -15,6 +18,15 @@ import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 // purpose: a leaked lease still expires on its own and the reaper reclaims the
 // entry.
 export const ACTIVATION_LEASE_MS = SOURCE_SWITCH_DIAL_TIMEOUT_MS + 15_000
+
+// How long ensureActiveGatewayOpen waits out an in-flight secondary
+// activation before reporting the gateway as unavailable.
+export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
+
+/** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
+ *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
+export const parksUntilSignIn = (error: unknown) =>
+  isGatewayReauthRequired(error) || error instanceof CloudSignInRequiredError
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */
 export interface Secondary {

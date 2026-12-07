@@ -50,10 +50,12 @@ import {
 } from '@/store/gateway-shared-route'
 import {
   ACTIVATION_LEASE_MS,
+  ACTIVE_GATEWAY_OPEN_WAIT_MS,
   clearSecondaryLivenessReprobe,
   clearTimer,
   isLegacySecondary,
   joinedDialOpened,
+  parksUntilSignIn,
   type Secondary
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -671,7 +673,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   try {
     await pending
   } catch (error) {
-    if (isGatewayReauthRequired(error) && g.secondaries.get(entry.scope) === entry) {
+    if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false
       clearTimer(entry)
@@ -751,7 +753,8 @@ function scheduleReconnect(entry: Secondary): void {
   }, delay)
 }
 
-async function reconnectSecondary(entry: Secondary): Promise<void> {
+/** *wake*: the user's own Reconnect (`ensureActiveGatewayOpen({ explicit })`); the ladder never wakes. */
+async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
     entry.reconnecting ||
     !entry.wantOpen ||
@@ -772,7 +775,7 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
   entry.reconnecting = true
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, wake)
   } catch (error) {
     // Restart the background-request cooldown from the ladder's own failure too, or a poll
     // could slip a dial in between two ladder attempts on an older, expired window.
@@ -1828,7 +1831,7 @@ export async function ensureActiveGatewayOpen({
     // again here, not stay parked. A reauth-parked one only reaches this line
     // via `explicit`; the foreground rearm clears its rejection.
     rearmSecondary(entry)
-    await reconnectSecondary(entry)
+    await reconnectSecondary(entry, explicit)
   }
 
   if (!isOpen(entry.gateway)) {
@@ -1850,10 +1853,6 @@ export async function ensureActiveGatewayOpen({
 
   return isOpen(entry.gateway) ? entry.gateway : null
 }
-
-// How long ensureActiveGatewayOpen waits out an in-flight secondary
-// activation before reporting the gateway as unavailable.
-const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
 
 // Grace period before the live-work pruner may dispose a freshly opened
 // secondary socket; see the min-lifetime guard in pruneSecondaryGateways

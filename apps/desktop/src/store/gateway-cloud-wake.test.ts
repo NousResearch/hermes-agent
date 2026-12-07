@@ -5,8 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // first on it, so a sleeping one wakes and a refused Nous login says so); nothing else does. These
 // pin the two doors a user's open can take: an activation, and joining a dial already in flight.
 
+const sockets: Array<{ connectionState: string }> = []
+
 vi.mock('@/hermes', () => ({
   HermesGateway: class {
+    constructor() {
+      sockets.push(this)
+    }
+
     connectionState = 'closed'
     connect = vi.fn(async () => {
       this.connectionState = 'open'
@@ -21,8 +27,17 @@ vi.mock('@/hermes', () => ({
 vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
-const { closeSecondaryGateways, configureGatewayRegistry, ensureGatewayForAgent, openGatewayForAgent, setPrimaryGateway } =
-  await import('./gateway')
+const {
+  closeSecondaryGateways,
+  configureGatewayRegistry,
+  ensureActiveGatewayOpen,
+  ensureGatewayForAgent,
+  openGatewayForAgent,
+  reconnectSecondaryGateways,
+  setPrimaryGateway
+} = await import('./gateway')
+
+const { CloudSignInRequiredError } = await import('@/lib/cloud-signin-refusal')
 
 interface Dial {
   connectionId: string
@@ -35,6 +50,7 @@ let answerDial: (dial: Dial) => Promise<unknown>
 
 beforeEach(() => {
   dials = []
+  sockets.length = 0
   answerDial = async ({ profile }) => ({ port: 6161, profile, token: 'registry-token' })
   configureGatewayRegistry({ onEvent: vi.fn() })
   closeSecondaryGateways()
@@ -80,4 +96,33 @@ it('a user’s open that joins a failing reconnect dial is redone as the user’
 
   await expect(opening).resolves.toBe(true)
   expect(dials.slice(1)).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
+})
+
+it('the user’s Reconnect on the machine on screen is their open too: its redial may wake it', async () => {
+  await expect(ensureGatewayForAgent('owl', 'default')).resolves.toBe(true)
+  sockets.at(-1)!.connectionState = 'closed'
+  dials.length = 0
+
+  await ensureActiveGatewayOpen({ explicit: true })
+  expect(dials).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
+})
+
+it('parks a machine whose Nous login was refused: focus and wake never redial it, the user’s next open does', async () => {
+  answerDial = async () => {
+    throw new CloudSignInRequiredError('owl')
+  }
+
+  await expect(openGatewayForAgent('owl', 'default', { spawnPriority: 'foreground' })).rejects.toBeInstanceOf(
+    CloudSignInRequiredError
+  )
+  const refusedDials = dials.length
+
+  reconnectSecondaryGateways()
+  reconnectSecondaryGateways({ forceOpenSockets: true })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(dials).toHaveLength(refusedDials)
+
+  answerDial = async ({ profile }) => ({ port: 6161, profile, token: 'registry-token' })
+  await expect(ensureGatewayForAgent('owl', 'default')).resolves.toBe(true)
+  expect(dials.at(-1)).toMatchObject({ connectionId: 'owl', wake: true })
 })

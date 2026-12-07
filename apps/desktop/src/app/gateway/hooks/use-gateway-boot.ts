@@ -806,7 +806,8 @@ export function useGatewayBoot({
             throw new Error(`No connection with id "${relayed.connectionId}"`)
           }
 
-          return desktop.getConnectionFor(relayed)
+          // The window the user opened onto it (`startup`) is their open: it may wake the machine.
+          return desktop.getConnectionFor({ ...relayed, ...(startup && { wake: true }) })
         }
 
         return desktop.getConnection()

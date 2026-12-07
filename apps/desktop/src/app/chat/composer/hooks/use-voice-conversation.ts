@@ -22,7 +22,7 @@ import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voice
 
 import { useComposerScope } from '../scope'
 
-import { useMicRecorder } from './use-mic-recorder'
+import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
@@ -68,6 +68,35 @@ const INTERRUPT_SETTLE_TIMEOUT_MS = 5_000
 /** A take whose level meter died is sent to STT (the meter can't say whether
  *  it heard speech) unless it is shorter than this. */
 const METER_FAILURE_MIN_CLIP_MS = 750
+
+/** A listening take that opens this soon after a reply finished playing can
+ *  still hear it: speaker latency (Bluetooth, the OS mixer) and room reverb
+ *  keep the reply's last words audible after playback reports done. Such a
+ *  take is checked against that reply with the barge-in echo guard. */
+const POST_PLAYBACK_ECHO_WINDOW_MS = 3_000
+
+/** A take whose transcript is the reply that just finished playing (its tail
+ *  heard over speakers), not something the user said. */
+function heardOwnReply(transcript: string, spoken: { at: number; text: string } | null, listenStartedAt: number) {
+  return Boolean(
+    spoken && listenStartedAt - spoken.at <= POST_PLAYBACK_ECHO_WINDOW_MS && isTtsEcho(transcript, spoken.text)
+  )
+}
+
+/** `heardSpeech` comes from the level meter alone. When the meter died
+ *  (AudioContext device error) it is unknown, not false — let STT judge the
+ *  clip instead of silently dropping the turn (#75329). */
+function isTranscribable(result: MicRecording | null, forceTranscribe: boolean): result is MicRecording {
+  if (!result) {
+    return false
+  }
+
+  return (
+    result.heardSpeech ||
+    forceTranscribe ||
+    (Boolean(result.meterFailed) && result.durationMs >= METER_FAILURE_MIN_CLIP_MS)
+  )
+}
 
 /** Back-to-back takes with a dead meter mean the device isn't recovering;
  *  stop and say so rather than re-arm forever. */
@@ -117,6 +146,10 @@ export function useVoiceConversation({
   // Reply text that was playing when the barge tripped ('' for a
   // generation-phase trip: nothing audible, so nothing to echo).
   const bargeEchoTextRef = useRef('')
+  // The reply that last finished playing and when, for the post-playback echo
+  // window; null once a new turn is submitted.
+  const lastSpokenReplyRef = useRef<{ at: number; text: string } | null>(null)
+  const listenStartedAtRef = useRef(0)
   const speechStartSequenceRef = useRef(0)
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
@@ -245,15 +278,7 @@ export function useVoiceConversation({
           return
         }
 
-        // `heardSpeech` comes from the level meter alone. When the meter died
-        // (AudioContext device error) it is unknown, not false — let STT judge
-        // the clip instead of silently dropping the turn (#75329).
-        const transcribable =
-          result?.heardSpeech ||
-          forceTranscribe ||
-          (meterFailed && (result?.durationMs ?? 0) >= METER_FAILURE_MIN_CLIP_MS)
-
-        if (!result || !transcribable || !onTranscribeAudio) {
+        if (!isTranscribable(result, forceTranscribe) || !onTranscribeAudio) {
           if (enabledRef.current && !mutedRef.current && !busyRef.current && statusRef.current !== 'speaking') {
             pendingStartRef.current = true
           }
@@ -280,7 +305,10 @@ export function useVoiceConversation({
             return
           }
 
-          if (!transcript) {
+          // Silence, or the reply's own tail heard by a take that opened right
+          // after it finished playing over speakers (same echo guard as a barge
+          // capture): re-listen instead of submitting.
+          if (!transcript || heardOwnReply(transcript, lastSpokenReplyRef.current, listenStartedAtRef.current)) {
             if (enabledRef.current) {
               pendingStartRef.current = true
             }
@@ -302,6 +330,7 @@ export function useVoiceConversation({
             return
           }
 
+          lastSpokenReplyRef.current = null
           awaitingSpokenResponseRef.current = true
           dropSpeechSession()
           // The reply we just finished playing is stale the moment a new turn
@@ -406,6 +435,7 @@ export function useVoiceConversation({
         return
       }
 
+      listenStartedAtRef.current = Date.now()
       setStatus('listening')
       // Same warm-up as push-to-talk dictation: a cold local model loads while
       // the user speaks instead of inside the transcription timeout (#105955).
@@ -439,6 +469,9 @@ export function useVoiceConversation({
         stoppedDuringSetup ||
         (speechStartSequenceRef.current > 0 && $voicePlayback.get().sequence > speechStartSequenceRef.current)
 
+      const spokenText = pendingResponse()?.text ?? ''
+      lastSpokenReplyRef.current = spokenText ? { at: Date.now(), text: spokenText } : null
+
       if (barged || stoppedExternally || !awaitingSpokenResponseRef.current) {
         awaitingSpokenResponseRef.current = false
         consumePendingResponse()
@@ -470,7 +503,7 @@ export function useVoiceConversation({
 
       setStatus('idle')
     },
-    [consumePendingResponse]
+    [consumePendingResponse, pendingResponse]
   )
 
   /**
@@ -577,6 +610,7 @@ export function useVoiceConversation({
           return
         }
 
+        lastSpokenReplyRef.current = null
         awaitingSpokenResponseRef.current = true
         dropSpeechSession()
         consumePendingResponse()
@@ -626,7 +660,11 @@ export function useVoiceConversation({
       onSpeech: duringPlayback => {
         // Capture-time provenance survives a sentence gap before queued audio
         // is delivered; snapshot the reply before playback is cut or consumed.
-        bargeEchoTextRef.current = duringPlayback ? (pendingResponse()?.text ?? '') : ''
+        // `speaking` spans the whole reply, so a trip in a gap between sentences
+        // (nothing playing that instant) still checks the capture: its pre-roll
+        // holds the sentences that just played.
+        const replyAudible = duringPlayback || statusRef.current === 'speaking'
+        bargeEchoTextRef.current = replyAudible ? (pendingResponse()?.text ?? '') : ''
         bargeCapturePendingRef.current = true
         bargedRef.current = true
         markVoicePlaybackInterrupted()

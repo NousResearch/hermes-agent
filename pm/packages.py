@@ -1239,16 +1239,12 @@ class Pnpm(BinaryPackage):
     # pnpm names its Termux build after the OS, not the libc: a bionic-linked executable.
     exe_platforms = {"linux-arm64-bionic": "android-arm64"}
     on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `hermes dashboard` fetches pnpm to build the web UI"}
-    # The sealed Docker image stages pnpm only in its frontend build stages and
-    # carries no pnpm in the runtime image (HERMES_TUI_DIR / HERMES_WEB_DIST are prebuilt).
-    build_only = True
+    build_only = True  # only the image's frontend build stages run it; the runtime ships prebuilt UIs
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
         exe = self.exe_platforms.get(target, target)
-        return [
-            f"https://registry.npmjs.org/@pnpm/exe.{exe}/-/exe.{exe}-{version}.tgz",
-            f"https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz",
-        ]
+        return [f"https://registry.npmjs.org/@pnpm/exe.{exe}/-/exe.{exe}-{version}.tgz",
+                f"https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"]
 
     def unpack(self, archive: Path, staged: Path, target: str) -> None:
         from pm.store import extract

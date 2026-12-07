@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import threading
@@ -200,24 +201,38 @@ def _parse_json_container(raw: Optional[str]) -> object:
     return value if isinstance(value, (dict, list)) else _UNMERGEABLE
 
 
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _canonical_json(value: object) -> str:
+    raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", raw)
+
+
 def _same_json(left: object, right: object) -> bool:
-    return json.dumps(left, separators=(",", ":")) == json.dumps(right, separators=(",", ":"))
+    return _canonical_json(left) == _canonical_json(right)
 
 
 def _rebase_list(base: list, theirs: list, mine: list) -> list:
-    def has(items: list, target: object) -> bool:
-        return any(_same_json(entry, target) for entry in items)
+    base_keys = [_canonical_json(item) for item in base]
+    theirs_keys = [_canonical_json(item) for item in theirs]
+    mine_keys = [_canonical_json(item) for item in mine]
+    base_set = set(base_keys)
+    theirs_set = set(theirs_keys)
+    mine_set = set(mine_keys)
 
-    def reordered(items: list) -> bool:
-        return not _same_json(
-            [item for item in items if has(base, item)],
-            [item for item in base if has(items, item)],
-        )
+    def reordered(keys: list[str], key_set: set[str]) -> bool:
+        return [k for k in keys if k in base_set] != [k for k in base_keys if k in key_set]
 
-    first, second = (theirs, mine) if reordered(theirs) and not reordered(mine) else (mine, theirs)
-    removed = [item for item in base if not has(theirs, item) or not has(mine, item)]
-    merged = [item for item in first if not has(removed, item)]
-    return [*merged, *(item for item in second if not has(merged, item) and not has(base, item))]
+    if reordered(theirs_keys, theirs_set) and not reordered(mine_keys, mine_set):
+        first, first_keys, second, second_keys = theirs, theirs_keys, mine, mine_keys
+    else:
+        first, first_keys, second, second_keys = mine, mine_keys, theirs, theirs_keys
+
+    removed = {k for k in base_set if k not in theirs_set or k not in mine_set}
+    merged = [item for item, k in zip(first, first_keys) if k not in removed]
+    merged_set = {k for k in first_keys if k not in removed}
+    return [*merged, *(item for item, k in zip(second, second_keys) if k not in merged_set and k not in base_set)]
 
 
 def _rebase_record(base: dict, theirs: dict, mine: dict) -> dict:
@@ -258,7 +273,7 @@ def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str
         )
     if mine is None and len(rebased) == 0:
         return None
-    return json.dumps(rebased, separators=(",", ":"))
+    return _canonical_json(rebased)
 
 
 def _merge(
@@ -273,6 +288,9 @@ def _merge(
             # A client's first contact: fill what the store lacks, never overwrite or delete.
             if value is not None:
                 values.setdefault(key, value)
+            continue
+        if value is None:
+            values.pop(key, None)
             continue
         next_value = _rebase_write(bases[key], values.get(key), value) if bases and key in bases else value
         if next_value is None:

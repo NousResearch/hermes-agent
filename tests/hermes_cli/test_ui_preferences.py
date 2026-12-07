@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -208,3 +209,95 @@ def test_patch_with_bases_rebases_concurrent_json_edits_under_the_lock(webapp_st
         json={"bases": {"hermes.other": "{}"}, "values": {guidance_key: "{}"}},
     )
     assert bad.status_code == 400
+
+
+def test_explicit_null_delete_with_bases_resets_even_after_peer_edit(webapp_state):
+    tab = _client(token=True)
+    visible_key = "hermes.desktop.visible-models"
+
+    assert tab.patch(
+        "/api/ui-preferences",
+        json={"values": {visible_key: json.dumps(["openai::gpt-5", "anthropic::"])}},
+    ).status_code == 200
+
+    # Reset sends null with the stale base; deletion must win rather than merging back the peer sentinel.
+    reset = tab.patch(
+        "/api/ui-preferences",
+        json={
+            "bases": {visible_key: json.dumps(["openai::gpt-5"])},
+            "values": {visible_key: None},
+        },
+    )
+    assert reset.status_code == 200
+    assert visible_key not in reset.json()["values"]
+    assert visible_key not in ui_preferences.read_preferences()["values"]
+
+
+def test_list_rebase_scales_linearly_on_large_catalog_lists(tmp_path):
+    path = tmp_path / ui_preferences.STORE_NAME
+    key = "hermes.desktop.known-models"
+    n = 2000
+    base = [f"p::m{i}" for i in range(n)]
+    theirs = [*base, "p::peer-added"]
+    mine = [*base[1:], "p::mine-added"]  # removed m0, added mine-added
+
+    ui_preferences.write_preferences({key: json.dumps(theirs)}, path=path)
+
+    started = time.monotonic()
+    merged = ui_preferences.write_preferences(
+        {key: json.dumps(mine)},
+        bases={key: json.dumps(base)},
+        path=path,
+    )
+    elapsed = time.monotonic() - started
+
+    result = json.loads(merged["values"][key])
+    assert "p::m0" not in result
+    assert "p::peer-added" in result
+    assert "p::mine-added" in result
+    assert len(result) == n + 1
+    assert elapsed < 3.0, f"expected linear list rebase (<3s for n={n}), took {elapsed:.2f}s"
+
+
+def test_rebase_preserves_utf8_without_ascii_escape_expansion(tmp_path):
+    path = tmp_path / ui_preferences.STORE_NAME
+    key = "hermes.desktop.guidance.v1"
+    label = "漢" * 45_000  # 45k chars UTF-8 (<256 KiB), but >270k chars if ASCII-escaped (\u6f22)
+
+    ui_preferences.write_preferences(
+        {key: json.dumps({"label": label, "peer": "seen"}, ensure_ascii=False)},
+        path=path,
+    )
+
+    merged = ui_preferences.write_preferences(
+        {key: json.dumps({"label": label, "mine": "seen"}, ensure_ascii=False)},
+        bases={key: json.dumps({"label": label}, ensure_ascii=False)},
+        path=path,
+    )
+    raw = merged["values"][key]
+    assert len(raw) < ui_preferences.MAX_VALUE_CHARS
+    assert json.loads(raw) == {"label": label, "peer": "seen", "mine": "seen"}
+
+
+def test_rebase_round_trips_lone_surrogates_through_patch_and_get(webapp_state):
+    tab = _client(token=True)
+    key = "hermes.desktop.guidance.v1"
+
+    assert tab.patch(
+        "/api/ui-preferences",
+        json={"values": {key: '{"label":"hi\\ud83d😀","peer":"seen"}'}},
+    ).status_code == 200
+
+    merged = tab.patch(
+        "/api/ui-preferences",
+        json={
+            "bases": {key: '{"label":"hi\\ud83d😀"}'},
+            "values": {key: '{"label":"hi\\ud83d😀","mine":"seen"}'},
+        },
+    )
+    assert merged.status_code == 200
+    assert json.loads(merged.json()["values"][key]) == {"label": "hi\ud83d😀", "peer": "seen", "mine": "seen"}
+
+    fetched = tab.get("/api/ui-preferences")
+    assert fetched.status_code == 200
+    assert fetched.json()["values"][key] == merged.json()["values"][key]

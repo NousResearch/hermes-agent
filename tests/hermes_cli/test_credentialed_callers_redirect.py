@@ -72,8 +72,42 @@ def _voice_live(base, monkeypatch):
     voice_live.create_webrtc_session("v=0")
 
 
+def _nous_billing(base, monkeypatch):
+    from hermes_cli import nous_billing
+    monkeypatch.setattr(nous_billing, "_resolve_token_and_base", lambda use_cache=True: ("portal-secret", base))
+    nous_billing._request("GET", "/usage")
+
+
+def _relay_link_get(base, monkeypatch):
+    from gateway.relay import link
+    monkeypatch.setattr(link, "_bearer_and_base", lambda: ("relay-secret", base))
+    link._get("/relay/links")
+
+
+def _relay_media_upload(base, monkeypatch):
+    import asyncio
+    import tempfile
+
+    from gateway.relay import media
+    with tempfile.NamedTemporaryFile(suffix=".txt") as f:
+        f.write(b"hello")
+        f.flush()
+        asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").upload(f.name))
+
+
+def _relay_media_download(base, monkeypatch):
+    import asyncio
+
+    from gateway.relay import media
+    asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").download(f"{base}/relay/media/m1"))
+
+
+_NEEDS_MONKEYPATCH = {_voice_live, _nous_billing, _relay_link_get, _relay_media_upload, _relay_media_download}
+
+
 @pytest.mark.parametrize("call", [
     _nous_account, _dashboard_register, _gateway_enroll, _relay_post, _a2a_peer, _voice_live,
+    _nous_billing, _relay_link_get, _relay_media_upload, _relay_media_download,
 ], ids=lambda f: f.__name__.lstrip("_"))
 def test_cross_origin_redirect_never_carries_the_credential(call, monkeypatch):
     source = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -86,7 +120,7 @@ def test_cross_origin_redirect_never_carries_the_credential(call, monkeypatch):
     base = f"http://127.0.0.1:{source.server_port}/redirect"
     try:
         try:
-            if call is _voice_live:
+            if call in _NEEDS_MONKEYPATCH:
                 call(base, monkeypatch)
             else:
                 call(base)

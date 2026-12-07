@@ -162,6 +162,12 @@ function mergeValues(current: Record<string, string>, write: UiPreferencesWrite)
       continue
     }
 
+    if (value === null) {
+      delete values[key]
+
+      continue
+    }
+
     const next =
       bases && Object.hasOwn(bases, key)
         ? rebaseWrite(bases[key] ?? null, Object.hasOwn(values, key) ? values[key] : null, value)

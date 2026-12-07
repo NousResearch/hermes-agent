@@ -192,3 +192,7 @@ def test_rejection_listing_levels_retries_at_the_nearest_listed_level():
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
     agent.reasoning_config = {"enabled": False, "effort": "none"}  # a disable passes through untouched
     assert _wire_reasoning_config(agent) == {"enabled": False, "effort": "none"}
+    from agent.route_verdicts import reset_route_verdicts
+    agent.reasoning_config = {"enabled": True, "effort": "medium"}
+    reset_route_verdicts(agent)  # another route: the listed levels were that route's, not this one's
+    assert (agent._reasoning_effort_levels, _wire_reasoning_config(agent)) == ((), {"enabled": True, "effort": "medium"})

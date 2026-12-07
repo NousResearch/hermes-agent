@@ -2,15 +2,7 @@ import './model-picker-filters.css'
 
 import type { ModelOptionProvider } from '@hermes/shared'
 import { Check, ChevronDown, ListFilter } from 'lucide-react'
-import {
-  type KeyboardEvent,
-  type MouseEvent,
-  type RefObject,
-  useEffect,
-  useId,
-  useRef,
-  useState
-} from 'react'
+import { type KeyboardEvent, type MouseEvent, type RefObject, useEffect, useId, useRef, useState } from 'react'
 
 import { DropdownMenuSearch } from '@/components/ui/dropdown-menu'
 
@@ -177,11 +169,7 @@ export function ModelPickerFilterBar({
       }
 
       const layer =
-        providerOpen && (!filterOpen || lastLayerRef.current === 'provider')
-          ? 'provider'
-          : filterOpen
-            ? 'filter'
-            : null
+        providerOpen && (!filterOpen || lastLayerRef.current === 'provider') ? 'provider' : filterOpen ? 'filter' : null
 
       if (!layer) {
         return
@@ -226,10 +214,7 @@ export function ModelPickerFilterBar({
         />
       </div>
 
-      <div
-        className="mp-anchor"
-        ref={filterWrapperRef}
-      >
+      <div className="mp-anchor" ref={filterWrapperRef}>
         <button
           aria-controls={filterMenuId}
           aria-describedby={filterDescriptionId}
@@ -283,70 +268,67 @@ export function ModelPickerFilterBar({
           role="dialog"
           variant="menu"
         >
+          <div className="mp-section">
+            <div className="mp-section-label" id={`${filterMenuId}-show`}>
+              {copy.show}
+            </div>
+            <button
+              aria-checked={state.favoritesOnly}
+              className="mp-option mp-option-checkbox"
+              onClick={event =>
+                onFilterStateChange({ ...state, favoritesOnly: !state.favoritesOnly }, inputMethodOf(event))
+              }
+              role="checkbox"
+              type="button"
+            >
+              <span className="mp-checkbox" data-checked={state.favoritesOnly}>
+                {state.favoritesOnly ? <Check aria-hidden size={10} strokeWidth={3} /> : null}
+              </span>
+              <span className="mp-option-label">{copy.favoritesOnly}</span>
+            </button>
+          </div>
+
+          <div aria-label={copy.sortBy} className="mp-sort-groups" role="radiogroup">
             <div className="mp-section">
-              <div className="mp-section-label" id={`${filterMenuId}-show`}>
-                {copy.show}
+              <div className="mp-section-label" id={`${filterMenuId}-sort`}>
+                {copy.sortBy}
               </div>
-              <button
-                aria-checked={state.favoritesOnly}
-                className="mp-option mp-option-checkbox"
-                onClick={event =>
-                  onFilterStateChange({ ...state, favoritesOnly: !state.favoritesOnly }, inputMethodOf(event))
-                }
-                role="checkbox"
-                type="button"
-              >
-                <span className="mp-checkbox" data-checked={state.favoritesOnly}>
-                  {state.favoritesOnly ? <Check aria-hidden size={10} strokeWidth={3} /> : null}
+              <SortOption
+                checked={state.sort === 'recent'}
+                label={copy.mostRecentlyUsed}
+                onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'recent' }, inputMethod)}
+              />
+              <SortOption
+                checked={state.sort === 'alphabetical'}
+                label={copy.alphabetical}
+                onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'alphabetical' }, inputMethod)}
+              />
+            </div>
+
+            <div className="mp-section">
+              <div className="mp-section-label-row">
+                <span className="mp-section-label" id={`${filterMenuId}-best`}>
+                  {copy.bestFor}
                 </span>
-                <span className="mp-option-label">{copy.favoritesOnly}</span>
-              </button>
-            </div>
-
-            <div aria-label={copy.sortBy} className="mp-sort-groups" role="radiogroup">
-              <div className="mp-section">
-                <div className="mp-section-label" id={`${filterMenuId}-sort`}>
-                  {copy.sortBy}
-                </div>
-                <SortOption
-                  checked={state.sort === 'recent'}
-                  label={copy.mostRecentlyUsed}
-                  onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'recent' }, inputMethod)}
-                />
-                <SortOption
-                  checked={state.sort === 'alphabetical'}
-                  label={copy.alphabetical}
-                  onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'alphabetical' }, inputMethod)}
-                />
+                <BenchmarkHelpPopover copy={copy} onOpenChange={setHelpOpen} pickerOpenId={pickerOpenId} />
               </div>
-
-              <div className="mp-section">
-                <div className="mp-section-label-row">
-                  <span className="mp-section-label" id={`${filterMenuId}-best`}>
-                    {copy.bestFor}
-                  </span>
-                  <BenchmarkHelpPopover copy={copy} onOpenChange={setHelpOpen} pickerOpenId={pickerOpenId} />
-                </div>
-                <SortOption
-                  checked={state.sort === 'coding'}
-                  label={copy.codingTasks}
-                  onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'coding' }, inputMethod)}
-                />
-                <SortOption
-                  checked={state.sort === 'everyday'}
-                  label={copy.everydayTasks}
-                  onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'everyday' }, inputMethod)}
-                />
-              </div>
+              <SortOption
+                checked={state.sort === 'coding'}
+                label={copy.codingTasks}
+                onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'coding' }, inputMethod)}
+              />
+              <SortOption
+                checked={state.sort === 'everyday'}
+                label={copy.everydayTasks}
+                onSelect={inputMethod => onFilterStateChange({ ...state, sort: 'everyday' }, inputMethod)}
+              />
             </div>
+          </div>
         </ModelPickerPortal>
       </div>
 
       {providers.length > 1 ? (
-        <div
-          className="mp-anchor"
-          ref={providerWrapperRef}
-        >
+        <div className="mp-anchor" ref={providerWrapperRef}>
           <button
             aria-controls={providerMenuId}
             aria-describedby={providerDescriptionId}
@@ -398,41 +380,41 @@ export function ModelPickerFilterBar({
             role="menu"
             variant="menu"
           >
-              <button
-                aria-checked={state.providerId === null}
-                className="mp-option"
-                data-selected={state.providerId === null}
-                onClick={event => {
-                  onFilterStateChange({ ...state, providerId: null }, inputMethodOf(event))
-                  closeProvider(true)
-                }}
-                role="menuitemradio"
-                type="button"
-              >
-                <span className="mp-option-label">{copy.allProviders}</span>
-                {state.providerId === null ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
-              </button>
-              {providers.map(provider => {
-                const checked = state.providerId === provider.slug
+            <button
+              aria-checked={state.providerId === null}
+              className="mp-option"
+              data-selected={state.providerId === null}
+              onClick={event => {
+                onFilterStateChange({ ...state, providerId: null }, inputMethodOf(event))
+                closeProvider(true)
+              }}
+              role="menuitemradio"
+              type="button"
+            >
+              <span className="mp-option-label">{copy.allProviders}</span>
+              {state.providerId === null ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
+            </button>
+            {providers.map(provider => {
+              const checked = state.providerId === provider.slug
 
-                return (
-                  <button
-                    aria-checked={checked}
-                    className="mp-option"
-                    data-selected={checked}
-                    key={provider.slug}
-                    onClick={event => {
-                      onFilterStateChange({ ...state, providerId: provider.slug }, inputMethodOf(event))
-                      closeProvider(true)
-                    }}
-                    role="menuitemradio"
-                    type="button"
-                  >
-                    <span className="mp-option-label">{provider.name}</span>
-                    {checked ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
-                  </button>
-                )
-              })}
+              return (
+                <button
+                  aria-checked={checked}
+                  className="mp-option"
+                  data-selected={checked}
+                  key={provider.slug}
+                  onClick={event => {
+                    onFilterStateChange({ ...state, providerId: provider.slug }, inputMethodOf(event))
+                    closeProvider(true)
+                  }}
+                  role="menuitemradio"
+                  type="button"
+                >
+                  <span className="mp-option-label">{provider.name}</span>
+                  {checked ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
+                </button>
+              )
+            })}
           </ModelPickerPortal>
         </div>
       ) : null}

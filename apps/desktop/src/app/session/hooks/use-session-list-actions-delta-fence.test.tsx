@@ -576,9 +576,7 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
     })
 
     // All three in-flight deltas resolve after the refresh:
-    carriedDelta.resolve(
-      row('s-old-open', { last_active: 100, profile: 'default', title: 'Older open chat renamed' })
-    )
+    carriedDelta.resolve(row('s-old-open', { last_active: 100, profile: 'default', title: 'Older open chat renamed' }))
     recentDelta.resolve(row('s-recent-1', { last_active: 5500, profile: 'default', title: 'Stale recent delta' }))
     deletedDelta.resolve(row('s-gone', { last_active: 4000, profile: 'default', title: 'Zombie deleted chat' }))
     await Promise.all([pendingCarried, pendingRecent, pendingDeleted])
@@ -671,8 +669,20 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
     )
     setMessagingSessions([
       ...seed,
-      row('tg-shared', { last_active: 4950, profile: 'default', source: 'telegram', started_at: 4000, title: 'Default TG deleted' }),
-      row('tg-shared', { last_active: 100, profile: 'coder', source: 'telegram', started_at: 90, title: 'Coder TG carried' })
+      row('tg-shared', {
+        last_active: 4950,
+        profile: 'default',
+        source: 'telegram',
+        started_at: 4000,
+        title: 'Default TG deleted'
+      }),
+      row('tg-shared', {
+        last_active: 100,
+        profile: 'coder',
+        source: 'telegram',
+        started_at: 90,
+        title: 'Coder TG carried'
+      })
     ])
 
     const defaultSharedDelta = deferred<SessionInfo>()
@@ -750,7 +760,9 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
       await result.current.refreshSessions()
     })
 
-    defaultSharedDelta.resolve(row('s-shared', { last_active: 5500, profile: 'default', title: 'Default shared stale' }))
+    defaultSharedDelta.resolve(
+      row('s-shared', { last_active: 5500, profile: 'default', title: 'Default shared stale' })
+    )
     coderSharedDelta.resolve(row('s-shared', { last_active: 100, profile: 'coder', title: 'Coder shared renamed' }))
     defaultDeletedTgDelta.resolve(
       row('tg-shared', {
@@ -769,9 +781,7 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
     expect($sessions.get().find(s => s.id === 's-shared' && s.profile === 'default')?.title).toBe(
       'Default shared fresh'
     )
-    expect($sessions.get().find(s => s.id === 's-shared' && s.profile === 'coder')?.title).toBe(
-      'Coder shared renamed'
-    )
+    expect($sessions.get().find(s => s.id === 's-shared' && s.profile === 'coder')?.title).toBe('Coder shared renamed')
     // Direction 2: coder/tg-shared gets its rename; deleted default/tg-shared stays fenced and cannot resurrect.
     expect($messagingSessions.get().find(s => s.id === 'tg-shared' && s.profile === 'coder')?.title).toBe(
       'Coder TG renamed'
@@ -889,12 +899,8 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
       await result.current.refreshSessions()
     })
 
-    cronDelta.resolve(
-      row('s-cron-1', { last_active: 2500, profile: 'default', source: 'cron', title: 'Cron renamed' })
-    )
-    tgDelta.resolve(
-      row('s-tg-1', { last_active: 2500, profile: 'default', source: 'telegram', title: 'TG renamed' })
-    )
+    cronDelta.resolve(row('s-cron-1', { last_active: 2500, profile: 'default', source: 'cron', title: 'Cron renamed' }))
+    tgDelta.resolve(row('s-tg-1', { last_active: 2500, profile: 'default', source: 'telegram', title: 'TG renamed' }))
     await Promise.all([pCron, pTg])
 
     expect($cronSessions.get().find(s => s.id === 's-cron-1')?.title).toBe('Cron renamed')

@@ -731,11 +731,7 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  {
-    cursor,
-    limit,
-    supersedable = true
-  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
+  { cursor, limit, supersedable = true }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()

@@ -43,6 +43,7 @@ import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -67,6 +68,7 @@ import { notifyError } from '@/store/notifications'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
+  $activeGatewayProfile,
   $newChatProfile,
   cycleProfile,
   requestProfileCreate,
@@ -305,7 +307,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // back to the persistent profile config and would rewrite the default.
     const rollback = $currentReasoningEffort.get()
     const fallback = $defaultReasoningEffort.get() || undefined
-    const levels = cachedDeclaredEffortLevels(sessionId, $currentProvider.get(), $currentModel.get())
+    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
+    const levels = cachedDeclaredEffortLevels(
+      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
+      $currentProvider.get(),
+      $currentModel.get()
+    )
     const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {

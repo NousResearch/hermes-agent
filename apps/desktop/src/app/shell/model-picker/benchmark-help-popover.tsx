@@ -126,11 +126,7 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
 
   const onTriggerClick = () => {
     const input =
-      lastPointerType.current === 'touch'
-        ? 'touch'
-        : lastPointerType.current === 'pointer'
-          ? 'pointer'
-          : 'keyboard'
+      lastPointerType.current === 'touch' ? 'touch' : lastPointerType.current === 'pointer' ? 'pointer' : 'keyboard'
 
     suppress(false)
     setPinned(true)

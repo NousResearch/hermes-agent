@@ -436,9 +436,7 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
  * NOT the restarted backend and keep their bindings; everything else re-resumes.
  */
 export function liveSecondaryConnectionIds(): Set<string> {
-  return new Set(
-    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
-  )
+  return new Set([...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!))
 }
 
 /** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */

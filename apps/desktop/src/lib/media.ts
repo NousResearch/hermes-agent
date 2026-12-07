@@ -111,7 +111,45 @@ export function mediaMarkdownHref(path: string): string {
 }
 
 const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
-const MEDIA_IMAGE_FILESYSTEM_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
+const LOCAL_FILESYSTEM_IMAGE_TARGET_RE = /^(?:\/(?!(?:[/\\]|%2f|%5c))|~\/|[a-z]:[\\/])/i
+
+/** Whether a markdown or tool image path targets the local filesystem rather
+ *  than a remote UNC/SMB share (`\\host\share`, `file://host/...`,
+ *  `file:////host/...`, `/\host\...`). Auto-rendered images must never open
+ *  outbound SMB sessions on Windows. */
+export function isLocalFilesystemImageTarget(target: string): boolean {
+  const trimmed = target.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  if (/^file:/i.test(trimmed)) {
+    if (!/^file:\/\/\//i.test(trimmed)) {
+      return false
+    }
+
+    try {
+      const parsed = new URL(trimmed)
+
+      if (parsed.protocol !== 'file:' || parsed.hostname !== '') {
+        return false
+      }
+
+      if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
+        return false
+      }
+    } catch {
+      return false
+    }
+
+    const nativePath = fileUrlToNativePath(trimmed)
+
+    return Boolean(nativePath && !/^(?:[\\/]{2}|[\\/](?:%2f|%5c))/i.test(nativePath))
+  }
+
+  return LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(trimmed)
+}
 
 export function mediaImageMarkdownHref(path: string): string {
   // Escape `~` and parentheses so home-relative paths (`~/...`) and filenames
@@ -412,10 +450,11 @@ export function mediaImagePathFromMarkdownHref(href?: string): string | null {
   try {
     const decoded = decodeURIComponent(href.slice(MEDIA_IMAGE_HREF_PREFIX.length))
 
-    // Only accept filesystem destinations that `rewriteFilesystemImages` emits;
-    // reject hand-authored remote/protocol-relative/data URLs so they cannot
-    // bypass Streamdown's image-source hardening.
-    return MEDIA_IMAGE_FILESYSTEM_TARGET_RE.test(decoded) ? decoded : null
+    // Only accept local filesystem destinations that `rewriteFilesystemImages`
+    // emits; reject hand-authored remote/protocol-relative/data URLs and UNC or
+    // remote-host file:// targets so they cannot bypass Streamdown's hardening
+    // or trigger zero-click Windows SMB authentication.
+    return isLocalFilesystemImageTarget(decoded) ? decoded.trim() : null
   } catch {
     return null
   }

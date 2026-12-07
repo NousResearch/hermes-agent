@@ -9,8 +9,8 @@ import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 import { offerNousSignIn, reachCloudMachine } from './browser-cloud-open'
 import { createBrowserSavedConnections } from './browser-saved-connections'
 import type { BrowserBootstrap } from './browser-transport'
-import { browserApi, BrowserReauthRequiredError } from './browser-transport'
-import { CloudSignInRequiredError, onCloudSignInRefused } from './cloud-signin-refusal'
+import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
+import { onCloudSignInRefused } from './cloud-signin-refusal'
 
 const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
 
@@ -108,6 +108,9 @@ it('meets a refused Nous login on any relayed request the user makes with one pr
 
   const error = await browserApi(relays.bootstrapFor('owl'), { path: '/api/profiles' }).catch((e: unknown) => e)
   expect(error).toBeInstanceOf(CloudSignInRequiredError)
+  // Still the relay's HTTP 409 to every caller that reads one (a preview watch stops on it).
+  expect(error).toBeInstanceOf(BrowserApiError)
+  expect((error as BrowserApiError).status).toBe(409)
   expect((error as Error).message).toMatch(/sign-in has expired/)
   expect((error as Error).message).not.toMatch(/409|cloud_signin_required/)
 

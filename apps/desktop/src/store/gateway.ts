@@ -753,10 +753,10 @@ function scheduleReconnect(entry: Secondary): void {
   }, delay)
 }
 
-/** *wake*: the user's own Reconnect (`ensureActiveGatewayOpen({ explicit })`); the ladder never wakes. */
+/** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
 async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
-    entry.reconnecting ||
+    (entry.reconnecting && !wake) ||
     !entry.wantOpen ||
     isOpen(entry.gateway) ||
     (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))

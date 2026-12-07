@@ -86,10 +86,14 @@ def _gateway_owns_cron(name: str, home) -> bool:
     """A gateway already ticks this profile's store with live adapters: its OWN process, or the
     live default multiplexer (a served satellite has no gateway.pid of its own). Winning the
     tick-lock race here would deliver through the standalone path (#52202, #100489, #107485)."""
+    from gateway.run_sessions_only import owner_is_sessions_only
     from hermes_cli.profiles import _check_gateway_running, _served_by_running_multiplexer
 
-    return _check_gateway_running(Path(home)) or (
+    owned = _check_gateway_running(Path(home)) or (
         name != "default" and _served_by_running_multiplexer(name))
+    # The dashboard relay's ``gateway run --sessions-only`` holds the home but starts no cron ticker:
+    # this backend keeps ticking beside it (agent jobs still run on that gateway through ``submit``).
+    return owned and not owner_is_sessions_only(Path(home))
 
 
 def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) -> None:
@@ -791,8 +795,10 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 from hermes_cli.web_routers import (
     files as _files_routes,
     git as _git_routes,
+    linear as _linear_routes,
     local_models as _local_models_routes,
     status as _status_routes,
+    cloud as _cloud_routes,
     actions as _actions_routes,
     audio as _audio_routes,
     display as _display_routes,
@@ -835,8 +841,10 @@ app.include_router(_files_routes.router)
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
 app.include_router(_git_routes.router)
+app.include_router(_linear_routes.router)
 app.include_router(_local_models_routes.router)
 app.include_router(_status_routes.router)
+app.include_router(_cloud_routes.router)
 app.include_router(_actions_routes.router)
 app.include_router(_audio_routes.router)
 app.include_router(_display_routes.router)

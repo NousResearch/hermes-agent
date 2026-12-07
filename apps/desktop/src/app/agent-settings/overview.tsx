@@ -368,8 +368,9 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => open('approvals'),
             value: value(approvalLabel(configValue('approvals.mode')))
           })}
-          {botMode && <AgentScreenRow onOpened={onClose} owner={owner} />}
         </Section>
+
+        {botMode && <AgentScreenRow onOpened={onClose} owner={owner} />}
 
         {advanced && (
           <Section title={copy.advanced}>
@@ -390,9 +391,9 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 /** Starting a desktop session can take a while on a cold machine; past this it is not coming. */
 const START_SCREEN_TIMEOUT_MS = 60_000
 
-/** The agent's Screen (Bot Mode: its own desktop) on the Overview, exactly where origin/main had it:
+/** The agent's Screen (Bot Mode: its own desktop) on the Overview as its own titled section:
  *  a live thumbnail while it runs, a Start row while it is installed and off, nothing otherwise. */
-function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: AgentRouteOwner }) {
+export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: AgentRouteOwner }) {
   const b = useBots()
   const { bot, tone, says, open } = useAgentScreen(owner.connectionId, owner.profile)
   // Opening waits on a route lookup: by then the page may be gone, or a second click be waiting too.
@@ -440,9 +441,13 @@ function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: Agen
     }
   }
 
+  // The Screen is a section of its own, headed like the bot's Screen view, so the preview reads
+  // as one subject rather than a stray tile at the bottom of How it works on its own.
+  const section = (children: ReactNode) => <Section title={b.screen.portalTitle}>{children}</Section>
+
   // A running screen shows itself: the tile says who holds it, so the row would only repeat it.
   if (tone === 'live' || tone === 'human' || tone === 'other') {
-    return (
+    return section(
       <div className="agent-overview-screen">
         <AgentScreenThumbnail bot={bot} onOpened={() => opened(true)} />
       </div>
@@ -460,14 +465,16 @@ function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: Agen
   // A screen that is installed and off starts from here; one that is not installed is the pane's
   // business, behind the row.
   return tone === 'off' ? (
-    <div className="agent-overview-screen-stopped">
-      {row}
-      <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
-        {b.screen.heroStart}
-      </Button>
-    </div>
+    section(
+      <div className="agent-overview-screen-stopped">
+        {row}
+        <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
+          {b.screen.heroStart}
+        </Button>
+      </div>
+    )
   ) : (
-    row
+    section(row)
   )
 }
 

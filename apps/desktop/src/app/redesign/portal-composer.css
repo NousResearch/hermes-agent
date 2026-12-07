@@ -193,9 +193,28 @@
   text-overflow: ellipsis;
 }
 
-:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button[data-state='open'] {
-  background: var(--chrome-action-hover);
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']
+  button:is([aria-expanded='true'], [data-state='open']) {
+  background: var(--portal-raw-ink-10);
   color: var(--ui-text-primary);
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']
+  button
+  .portal-composer-pill-caret {
+  transition: transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']
+  button:is([aria-expanded='true'], [data-state='open'])
+  .portal-composer-pill-caret {
+  transform: rotate(180deg);
 }
 
 /* Editor (906:19854): 14/1.6, two lines tall at rest. */
@@ -983,21 +1002,84 @@
   border-radius: var(--portal-radius-composer-control) !important;
 }
 
-/* The split `▾` beside the mic tucks under it. */
+/* The split `▾` beside the mic tucks under it. The mic's 14px glyph is centred in the
+   36px action button, so its own 11px inset would leave the chevron 11px off the icon —
+   past the 6px the model and effort pills keep between their label and chevron (the pills'
+   `gap: 6px`). Pull the trigger left by its half of that inset: the 0.125rem is the target
+   6px less the chevron's own 0.25rem glyph inset, and `--composer-control-size` keeps it
+   exact when a coarse pointer promotes the button to 44px. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-voice-toggle {
   width: 1.25rem;
-  margin-inline-start: -4px;
+  margin-inline-start: calc(0.125rem - (var(--composer-control-size) - 0.875rem) / 2);
   padding: 0;
   border-radius: var(--portal-radius-floating) !important;
   color: var(--portal-text-tertiary);
 }
 
-/* Model + effort pills: 32px tall inside the 36px row. */
+/* Model + effort pills: 32px tall inside the 36px row, Mona Sans 14/20 Medium,
+   90% ink on Model and 72% ink on Effort, 4% hover, 10% open, and open caret flip. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools :is([data-testid='model-pill'], [data-testid='reasoning-pill']) {
   height: 2rem;
   padding: 0 6px 0 10px;
   gap: 6px;
   border-radius: var(--portal-radius-floating) !important;
+  background-color: transparent;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.42857;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill'] {
+  color: var(--portal-raw-ink-90);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='reasoning-pill'] {
+  color: color-mix(in srgb, var(--portal-text-primary) 72%, transparent);
+}
+
+@media (hover: hover) {
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-tools
+    :is([data-testid='model-pill'], [data-testid='reasoning-pill']):hover:not(:disabled):not([aria-expanded='true']):not([data-state='open']) {
+    background-color: var(--portal-raw-ink-4);
+  }
+
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill']:hover:not(:disabled) {
+    color: var(--portal-raw-ink-90);
+  }
+
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-tools
+    [data-testid='reasoning-pill']:hover:not(:disabled) {
+    color: color-mix(in srgb, var(--portal-text-primary) 72%, transparent);
+  }
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-tools
+  :is([data-testid='model-pill'], [data-testid='reasoning-pill']):is([aria-expanded='true'], [data-state='open']) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-tools
+  :is([data-testid='model-pill'], [data-testid='reasoning-pill'])
+  .portal-composer-pill-caret {
+  transition: transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-tools
+  :is([data-testid='model-pill'], [data-testid='reasoning-pill']):is([aria-expanded='true'], [data-state='open'])
+  .portal-composer-pill-caret {
+  transform: rotate(180deg);
 }
 
 /* ── Primary circles: Send (brand) · Talk / Stop (high contrast) ──────────── */
@@ -1407,11 +1489,11 @@
 
 /* ── Narrow widths: the label drops, then model + split ▾ fold into `…` ───── */
 @container portal-composer (max-width: 520px) {
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model-name {
+  :root[data-shell='portal'] [data-portal-composer] [data-testid='model-pill']:not([data-caret-hidden='true']) .portal-composer-model-name {
     display: none;
   }
 
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill'] {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill']:not([data-caret-hidden='true']) {
     padding-inline: 4px;
   }
 }
@@ -1443,6 +1525,12 @@
   :root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
     animation: none;
+    transition: none;
+  }
+
+  :root[data-shell='portal']
+    :is([data-portal-composer], [data-redesigned-composer])
+    .portal-composer-pill-caret {
     transition: none;
   }
 
@@ -1481,6 +1569,12 @@
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-wave-bar,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-voice-glow {
   animation: none;
+  transition: none;
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused]
+  :is([data-portal-composer], [data-redesigned-composer])
+  .portal-composer-pill-caret {
   transition: none;
 }
 

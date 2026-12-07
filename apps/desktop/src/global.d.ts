@@ -3,6 +3,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
 import type { ChallengeOutcome } from '../electron/challenge-window'
+import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -285,14 +286,25 @@ declare global {
         options?: DesktopOauthLoginOptions
       ) => Promise<DesktopOauthLoginResult>
       oauthLogoutConnectionConfig: (remoteUrl: string) => Promise<DesktopOauthLogoutResult>
-      // Hermes Cloud: one portal login powers discovery + silent per-agent
-      // sign-in (cloud-auto-discovery Phase 3).
+      // Hermes Cloud: one system-browser sign-in powers discovery + silent
+      // per-agent sign-in (portal token exchange). `agentId` is an optional
+      // hint; main honours it only when it matches portal discovery.
       cloud: {
         status: () => Promise<DesktopCloudStatus>
-        login: () => Promise<DesktopCloudStatus & { ok: boolean }>
+        // Resolves when the browser flow ends; `cancelled` = Deny or cancelLogin.
+        login: () => Promise<DesktopCloudStatus & { ok: boolean; cancelled?: boolean }>
+        // Abort the pending browser sign-in (it then resolves as cancelled).
+        cancelLogin: () => Promise<{ cancelled: boolean }>
+        // The pending sign-in's browser URL, for a "copy link" fallback.
+        loginUrl: () => Promise<{ url: string | null }>
         logout: () => Promise<DesktopCloudStatus & { ok: boolean }>
+        // `org` picks a team for the Webapp's gateway-side discovery; Desktop ignores it.
         discover: (org?: string) => Promise<DesktopCloudDiscoverResult>
-        agentSignIn: (dashboardUrl: string) => Promise<DesktopCloudAgentSignInResult>
+        agentSignIn: (dashboardUrl: string, agentId?: string) => Promise<DesktopCloudAgentSignInResult>
+        // Every Nous account the attached gateway holds and its machines (electron/cloud-machines-types.ts).
+        // The Webapp's browser bridge sets the renderer REST client here; native Desktop resolves the
+        // same client through cloudMachinesBridge() (src/app/settings/cloud-machines-state.ts).
+        machines?: CloudMachinesBridge
       }
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
@@ -690,7 +702,10 @@ declare global {
       }) => Promise<PreviewSigninsResult>
       // P2-7: the per-profile imported-sign-ins record + cookie jar live in Electron main (userData),
       // so the renderer's local profile rename/delete flow signals main to move/clear them.
-      migratePreviewSigninsForProfile?: (request: { oldProfile: string; newProfile: string }) => Promise<{ ok: boolean }>
+      migratePreviewSigninsForProfile?: (request: {
+        oldProfile: string
+        newProfile: string
+      }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
       setActiveConnectionRoute?: (
         route: {
@@ -857,7 +872,8 @@ export interface HermesPluginFolderGrant {
 }
 
 export type HermesPluginFilesResult<T extends object = Record<string, unknown>> =
-  ({ ok: true } & T) | { ok: false; error: string; message: string }
+  | ({ ok: true } & T)
+  | { ok: false; error: string; message: string }
 
 export interface DesktopMarketplaceSearchItem {
   extensionId: string
@@ -1037,7 +1053,13 @@ export interface DesktopUpdateCommit {
 }
 
 export type UpdaterMechanismClient =
-  'app-installer' | 'electron-updater' | 'external' | 'microsoft-store' | 'windows-handoff' | 'posix-handoff' | 'manual'
+  | 'app-installer'
+  | 'electron-updater'
+  | 'external'
+  | 'microsoft-store'
+  | 'windows-handoff'
+  | 'posix-handoff'
+  | 'manual'
 
 export type DesktopUpdatePrestageState = 'idle' | 'staging' | 'ready' | 'failed'
 
@@ -1413,6 +1435,12 @@ export interface DesktopRegistryConnection {
   // connections sharing it are one physical backend registered under two
   // addresses (display-only "Same backend as …" hint in Settings).
   installId?: string
+  // Hermes Cloud machine sync: the account (`${userId}:${orgId}`, CloudAccount.id) and the
+  // portal machine this row stands for, and whether the sync saved it (vs adopted a row the
+  // user saved by hand). See electron/cloud-machines-types.ts.
+  cloudAccountId?: string
+  cloudMachineId?: string
+  autoDiscovered?: boolean
 }
 
 export interface DesktopConnectionsRegistry {
@@ -1506,7 +1534,11 @@ export interface DesktopConnectionUpdateResult {
 }
 
 export type DesktopManagedConnectionUpdateOutcome =
-  'updated' | 'update-failed' | 'restore-failed' | 'update-and-restore-failed' | 'refused'
+  | 'updated'
+  | 'update-failed'
+  | 'restore-failed'
+  | 'update-and-restore-failed'
+  | 'refused'
 
 export interface DesktopManagedUpdateReceipt {
   correlationId: string
@@ -1600,8 +1632,10 @@ export interface DesktopOauthLoginOptions {
 
 export interface DesktopOauthLoginResult {
   ok: boolean
-  baseUrl: string
+  baseUrl?: string
   connected: boolean
+  // The user backed out in the browser (Deny): not signed in, not an error.
+  cancelled?: boolean
   error?: string
   /**
    * The connection id the session was written for. A pre-save sign-in should
@@ -1615,13 +1649,13 @@ export interface DesktopOauthLogoutResult {
   connected: boolean
 }
 
-// --- Hermes Cloud (cloud-auto-discovery Phase 3) ---
+// --- Hermes Cloud ---
 
 export interface DesktopCloudStatus {
   // The portal base URL the desktop talks to (default or env-overridden).
   portalBaseUrl: string
-  // Whether the OAuth partition holds portal access or renewal credentials
-  // (Privy or NAS). Discovery validates them with the portal.
+  // Whether the desktop holds a live portal session (refresh token or an
+  // unexpired access token). Discovery validates it with the portal.
   signedIn: boolean
 }
 
@@ -1636,8 +1670,7 @@ export interface DesktopCloudAgent {
   dashboardGatewayState: string
 }
 
-// An org the signed-in user belongs to — for the org picker shown when a
-// multi-org user's discovery call needs disambiguation (NAS 409).
+// The org the desktop session is pinned to (chosen in the browser at sign-in).
 export interface DesktopCloudOrg {
   id: string
   slug: string | null
@@ -1647,11 +1680,10 @@ export interface DesktopCloudOrg {
   role: string
 }
 
-// Discovery result: either the agent list, OR a request to pick an org first
-// (multi-org user, no org chosen yet). The renderer shows a picker on the
-// latter and re-calls discover(org). On the agents branch, `org` echoes the
-// authoritatively-resolved org the list was scoped to (from NAS), so the
-// desktop persists it without relying on transient picker state.
+// Discovery result: the agent list, plus the org it was scoped to (echoed by
+// the portal, else the session's `org_id`) so the desktop persists it.
+// Desktop's portal token is pinned to one team, so it never asks for one; the
+// Webapp's serving gateway signs in with its own portal account and may (409).
 export type DesktopCloudDiscoverResult =
   | { agents: DesktopCloudAgent[]; org?: DesktopCloudOrg | null; needsOrgSelection?: false }
   | { needsOrgSelection: true; orgs: DesktopCloudOrg[] }
@@ -1659,7 +1691,7 @@ export type DesktopCloudDiscoverResult =
 export interface DesktopCloudAgentSignInResult {
   // The agent gateway base URL the silent sign-in targeted.
   baseUrl: string
-  // Whether the agent's gateway session cookie landed (silent cascade done).
+  // Whether an agent bearer was minted and stored for this gateway.
   connected: boolean
   // The saved connection the sign-in authenticated, when the sign-in itself saved one (Webapp).
   connectionId?: string

@@ -1,3 +1,6 @@
+import { randomUuid } from '@hermes/shared'
+
+import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -55,6 +58,75 @@ export function handlePendingProjectCreateFieldDropped(
   }
 }
 
+/** A tab-created New chat that answers the armed project row: build its create params (with
+ *  `project_id` when the backend supports it) and the pending association it settles after the
+ *  create, so a project's New chat still lands in that project when it opens as its own tab. */
+export async function buildNewSessionTileCreate(
+  cwd: string,
+  capturedRoute: AgentProfileRoute | null,
+  capturedProfile: string | undefined,
+  options: { claimPendingProject?: boolean; route?: AgentProfileRoute | null } | undefined,
+  defaultTarget: { route: AgentProfileRoute | null } | null,
+  workspaceMode: WorkspaceMode
+): Promise<{ params: Record<string, unknown>; pendingProject: PreparedPendingProjectCreate | null }> {
+  const pendingProject = options?.claimPendingProject
+    ? preparePendingProjectForCreate(capturedRoute, capturedProfile)
+    : null
+
+  try {
+    return {
+      params: {
+        ...(await desktopSessionCreateParams(
+          cwd,
+          capturedRoute,
+          capturedProfile,
+          options?.route === null || defaultTarget?.route === null,
+          workspaceMode !== 'bots'
+        )),
+        ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
+        request_id: randomUuid()
+      },
+      pendingProject
+    }
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
+}
+
+/** Disarm a tab create's armed project when no session landed: the next unrelated chat must not
+ *  inherit a phantom "New chat" draft row. */
+export function discardPendingProjectCreate(prepared: PreparedPendingProjectCreate | null): void {
+  if (prepared?.pending) {
+    clearPendingPortalProjectNewChat(prepared.pending.id)
+  }
+}
+
+/** Create the tab's session, resending without a field the backend predates when the armed
+ *  project asked for it (`project_id`). A failed or empty create disarms that project's pending
+ *  entry instead of leaking a phantom draft row. */
+export async function createNewSessionTile(
+  capturedRoute: AgentProfileRoute | null,
+  params: Record<string, unknown>,
+  requestGateway: RequestGateway,
+  pendingProject: PreparedPendingProjectCreate | null
+): Promise<SessionCreateResponse> {
+  try {
+    const created = pendingProject
+      ? await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+      : await createGatewaySession(capturedRoute, params, requestGateway)
+
+    if (!created.stored_session_id) {
+      discardPendingProjectCreate(pendingProject)
+    }
+
+    return created
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
+}
+
 export async function buildSendSessionCreate(
   cwd: string,
   capturedRoute: AgentProfileRoute | null,
@@ -85,8 +157,11 @@ export function createGatewaySessionForSend(
   })
 }
 
-export function settlePendingProjectAfterCreate(prepared: PreparedPendingProjectCreate, stored: string): void {
-  if (!prepared.pending) {
+export function settlePendingProjectAfterCreate(
+  prepared: PreparedPendingProjectCreate | null,
+  stored: string
+): void {
+  if (!prepared?.pending) {
     return
   }
 

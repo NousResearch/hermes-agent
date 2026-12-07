@@ -44,7 +44,7 @@ _HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "prox
 #: provenance. The saved connection's credential replaces them.
 _DROP_REQUEST = _HOP_BY_HOP | frozenset({
     "host", "cookie", "authorization", "origin", "referer", "x-hermes-session-token", "forwarded",
-    "x-real-ip", "x-hermes-gateway-ticket", "x-hermes-window-ticket"})
+    "x-real-ip", "x-hermes-gateway-ticket", "x-hermes-window-ticket", "x-hermes-background"})
 #: Response headers that cross back from the gateway: what describes the body. Anything else would
 #: let the gateway act on this one's origin (cookies, CORS, HSTS, service workers, site-data
 #: clearing, refreshes, its own content policy, or caching that outlives the grant).
@@ -93,10 +93,20 @@ def _available(state) -> bool:
     return policy(state).gateway_connections
 
 
-async def _resolve(state, connection_id: str, rejected: Optional[reach.Target] = None) -> Optional[reach.Target]:
+#: Marks a request no user asked for (the Webapp's roster, keeper and sync reads): a sleeping Hermes
+#: Cloud machine is not woken for it. Every other request goes through and wakes the machine.
+BACKGROUND_HEADER = "x-hermes-background"
+
+
+def _background(request: Request) -> bool:
+    return request.headers.get(BACKGROUND_HEADER) == "1"
+
+
+async def _resolve(state, connection_id: str, rejected: Optional[reach.Target] = None,
+                   background: bool = False) -> Optional[reach.Target]:
     if not _available(state):
         return None
-    return await reach.resolve_target(connection_id, rejected=rejected)
+    return await reach.resolve_target(connection_id, rejected=rejected, background=background)
 
 
 def _target(scope, gateway_id: str, *, drop_query: frozenset[str] = frozenset()) -> Optional[str]:
@@ -176,7 +186,7 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     if response.status_code != 401 or not row.bearer or has_body:
         return row, response
     await response.aclose()
-    rotated = await _resolve(request.app.state, row.connection_id, rejected=row)
+    rotated = await _resolve(request.app.state, row.connection_id, rejected=row, background=_background(request))
     if rotated is None or rotated.bearer == row.bearer:
         return row, await once(row)
     return rotated, await once(rotated)
@@ -193,7 +203,9 @@ async def relay_http(request: Request, connection_id: str, path: str):
     state = request.app.state
     _signed_in(request)
     try:
-        row = await _resolve(state, connection_id)
+        row = await _resolve(state, connection_id, background=_background(request))
+    except reach.Asleep as exc:
+        return _refusal("machine_asleep", connection_id, str(exc), 409)
     except reach.Unreachable as exc:
         return _refusal("relay_reconnect", connection_id, str(exc), 409)
     if row is None:

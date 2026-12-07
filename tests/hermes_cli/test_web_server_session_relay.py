@@ -273,7 +273,7 @@ class TestGatewayLifecycle:
         clock = [0.0]
         timeouts = []
 
-        def ensure(home, *, timeout=None, idle_exit=False):
+        def ensure(home, *, timeout=None, idle_exit=False, sessions_only=False):
             timeouts.append(timeout)
             clock[0] += timeout if timeout is not None else 60.0
             return GatewayDiscovery("starting")

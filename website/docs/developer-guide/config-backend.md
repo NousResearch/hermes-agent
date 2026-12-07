@@ -1,12 +1,12 @@
 ---
 sidebar_position: 12
 title: "Config Backend Seam"
-description: "Where a profile's user config.yaml is read and written: the ConfigBackend seam, the file and remote backends, and the CI lints that keep every caller on it"
+description: "Where an agent's user config.yaml is read and written: the ConfigBackend seam, the file and remote backends, and the CI lints that keep every caller on it"
 ---
 
 # Config Backend Seam
 
-Every read, stat, existence check and write of a profile's user `config.yaml` goes through
+Every read, stat, existence check and write of an agent's user `config.yaml` goes through
 `hermes_cli/config_backend.py`. The backend is chosen once per process from
 `HERMES_CONFIG_BACKEND`, never from a config value: `file` is the default, and `remote` is
 [Remote Config](../user-guide/remote-config.md) (`plugins/config_backends/remote/`).
@@ -23,7 +23,7 @@ Every read, stat, existence check and write of a profile's user `config.yaml` go
 | `config_version_or_none(path)` / `version_token(version)` | The version, or None when absent; a number that changes with it (TUI/session `mtime`) |
 | `probe_config_readable(path)` | Raise `OSError` while the layer cannot be read (no parse); a remote backend raises `ConfigBackendUnavailable` while the plane cannot serve it |
 | `write_config_document(path, doc)` / `write_config_key(path, key, value)` | Writes; callers normally use `atomic_config_write` / `atomic_config_replace` |
-| `supports_file_tooling()` / `require_file_tooling(what)` | Gate for tools that copy, edit or back up the file itself (`config edit`, backup/restore, profile clone) |
+| `supports_file_tooling()` / `require_file_tooling(what)` | Gate for tools that copy, edit or back up the file itself (`config edit`, backup/restore, agent clone) |
 
 Only `<home>/config.yaml` is a user layer. Any other file passed to these helpers (an import
 source, a fixture) is read and written where it is, whichever backend is selected. A cache of a
@@ -38,7 +38,7 @@ change detector whose false positive reconnects something, a parse-failure recor
 manifest, hook-consent, free-tier and onboarding stamps do). "Recent" is judged on ctime as well as
 mtime, because `cp -p` or `rsync --inplace -t` restore an older mtime after writing. A worker bound to
 a frozen config snapshot never hashes a `config.yaml`: its key stays stat-only there, so the content
-check never makes such a worker open the profile file. Caches keyed on `config_cache_version` miss
+check never makes such a worker open the agent file. Caches keyed on `config_cache_version` miss
 when a remote poll installs a new layer, exactly as they do after a local file edit. With the file
 backend, the managed scope (`/etc/hermes`) stays an overlay on top of the user layer. The remote
 backend ignores the managed `config.yaml`: config and locks come only from Remote Config, and

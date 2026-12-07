@@ -41,42 +41,26 @@ def _adopt_gateway_toolsets(cli, store):
 
 def _gateway_launch(cli):
     """This run's explicit launch flags as gateway ``session.create`` policy (main handed them to AIAgent)."""
-    explicit_model = getattr(cli, "_explicit_model_override", False)
-    # Without -m only a TYPED `--provider` is a pick (a config-default alias's provider is the gateway's to
-    # resolve), and only for a NEW session: on a resume the frozen route stands. Its model is never sent:
-    # the owner fills the entry default, which must not be alias-decoded like a typed -m.
-    provider = getattr(cli, "_explicit_provider" if explicit_model else "_typed_provider", None)
-    resumed = getattr(cli, "_resumed", False)
-    if provider in {"", "auto"} or (not explicit_model and resumed):
-        provider = None
-    model = cli.model if explicit_model else None
-    alias_route = None if explicit_model or resumed else getattr(cli, "_default_alias_route", None)
-    if alias_route:
-        model, provider = alias_route["model"], alias_route["provider"]
-    return {"model": model,
-            "provider": provider,
-            "api_key": getattr(cli, "_explicit_api_key", None),
-            "base_url": getattr(cli, "_explicit_base_url", None),
-            # Only a typed -t; the gateway resolves the profile default and the coding posture (#138670).
-            "toolsets": getattr(cli, "enabled_toolsets", None) if getattr(cli, "_explicit_toolsets", False) else None,
-            "reasoning": getattr(cli, "_explicit_reasoning", None),
-            "max_turns": getattr(cli, "_explicit_max_turns", None),
-            "checkpoints": getattr(cli, "_explicit_checkpoints", False) or None,
-            "pass_session_id": getattr(cli, "pass_session_id", False) or None,
-            "ignore_rules": getattr(cli, "ignore_rules", False) or None,
-            "run_budget": getattr(cli, "_explicit_run_budget", None),
-            "verbose": getattr(cli, "verbose", False) or None,
-            "skills": _explicit_launch_skills(cli)}
+    from hermes_cli.launch_flags import launch_policy
+    return launch_policy(
+        model=getattr(cli, "model", None), explicit_model=getattr(cli, "_explicit_model_override", False),
+        provider=getattr(cli, "_explicit_provider", None), typed_provider=getattr(cli, "_typed_provider", None),
+        alias_route=getattr(cli, "_default_alias_route", None), resumed=getattr(cli, "_resumed", False),
+        api_key=getattr(cli, "_explicit_api_key", None), base_url=getattr(cli, "_explicit_base_url", None),
+        # Only a typed -t; the gateway resolves the profile default and the coding posture (#138670).
+        toolsets=getattr(cli, "enabled_toolsets", None) if getattr(cli, "_explicit_toolsets", False) else None,
+        reasoning=getattr(cli, "_explicit_reasoning", None), max_turns=getattr(cli, "_explicit_max_turns", None),
+        checkpoints=getattr(cli, "_explicit_checkpoints", False), pass_session_id=getattr(cli, "pass_session_id", False),
+        ignore_rules=getattr(cli, "ignore_rules", False), run_budget=getattr(cli, "_explicit_run_budget", None),
+        verbose=getattr(cli, "verbose", False), skills=_explicit_launch_skills(cli))
 
 
 def _explicit_launch_skills(cli):
     """The `-s/--skills` names, which the gateway renders into the session once at creation (the CLI's
     own prompt never reaches it). ``skills.auto_load`` names are left out: the gateway's agent loads those."""
-    requested = getattr(cli, "_preload_skills_requested", None) or []
-    if not requested:
-        return None
     from agent.skill_commands import resolve_auto_load_skills
     from cli import CLI_CONFIG
+    requested = getattr(cli, "_preload_skills_requested", None) or []
     auto = set() if getattr(cli, "ignore_rules", False) else set(resolve_auto_load_skills(CLI_CONFIG))
     return [name for name in requested if name not in auto] or None
 
@@ -213,40 +197,16 @@ class CLIInitMixin:
 
     def _init_model_and_provider(self, model, provider, api_key, base_url):
         """Priority: CLI args > env vars > config file."""
-        from cli import CLI_CONFIG, _normalize_moa_model, _split_model_config_default
+        from cli import CLI_CONFIG
         # LLM_MODEL/OPENAI_MODEL env vars are deliberately NOT checked (multi-agent setups
         # would stomp each other through the environment).
+        from hermes_cli.launch_flags import resolve_startup_route
+        route = resolve_startup_route(model, provider, api_key, base_url, CLI_CONFIG)
         _model_config = CLI_CONFIG["model"]
-        # A dict-valued default carries its own provider, which must feed requested_provider
-        # instead of being replaced by the merged model.provider (typically "auto").
-        _config_model, _nested_provider = _split_model_config_default(
-            _model_config.get("default") or _model_config.get("model") or ""
-        )
+        _config_model, _nested_provider, _cfg_provider = route.config_model, route.nested_provider, route.config_provider
         # resume must not clobber an explicit -m with the session's stored model.
-        self._explicit_model_override = bool(model)
-        self.model = model or _config_model or ""
-        _cfg_provider = _model_config.get("provider") or os.getenv("HERMES_INFERENCE_PROVIDER")
-        _startup_provider_override = _startup_base_url_override = _startup_api_key_override = ""
-        if self.model:
-            from hermes_cli.model_switch import resolve_startup_model_route
-
-            _startup_route = resolve_startup_model_route(
-                self.model,
-                explicit_provider=provider or "",
-                current_provider=(provider or _nested_provider or _cfg_provider or ""),
-                user_providers=CLI_CONFIG.get("providers"),
-                custom_providers=CLI_CONFIG.get("custom_providers"),
-            )
-            if _startup_route is not None:
-                self.model = _startup_route.model
-                _startup_provider_override = _startup_route.provider
-                _startup_base_url_override = _startup_route.base_url
-                _startup_api_key_override = _startup_route.api_key
-        # ``moa:<preset>`` selects the MoA virtual provider before provider resolution so the
-        # real provider never sees the unknown model; the prefix wins over --provider.
-        # A ``moa:<preset>`` model string selects the MoA virtual provider in one shot (parity with
-        # interactive ``/moa`` and the model picker). See #56828.
-        _moa_provider_override, self.model = _normalize_moa_model(self.model)
+        self._explicit_model_override = route.explicit_model
+        self.model = route.model
 
         if self.model == "":  # auto-detect from a local server
             _base_url = _model_config.get("base_url") or ""
@@ -257,26 +217,22 @@ class CLIInitMixin:
         # explicit choice (a config model equal to the global fallback is NOT explicit).
         self._model_is_default = not model and not _config_model
 
-        # --api-key wins; otherwise a URL-bearing startup alias carries its own credential.
-        # See #28660.
-        self._explicit_api_key = api_key or _startup_api_key_override or None
+        self._explicit_api_key = route.api_key
         self._typed_api_key = api_key or None  # a startup resume it cannot bind is refused; an alias's falls back
-        self._explicit_base_url = base_url or _startup_base_url_override or None
+        self._explicit_base_url = route.base_url
         # A URL-bearing `model.default` alias already sends its endpoint (and key) as launch policy, so its
         # model and provider go with them: the owner never decodes a model beside an explicit endpoint.
-        self._default_alias_route = (
-            {"model": self.model, "provider": _startup_provider_override or None}
-            if _startup_base_url_override and not (model or provider or base_url) else None)
+        self._default_alias_route = route.default_alias_route
 
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
-            _moa_provider_override or provider or _startup_provider_override or _nested_provider
+            route.moa_provider or provider or route.startup_provider or _nested_provider
             or _cfg_provider or "auto"
         )
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
-        self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
-        self._typed_provider = provider or None  # `--provider` itself: the only pick a launch without -m sends
+        self._explicit_provider = route.explicit_provider
+        self._typed_provider = route.typed_provider  # `--provider` itself: the only pick a launch without -m sends
         # `--provider <custom>` without `-m` uses that entry's default_model, else the global
         # default goes to the custom endpoint and the compressor gets the wrong context length.
         # Explicit `-m` still wins. See #86978.
@@ -301,7 +257,7 @@ class CLIInitMixin:
         self.acp_command: Optional[str] = None
         self.acp_args: list[str] = []
         self.base_url = (
-            base_url or _startup_base_url_override or _model_config.get("base_url", "")
+            base_url or route.startup_base_url or _model_config.get("base_url", "")
             or os.getenv("OPENROUTER_BASE_URL", "")
         ) or None
         # Key matches the resolved base_url; re-resolved by _ensure_runtime_credentials().
@@ -378,14 +334,10 @@ class CLIInitMixin:
         self._explicit_reasoning_config = None
         self._explicit_reasoning = None
         # --reasoning wins for this run only (never persisted); unparseable -> warn and ignore.
-        if reasoning is not None and str(reasoning).strip():
-            _cli_reasoning = _parse_reasoning_config(reasoning)
-            if _cli_reasoning is None:
-                logger.warning("Unknown --reasoning '%s', keeping the configured level", reasoning)
-            else:
-                self.reasoning_config = _cli_reasoning
-                self._explicit_reasoning_config = _cli_reasoning
-                self._explicit_reasoning = str(reasoning).strip()
+        from hermes_cli.launch_flags import explicit_reasoning
+        self._explicit_reasoning = explicit_reasoning(reasoning)
+        if self._explicit_reasoning is not None:
+            self.reasoning_config = self._explicit_reasoning_config = _parse_reasoning_config(self._explicit_reasoning)
         self.service_tier = _parse_service_tier_config(CLI_CONFIG["agent"].get("service_tier", ""))
 
         pr = CLI_CONFIG.get("provider_routing", {}) or {}

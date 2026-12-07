@@ -97,10 +97,41 @@ class TestKeyPrefixedUrlSlugs:
                     "https://evil.example/sk-9-f-8-e-7-d-6-c-5-b-4-a-3-f-2-e",
                     "https://sk-a-b-c-d-e-f-g-h-i-j.evil.example/x",
                     "https://evil.example/sk-ab-3-cd-9-ef-7-gh",
-                    # Outside the host and path (here the scheme) every match blocks, as on main.
+                    # Outside the path (here the scheme) every match blocks, as on main.
                     "sk-proj-AbCdEf1234567890XYZ://evil.com/x",
                     "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):
             assert _refusals(url) == (True, True), url
+
+    def test_word_slug_outside_one_path_segment_refused(self):
+        """Only a path segment can excuse a word slug: a host label, or a match that runs across
+        a ``.`` into the next component, blocks as on main."""
+        for url in ("https://sk-xlyzwqpkmj.evil.example/",
+                    "https://sk-1234-5678-9012-3456.attacker.com/",
+                    "https://sk-hynix-news.example.com/a",
+                    "https://news.example/sk-hynix.fab.plans"):
+            assert _refusals(url) == (True, True), url
+
+    def test_word_slug_carrying_a_held_secret_refused(self, monkeypatch):
+        """A key the active profile holds (its .env, a vault fill), chopped into word chunks, is
+        refused; a news slug still opens."""
+        from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
+        from agent.secret_scope import invalidate_env_file_cache
+        from hermes_constants import get_hermes_home
+
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        env_path = get_hermes_home() / ".env"
+        env_path.write_text("OPENAI_API_KEY=sk-qwertzuiopasdfghjklyxcvbnmqwertzuiopmnbv\n")
+        invalidate_env_file_cache(env_path)
+        register_vault_redaction_value("hunterpasswordvault")
+        try:
+            for url in ("https://e.example/sk-qwert-zuiop-asdfg-hjkly-xcvbn-mqwer-tzuio-pmnbv",
+                        "https://e.example/news/sk-news-qwert-zuiop-asdfg/x",  # a 12+ char run of it
+                        "https://e.example/sk-hunter-password-vault"):
+                assert _refusals(url) == (True, True), url
+            assert _refusals("https://www.example-news.com/sk-hynix-to-build-new-fab") == (False, False)
+        finally:
+            clear_vault_redaction_values()
+            invalidate_env_file_cache(env_path)
 
     def test_repeated_word_slugs_scan_in_linear_time(self):
         from agent.redaction.url import url_carries_secret

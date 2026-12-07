@@ -38,6 +38,7 @@ from terminal_backends.docker_ownership import (
 from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.remote_common import (
     bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
+from terminal_backends import credential_files as _cf  # module binding: SAFE_SKILLS_PREFIX stays patchable for tests
 from tools import docker_host_mapping  # module (not from-import): keeps the test seam patchable
 
 logger = logging.getLogger(__name__)
@@ -147,7 +148,6 @@ def _is_volatile_mount_spec(spec: str) -> bool:
     source = parsed[0] if parsed is not None else spec.split(":", 1)[0]
     if _is_windows_drive_path(source):
         return False  # drive-letter hosts can never be a POSIX staging dir
-    from terminal_backends import credential_files as _cf  # constant only, lazy like the mount getters
     if os.path.basename(source).startswith(_cf.SAFE_SKILLS_PREFIX):
         return True
     try:

@@ -185,10 +185,10 @@ def _(rid, params: dict) -> dict:
 
     item_id = str(params.get("id") or "")
     if not item_id:
-        return _err(rid, 5095, "id is required")
+        return _err(rid, 5095, "id is required")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     secret = params.get("secret")
     if secret is not None and not isinstance(secret, dict):
-        return _err(rid, 5095, "secret must be an object")
+        return _err(rid, 5095, "secret must be an object")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     secret = secret or {}
     try:
         meta = get_vault_store().update_item(
@@ -197,12 +197,12 @@ def _(rid, params: dict) -> dict:
             origin=(str(params["origin"]) if params.get("origin") is not None else None),
             secret=secret,
         )
-        return _ok(rid, {"id": meta.id})
+        return _ok(rid, {"id": meta.id})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except VaultError as e:
         # VaultError messages are metadata-safe by contract, but scrub anyway (as vault.add does).
-        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except Exception as e:  # health: allow BLE001 -- any store failure becomes a scrubbed RPC error, as in vault.add
-        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @method("vault.remove")

@@ -25,6 +25,7 @@ def registry(monkeypatch):
     ("", "abc\n", "4"),
     ("", "abc\r", "4"),  # ICRNL (default) turns the CR into a line end
     ("stty -icrnl; ", "abc\r", "4"),  # without ICRNL the CR stays pending: still a partial line
+    ("printf '\\033[6n'; ", "", "6"),  # the reader's cursor-position reply is pending input too
 ])
 def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
     session = registry.spawn_local(f"{stty}echo READY; wc -c", cwd=str(tmp_path), use_pty=True)

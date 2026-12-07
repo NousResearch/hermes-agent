@@ -15,17 +15,20 @@ import pytest
 
 class _Handler(BaseHTTPRequestHandler):
     redirect_to = ""
-    seen: list[dict[str, str]] = []
+    sent: list[dict[str, str]] = []  # requests the redirecting source received
+    seen: list[dict[str, str]] = []  # requests that arrived after the redirect
 
     def _answer(self):
         if self.command == "POST":
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        headers = {k.lower(): v for k, v in self.headers.items()}
         if self.path.startswith("/redirect"):
+            type(self).sent.append(headers)
             self.send_response(302)
             self.send_header("Location", type(self).redirect_to)
             self.end_headers()
             return
-        type(self).seen.append({k.lower(): v for k, v in self.headers.items()})
+        type(self).seen.append(headers)
         body = json.dumps({}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -105,18 +108,21 @@ def _relay_media_download(base, monkeypatch):
 _NEEDS_MONKEYPATCH = {_voice_live, _nous_billing, _relay_link_get, _relay_media_upload, _relay_media_download}
 
 
+@pytest.mark.parametrize("cross_origin", [True, False], ids=["cross-origin", "same-origin"])
 @pytest.mark.parametrize("call", [
     _nous_account, _dashboard_register, _gateway_enroll, _relay_post, _a2a_peer, _voice_live,
     _nous_billing, _relay_link_get, _relay_media_upload, _relay_media_download,
 ], ids=lambda f: f.__name__.lstrip("_"))
-def test_cross_origin_redirect_never_carries_the_credential(call, monkeypatch):
+def test_redirect_carries_the_credential_only_within_its_origin(call, cross_origin, monkeypatch):
     source = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     sink = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     for server in (source, sink):
         Thread(target=server.serve_forever, daemon=True).start()
+    _Handler.sent = []
     _Handler.seen = []
     # localhost vs 127.0.0.1: a different origin on the same machine.
-    _Handler.redirect_to = f"http://localhost:{sink.server_port}/sink"
+    _Handler.redirect_to = (f"http://localhost:{sink.server_port}/sink" if cross_origin
+                            else f"http://127.0.0.1:{source.server_port}/sink")
     base = f"http://127.0.0.1:{source.server_port}/redirect"
     try:
         try:
@@ -130,7 +136,15 @@ def test_cross_origin_redirect_never_carries_the_credential(call, monkeypatch):
         source.shutdown()
         sink.shutdown()
 
-    assert _Handler.seen, "the redirect was never followed to the sink"
+    # The configured server must get the credential: an opener that strips it everywhere
+    # would otherwise pass the cross-origin rows while breaking every authenticated call.
+    assert _Handler.sent, "the caller never reached the configured server"
+    bearers = {headers.get("authorization", "") for headers in _Handler.sent}
+    assert "" not in bearers
+    assert _Handler.seen, "the redirect was never followed"
     for headers in _Handler.seen:
-        assert "authorization" not in headers
-        assert not any("secret" in value for value in headers.values())
+        if cross_origin:
+            assert "authorization" not in headers
+            assert not any("secret" in value or value in bearers for value in headers.values())
+        else:
+            assert headers.get("authorization") in bearers

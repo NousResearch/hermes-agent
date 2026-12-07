@@ -2,8 +2,10 @@
 
 GET routes: / serves ui.html, /progress serves the status file the
 orchestrator script writes ({"status": "running"|"done"|"error", ...}), and
-/updating.webm + /updating-poster.jpg serve the looping clip the page plays
-(decoration: a missing file is a 404 and the page keeps its plain layout).
+/updating.webm, /updating.mp4, /updating-poster.jpg serve an optional looping
+clip from the plugin `updater-video` directory posix.sh found (argv[5]; see
+find_update_video). Decoration only: no directory, or a file that fails the
+checks, is a 404 and the page keeps today's card.
 Exists because a file:// page cannot receive events from a detached
 process. Prints the chosen ephemeral port on stdout, serves until killed.
 
@@ -17,6 +19,7 @@ import http.server
 import json
 import os
 import socketserver
+import stat
 import sys
 import threading
 import time
@@ -26,9 +29,33 @@ started_at = float(sys.argv[3]) if len(sys.argv) > 3 else time.time()
 owner_pid = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 with open(html_path, "rb") as f:
     HTML = f.read()
-MEDIA_DIR = os.path.dirname(os.path.abspath(html_path))
+MEDIA_DIR = os.path.realpath(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else ""
+MEDIA_MAX_BYTES = 4 * 1024 * 1024  # posix.sh's UPDATE_VIDEO_MAX_BYTES
 MEDIA_CHUNK = 512 * 1024  # a range reply never outgrows the socket buffers
-MEDIA = {"/updating.webm": "video/webm", "/updating-poster.jpg": "image/jpeg"}
+MEDIA = {
+    "/updating.webm": ("loop.webm", "video/webm"),
+    "/updating.mp4": ("loop.mp4", "video/mp4"),
+    "/updating-poster.jpg": ("poster.jpg", "image/jpeg"),
+}
+
+
+def media_bytes(name):
+    """The clip file's bytes, or None unless it is a regular, non-symlinked
+    file of bounded size directly inside MEDIA_DIR (re-checked per request:
+    the plugin can change between posix.sh's look and the browser's)."""
+    if not MEDIA_DIR:
+        return None
+    path = os.path.join(MEDIA_DIR, name)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= MEDIA_MAX_BYTES:
+            return None
+        if os.path.dirname(os.path.realpath(path)) != MEDIA_DIR:
+            return None
+        with open(path, "rb") as f:
+            return f.read(MEDIA_MAX_BYTES + 1)[:MEDIA_MAX_BYTES]
+    except OSError:
+        return None
 
 
 def exit_with_owner():
@@ -90,14 +117,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/":
             body, ctype = HTML, "text/html; charset=utf-8"
         elif self.path in MEDIA:
-            try:
-                with open(os.path.join(MEDIA_DIR, self.path[1:]), "rb") as f:
-                    body = f.read()
-            except OSError:
+            name, ctype = MEDIA[self.path]
+            body = media_bytes(name)
+            if body is None:
                 self.send_response(404)
                 self.end_headers()
                 return
-            ctype = MEDIA[self.path]
         else:
             self.send_response(404)
             self.end_headers()

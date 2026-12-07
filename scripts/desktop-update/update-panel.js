@@ -1,7 +1,10 @@
 /*
  * Clone of ui.html for systems without chromium.
  *
- *   /usr/bin/osascript -l JavaScript update-panel.js <status-file>
+ *   /usr/bin/osascript -l JavaScript update-panel.js <status-file> [<clip.mp4>]
+ *
+ * <clip.mp4> is the optional plugin-supplied loop posix.sh found and checked
+ * (find_update_video); AVFoundation plays H.264, so never the WebM.
  *
  * Must remain here, next to posix.sh.
  * The desktop spawns this directory as-is (see resolvePosixScriptHandoff) and the script references it via
@@ -111,6 +114,46 @@ function colors () {
       }
 }
 
+// Optional silent looping clip above the loader (AVPlayerView + AVPlayerLooper).
+// Decoration like the rest of the panel: any failure returns null, and a
+// later decode failure removes it, leaving today's 280x320 panel.
+const CLIP_ROOM = 150
+
+function makeClip (path, frame) {
+  try {
+    ObjC.import('AVFoundation')
+    ObjC.import('AVKit')
+    const item = $.AVPlayerItem.playerItemWithURL($.NSURL.fileURLWithPath(path))
+    const player = $.AVQueuePlayer.alloc.init
+    const looper = $.AVPlayerLooper.playerLooperWithPlayerTemplateItem(player, item)
+    player.muted = true
+    const view = $.AVPlayerView.alloc.initWithFrame(frame)
+    view.controlsStyle = 0 // AVPlayerViewControlsStyleNone
+    view.videoGravity = 'AVLayerVideoGravityResizeAspectFill'
+    view.wantsLayer = true
+    view.layer.cornerRadius = 10
+    view.layer.masksToBounds = true
+    view.player = player
+    // Reduce motion: keep the first frame still (no click-to-play here).
+    if (!$.NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) player.play
+    return { view, player, looper }
+  } catch (_) {
+    return null
+  }
+}
+
+function dropClip (clip, win) {
+  if (!clip) return null
+  try {
+    clip.player.pause
+    clip.view.removeFromSuperview
+    // Content is bottom-anchored (AppKit Y-up), so shrinking just takes the
+    // clip's room off the top.
+    win.setContentSize($.NSMakeSize(280, 320))
+  } catch (_) {}
+  return null
+}
+
 function readStatus (path) {
   // write_status emits a flat, one-line JSON pair we control, so a missing
   // or malformed file simply yields undefined (no update this tick). The
@@ -145,6 +188,7 @@ function wrappedLabel (text, font, color, frame) {
 function run (argv) {
   if (argv.length < 1) throw new Error('usage: osascript -l JavaScript update-panel.js <status-file>')
   const statusPath = argv[0]
+  const clipPath = argv.length > 1 ? argv[1] : ''
 
   const app = $.NSApplication.sharedApplication
   // Accessory: no Dock icon — this is a status panel, not an app.
@@ -169,6 +213,7 @@ function run (argv) {
   closeButton.enabled = false
 
   win.title = 'Hermes'
+  if (clipPath) win.setContentSize($.NSMakeSize(280, 320 + CLIP_ROOM))
   win.center
   win.releasedWhenClosed = false
   win.backgroundColor = bg
@@ -185,6 +230,10 @@ function run (argv) {
     $.NSMakeRect(24, 118, 232, 54))
   content.addSubview(title)
   content.addSubview(line)
+
+  let clip = clipPath ? makeClip(clipPath, $.NSMakeRect(24, 326, 232, 131)) : null
+  if (clip) content.addSubview(clip.view)
+  else if (clipPath) win.setContentSize($.NSMakeSize(280, 320))
 
   win.makeKeyAndOrderFront(null)
   app.activateIgnoringOtherApps(true)
@@ -217,6 +266,8 @@ function run (argv) {
       settled = 'done'
     }
 
+    if (clip && Number(clip.looper.status) === 2) clip = dropClip(clip, win) // AVPlayerLooperStatusFailed
+
     if (settled === null) {
       loaderView.image = renderLoaderFrame($.CACurrentMediaTime() * 1000 - startedAtMs, phaseOffset, fg)
       const screen = $.NSScreen.mainScreen;
@@ -232,6 +283,7 @@ function run (argv) {
   }
   
   closeButton.enabled = true
+  clip = dropClip(clip, win)
 
   // Terminal states: swap the loader for the glyph; title/line verbatim
   // from ui.html's apply().

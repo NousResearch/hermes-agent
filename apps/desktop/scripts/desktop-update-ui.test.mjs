@@ -101,7 +101,7 @@ test('continues displaying a healthy long update while progress remains reachabl
 
 const running = () => vi.fn(async () => ({ ok: true, json: async () => ({ status: 'running', message: 'Building Desktop' }) }))
 
-test('plays the clip silently on a loop, and only shows it once it has data', () => {
+test('plays a supplied clip silently on a loop, and only shows it once it has data', () => {
   const document = openPage(running())
   const clip = document.getElementById('clip')
   const video = clip.querySelector('video')
@@ -115,9 +115,12 @@ test('plays the clip silently on a loop, and only shows it once it has data', ()
   assert.equal(clip.hidden, false)
 })
 
-test('drops the clip and keeps the plain card when the video cannot load', async () => {
+test('tries the MP4 when the WebM will not play, then keeps the plain card', async () => {
   const document = openPage(running())
-  document.querySelector('#clip video').dispatchEvent(new document.defaultView.Event('error'))
+  const video = document.querySelector('#clip video')
+  video.dispatchEvent(new document.defaultView.Event('error'))
+  assert.equal(video.getAttribute('src'), '/updating.mp4')
+  video.dispatchEvent(new document.defaultView.Event('error'))
   await vi.advanceTimersByTimeAsync(1000)
 
   assert.equal(document.getElementById('clip'), null)

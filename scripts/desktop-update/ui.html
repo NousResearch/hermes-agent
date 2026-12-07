@@ -17,10 +17,12 @@
     progress bar, stage list, log pane, or cancel (see #75895 for the
     arguments). Elapsed comes from the orchestrator or is omitted -- a clock
     started here would measure when this window painted, not the update.
-  - Clip: updating.webm (silent, looping, served next to this page) plays above
-    the loader. It is decoration like the rest of the page: if it is absent or
-    cannot play, the element is removed and the layout is the plain card;
-    under prefers-reduced-motion it shows updating-poster.jpg and plays only
+  - Clip (optional): a plugin may supply a silent looping video (see
+    find_update_video in posix.sh / Find-UpdateVideo in windows.ps1); the
+    server offers it as /updating.webm or /updating.mp4. It plays above the
+    loader and is decoration like the rest of the page: with no clip, or one
+    that cannot play, the element is removed and the card is the plain one.
+    Under prefers-reduced-motion it shows /updating-poster.jpg and plays only
     when clicked.
   - Appearance follows the OS. Dark seeds are the installer's neutral
     charcoal (#232323 base, foreground #d6d6d6) — never brand blue.
@@ -71,7 +73,7 @@
     to { opacity: 1; transform: translateY(0); }
   }
   .wrap { animation: hermes-fade-in 0.45s ease-out both; }
-  /* Looping clip: 384x216 source, shown 16:9 above the loader. Height
+  /* Optional clip: a 16:9 box above the loader (cover-cropped). Height
      yields to short windows; the loader and text keep their room. */
   #clip {
     height: min(140px, 34vh);
@@ -225,13 +227,15 @@
   const videoEl = clipEl.querySelector('video')
   const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   const dropClip = () => clipEl.remove()
+  const sources = ['/updating.webm', '/updating.mp4']   /* first that plays */
+  const nextSource = () => { if (sources.length) videoEl.src = sources.shift(); else dropClip() }
   videoEl.muted = true
-  videoEl.addEventListener('error', dropClip)
+  videoEl.addEventListener('error', nextSource)
   if (reduceMotion) {
     // Static poster; a click starts (and a second click pauses) the clip.
     videoEl.preload = 'none'
     videoEl.poster = '/updating-poster.jpg'
-    videoEl.src = '/updating.webm'
+    nextSource()
     clipEl.classList.add('paused')
     clipEl.addEventListener('click', () => {
       if (videoEl.paused) {
@@ -247,7 +251,7 @@
   } else {
     videoEl.autoplay = true
     videoEl.addEventListener('loadeddata', () => { clipEl.hidden = false })
-    videoEl.src = '/updating.webm'
+    nextSource()
   }
 
   /* ── Event listener: running stage or terminal outcome ───────────────── */

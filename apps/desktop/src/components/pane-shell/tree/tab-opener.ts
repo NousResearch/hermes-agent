@@ -7,34 +7,71 @@
  * in a zone AND becomes its active tab was opened from the tab it replaced; the
  * active tab leaving the zone (close, dismiss, drag-out) fronts its opener when
  * that is still in the zone; any other activation change forgets the relation.
+ *
+ * Opening a session tab lands in TWO commits: adoption appends the pane behind
+ * the active tab, then a reveal fronts it. A pane that arrives without being
+ * fronted is remembered as pending against the tab active at that moment, and
+ * fronting it straight from that tab records the relation the same way.
  * The relations are in-memory only, never persisted with the layout.
  */
 
 import { closeTarget, openedFrom, type TabOpener } from '@/lib/tab-opener'
 
-import { findGroup, groupLeafIds, type LayoutNode, setActivePane } from './model'
+import { findGroup, groupLeafIds, type GroupNode, type LayoutNode, setActivePane } from './model'
 
 const openers = new Map<string, TabOpener>()
+/** Per zone: the pane most recently added behind its active tab, not fronted yet. */
+const pendingOpens = new Map<string, TabOpener>()
+
+function pruneRemovedZones(zones: ReadonlySet<string>) {
+  for (const map of [openers, pendingOpens]) {
+    for (const groupId of [...map.keys()]) {
+      if (!zones.has(groupId)) {
+        map.delete(groupId)
+      }
+    }
+  }
+}
+
+/** Track a pane added without becoming active; drop the pending entry once its pane leaves. */
+function notePendingOpen(groupId: string, before: GroupNode, after: GroupNode) {
+  const added = after.panes.filter(pane => !before.panes.includes(pane)).at(-1)
+  const pending = added ? openedFrom(added, after.active) : (pendingOpens.get(groupId) ?? null)
+
+  if (pending && after.panes.includes(pending.tab)) {
+    pendingOpens.set(groupId, pending)
+  } else {
+    pendingOpens.delete(groupId)
+  }
+}
 
 export function followTabOpeners(prev: LayoutNode | null, next: LayoutNode): LayoutNode {
+  const zones = new Set(groupLeafIds(next))
   let out = next
 
-  for (const groupId of groupLeafIds(next)) {
+  pruneRemovedZones(zones)
+
+  for (const groupId of zones) {
     const before = prev ? findGroup(prev, groupId) : null
     const after = findGroup(next, groupId)
 
     if (!before || !after) {
       openers.delete(groupId)
+      pendingOpens.delete(groupId)
 
       continue
     }
 
     if (before.active === after.active) {
+      notePendingOpen(groupId, before, after)
+
       continue
     }
 
     const relation = openers.get(groupId) ?? null
+    const pending = pendingOpens.get(groupId) ?? null
     openers.delete(groupId)
+    pendingOpens.delete(groupId)
 
     if (!after.panes.includes(before.active)) {
       const target = closeTarget(relation, before.active, after.panes, after.active)
@@ -46,7 +83,8 @@ export function followTabOpeners(prev: LayoutNode | null, next: LayoutNode): Lay
       continue
     }
 
-    const opened = before.panes.includes(after.active) ? null : openedFrom(after.active, before.active)
+    const fromPending = pending?.tab === after.active && pending.opener === before.active ? pending : null
+    const opened = before.panes.includes(after.active) ? fromPending : openedFrom(after.active, before.active)
 
     if (opened) {
       openers.set(groupId, opened)
@@ -58,4 +96,5 @@ export function followTabOpeners(prev: LayoutNode | null, next: LayoutNode): Lay
 
 export function resetTabOpenersForTests() {
   openers.clear()
+  pendingOpens.clear()
 }

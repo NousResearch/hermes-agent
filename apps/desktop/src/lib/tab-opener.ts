@@ -1,7 +1,5 @@
 /**
- * Closing a tab returns to the tab that opened it (Chromium's opener order;
- * inspired by Poke/Cognition's Dec 4 2026 release note "Closing workspace tabs
- * returns to their opener").
+ * Closing a tab returns to the tab that opened it (Chromium's opener order).
  *
  * A tab strip remembers ONE relation: the tab just opened AND fronted, and the
  * tab that was active when it opened. Closing that tab while it is still the

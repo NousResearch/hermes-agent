@@ -494,7 +494,13 @@ export function useCloudRegistryWiring(
   const removeDescription = (target: DesktopRegistryConnection): string => {
     const origin = origins.get(target.id)
 
-    return origin ? copy.removeAutoDesc(target.label, accountTeamName(origin.account)) : removeConfirmDesc(target.label)
+    if (!origin) {
+      return removeConfirmDesc(target.label)
+    }
+
+    const team = accountTeamName(origin.account)
+
+    return snapshot?.canDisconnect ? copy.removeAutoDesc(target.label, team) : copy.removeAutoLegacyDesc(target.label, team)
   }
 
   const refreshSnapshot = async (): Promise<void> => {

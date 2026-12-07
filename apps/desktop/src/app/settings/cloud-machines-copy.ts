@@ -44,7 +44,10 @@ export interface CloudMachinesCopy {
   /** A user's open of a sleeping machine is waiting on its cold start. */
   waking: (label: string) => string
   rowTeam: (team: string) => string
+  /** Remove dialog body for an auto-saved row when the gateway supports persistent disconnect. */
   removeAutoDesc: (label: string, team: string) => string
+  /** Remove dialog body for an auto-saved row on an older runtime that re-adds removed rows on refresh. */
+  removeAutoLegacyDesc: (label: string, team: string) => string
   /** The unified Hermes Cloud view under the Connection mode cards. */
   page: {
     savedTitle: string
@@ -130,6 +133,8 @@ const en: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” will be disconnected from this app and Hermes won’t add it back automatically when listing ${team}’s machines. You can reconnect it from Hermes Cloud anytime.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `“${label}” is removed from this app, but Hermes adds it back the next time it lists ${team}’s machines.`,
   page: {
     savedTitle: 'Saved Cloud machines',
     savedDesc: 'Machines you saved by hand. Use one without changing your default.',
@@ -217,6 +222,8 @@ const de: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `„${label}“ wird von dieser App getrennt und Hermes fügt sie beim Abrufen der Maschinen von ${team} nicht automatisch wieder hinzu. Du kannst sie jederzeit unter Hermes Cloud wieder verbinden.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `„${label}“ wird aus dieser App entfernt, aber Hermes fügt es wieder hinzu, wenn es das nächste Mal die Maschinen von ${team} abruft.`,
   page: {
     savedTitle: 'Gespeicherte Cloud-Maschinen',
     savedDesc: 'Maschinen, die du selbst gespeichert hast. Nutze eine, ohne deinen Standard zu ändern.',
@@ -310,6 +317,8 @@ const es: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” se desconectará de esta app y Hermes no la volverá a añadir automáticamente al listar las máquinas de ${team}. Puedes reconectarla desde Hermes Cloud en cualquier momento.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `“${label}” se quita de esta app, pero Hermes la vuelve a añadir la próxima vez que liste las máquinas de ${team}.`,
   page: {
     savedTitle: 'Máquinas Cloud guardadas',
     savedDesc: 'Máquinas que guardaste a mano. Usa una sin cambiar la predeterminada.',
@@ -403,6 +412,8 @@ const fr: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `« ${label} » sera déconnectée de cette app et Hermes ne la rajoutera pas automatiquement en listant les machines de ${team}. Vous pourrez la reconnecter depuis Hermes Cloud à tout moment.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `« ${label} » est retirée de cette app, mais Hermes la rajoute la prochaine fois qu’il liste les machines de ${team}.`,
   page: {
     savedTitle: 'Machines Cloud enregistrées',
     savedDesc:
@@ -496,6 +507,8 @@ const ja: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `「${label}」はこのアプリから切断され、${team} のマシンを一覧しても Hermes が自動で再追加しなくなります。Hermes Cloud からいつでも再接続できます。`,
+  removeAutoLegacyDesc: (label, team) =>
+    `「${label}」はこのアプリから削除されますが、次に ${team} のマシンを一覧するときに Hermes が再び追加します。`,
   page: {
     savedTitle: '保存済みの Cloud マシン',
     savedDesc: '手動で保存したマシンです。既定を変えずに使えます。',
@@ -586,6 +599,7 @@ const zh: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}”将从此应用断开连接，Hermes 在列出 ${team} 的机器时不会自动重新添加它。你可以随时在 Hermes Cloud 中重新连接。`,
+  removeAutoLegacyDesc: (label, team) => `“${label}”会从此应用中移除，但 Hermes 下次列出 ${team} 的机器时会再次添加它。`,
   page: {
     savedTitle: '已保存的 Cloud 机器',
     savedDesc: '你手动保存的机器。使用其中一台不会更改默认设置。',
@@ -669,6 +683,7 @@ const zhHant: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `「${label}」將從此應用程式中斷連線，Hermes 在列出 ${team} 的機器時不會自動重新加入它。你可以隨時在 Hermes Cloud 中重新連線。`,
+  removeAutoLegacyDesc: (label, team) => `「${label}」會從此應用程式中移除，但 Hermes 下次列出 ${team} 的機器時會再次加入。`,
   page: {
     savedTitle: '已儲存的 Cloud 機器',
     savedDesc: '你手動儲存的機器。使用其中一台不會變更預設設定。',
@@ -753,6 +768,8 @@ const ru: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `«${label}» будет отключена от приложения, и Hermes не добавит её автоматически при обновлении списка машин ${team}. Вы сможете подключить её снова в разделе Hermes Cloud в любой момент.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `«${label}» будет удалена из приложения, но Hermes снова добавит её, когда в следующий раз получит список машин ${team}.`,
   page: {
     savedTitle: 'Сохранённые машины Cloud',
     savedDesc: 'Машины, которые вы сохранили вручную. Используйте любую, не меняя основную.',
@@ -842,6 +859,8 @@ const ar: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `سيُقطع اتصال «${label}» بهذا التطبيق ولن يعيد Hermes إضافته تلقائيًا عند سرد أجهزة ${team}. يمكنك إعادة الاتصال به من Hermes Cloud في أي وقت.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `سيُزال «${label}» من هذا التطبيق، لكن Hermes يعيد إضافته في المرة التالية التي يسرد فيها أجهزة ${team}.`,
   page: {
     savedTitle: 'أجهزة Cloud المحفوظة',
     savedDesc: 'الأجهزة التي حفظتها بنفسك. استخدم أيًّا منها دون تغيير الافتراضي.',

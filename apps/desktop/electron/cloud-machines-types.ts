@@ -138,7 +138,9 @@ export interface CloudAccountSnapshot {
 export interface CloudMachinesSnapshot {
   portalBaseUrl: string
   accounts: CloudAccountSnapshot[]
-  /** The gateway's own Hermes Cloud machine id, when it runs on one. */
+  /** True when the answering gateway persists `disconnectedCloudMachines` and serves `/connect`. */
+  canDisconnect?: boolean
+  /** The gateway's own Hermes Cloud machine id when running on one, else null. */
   self: { machineId: null | string }
 }
 

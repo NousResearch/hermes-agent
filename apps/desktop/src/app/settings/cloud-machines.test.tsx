@@ -79,6 +79,7 @@ function account(
 
 const snap = (accounts: CloudAccountSnapshot[], selfId: null | string = null): CloudMachinesSnapshot => ({
   accounts,
+  canDisconnect: true,
   portalBaseUrl: 'https://portal',
   self: { machineId: selfId }
 })
@@ -391,6 +392,29 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(cloudLogout).not.toHaveBeenCalled()
   })
 
+  it('hides persistent Disconnect on gateway-discovered machines when an older runtime omits canDisconnect', async () => {
+    install({
+      accounts: [
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+        ])
+      ],
+      portalBaseUrl: 'https://portal',
+      self: { machineId: null }
+    })
+
+    const { container } = renderPanel([alphaRow])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    expect(within(row1).getByRole('button', { name: copy.page.useMachine })).toBeTruthy()
+    expect(within(row1).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+  })
+
   it('renders Reconnect for a disconnected Cloud machine and reconnects it on click', async () => {
     const disconnectedSnap = snap([
       account('u1:org-a', 'Alpha', [
@@ -480,6 +504,24 @@ describe('Hermes Cloud in Saved connections', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
 
     expect(await screen.findByText(copy.removeAutoDesc('Alpha', 'Alpha'))).toBeTruthy()
+  })
+
+  it('shows the legacy re-add warning in Saved connections when an older runtime lacks canDisconnect', async () => {
+    install({
+      accounts: [
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+        ])
+      ],
+      portalBaseUrl: 'https://portal',
+      self: { machineId: null }
+    })
+    renderRegistry()
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(await screen.findByText(/adds it back the next time it lists Alpha/i)).toBeTruthy()
   })
 
   it('keeps the address and sign-in fields of a hand-saved connection the sync adopted', async () => {

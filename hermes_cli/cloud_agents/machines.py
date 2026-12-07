@@ -295,6 +295,7 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
     disconnected = sync.disconnected_links(reg)
     return {"portalBaseUrl": accounts.portal_base_url(),
             "accounts": [_account_snapshot(a, s, rows, disconnected, is_self) for a, s in pairs],
+            "canDisconnect": True,
             "self": {"machineId": is_self.machine_id}}
 
 

@@ -52,7 +52,7 @@
   --portal-sheet-panel-width: calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve));
   /* The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet
      keeps the width the pane declares, up to this. */
-  --portal-sheet-panel-max-width: calc((100vw - 3.5rem) / var(--browser-ui-scale, 1) - var(--portal-rail-width));
+  --portal-sheet-panel-max-width: calc(100vw - 3.5rem - var(--portal-rail-width));
   /* The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. */
   --portal-touch-target: 2.75rem;
   /* The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at

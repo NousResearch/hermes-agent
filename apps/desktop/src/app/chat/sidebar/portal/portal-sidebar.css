@@ -2154,22 +2154,14 @@ button.portal-section-title:hover {
   }
 
   .portal-sidebar-head [data-slot='portal-sidebar-head-actions'] {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     margin-inline-start: auto;
   }
 
   .portal-agent-sessions .portal-session-meta {
     margin-inline-start: var(--portal-space-tight);
-  }
-
-  /* Keep the two trailing agent-card icon buttons compact horizontally on phones (height stays
-     44px on touch) so they do not starve the agent name when Webapp UI scale is > 100%. */
-  @media (hover: none), (pointer: coarse) {
-    html[data-hermes-desktop-host='browser'][data-shell='portal']
-      .portal-sidebar
-      :is(.portal-agent-collapse, .portal-agent-menu-trigger) {
-      width: 2.125rem;
-      min-width: 2.125rem;
-    }
   }
 }
 

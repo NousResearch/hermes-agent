@@ -167,8 +167,15 @@ test('compact & touch Portal Chats sheet fits under UI scale, avoids collisions,
           const sbr = sidebar.getBoundingClientRect()
           const wr = wordmark.getBoundingClientRect()
           const ar = actions.getBoundingClientRect()
+          const buttons = [...actions.querySelectorAll<HTMLElement>('button')]
           const noOverlap = wr.right <= ar.left + 1 || wr.bottom <= ar.top + 1
-          const actionsContained = ar.right <= sbr.right + 1 && ar.left >= sbr.left - 1
+          const actionsContained =
+            buttons.length > 0 &&
+            buttons.every(button => {
+              const br = button.getBoundingClientRect()
+
+              return br.right <= sbr.right + 1 && br.left >= sbr.left - 1
+            })
 
           return {
             actionsContained,
@@ -192,10 +199,36 @@ test('compact & touch Portal Chats sheet fits under UI scale, avoids collisions,
       return { scrimPx: window.innerWidth - sr.right, sheetRight: sr.right }
     })
 
-    expect(scaledGeometry.sheetRight, '125%-scaled sheet stays inside 412px viewport').toBeLessThanOrEqual(412 - 44)
-    expect(scaledGeometry.scrimPx, 'tappable dismiss scrim remains exposed at 125% UI scale').toBeGreaterThanOrEqual(44)
+    expect(scaledGeometry.sheetRight, '125%-scaled sheet stays inside 412px viewport').toBeLessThanOrEqual(412 - 54)
+    expect(scaledGeometry.scrimPx, 'tappable 56px dismiss scrim remains exposed at 125% UI scale').toBeGreaterThanOrEqual(
+      54
+    )
+    expect(scaledGeometry.scrimPx, 'dismiss scrim stays near 56px at 125% UI scale').toBeLessThanOrEqual(58)
 
-    // Tapping the visible scrim edge dismisses the sheet even at 125% UI scale.
+    // Extreme compact zoom (360px at 200%): header action buttons wrap internally and stay contained.
+    await page.setViewportSize({ height: 844, width: 360 })
+    await setUiScale(page, 200)
+    const extremeHeader = await page.evaluate(() => {
+      const sidebar = document.querySelector<HTMLElement>('.portal-sidebar')!
+      const actions = document.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')!
+      const sbr = sidebar.getBoundingClientRect()
+      const buttons = [...actions.querySelectorAll<HTMLElement>('button')]
+
+      return {
+        buttonCount: buttons.length,
+        buttonsContained: buttons.every(button => {
+          const br = button.getBoundingClientRect()
+
+          return br.right <= sbr.right + 1 && br.left >= sbr.left - 1
+        })
+      }
+    })
+    expect(extremeHeader.buttonCount).toBeGreaterThanOrEqual(3)
+    expect(extremeHeader.buttonsContained, '360px @ 200% header buttons wrap inside sidebar').toBe(true)
+
+    // Return to 412px @ 125% and confirm tapping the visible 56px scrim edge dismisses the sheet.
+    await page.setViewportSize({ height: 915, width: 412 })
+    await setUiScale(page, 125)
     await page.mouse.click(412 - 8, 200)
     await expect(page.locator('html')).not.toHaveAttribute('data-portal-sheet', /.+/)
     await expect(page.locator('.portal-sidebar')).not.toBeVisible()

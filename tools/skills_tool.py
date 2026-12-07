@@ -46,9 +46,12 @@ _SKILLS_CACHE_TTL_SECONDS = 30.0
 # repeated views need only stat(2), not another read/parse. Keeping the source in the entry also lets
 # section requests reuse the same read.
 _SKILL_TOC_MAX_CHARS = 2400
-_SKILL_VIEW_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_SKILL_VIEW_CACHE: dict[tuple[str, int, int, tuple[str, ...]], dict[str, Any]] = {}
 _SKILL_VIEW_CACHE_LOCK = threading.Lock()
 _SKILL_HEADING_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)\s*$", re.MULTILINE)
+# Fence delimiters (``` / ~~~, up to 3 leading spaces) — headings inside a fenced
+# block are examples, not document structure.
+_FENCE_RE = re.compile(r"^(?P<indent> {0,3})(?P<fence>`{3,}|~{3,})")
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
 
@@ -559,9 +562,46 @@ def _section_description(content: str, start: int, end: int) -> str:
     return "No description."
 
 
+def _fenced_ranges(content: str) -> list[tuple[int, int]]:
+    """Character ranges of ``` / ~~~ fenced blocks, delimiters included.
+
+    A closing fence must use the same delimiter character, be at least as long
+    as the opening run, and carry no info string; an unterminated block runs to
+    the end of the document (CommonMark).
+    """
+    ranges: list[tuple[int, int]] = []
+    open_char = ""
+    open_len = 0
+    open_start = 0
+    pos = 0
+    for line in content.splitlines(keepends=True):
+        match = _FENCE_RE.match(line)
+        if match:
+            fence = match.group("fence")
+            if not open_char:
+                open_char, open_len, open_start = fence[0], len(fence), pos
+            elif (fence[0] == open_char and len(fence) >= open_len
+                    and not line[match.end():].strip()):
+                ranges.append((open_start, pos + len(line)))
+                open_char = ""
+        pos += len(line)
+    if open_char:
+        ranges.append((open_start, len(content)))
+    return ranges
+
+
 def _parse_skill_sections(content: str) -> list[dict[str, Any]]:
-    """Index level-2/3 Markdown sections and their exact source spans."""
-    matches = list(_SKILL_HEADING_RE.finditer(content))
+    """Index level-2/3 Markdown sections and their exact source spans.
+
+    Headings inside fenced code blocks are examples, not document structure:
+    they are excluded so the TOC stays clean and a requested section is never
+    truncated at an example heading.
+    """
+    fenced = _fenced_ranges(content)
+    matches = [
+        match for match in _SKILL_HEADING_RE.finditer(content)
+        if not any(start <= match.start() < end for start, end in fenced)
+    ]
     counts: dict[str, int] = {}
     sections: list[dict[str, Any]] = []
     for index, match in enumerate(matches):
@@ -633,10 +673,16 @@ def _build_skill_toc(sections: list[dict[str, Any]], references: list[str]) -> s
 
 
 def _get_cached_skill_document(skill_md: Path, linked_files: dict) -> dict[str, Any]:
-    """Read and parse a SKILL.md once per ``(path, mtime_ns, size)`` signature."""
+    """Read and parse a SKILL.md once per ``(path, mtime_ns, size, references)`` signature.
+
+    The cached TOC embeds the reference list, so the references are part of the
+    key: a reference file added or removed between views must not serve a stale
+    TOC.
+    """
     stat = skill_md.stat()
     path_key = str(skill_md.resolve())
-    key = (path_key, stat.st_mtime_ns, stat.st_size)
+    references = tuple(sorted(linked_files.get("references") or ()))
+    key = (path_key, stat.st_mtime_ns, stat.st_size, references)
     with _SKILL_VIEW_CACHE_LOCK:
         if cached := _SKILL_VIEW_CACHE.get(key):
             return cached
@@ -654,7 +700,7 @@ def _get_cached_skill_document(skill_md: Path, linked_files: dict) -> dict[str, 
 
 
 def _select_skill_content(document: dict[str, Any], section: str | None) -> tuple[str | None, str | None]:
-    """Return ``(content, error)`` for a full short skill, TOC, or requested section."""
+    """Return ``(content, error)`` for a full skill (short or without sections), a TOC, or a section."""
     if section is not None:
         requested = section.strip()
         found = next((item for item in document["sections"] if item["id"] == requested), None)
@@ -666,7 +712,9 @@ def _select_skill_content(document: dict[str, Any], section: str | None) -> tupl
                 hint="Use an ID from the skill table of contents.",
             )
         return document["content"][found["start"]:found["end"]].rstrip() + "\n", None
-    if len(document["content"]) <= _SKILL_TOC_MAX_CHARS:
+    if len(document["content"]) <= _SKILL_TOC_MAX_CHARS or not document["sections"]:
+        # No ##/### headings means nothing to index: a TOC here would hide the
+        # whole body with no section IDs to retrieve it, so serve the document.
         return document["content"], None
     return document["toc"], None
 
@@ -887,7 +935,7 @@ def skill_view(
         if selection_error is not None:
             return selection_error
         assert selected_content is not None
-        is_toc = section is None and len(content) > _SKILL_TOC_MAX_CHARS
+        is_toc = section is None and len(content) > _SKILL_TOC_MAX_CHARS and bool(document["sections"])
         rendered_content = selected_content if not preprocess or is_toc else _preprocess_skill(
             selected_content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
         # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────

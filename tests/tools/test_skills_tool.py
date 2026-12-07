@@ -405,6 +405,67 @@ Workflow text.
         assert "Section 'missing' not found" in result["error"]
         assert "existing" in result["available_sections"]
 
+    def test_long_skill_without_sections_returns_full_content(self, tmp_path):
+        # A document longer than the TOC bound but without any ##/### headings
+        # has nothing to index: returning only a TOC would hide the whole body
+        # with no section IDs to retrieve it.
+        body = "Flat guidance paragraph without any headings.\n" * 150
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "headingless-skill", body=body)
+            result = json.loads(skill_view("headingless-skill"))
+
+        assert result["success"] is True
+        assert "table of contents" not in result["content"]
+        assert result["content"].count("Flat guidance paragraph") == 150
+
+    def test_toc_cache_invalidates_when_references_change(self, tmp_path):
+        # The cached TOC embeds the reference list, so the cache key must cover
+        # it: adding a reference file with SKILL.md untouched must not serve a
+        # stale TOC.
+        body = "## Overview\n\nOverview text.\n" + ("Padding.\n" * 300)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            skill_dir = _make_skill(tmp_path, "ref-skill", body=body)
+            refs_dir = skill_dir / "references"
+            refs_dir.mkdir()
+            (refs_dir / "api.md").write_text("# API\n")
+            first = json.loads(skill_view("ref-skill"))
+            assert "references/api.md" in first["content"]
+            assert "references/second.md" not in first["content"]
+
+            (refs_dir / "second.md").write_text("# Second\n")
+            second = json.loads(skill_view("ref-skill"))
+
+        assert "references/second.md" in second["content"]
+        assert "references/api.md" in second["content"]
+
+    def test_fenced_code_headings_are_not_sections(self):
+        # ##/### inside a fenced block are examples, not structure: they must
+        # not pollute the TOC, and a requested section must not be truncated
+        # at an example heading.
+        content = (
+            "## Real Section\n\nReal text.\n\n"
+            "```markdown\n## Fake code heading\nfake example\n```\n\n"
+            "## Next Real Section\n\nNext text.\n"
+        )
+        sections = skills_tool_module._parse_skill_sections(content)
+        assert [item["title"] for item in sections] == ["Real Section", "Next Real Section"]
+
+        document = {
+            "content": content,
+            "sections": sections,
+            "toc": skills_tool_module._build_skill_toc(sections, []),
+        }
+        selected, error = skills_tool_module._select_skill_content(document, "real-section")
+        assert error is None
+        assert selected is not None
+        assert "## Fake code heading" in selected  # the fence stays inside the section
+        assert "Next text." not in selected
+
+        # Tilde fences behave the same.
+        tilde_content = content.replace("```markdown", "~~~markdown").replace("```", "~~~")
+        tilde_sections = skills_tool_module._parse_skill_sections(tilde_content)
+        assert [item["title"] for item in tilde_sections] == ["Real Section", "Next Real Section"]
+
     def test_table_of_contents_cache_reuses_read_and_invalidates_on_file_change(self, tmp_path):
         body = "## Overview\n\nOverview text.\n" + ("Padding.\n" * 300)
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):

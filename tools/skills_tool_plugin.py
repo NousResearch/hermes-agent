@@ -161,13 +161,14 @@ def _serve_plugin_skill(
     if selection_error is not None:
         return selection_error
     assert selected_content is not None
-    is_toc = section is None and len(content) > _st._SKILL_TOC_MAX_CHARS
+    is_toc = section is None and len(content) > _st._SKILL_TOC_MAX_CHARS and bool(document["sections"])
     rendered_content = selected_content if not preprocess or is_toc else _preprocess_skill(
         selected_content, skill_md.parent, session_id, "Could not preprocess plugin skill %s:%s",
         namespace, bare)
-    # Preserve the legacy plugin banner only when the whole short skill is returned. A requested
-    # section must contain only that section, and a TOC must stay within its hard size bound.
-    if section is None and len(content) <= _st._SKILL_TOC_MAX_CHARS:
+    # Preserve the legacy plugin banner only when the whole skill is returned (short, or long but
+    # without sections — both come back in full). A requested section must contain only that
+    # section, and a TOC must stay within its hard size bound.
+    if section is None and (len(content) <= _st._SKILL_TOC_MAX_CHARS or not document["sections"]):
         rendered_content = banner + rendered_content
     result = {
         "success": True, "name": qualified_name, "content": rendered_content,

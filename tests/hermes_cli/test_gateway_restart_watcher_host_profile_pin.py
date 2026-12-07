@@ -195,6 +195,40 @@ def test_readiness_never_takes_an_unrelated_default_gateway_for_a_legacy_entry(s
     assert _respawn_is_ready(monkeypatch, legacy, list(_HOST_ARGV))  # its own replay still retires it
 
 
+def test_an_older_pause_record_settles_its_host_once_for_relaunch_and_readiness(sticky_named_profile, monkeypatch):
+    """A pause record from before the verdict existed (home on the root, no ``host``): the relaunch settles
+    it as the host and pins the replay, and readiness accepts exactly that pinned replacement."""
+    from hermes_cli import update_cmd_windows
+
+    older = {"pid": _OLD_PID, "argv": list(_HOST_ARGV), "home": str(sticky_named_profile), "ct": None}
+    spawned = _capture_spawns(monkeypatch)
+    _launched, launched_unmapped = update_cmd_windows._relaunch_paused_gateways({}, [older])
+    respawn = spawned[0][spawned[0].index(str(_OLD_PID)) + 1:]
+
+    assert "--profile" in respawn
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_home", lambda pid: str(sticky_named_profile))
+    assert _respawn_is_ready(monkeypatch, launched_unmapped[0], respawn)
+
+
+def test_a_pre_home_host_replay_is_confirmed_only_on_the_root(sticky_named_profile, monkeypatch):
+    """A pre-home record settled as the host (updater on the root) is replayed pinned; readiness takes a
+    pinned gateway on the root as its replacement, never one on another home."""
+    from hermes_cli import update_cmd_windows
+
+    monkeypatch.setenv("HERMES_HOME", str(sticky_named_profile))
+    pre_home = {"pid": _OLD_PID, "argv": list(_HOST_ARGV), "ct": None}
+    spawned = _capture_spawns(monkeypatch)
+    _launched, launched_unmapped = update_cmd_windows._relaunch_paused_gateways({}, [pre_home])
+    respawn = spawned[0][spawned[0].index(str(_OLD_PID)) + 1:]
+
+    assert "--profile" in respawn
+    elsewhere = str(sticky_named_profile.parent / "other-install")
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_home", lambda pid: elsewhere)
+    assert not _respawn_is_ready(monkeypatch, launched_unmapped[0], respawn)
+    monkeypatch.setattr("hermes_cli.update_fleet_scope.gateway_pid_home", lambda pid: str(sticky_named_profile))
+    assert _respawn_is_ready(monkeypatch, launched_unmapped[0], respawn)
+
+
 def test_worker_restart_helper_restarts_the_worker_while_another_host_is_live(sticky_named_profile, monkeypatch):
     """``/restart`` on a standalone worker gateway: another process's live host record is not this
     gateway's identity, so the helper keeps the worker's home and carries no host profile pin."""

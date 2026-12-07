@@ -8,7 +8,6 @@ import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { isOutsideChatRow } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -16,8 +15,7 @@ import {
   $layoutTree,
   $narrowViewport,
   activateTreePane,
-  closeTabPane,
-  isSessionStripPane
+  closeTabPane
 } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -39,7 +37,6 @@ import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
-import { isSidePanelZone } from './developer-tool-panel'
 import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
@@ -47,15 +44,7 @@ import {
   PortalPanelMoreMenu,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
-/** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
- *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
-function isConversationPane(paneId: string): boolean {
-  return (
-    isSessionStripPane(paneId) ||
-    paneId.startsWith('plugin-workspace:hermes-bots:group:') ||
-    paneId.startsWith('hermes-bots:')
-  )
-}
+import { isConversationPane, isPortalSidePanelZone } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
   const portal = usePortalShell()
@@ -100,11 +89,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
-  const sidePanel =
-    portal &&
-    !node.minimized &&
-    isSidePanelZone(node.panes) &&
-    !node.panes.some(id => isOutsideChatRow(tree, id))
+  const sidePanel = portal && isPortalSidePanelZone(node, tree)
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {

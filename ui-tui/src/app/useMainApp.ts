@@ -38,7 +38,7 @@ import { t } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { composerPromptWidth } from '../lib/inputMetrics.js'
 import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
-import { DEFAULT_VOICE_RECORD_KEY, isMac, type ParsedVoiceRecordKey } from '../lib/platform.js'
+import { DEFAULT_VOICE_RECORD_KEY, type ParsedVoiceRecordKey } from '../lib/platform.js'
 import { markProgramResumeUserQuit } from '../lib/programResume.js'
 import { createResizeCoalescer } from '../lib/resizeCoalescer.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
@@ -411,19 +411,16 @@ export function useMainApp(gw: GatewayClient) {
     setDimFallbackColor(ui.theme.color.muted)
   }, [ui.theme.color.muted])
 
-  // macOS Terminal.app does not forward Cmd+C to fullscreen TUIs that enable
-  // mouse tracking, so the only reliable native-feeling path is iTerm-style
-  // copy-on-select: once a drag creates a stable TUI selection, write it to
-  // the system clipboard while keeping the highlight visible.
+  // Copy-on-select on every platform: once a drag creates a stable TUI
+  // selection, write it to the system clipboard while keeping the highlight
+  // visible. With mouse tracking on, the terminal's own select-to-copy never
+  // sees the drag (macOS Terminal.app also does not forward Cmd+C), so this
+  // is the only native-feeling path on Linux and Windows terminals as well.
   //
   // Subscribe directly via the ink selection bus (not useSyncExternalStore)
   // so React doesn't re-render MainApp on every drag-move tick. The version
   // ref de-dupes against re-entrant notifications.
   useEffect(() => {
-    if (!isMac) {
-      return
-    }
-
     return selection.subscribe(() => {
       if (!selection.hasSelection()) {
         return
@@ -442,7 +439,26 @@ export function useMainApp(gw: GatewayClient) {
       }
 
       lastCopiedVersionRef.current = version
-      void selection.copySelectionNoClear()
+      void selection.copySelectionNoClear().then(text => {
+        if (!text) {
+          return
+        }
+
+        // Brief status-bar confirmation, restored unless something else
+        // updated the status meanwhile.
+        const before = getUiState().status
+        const note = t(
+          text.length === 1 ? 'slashCmd.core.copy.copiedCharsOne' : 'slashCmd.core.copy.copiedCharsOther',
+          String(text.length)
+        )
+
+        patchUiState({ status: note })
+        setTimeout(() => {
+          if (getUiState().status === note) {
+            patchUiState({ status: before })
+          }
+        }, 1500)
+      })
     })
   }, [selection])
 

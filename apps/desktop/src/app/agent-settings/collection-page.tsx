@@ -387,6 +387,21 @@ function setEnabledInCache<T extends { name: string; enabled: boolean }>(
   )
 }
 
+function undoCollectionChange(
+  run: () => Promise<void>,
+  title: string,
+  copy: Pick<ReturnType<typeof useAgentOverviewCopy>, 'saveFailed' | 'retry'>
+) {
+  void run().catch(() =>
+    notify({
+      action: { label: copy.retry, onClick: () => undoCollectionChange(run, title, copy) },
+      kind: 'error',
+      message: copy.saveFailed,
+      title
+    })
+  )
+}
+
 function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const navigate = useNavigate()
@@ -457,9 +472,14 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
             action: {
               label: copy.undo,
               onClick: () =>
-                void setMany(
-                  changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
-                  !enabled
+                undoCollectionChange(
+                  () =>
+                    setMany(
+                      changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
+                      !enabled
+                    ),
+                  copy.skills,
+                  copy
                 )
             },
             kind: 'success',
@@ -558,10 +578,15 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
               action: {
                 label: copy.undo,
                 onClick: () => {
-                  void setMany(
-                    changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
-                    !enabled
-                  ).catch(() => {})
+                  undoCollectionChange(
+                    () =>
+                      setMany(
+                        changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
+                        !enabled
+                      ),
+                    copy.actions,
+                    copy
+                  )
                 }
               },
               kind: 'success',
@@ -747,7 +772,16 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           notify({
             action: {
               label: copy.undo,
-              onClick: () => void setMany(changed.filter(item => items.some(row => row.id === item.id)), !enabled)
+              onClick: () =>
+                undoCollectionChange(
+                  () =>
+                    setMany(
+                      changed.filter(item => items.some(row => row.id === item.id)),
+                      !enabled
+                    ),
+                  copy.plugins,
+                  copy
+                )
             },
             kind: 'success',
             message: copy.bulkDone(changed.length, enabled),

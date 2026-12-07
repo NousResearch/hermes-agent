@@ -65,11 +65,30 @@ def stdin_unavailable_error(session) -> str:
             "Relaunch it with terminal(background=true, pty=true) to send input.")
 
 
-_line_lock = threading.Lock()  # the reader thread (query replies) and write_stdin both record writes
+_lock_guard = threading.Lock()
 
 
-def record_pty_write(pty, raw: bytes) -> None:
-    """Replay a write through the line discipline the PTY has now, keeping its pending edit buffer.
+def _input_lock(pty) -> threading.Lock:
+    """One lock per PTY over writing a chunk and replaying it, and over deciding and sending EOFs:
+    the reader thread's query replies and write_stdin otherwise record in a different order than
+    the terminal received them."""
+    with _lock_guard:
+        lock = getattr(pty, "_hermes_input_lock", None)
+        if lock is None:
+            lock = pty._hermes_input_lock = threading.Lock()
+    return lock
+
+
+def write_pty(pty, raw: bytes) -> None:
+    """Write ``raw`` to a POSIX PTY and replay it through the line discipline (see _record_write)."""
+    with _input_lock(pty):
+        pty.write(raw)
+        _record_write(pty, raw)
+
+
+def _record_write(pty, raw: bytes) -> None:
+    """Replay a write through the line discipline the PTY has now, keeping its pending edit buffer
+    and a pending literal-next (Ctrl-V quotes the next byte, even one in a later write).
 
     The last byte alone does not say whether a line is pending: an erased character leaves the buffer
     empty, and ``IGNCR`` drops a trailing CR. ``None`` = settings unreadable (close sends one EOF)."""
@@ -79,15 +98,14 @@ def record_pty_write(pty, raw: bytes) -> None:
         attrs = termios.tcgetattr(pty.fd)
     except (termios.error, OSError, AttributeError, ValueError):
         attrs = None
-    with _line_lock:
-        line = getattr(pty, "_hermes_line", bytearray())
-        if attrs is None:
-            line = None
-        elif not attrs[3] & termios.ICANON:
-            line = bytearray()  # raw mode: every byte is readable at once, nothing pends
-        elif line is not None:
-            _canonical_feed(line, raw, attrs)
-        pty._hermes_line = line
+    line, literal = getattr(pty, "_hermes_line", bytearray()), getattr(pty, "_hermes_lnext", False)
+    if attrs is None:
+        line, literal = None, False
+    elif not attrs[3] & termios.ICANON:
+        line, literal = bytearray(), False  # raw mode: every byte is readable at once, nothing pends
+    elif line is not None:
+        literal = _canonical_feed(line, raw, attrs, literal)
+    pty._hermes_line, pty._hermes_lnext = line, literal
 
 
 def _cc(cc, index_name: str) -> int | None:
@@ -97,15 +115,15 @@ def _cc(cc, index_name: str) -> int | None:
     return value or None  # 0 is _POSIX_VDISABLE
 
 
-def _canonical_feed(line: bytearray, raw: bytes, attrs) -> None:
-    """Apply ``raw`` to ``line`` as POSIX canonical input processing would (n_tty's order)."""
+def _canonical_feed(line: bytearray, raw: bytes, attrs, literal: bool) -> bool:
+    """Apply ``raw`` to ``line`` as POSIX canonical input processing would (n_tty's order); returns
+    whether a literal-next is still waiting for its byte."""
     t = termios
     if t is None:
-        return
+        return False
     iflag, lflag = attrs[0], attrs[3]
     actions = _control_actions(t, iflag, lflag, attrs[6])
     utf8 = bool(iflag & getattr(t, "IUTF8", 0))
-    literal = False
     for c in raw:
         if iflag & t.ISTRIP:
             c &= 0x7F
@@ -119,6 +137,7 @@ def _canonical_feed(line: bytearray, raw: bytes, attrs) -> None:
             literal = True
         else:
             _EDITS[action](line, mapped, utf8)
+    return literal
 
 
 def _control_actions(t, iflag: int, lflag: int, cc) -> dict[int, str]:
@@ -170,18 +189,24 @@ _EDITS = {
 
 
 def send_pty_eof(pty) -> None:
-    """End the reader's input: one EOF, plus one more when the edit buffer holds an unterminated line."""
-    pty.sendeof()
-    if _pending_partial_line(pty):
-        pty.sendeof()
+    """End the reader's input with as many EOFs as the edit buffer needs: a pending literal-next
+    takes the first one as data, a non-empty line takes one to be handed over, and one more then
+    reports end of input."""
+    with _input_lock(pty):
+        for _ in range(_eofs_needed(pty)):
+            pty.sendeof()
+        if getattr(pty, "_hermes_line", None) is not None:
+            pty._hermes_line, pty._hermes_lnext = bytearray(), False  # the EOFs handed everything over
 
 
-def _pending_partial_line(pty) -> bool:
-    line = getattr(pty, "_hermes_line", None)
-    if termios is None or not line:
-        return False  # nothing pending, or unknown settings: keep the single EOF that main always sent
+def _eofs_needed(pty) -> int:
+    line, literal = getattr(pty, "_hermes_line", None), getattr(pty, "_hermes_lnext", False)
+    if termios is None or (not line and not literal):
+        return 1  # nothing pending, or unknown settings: the single EOF that main always sent
     try:
         lflag = termios.tcgetattr(pty.fd)[3]
     except (termios.error, OSError, AttributeError, ValueError):
-        return False
-    return bool(lflag & termios.ICANON)
+        return 1
+    if not lflag & termios.ICANON:
+        return 1
+    return 3 if literal else 2

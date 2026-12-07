@@ -43,7 +43,7 @@ from terminal_backends.process_registry_results import load_completed_results, o
 from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
-from tools.process_registry_stdin import record_pty_write, send_pty_eof
+from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
 
@@ -1085,8 +1085,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                             chunk, replies = responder.process(chunk)
                             if replies:
                                 try:
-                                    pty.write(replies)
-                                    record_pty_write(pty, replies)  # canonical mode: replies pend in the line too
+                                    write_pty(pty, replies)  # canonical mode: replies pend in the line too
                                 except Exception:
                                     logger.debug("PTY query response write failed", exc_info=True)
                         text = chunk if isinstance(chunk, str) else decoder.decode(chunk)
@@ -1891,8 +1890,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if _IS_WINDOWS:  # pywinpty expects str; ptyprocess (POSIX) expects bytes
                 pty.write(data.decode("utf-8") if isinstance(data, bytes) else str(data))
             else:  # surrogateescape: a PTY is a byte stream, so round-trip the original bytes
-                pty.write(raw := (data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data))
-                record_pty_write(pty, raw)  # close_stdin: a partial line needs a second EOF
+                write_pty(pty, data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data)
 
         def via_pipe(stdin):
             stdin.write(data)

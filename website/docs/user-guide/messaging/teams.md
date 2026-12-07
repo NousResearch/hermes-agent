@@ -30,23 +30,17 @@ Without resource-specific consent (RSC) Teams only delivers messages that @menti
 
 ### Mention a person in an outgoing message
 
-When you explicitly want Hermes to notify/@mention a person, use a structured token; Hermes does not add native mentions unless requested. By default, provide the exact AAD object UUID and matching display name:
+When you explicitly ask Hermes to notify/@mention someone, it uses a structured token and never adds notifications unrequested. To mention a person whose identity Hermes has learned, use their exact display name:
 
 ```text
-[[teams-mention:<exact-AAD-object-UUID>|<exact display name>]]
+[[teams-mention-name:Jane Doe]]
 ```
 
-For example, replace both placeholders below with the recipient's verified identity values:
+Hermes learns a person's AAD object ID and display name only after an authorized message directly addresses the bot in that same group (a bot mention or a reply to the bot). The identity pair is stored in a private, per-profile local cache, scoped to the Teams tenant and group; message contents and full rosters are not stored. Hermes does not query the roster or infer IDs. A unique known display name becomes a native Teams mention. If the person has not addressed Hermes in that group yet, or the name is ambiguous, Hermes sends literal `@Jane Doe` and explains that it is plain text and did not notify anyone because no unique learned identity is available in that group. After the person addresses the bot in the group, future mentions can be native.
 
-```text
-I have an update for [[teams-mention:11111111-2222-3333-4444-555555555555|Jane Doe]].
-```
+The explicit `[[teams-mention:<exact-AAD-object-UUID>|<exact display name>]]` token remains supported when both values are already verified and available. Plain `@Jane Doe` on its own is always plain text.
 
-The UUID above is illustrative only; it does not identify a real recipient. Hermes only turns a well-formed token into a Teams mention entity. Plain text such as `@Jane Doe` remains plain text and does not notify anyone.
-
-For one explicitly configured group chat only, name resolution can be enabled with `platforms.teams.extra.mention_lookup_chat_id` (per profile), or `TEAMS_MENTION_LOOKUP_CHAT_ID`. Set it to that exact conversation ID; it is separate from `TEAMS_HOME_CHANNEL` used for Cron/notifications. In that group's authenticated live conversation, an explicit request may use `[[teams-mention-name:Jane Doe]]`. Hermes queries members on demand, matches the exact unique display name, and requires a valid AAD UUID. No roster or identity mapping is persisted or logged. Missing/ambiguous members, incomplete lookup, and errors fail closed without sending the message. Ordinary `@Name` remains text. Name lookup is not available in DMs, other groups, or Cron.
-
-For a scheduled Cron message, include the complete UUID token in the **saved Cron prompt** and instruct Hermes to reproduce it verbatim in the delivered response. Cron delivery does not resolve names or infer mentions; a prompt that only says “@Jane Doe” will send plain text.
+Live replies and scheduled Cron deliveries to the same group use the same local identity cache. A Cron prompt can request `[[teams-mention-name:Jane Doe]]`; if that identity is not known in the destination group, delivery falls back to plain text with the explanatory note.
 
 ---
 

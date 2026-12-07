@@ -94,36 +94,98 @@ _DEFAULT_TEAMS_SERVICE_URL = "https://smba.trafficmanager.net/teams/"
 _TEAMS_MENTION_TOKEN_RE = re.compile(r"\[\[teams-mention:([0-9a-fA-F-]{36})\|([^\]\r\n]{1,120})\]\]")
 _TEAMS_MENTION_NAME_TOKEN_RE = re.compile(r"\[\[teams-mention-name:([^\]\r\n]{1,120})\]\]")
 _AAD_OBJECT_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
-_MEMBER_PAGE_LIMIT = 100
+
+_MENTION_CACHE_VERSION = 1
 
 
-def _resolve_member_name(members: list[Any], name: str) -> Optional[str]:
-    """Return the sole exact, non-bot member AAD UUID for a display name."""
-    matches = [member for member in members
-               if getattr(member, "name", None) == name and getattr(member, "user_role", None) != "bot"]
-    if len(matches) != 1:
-        return None
-    aad_id = getattr(matches[0], "aad_object_id", None)
-    return aad_id if isinstance(aad_id, str) and _AAD_OBJECT_ID_RE.fullmatch(aad_id) else None
+def _safe_mention_name(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if (not name or len(name) > 120 or any(ord(char) < 32 or char in "<>[]`" or ord(char) == 92 for char in name)):
+        return ""
+    return name
 
 
-async def _paged_members(conversations: Any, chat_id: str) -> list[Any]:
-    """Fetch a complete bounded conversation roster; never return a partial roster."""
-    members, token, seen = [], None, set()
-    for _ in range(_MEMBER_PAGE_LIMIT):
-        page = await conversations.get_paged_members(chat_id, page_size=100, continuation_token=token)
-        page_members = getattr(page, "members", None)
-        if not isinstance(page_members, (list, tuple)) or not hasattr(page, "continuation_token"):
-            raise ValueError("invalid member page")
-        members.extend(page_members)
-        next_token = page.continuation_token
-        if not next_token:
-            return members
-        if next_token in seen:
-            raise ValueError("incomplete member pagination")
-        seen.add(next_token)
-        token = next_token
-    raise ValueError("member pagination limit exceeded")
+def _mention_group_key(tenant_id: str, chat_id: str) -> str:
+    return json.dumps([tenant_id, chat_id], ensure_ascii=False, separators=(",", ":"))
+
+
+def _mention_cache_path() -> Path:
+    from hermes_constants import get_hermes_home
+    return Path(get_hermes_home()) / "cache" / "teams-mention-identities.json"
+
+
+def _load_mention_cache() -> dict:
+    """Load validated identity pairs only; malformed cache data means no known identities."""
+    try:
+        from utils import read_json_or_empty
+        data = read_json_or_empty(_mention_cache_path())
+    except (OSError, ValueError, TypeError):
+        data = {}
+    raw_groups = data.get("groups")
+    if data.get("version") != _MENTION_CACHE_VERSION or not isinstance(raw_groups, dict):
+        return {"version": _MENTION_CACHE_VERSION, "groups": {}}
+
+    groups = {}
+    for key, raw_records in raw_groups.items():
+        if not isinstance(key, str) or not isinstance(raw_records, list):
+            continue
+        by_id = {}
+        for record in raw_records:
+            if not isinstance(record, dict):
+                continue
+            aad_id = record.get("aad_id")
+            name = record.get("display_name")
+            if (isinstance(aad_id, str) and _AAD_OBJECT_ID_RE.fullmatch(aad_id)
+                    and isinstance(name, str) and _safe_mention_name(name) == name and name):
+                by_id[aad_id] = {"aad_id": aad_id, "display_name": name}
+        if by_id:
+            groups[key] = list(by_id.values())
+    return {"version": _MENTION_CACHE_VERSION, "groups": groups}
+
+
+def _save_mention_cache(data: dict) -> None:
+    from utils import atomic_json_write
+    atomic_json_write(_mention_cache_path(), data, indent=2, mode=0o600)
+
+
+def _remember_group_member(tenant_id: str, chat_id: str, aad_id: str, display_name: str) -> None:
+    name = _safe_mention_name(display_name)
+    if (not tenant_id or not chat_id or not name or not isinstance(aad_id, str)
+            or not _AAD_OBJECT_ID_RE.fullmatch(aad_id)):
+        return
+    cache = _load_mention_cache()
+    groups = cache["groups"]
+    key = _mention_group_key(tenant_id, chat_id)
+    records = [record for record in groups.get(key, []) if record["aad_id"] != aad_id]
+    records.append({"aad_id": aad_id, "display_name": name})
+    groups[key] = records
+    _save_mention_cache(cache)
+
+
+def _group_mentions(message: str, tenant_id: str, chat_id: str) -> str:
+    cache = _load_mention_cache()
+    records = cache.get("groups", {}).get(_mention_group_key(tenant_id, chat_id), [])
+    additions = []
+    for match in _TEAMS_MENTION_NAME_TOKEN_RE.finditer(message):
+        name = match.group(1).strip()
+        safe_name = _safe_mention_name(name)
+        if not safe_name:
+            additions.append((match, "@recipient"))
+            continue
+        found = [r for r in records if isinstance(r, dict) and r.get("display_name", "").casefold() == safe_name.casefold()
+                 and isinstance(r.get("aad_id"), str) and _AAD_OBJECT_ID_RE.fullmatch(r["aad_id"])]
+        if len(found) == 1:
+            canonical_name = found[0]["display_name"]
+            additions.append((match, f"[[teams-mention:{found[0]['aad_id']}|{canonical_name}]]"))
+        else:
+            additions.append((match, f"@{safe_name}"))
+    for match, replacement in reversed(additions):
+        message = message[:match.start()] + replacement + message[match.end():]
+    if any(value.startswith("@") for _, value in additions):
+        message += "\n\nNote: @Name is plain text and did not notify/tag anyone because Hermes has no unique, safely renderable learned identity for this name in this group. The person may not have directly spoken to Hermes here yet, the name may be ambiguous, or the supplied name may be unsafe to render."
+    return message
 
 
 def _teams_message_payload(message: str) -> dict[str, Any]:
@@ -300,6 +362,7 @@ async def _standalone_send(
             access_token = token_payload.get("access_token")
             if not access_token:
                 return send_error("Teams standalone send: token response missing access_token", nothing_sent=True)
+            message = _group_mentions(message, tenant_id, chat_id)
             activity = {"type": "message", "textFormat": "markdown", **_teams_message_payload(message)}
             async with session.post(
                 activities_url, json=activity,
@@ -443,8 +506,6 @@ class TeamsAdapter(BasePlatformAdapter):
         self._dedup = MessageDeduplicator(max_size=1000)
         # chat_id → ConversationReference so proactive cards use the right conversation type.
         self._conv_refs: dict[str, Any] = {}
-        # In-memory proof that the authenticated inbound transport observed this chat as groupChat.
-        self._observed_group_chats: dict[str, str] = {}
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
@@ -462,13 +523,6 @@ class TeamsAdapter(BasePlatformAdapter):
         if isinstance(configured, bool):
             return configured
         return str(configured).strip().lower() not in {"false", "0", "no", "off"}
-
-    def _mention_lookup_chat_id(self) -> str:
-        """Exact per-profile opt-in target; deliberately separate from the Cron home channel."""
-        configured = self._extra.get("mention_lookup_chat_id")
-        if configured is None:
-            configured = _get_scoped_secret("TEAMS_MENTION_LOOKUP_CHAT_ID", "")
-        return configured.strip() if isinstance(configured, str) else ""
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         # Reconnect paths reach here without create_adapter()'s installer — re-run to bind SDK globals.
@@ -593,9 +647,6 @@ class TeamsAdapter(BasePlatformAdapter):
             return
         conv = activity.conversation
         conv_id = getattr(conv, "id", None)
-        # Observation enables member lookup in send(), so only explicitly authorized senders
-        # may make the configured group eligible. Missing/false checks fail closed.
-        target_chat_id = self._mention_lookup_chat_id()
         if conv_id:  # cache the conversation reference for proactive sends (approval cards, etc.)
             self._conv_refs[conv_id] = ctx.conversation_ref
         text = activity.text if hasattr(activity, "text") and activity.text else ""
@@ -639,10 +690,23 @@ class TeamsAdapter(BasePlatformAdapter):
             user_name=getattr(from_account, "name", None) or "",
             guild_id=getattr(conv, "tenant_id", None) or self._tenant_id,
             message_id=msg_id)
-        if (conv_id and conv_id == target_chat_id and _TEAMS_CONV_ID_RE.fullmatch(target_chat_id)
+        sender_wire_id = getattr(from_account, "id", None)
+        is_bot_sender = (
+            getattr(from_account, "role", None) == "bot"
+            or getattr(from_account, "user_role", None) == "bot"
+            or (isinstance(sender_wire_id, str) and sender_wire_id.startswith("28:"))
+        )
+        if (conv_id and isinstance(conv_id, str) and _TEAMS_CONV_ID_RE.fullmatch(conv_id)
                 and getattr(conv, "conversation_type", None) == "groupChat"
+                and not is_bot_sender
+                and _AAD_OBJECT_ID_RE.fullmatch(aad_object_id) and sender_name
+                and (self._activity_mentions_bot(activity, bot_ids, getattr(activity, "text", "") or "")
+                     or getattr(activity, "reply_to_id", None) in self._sent_ids)
                 and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
-            self._observed_group_chats[conv_id] = str(source.user_id)
+            try:
+                _remember_group_member(str(source.guild_id or self._tenant_id), conv_id, aad_object_id, sender_name)
+            except OSError:
+                logger.warning("[teams] Could not persist group mention identity")
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []
@@ -853,31 +917,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
         formatted = self.format_message(content)
-        target = self._mention_lookup_chat_id()
-        matches = list(_TEAMS_MENTION_NAME_TOKEN_RE.finditer(formatted))
-        observer_id = None
-        if matches:
-            if (not isinstance(target, str) or not target or not _TEAMS_CONV_ID_RE.fullmatch(target)
-                    or chat_id != target or chat_id not in self._observed_group_chats):
-                return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
-            observer_id = self._observed_group_chats.get(chat_id)
-            if not observer_id or self._is_sender_authorized(observer_id, "group", chat_id) is not True:
-                self._observed_group_chats.pop(chat_id, None)
-                return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
-            try:
-                members = await _paged_members(self._app.api.conversations, chat_id)
-                if self._is_sender_authorized(observer_id, "group", chat_id) is not True:
-                    self._observed_group_chats.pop(chat_id, None)
-                    return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
-                for match in reversed(matches):
-                    name = match.group(1)
-                    aad_id = _resolve_member_name(members, name)
-                    if not aad_id or any(c in name for c in "<>`\\"):
-                        raise ValueError("member could not be resolved")
-                    formatted = formatted[:match.start()] + f"[[teams-mention:{aad_id}|{name}]]" + formatted[match.end():]
-            except Exception:  # health: allow BLE001 -- every SDK lookup failure must fail closed before delivery
-                self._observed_group_chats.pop(chat_id, None)
-                return SendResult(success=False, retryable=False, error="Teams mention resolution failed")
+        formatted = _group_mentions(formatted, self._tenant_id, chat_id)
         # Resolve and construct every chunk before the logical multi-chunk send is authorized.
         try:
             prepared = []
@@ -895,10 +935,6 @@ class TeamsAdapter(BasePlatformAdapter):
                 prepared.append(action)
         except Exception as e:  # health: allow BLE001 -- preparation failures must fail before any chunk is delivered
             return SendResult(success=False, error=describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS)) or str(e), retryable=True)
-
-        if matches and self._is_sender_authorized(observer_id, "group", chat_id) is not True:
-            self._observed_group_chats.pop(chat_id, None)
-            return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
 
         last_message_id = None
         for method, payload in prepared:
@@ -1048,9 +1084,11 @@ def register(ctx) -> None:
             "(`code`) work, but complex tables or raw HTML do not. Keep "
             "responses clear and professional.\n\n"
             "When the user explicitly asks you to notify or @mention a person, use a native mention "
-            "token; do not add mentions unrequested. In the single configured mention_lookup_chat_id "
-            "group only, use [[teams-mention-name:<exact display name>]] for an explicitly requested "
-            "recipient; the adapter performs exact unique lookup on demand after observing that "
-            "authenticated groupChat. Outside that group—including DMs, other groups, and Cron—use "
-            "[[teams-mention:<exact AAD object UUID>|<exact display name>]] only when both values "
-            "are already trusted/provided. Never infer an identity. Plain @Name is plain text."))
+            "token; do not add mentions unrequested. For a recipient who has directly addressed Hermes "
+            "in this same group, use [[teams-mention-name:<exact display name>]]. Hermes uses only "
+            "authorized sender identities learned from that group; it never queries the roster or "
+            "infers an ID. A unique known name becomes a native mention. An unknown or ambiguous name "
+            "becomes plain @Name with a note that no notification was sent. The private per-profile "
+            "cache is also used for scheduled Cron delivery to that group. A verified UUID token "
+            "[[teams-mention:<exact AAD object UUID>|<exact display name>]] remains supported. "
+            "Plain @Name by itself is never a native mention."))

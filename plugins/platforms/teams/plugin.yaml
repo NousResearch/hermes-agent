@@ -7,9 +7,9 @@ description: >
   Connects to Microsoft Teams via the Bot Framework and relays messages
   between Teams chats (personal DMs, group chats, channel posts) and
   the Hermes agent. Supports Adaptive Card approval prompts. Native outgoing
-  user mentions use explicit ``[[teams-mention:<AAD-object-UUID>|Display Name]]``
-  syntax; optional on-demand name resolution is restricted to the configured
-  authenticated group chat; ordinary ``@names`` stay plain text.
+  user mentions may use an exact display name learned from an authorized message
+  that directly addressed the bot in the same group; unknown names fall back to
+  plain text and never trigger a notification.
 author: Aamir Jawaid
 # ``requires_env`` entries are surfaced in ``hermes config`` UI via the
 # platform-plugin env var injector in ``hermes_cli/config.py``.
@@ -29,10 +29,6 @@ requires_env:
     prompt: "Teams / Azure AD tenant ID"
     password: false
 optional_env:
-  - name: TEAMS_MENTION_LOOKUP_CHAT_ID
-    description: "Exact Teams group conversation ID allowed for on-demand mention lookup"
-    prompt: "Mention lookup group conversation ID (or empty)"
-    password: false
   - name: TEAMS_PORT
     description: "Webhook listen port (Bot Framework default: 3978)"
     prompt: "Webhook port"

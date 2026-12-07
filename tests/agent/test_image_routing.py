@@ -742,3 +742,22 @@ class TestClaudeOpusImageRoutingVariants:
         }
         with patch("agent.models_dev.fetch_models_dev", return_value=registry):
             assert decide_image_input_mode("openai", "gpt-4o", {}) == "native"
+
+    def test_nous_alias_preserves_runtime_and_providers_block_custom_base_url(self):
+        """Greptile P1: an alias with a runtime-only or alias-keyed custom base_url must not
+        skip the Portal endpoint check and borrow production modalities for a proxy."""
+        from agent.auxiliary_client import scoped_runtime_main
+
+        with patch("agent.models_dev.fetch_models_dev", return_value={}), patch(
+            "hermes_cli.models_reasoning_caps.nous_model_supports_vision", return_value=True
+        ):
+            with scoped_runtime_main({
+                "provider": "nous-portal",
+                "model": "anthropic/claude-opus-4.8",
+                "base_url": "https://proxy.example.test/v1",
+            }):
+                assert decide_image_input_mode("nous-portal", "anthropic/claude-opus-4.8", {}) == "text"
+                assert decide_image_input_mode("nous", "anthropic/claude-opus-4.8", {}) == "text"
+
+            alias_cfg = {"providers": {"nous-portal": {"base_url": "https://proxy.example.test/v1"}}}
+            assert decide_image_input_mode("nous-portal", "anthropic/claude-opus-4.8", alias_cfg) == "text"

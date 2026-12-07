@@ -1,15 +1,14 @@
 name: ads-uploader
 repo: https://github.com/adsuploader/meta-ads-mcp
-sha: a18e3f191fc1e4b96d92056ee2612cf63ff4535d
-description: "Your whole Meta ads workflow, inside your AI agent: read, edit and bulk launch Meta (Facebook and Instagram) ads through Ads Uploader's hosted MCP server (Streamable HTTP, OAuth sign-in), with eleven skills. Portable Agent Plugins v1 package with no executable code; needs an Ads Uploader account (7-day free trial). Disclosure: every tool call is an HTTPS request to adsuploader.com, and the tools create and edit real ads that can spend the advertiser's own Meta budget. Edits are previewed first and can be undone, and per-account approval mode holds agent launches and edits in the Agent Inbox. No local processes, no telemetry, no self-update."
+sha: 815056950665839a17fcc1a45d25e4f0158b9157
+description: "Report, edit and bulk launch Meta (Facebook and Instagram) ads through Ads Uploader's hosted MCP server (Streamable HTTP, OAuth sign-in), with eleven skills. You set the rules in your own skills; Ads Uploader carries out the changes and adds no AI of its own. Portable Agent Plugins v1 package with no executable code; needs an Ads Uploader account (7-day free trial, no card). Disclosure: every tool call is an HTTPS request to adsuploader.com, and the tools create and edit real ads that can spend the advertiser's own Meta budget. The package sets trust: untrusted on its server, so Hermes asks before each write call unless approvals are turned off. Edits are previewed first and can be undone, and per-account approval mode can hold agent launches and edits in the Agent Inbox. No local processes, no telemetry, no self-update."
 maintainer: Ads Uploader
 tier: community
 category: tools
 requires_hermes: ">=0.22.0"
-docs_url: https://adsuploader.com/docs/automation/mcp
-version: "1.2.0"
+docs_url: https://adsuploader.com/meta-ads-mcp/hermes-agent?utm_source=hermes&utm_medium=listing
+version: "1.2.5"
 title: Ads Uploader for Meta Ads
-image: https://raw.githubusercontent.com/adsuploader/meta-ads-mcp/a18e3f191fc1e4b96d92056ee2612cf63ff4535d/assets/meta-ads-mcp.png
 readme: true
 platforms: []
 capabilities:

@@ -44,6 +44,7 @@ import {
   createCloseBackoff,
   createReconnectScheduler,
   createVersionSelector,
+  fetchWppconnectWaVersion,
   installConsoleStamps,
   pairCloseFailure,
   buildLocationPayload,
@@ -460,7 +461,7 @@ function emitPairEvent(event) {
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
 const selectWAVersion = createVersionSelector({
   override: WA_VERSION_OVERRIDE,
-  fetchers: [fetchLatestBaileysVersion, fetchLatestWaWebVersion],
+  fetchers: [fetchLatestBaileysVersion, fetchLatestWaWebVersion, () => fetchWppconnectWaVersion()],
   fallback: DEFAULT_CONNECTION_CONFIG.version,
 });
 const closeBackoff = createCloseBackoff();

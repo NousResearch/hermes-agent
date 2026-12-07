@@ -892,6 +892,22 @@ export function createVersionResolver(fetchVersionFns, {
   };
 }
 
+const WPPCONNECT_TRACKER_URL = 'https://wppconnect.io/whatsapp-versions/';
+
+/**
+ * A third version source on a host neither Baileys fetcher uses: wppconnect's public WhatsApp Web
+ * build tracker. Both Baileys sources can be rate-limited from one IP at once (GitHub raw and
+ * web.whatsapp.com answer 429), and then every connect presents the bundled build and gets 405.
+ * The page lists several builds, not newest first, so the highest one wins. Baileys fetcher shape.
+ */
+export async function fetchWppconnectWaVersion({ fetchFn = globalThis.fetch, timeoutMs = 10000 } = {}) {
+  const res = await fetchFn(WPPCONNECT_TRACKER_URL, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`wppconnect tracker answered ${res.status}`);
+  const revisions = [...(await res.text()).matchAll(/\b2\.3000\.(\d+)/g)].map(m => Number(m[1]));
+  if (revisions.length === 0) throw new Error('no version on the wppconnect tracker page');
+  return { version: [2, 3000, Math.max(...revisions)], isLatest: true };
+}
+
 const pad = (value, width = 2) => String(value).padStart(width, '0');
 
 /** `2026-09-28 13:18:46,062` in local time: the asctime shape every file in logs/ uses. */

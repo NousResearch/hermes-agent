@@ -253,6 +253,12 @@ def _lexical_path(path: Path | str) -> Path:
 _SCRATCH_ROOT_DIRNAME = "hermes-workspaces"
 
 
+def _beside_home_root(home: Path) -> Path:
+    """``<home-parent>/hermes-workspaces/<home-name>``: the per-install dir that
+    holds every board's scratch for a home placed beside it."""
+    return home.parent / _SCRATCH_ROOT_DIRNAME / home.name.lstrip(".")
+
+
 def _beside_home(home: Path) -> bool:
     """True when scratch lives beside *home* rather than inside it: the home
     itself is a dot-directory (``~/.hermes``) and nothing above it is."""
@@ -281,10 +287,30 @@ def default_workspaces_root(slug: str) -> Path:
     """
     home = _kb.kanban_home()
     if _beside_home(home):
-        return home.parent / _SCRATCH_ROOT_DIRNAME / home.name.lstrip(".") / slug
+        return _beside_home_root(home) / slug
     if slug == _kb.DEFAULT_BOARD:
         return home / "kanban" / "workspaces"
     return _kb.board_dir(slug) / "workspaces"
+
+
+def _ensure_scratch_root(root: Path) -> None:
+    """Create the beside-home scratch root 0700; leave every other root alone.
+
+    Task scratch can hold tokens or copies of secrets, and the beside-home root
+    lives OUTSIDE the (usually 0700) ``~/.hermes``: ``mkdir(parents=True)`` under
+    a 022 umask would leave it 0755, so every other local user on a shared host
+    could read all tasks' scratch. ``mode`` on ``mkdir`` is umask-filtered but
+    0700 has no group/other bits to lose, so the result is exactly 0700. An
+    existing dir keeps its mode (an install that already made one is upgraded
+    without a surprise permission flip), and a legacy root inside the home or an
+    operator's pinned ``HERMES_KANBAN_WORKSPACES_ROOT`` is never touched.
+    """
+    home = _kb.kanban_home()
+    if not (_beside_home(home) and root.parent == _beside_home_root(home)):
+        return
+    if not root.is_dir():
+        with contextlib.suppress(OSError):
+            root.mkdir(parents=True, mode=0o700, exist_ok=True)
 
 
 def _managed_scratch_path_info(p: Path) -> tuple[bool, Optional[str]]:
@@ -841,7 +867,9 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     if kind == "worktree":
         return _resolve_worktree_workspace(task, board=board)[0]
     if kind == "scratch" and not task.workspace_path:
-        p = _kb.workspaces_root(board=board) / task.id
+        root = _kb.workspaces_root(board=board)
+        _ensure_scratch_root(root)
+        p = root / task.id
     elif kind == "scratch":
         # Legacy explicit-path scratch tasks get the same absolute-path guard
         # as dir: — same threat model.

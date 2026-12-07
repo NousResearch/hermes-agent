@@ -15,6 +15,7 @@ from tests.gateway.fixtures.storage_handles import storage_handle
 import threading
 import time
 from tests.fixtures.storage_read import transcript_rows
+from tests.waiting import wait_until
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
 
@@ -520,8 +521,8 @@ def _join_turn_thread(sess, timeout=10.0):
     deadline = time.monotonic() + timeout
     while isinstance(run_thread := sess.get("_run_thread"), threading.Thread):
         if run_thread.ident is None:
-            assert time.monotonic() < deadline, "prompt.submit turn thread never started"
-            time.sleep(0.01)
+            wait_until(lambda: run_thread.ident is not None or sess.get("_run_thread") is not run_thread,
+                       timeout=max(0.0, deadline - time.monotonic()), what="prompt.submit turn thread start")
             continue
         run_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         assert not run_thread.is_alive(), "prompt.submit turn thread did not finish"

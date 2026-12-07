@@ -480,12 +480,16 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     authority_connection = None
     messages = parse_errors = dispatch_crashes = send_failures = 0
     disconnect_reason = "not_connected"
+    # Latched by the watchdog before any await and never cleared: a reply failing while the stalled
+    # socket closes rewrites nothing that teardown reads, so the wedged lane is still cancelled.
+    lane_stalled = False
 
     async def _reply(frame: dict, reason: str, msg: str, *args: Any) -> None:
         """write_async; on failure record *reason*, log *msg* and end the read loop."""
         nonlocal disconnect_reason, send_failures
         if not await transport.write_async(frame):
-            disconnect_reason = reason
+            if not lane_stalled:
+                disconnect_reason = reason
             send_failures += 1
             _log.warning(msg, *args)
             raise _SendFailed
@@ -768,7 +772,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     async def _await_bounded_park(aw: Any, stage: str) -> Any:
         """Await lane capacity bounded by ``_WS_READER_PARK_DEADLINE_S``; if wedged, log the stuck
         head, close with 1011, and abort so the socket cannot sit open-but-unread forever (#165300)."""
-        nonlocal disconnect_reason
+        nonlocal disconnect_reason, lane_stalled
         assert dispatcher is not None
         started_at = time.monotonic()
         step = asyncio.ensure_future(aw)
@@ -783,6 +787,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 return step.result()
             if done:
                 raise _SendFailed
+            lane_stalled = True
+            disconnect_reason = "dispatch_lane_stalled"
             elapsed = time.monotonic() - started_at
             is_control = stage == "control_pending.put"
             active_req = active_control_req if is_control else active_serial_req
@@ -793,7 +799,6 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 "head_method=%s head_id=%s — closing",
                 peer, stage, elapsed, queue_depth, head_method, head_id,
             )
-            disconnect_reason = "dispatch_lane_stalled"
             if not send_failed.done():
                 send_failed.set_result(None)
             if transport is not None:
@@ -898,7 +903,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         pass
     finally:
         _client_left()
-        stalled = disconnect_reason == "dispatch_lane_stalled"
+        stalled = lane_stalled
         await _end_dispatcher(cancel_all=stalled)
         await _end_control(cancel_all=stalled)
         await _end_reads(cancel_all=stalled)

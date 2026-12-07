@@ -60,6 +60,7 @@ import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
+import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
@@ -1850,6 +1851,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     return spliceBranchForkMarker(rendered, branch.fork, branch.visibleIndex)
   }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
   const followingBottom = isAtBottom && !isHistorical
+  useScrollbackRelease({
+    followingBottom,
+    paneBudget,
+    paneVisible,
+    renderBudget,
+    setRenderBudget,
+    // Never mid-load or mid-restore (those own the budget until they settle),
+    // and never under a transcript text selection, whose rows would unmount
+    // out from under it.
+    isBusy: () =>
+      !loadSettledRef.current ||
+      restoreFromBottomRef.current != null ||
+      windowRequestRef.current != null ||
+      hasTranscriptTextSelection(scrollRef.current)
+  })
 
   useMessagesBelow({ contentRef, scrollRef, isAtBottom, paneVisible, rows, sessionKey, sessionId: scrollSessionId })
   const promptEdgeRef = useRef<HTMLDivElement>(null)

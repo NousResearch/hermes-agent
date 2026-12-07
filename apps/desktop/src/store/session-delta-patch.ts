@@ -8,11 +8,7 @@ import {
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import {
-  beginDeltaFenceRead,
-  endDeltaFenceRead,
-  isDeltaTargetCurrent
-} from '@/store/delta-refresh-watermarks'
+import { beginDeltaFenceRead, endDeltaFenceRead, isDeltaTargetCurrent } from '@/store/delta-refresh-watermarks'
 import {
   $gatewayBootGeneration,
   type MergedOwnerSessionsDelta,
@@ -222,10 +218,7 @@ function upsertInSlice(
 ): void {
   setter(prev => {
     const index = prev.findIndex(row => sessionMatchesStoredId(row, patched.id) && rowMatchesOwner(row, owner))
-    const next =
-      index >= 0
-        ? prev.map((row, idx) => (idx === index ? patched : row))
-        : [patched, ...prev]
+    const next = index >= 0 ? prev.map((row, idx) => (idx === index ? patched : row)) : [patched, ...prev]
 
     next.sort((a, b) => recencyOf(b) - recencyOf(a))
 
@@ -337,9 +330,7 @@ function normalizePatchedRow(
     preview: fetched.preview || existing?.preview || null,
     profile,
     ...(unread !== undefined ? { unread } : {}),
-    ...(existing?._lineage_root_id && !fetched._lineage_root_id
-      ? { _lineage_root_id: existing._lineage_root_id }
-      : {}),
+    ...(existing?._lineage_root_id && !fetched._lineage_root_id ? { _lineage_root_id: existing._lineage_root_id } : {}),
     ...(existing?._lineage_ids && !fetched._lineage_ids ? { _lineage_ids: existing._lineage_ids } : {})
   }
 }
@@ -378,7 +369,9 @@ function fetchScopeFor(
 }
 
 function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
-  return Boolean(row.archived || hidden || row.is_internal_child || (row.message_count ?? 0) < 1 || rowIsTombstoned(row))
+  return Boolean(
+    row.archived || hidden || row.is_internal_child || (row.message_count ?? 0) < 1 || rowIsTombstoned(row)
+  )
 }
 
 function reconcileArchivedForDelta(
@@ -579,9 +572,7 @@ function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
   return allow.recents || allow.cron || allow.messaging
 }
 
-function emptyDeltaPatchResult(
-  overrides: Partial<SessionDeltaPatchResult> = {}
-): SessionDeltaPatchResult {
+function emptyDeltaPatchResult(overrides: Partial<SessionDeltaPatchResult> = {}): SessionDeltaPatchResult {
   return {
     fallbackToFullRefresh: false,
     needsProjectTreeRefresh: false,

@@ -277,6 +277,13 @@ def _prepend_skipped_paths_warning(skip: dict, existing: Optional[str]) -> Optio
 _PERMISSION_SEARCH_HINT = "Nothing matched in the readable part of the search scope."
 
 
+def _with_pattern_warning(result: SearchResult, warning: Optional[str]) -> SearchResult:
+    """Attach a pattern-interpretation notice to an already-built result, keeping its own."""
+    if warning:
+        result.warning = warning if not result.warning else f"{result.warning} {warning}"
+    return result
+
+
 def _merge_child_warnings(children: list[SearchResult], has_results: bool) -> list[str]:
     """Combine per-root search warnings into one list: the skipped-path sentences collapse
     into one sentence composed from each child's structured skip data (summed count), the
@@ -1216,8 +1223,9 @@ class SearchMixin:
         """Search for files by name (glob-like) across one or more roots: rg --files,
         else a bounded find. ``order``: "discovery" (fast, bounded) or "modified"
         (exact global newest-first; needs rg 14+ or GNU find)."""
-        search_pattern = pattern if (not pattern.startswith('**/') and '/' not in pattern) \
-            else pattern.split('/')[-1]
+        normalized_pattern, pattern_warning = self._normalize_file_search_pattern(pattern)
+        search_pattern = normalized_pattern if (not normalized_pattern.startswith('**/') and '/' not in normalized_pattern) \
+            else normalized_pattern.split('/')[-1]
         roots = [path] if isinstance(path, str) else path
         if not roots:
             return SearchResult(error="File search requires at least one search root in 'path'.")
@@ -1235,10 +1243,11 @@ class SearchMixin:
             if not _acquire_filename_search_roots(keys):
                 return SearchResult(error=_ADMISSION_INTERRUPTED_ERROR)
             try:
-                return self._search_files_rg(search_pattern, path, limit, offset, order,
-                                             rg_executable=rg_executable)
+                result = self._search_files_rg(search_pattern, path, limit, offset, order,
+                                               rg_executable=rg_executable)
             finally:
                 _release_filename_search_roots(keys)
+            return _with_pattern_warning(result, pattern_warning)
 
         # A local find rooted at/above $HOME or a filesystem root can take minutes and
         # prompt on protected paths: refuse before invoking find.
@@ -1311,8 +1320,25 @@ class SearchMixin:
         return SearchResult(
             files=raw_files[offset:offset + limit], total_count=len(raw_files),
             truncated=len(raw_files) > offset + limit or bool(limit_reason),
-            limit_reason=limit_reason, warning=partial_warning,
+            limit_reason=limit_reason,
+            warning=" ".join(w for w in (partial_warning, pattern_warning) if w) or None,
             skipped_paths=_extract_unreadable_paths("\n".join(diagnostics)))
+
+    def _normalize_file_search_pattern(self, pattern: str) -> tuple[str, Optional[str]]:
+        """Recover common "list files here" shorthands for ``target='files'``.
+
+        ``search_files(pattern=".", target="files")`` is the natural way to ask for the
+        files in a directory, but ``.`` is a *name* pattern here and no file is named
+        ``.`` — the call came back with zero rows and no error, indistinguishable from an
+        empty directory. ``*`` is what the caller meant; say so in the warning.
+        """
+        raw = (pattern or "").strip()
+        if raw in {".", "./", ".\\"}:
+            return (
+                "*",
+                "Interpreted file-search pattern '.' as '*' to list files in the target path.",
+            )
+        return pattern, None
 
     def _search_files_rg(self, pattern: str, path: str | list[str], limit: int, offset: int,
                          order: str = "discovery", rg_executable: Optional[str] = None) -> SearchResult:

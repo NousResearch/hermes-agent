@@ -506,6 +506,13 @@
   gap: 0.75rem;
 }
 
+/* A card dragged over a section outlines the section it would land in. */
+.agent-directory-group[data-drop-hover] {
+  border-radius: var(--portal-radius-surface);
+  outline: 1px dashed var(--portal-stroke-field);
+  outline-offset: 0.375rem;
+}
+
 .agent-directory-group-toggle {
   display: inline-flex;
   max-width: 100%;

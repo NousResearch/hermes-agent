@@ -1505,5 +1505,63 @@ describe('list session-scroll restore', () => {
         resize.restore()
       }
     })
+
+    it('smoothly animates a historical EOF jump instead of instantly following the live tail', async () => {
+      const resize = installRecordingResizeObserver()
+
+      try {
+        const { container } = render(<HistoricalJumpHarness onReturnToLatest={vi.fn()} />)
+        await settleScroll(10)
+        const vp = viewportEl(container)
+        // Downward-scrolled historical page: the library still considers itself
+        // bottom-locked until the jump clears that lock.
+        expect(vp.scrollTop).toBeGreaterThanOrEqual(SCROLL_H - CLIENT_H - 1)
+
+        scrollToBottomCalls.length = 0
+        act(() => requestScrollToBottom())
+        expect(scrollToBottomCalls).toHaveLength(0)
+
+        scrollHeightValue += 1000
+        act(() => {
+          container.querySelector<HTMLButtonElement>('[data-testid="history-live"]')?.click()
+        })
+
+        // The live tail's ResizeObserver fires in the commit window.
+        act(() => resize.deliverContentResize())
+        await settleScroll(3)
+
+        expect(requestedAnimation(scrollToBottomCalls.at(-1))).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+        // An instant resize follow would already be pinned at the new bottom.
+        expect(vp.scrollTop).toBeLessThan(SCROLL_H + 1000 - CLIENT_H - 100)
+      } finally {
+        resize.restore()
+      }
+    })
+
+    it('does not start a second spring when a mid-jump commit changes the transcript', async () => {
+      const sessionKey = 'duplicate-spring'
+      saveThreadScrollPosition(sessionKey, { fromBottom: 900, kind: 'offset' })
+      const { container, rerender } = render(
+        <ScrollHarness messages={sessionMessages(sessionKey)} sessionKey={sessionKey} />
+      )
+      await settleScroll(10)
+      const vp = viewportEl(container)
+
+      scrollToBottomCalls.length = 0
+      act(() => requestScrollToBottom())
+      await settleScroll(6)
+
+      expect(vp.scrollTop).toBeGreaterThan(SCROLL_H - CLIENT_H - 900)
+      expect(vp.scrollTop).toBeLessThan(SCROLL_H - CLIENT_H - 100)
+      expect(scrollToBottomCalls).toHaveLength(1)
+      expect(requestedAnimation(scrollToBottomCalls[0])).toBe(THREAD_JUMP_SMOOTH_SCROLL)
+
+      // Growing the transcript changes structuralSignature/renderBudget while
+      // the first spring is still in flight; the commit must not spawn another.
+      rerender(<ScrollHarness messages={sessionMessages(sessionKey, 2)} sessionKey={sessionKey} />)
+      await settleScroll(3)
+
+      expect(scrollToBottomCalls).toHaveLength(1)
+    })
   })
 })

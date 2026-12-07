@@ -645,11 +645,13 @@ function useThreadJumpStarter({
 function useThreadJumpToLatest({
   isHistorical,
   returnToLatest,
-  startJump
+  startJump,
+  stopScroll
 }: {
   isHistorical: boolean
   returnToLatest?: () => void
   startJump: (animation: Animation) => void
+  stopScroll: () => void
 }): () => void {
   const pendingAnimationRef = useRef<Animation | null>(null)
   const takePendingAnimation = useCallback(() => {
@@ -664,19 +666,22 @@ function useThreadJumpToLatest({
 
     if (isHistorical) {
       // returnToLatest only queues a React selection change. Running the spring
-      // in this tick would measure the historical page, whose targetScrollTop
-      // pins to the current offset, so the library would abort on frame 0 as an
-      // instant jump. Defer until the live tail actually commits.
+      // in this tick would measure the historical page, whose scrollTop the
+      // jump returns unchanged. Clear the old bottom lock first so the library
+      // does not instantly follow the incoming page, then finish on commit.
       pendingAnimationRef.current = animation
+      stopScroll()
       returnToLatest?.()
 
       return
     }
 
     startJump(animation)
-  }, [isHistorical, returnToLatest, startJump])
+  }, [isHistorical, returnToLatest, startJump, stopScroll])
 
-  useEffect(() => {
+  // Layout effect, not effect: arm the spring in the same commit that mounts
+  // the live tail, before its ResizeObserver and before paint.
+  useLayoutEffect(() => {
     if (isHistorical || pendingAnimationRef.current == null) {
       return
     }
@@ -987,7 +992,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const windowCommitRef = useRef<string | null>(null)
   const jumpRestoreRef = useRef<((animation: Animation) => unknown) | null>(null)
   const { smoothJumpRef, startJump } = useThreadJumpStarter({ jumpRestoreRef, scrollToBottomUnlessSelecting })
-  const requestToLatest = useThreadJumpToLatest({ isHistorical, returnToLatest, startJump })
+  const requestToLatest = useThreadJumpToLatest({ isHistorical, returnToLatest, startJump, stopScroll })
   const isRunning = useAuiState(s => s.thread.isRunning)
   // Read by the resize-pin callback so a turn boundary doesn't rebuild its
   // scroll listener and ResizeObserver.
@@ -1525,16 +1530,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
       const instant = animation === 'instant'
 
-      // The library owns scrollTop for a smooth jump — writing the target here
-      // would be the snap this control is meant to avoid. An instant jump (the
-      // reduced-motion fallback) still pins synchronously. Once the spring
-      // settles, late growth re-pins instantly like any other automatic follow.
+      // The library owns scrollTop for a smooth jump. A mid-jump commit must
+      // not start a second spring competing with the one already running; the
+      // armed jump's resize protection only re-pins after it settles.
       applyRestoreRef.current = () => {
-        if (instant || smoothJumpRef.current === 0) {
-          applyTarget(el)
-        } else {
-          void scrollToBottomUnlessSelecting({ animation })
+        if (!instant && smoothJumpRef.current > 0) {
+          return
         }
+
+        applyTarget(el)
       }
 
       loadSettledRef.current = true

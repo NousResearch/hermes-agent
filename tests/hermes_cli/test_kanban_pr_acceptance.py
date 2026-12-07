@@ -347,3 +347,128 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+# --- plan-gated 403: a Free-plan private repo's branch policy is unreadable for every login ---
+
+@pytest.fixture
+def plan_gate(tmp_path, monkeypatch):
+    """gh shim whose branch-policy read fails the way a Free-plan private repo does.
+
+    ``state["rules"]`` selects the /rules/branches behaviour: "plan" (the
+    plan-gated 403), "forbidden" (an ordinary 403), "no-login" (gh exit 4) or
+    "ok" (empty rulesets). The GraphQL PR read always succeeds, so a denial
+    surfaces at the branch-policy endpoint exactly as in the incident.
+    """
+    behaviour = tmp_path / "behaviour.json"
+
+    class _State(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            behaviour.write_text(json.dumps(self))
+
+    state = _State(rules="plan",
+                   required=[{"context": "required", "app": {"databaseId": 1}}])
+    behaviour.write_text(json.dumps(state))
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    gh = shim / "gh"
+    gh.write_text('''\
+#!__PY__
+import json, pathlib, sys
+state = json.loads(pathlib.Path(__BEH__).read_text())
+endpoint = sys.argv[2]
+if endpoint == "graphql":
+    print(json.dumps({"data": {"repository": {"pullRequest": {
+        "headRefOid": "a" * 40, "baseRefName": "main", "state": "OPEN",
+        "baseRef": {"branchProtectionRule": {"requiredStatusChecks": state["required"]}}}}}}))
+    sys.exit(0)
+if "/rules/branches/" in endpoint:
+    mode = state["rules"]
+    if mode == "plan":
+        sys.stderr.write("gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\\n")
+        sys.exit(1)
+    if mode == "forbidden":
+        sys.stderr.write("gh: Resource not accessible by integration (HTTP 403)\\n")
+        sys.exit(1)
+    if mode == "no-login":
+        sys.stderr.write("gh: To use GitHub CLI, set the GH_TOKEN environment variable.\\n")
+        sys.exit(4)
+    print(json.dumps([[]]))
+    sys.exit(0)
+if "/check-runs" in endpoint:
+    print(json.dumps([{"total_count": 1, "check_runs": [{"id": 42, "name": "required",
+        "head_sha": "a" * 40, "app": {"id": 1}, "status": "completed",
+        "conclusion": "success", "html_url": "https://github.com/acme/repo/actions/runs/42"}]}]))
+    sys.exit(0)
+if "/statuses" in endpoint:
+    print(json.dumps([[]]))
+    sys.exit(0)
+if "/pulls/" in endpoint:
+    print(json.dumps({"head": {"sha": "a" * 40}, "base": {"ref": "main"}, "state": "open"}))
+    sys.exit(0)
+sys.exit(4)
+'''.replace("__PY__", sys.executable).replace("__BEH__", repr(str(behaviour))))
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    kb.init_db()
+    yield state
+
+
+def test_plan_gated_403_is_classified_plan(plan_gate):
+    """A plan-gated 403 on the branch-policy read is a plan limit, not an identity
+    failure: classification `plan`, ok False, and recovery names the real options
+    (upgrade / public / local-only) instead of credentials that already work."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    plan_gate["rules"] = "plan"
+    receipt = collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "plan"
+    assert "Upgrade" in receipt["recovery"]
+    assert "public" in receipt["recovery"]
+    assert "local-only" in receipt["recovery"]
+    assert "credential" in receipt["recovery"]
+    # Privacy: only the minimal status + endpoint is persisted, never gh's stderr.
+    assert "gh:" not in receipt["detail"] and "documentation_url" not in receipt["detail"]
+    assert "rules/branches" in receipt["detail"]
+
+
+def test_ordinary_403_stays_auth(plan_gate):
+    """A plain 403 without the plan-gate phrase is still an identity problem."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    plan_gate["rules"] = "forbidden"
+    receipt = collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "auth"
+
+
+def test_gh_exit_4_stays_auth(plan_gate):
+    """gh's authentication-required exit stays `auth`."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    plan_gate["rules"] = "no-login"
+    receipt = collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "auth"
+    assert "no login" in receipt["detail"]
+
+
+def test_empty_required_refusal_and_success_path_unchanged(plan_gate):
+    """The empty-required refusal text and the success classification are unchanged."""
+    from hermes_cli.kanban_pr_acceptance import collect_acceptance
+
+    plan_gate["rules"] = "ok"
+    plan_gate["required"] = []
+    empty = collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert empty["ok"] is False
+    assert empty["classification"] == "missing"
+    assert "No repository-required checks are configured" in empty["detail"]
+
+    plan_gate["required"] = [{"context": "required", "app": {"databaseId": 1}}]
+    success = collect_acceptance("acme/repo", "https://github.com/acme/repo/pull/7")
+    assert success["ok"] is True
+    assert success["classification"] == "success"
+    assert success["checks"][0]["classification"] == "success"

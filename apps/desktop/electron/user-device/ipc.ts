@@ -17,8 +17,24 @@ import { readUserDeviceSettings, USER_DEVICE_SETTINGS_FILE, writeUserDeviceSetti
 
 export const USER_DEVICE_CHANGED_CHANNEL = 'hermes:user-device:changed'
 
-/** Never hand the agent the app's secrets or the package manager's dev env. */
-const STRIPPED_ENV = [/_API_KEY$/i, /^npm_config_/, /^npm_package_/, /^pnpm_config_/, /^ELECTRON_/]
+/**
+ * Never hand the agent the app's secrets or the package manager's dev env: anything named like a
+ * credential (tokens, secrets, passwords, keys), the app's own HERMES_* settings (the remote
+ * connection token among them), and npm/pnpm/Electron launch state. PATH, HOME, locale stay.
+ */
+const STRIPPED_ENV = [
+  /TOKEN/i,
+  /SECRET/i,
+  /PASSWORD/i,
+  /PASSWD/i,
+  /CREDENTIAL/i,
+  /_KEY$/i,
+  /^HERMES_/i,
+  /^npm_config_/i,
+  /^npm_package_/i,
+  /^pnpm_config_/i,
+  /^ELECTRON_/i
+]
 
 export function deviceExecEnv(
   base: NodeJS.ProcessEnv,

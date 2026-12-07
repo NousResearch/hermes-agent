@@ -24,7 +24,6 @@ from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
-from tools.computer_use.cua_backend_device import device_backend, device_task_for
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +199,12 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
             if (cached := _backends.get(sid)) is None:
                 # device="user": the user's computer's driver, through its device environment
-                backend = device_backend(device_task, permission_mode) if device_task else _new_backend(permission_mode)
+                if device_task:
+                    # health: allow PLC0415 -- like _new_backend: the cua_backend chain (POSIX-only imports) loads at call time
+                    from tools.computer_use.cua_backend_device import device_backend
+                    backend = device_backend(device_task, permission_mode)
+                else:
+                    backend = _new_backend(permission_mode)
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
                 return _install_backend(sid, backend, permission_mode)
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
@@ -308,6 +312,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
+    from tools.user_device.binding import device_task_for
     call = contextlib.ExitStack()
     try:
         backend = call.enter_context(_backend_for_call(session_id, device_task_for(kwargs.get("task_id"))))

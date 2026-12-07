@@ -60,3 +60,9 @@ def register_env_route(env_task_id: str, route: DeviceRoute) -> None:
 def env_route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
     """The route of a device task key (the task id a ``device="user"`` call runs under), else None."""
     return route_for_env_key(_qualify_task_key(task_id)) if task_id else None
+
+
+def device_task_for(task_id) -> Optional[str]:
+    """*task_id* when it is a ``device="user"`` call's device task key (the dispatch swapped it in), else None."""
+    task = str(task_id or "")
+    return task if task and env_route_for_task(task) is not None else None

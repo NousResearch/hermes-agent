@@ -173,12 +173,6 @@ class DeviceCuaBackend(CuaDriverBackend):
         return True
 
 
-def device_task_for(task_id: Any) -> str | None:
-    """*task_id* when it is a ``device="user"`` call's device task key (the dispatch swapped it in), else None."""
-    task = str(task_id or "")
-    return task if task and env_route_for_task(task) is not None else None
-
-
 def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
     """A backend driving the user's computer behind *device_task*, through that task's device environment
     (the same one the terminal and file tools use; each call carries the tool call's grant)."""

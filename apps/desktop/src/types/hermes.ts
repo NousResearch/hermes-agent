@@ -600,6 +600,9 @@ export interface PaginatedSessions {
   errors?: Array<{ profile: string; error: string }>
   /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
   storage?: Record<string, 'corrupt'>
+  /** The lower-cased search `/api/profiles/sessions` matched these rows against; absent when the
+   *  request had none or the server predates server-side search. */
+  search?: string
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]

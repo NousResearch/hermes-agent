@@ -194,9 +194,15 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
     return rotated, await once(rotated)
 
 
+#: Names THIS relay's own refusal (its ``error`` code) on the answer. A relayed machine's response keeps
+#: only ``_KEEP_RESPONSE`` headers, so a machine can send the same 409 body but never this mark: the
+#: browser trusts a refusal (``cloud_signin_required`` and the sign-in prompt) only when it is set.
+RELAY_REFUSAL_HEADER = "X-Hermes-Relay-Refusal"
+
+
 def _refusal(error: str, connection_id: str, detail: str, status: int, **extra: str) -> JSONResponse:
     return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail, **extra},
-                        status_code=status)
+                        status_code=status, headers={RELAY_REFUSAL_HEADER: error})
 
 
 @router.api_route(_PREFIX + "{connection_id}/{path:path}", methods=_METHODS)

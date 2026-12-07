@@ -244,6 +244,9 @@
     --ui-cyan: #4c7f8c;
     --ui-blue: #0053fd;
     --ui-purple: #9e94d5;
+    /* Classic's warning ink, read by the `ds-warning` status utility (tokens/tailwind.css) outside
+       the redesign. --ui-yellow is a chart hue, too pale for 0.7rem text on a light card. */
+    --ui-status-warning: #b45309;
     --context-usage-system: color-mix(in srgb, var(--ui-base) 55%, transparent);
     --context-usage-tools: var(--ui-purple);
     --context-usage-rules: var(--ui-green);
@@ -609,6 +612,7 @@
     --ui-red: #e75e78;
     --ui-green: #55a583;
     --ui-cyan: #6f9ba6;
+    --ui-status-warning: #fbbf24;
     --ui-diff-add-foreground: color-mix(in srgb, var(--ui-green) 62%, #fff);
     --ui-diff-remove-foreground: color-mix(in srgb, var(--ui-red) 62%, #fff);
 
@@ -1445,6 +1449,18 @@
     [tabindex]:not([tabindex='-1'])
   ) {
   -webkit-app-region: no-drag;
+}
+
+/* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
+   it closes; Radix's scroll lock marks the body for exactly that span. The OS
+   hit-tests window-drag regions before the page sees the click, so a press on
+   a drag strip (the empty part of a tab bar, the titlebar band) moved the
+   window and never reached the layer's outside-click dismiss: the menu stayed
+   open. Nothing drags the window while such a layer is up. */
+body[data-scroll-locked] *,
+body[data-scroll-locked] *::before,
+body[data-scroll-locked] *::after {
+  -webkit-app-region: no-drag !important;
 }
 
 /* Button variant styling lives entirely in the cva in components/ui/button.tsx

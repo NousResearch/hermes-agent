@@ -1402,8 +1402,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] .portal-tab-overflow-close {
   display: grid;
   place-items: center;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
+  inline-size: var(--portal-target-min);
+  block-size: var(--portal-target-min);
   border-radius: var(--portal-radius-control);
   color: var(--portal-text-secondary);
   cursor: pointer;

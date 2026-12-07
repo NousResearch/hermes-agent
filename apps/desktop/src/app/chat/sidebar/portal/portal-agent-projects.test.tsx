@@ -8,10 +8,12 @@ import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
 import { AppContextMenu } from '@/app/context-menu/app-context-menu'
 import { $contextMenu } from '@/app/context-menu/store'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { ConfirmHost } from '@/components/confirm-host'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $confirmRequest } from '@/store/confirm'
 import type * as GatewayStore from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
@@ -189,6 +191,7 @@ afterEach(() => {
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
+  $confirmRequest.set(null)
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -477,7 +480,8 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
 
     expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
       claimPendingProject: true,
-      profile: 'default'
+      profile: 'default',
+      route: null
     })
   })
 
@@ -670,6 +674,7 @@ describe('PortalAgentProjects reordering', () => {
                 searching={false}
                 sessionsByProject={new Map()}
               />
+              <ConfirmHost />
             </div>
           </TooltipProvider>
         </MemoryRouter>

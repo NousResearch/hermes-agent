@@ -23,8 +23,11 @@ import { runGatewayRestart } from '@/store/system-actions'
 import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { MaintenancePanel } from '../../command-center/maintenance'
 import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from '../gateway-autostart-setting'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { SETTING_IDS, settingElementId } from '../settings-manifest'
+import { useSettingDeepLink } from '../use-setting-deep-link'
 
 import { SystemStatusItemsContext } from './status-items-context'
 
@@ -322,8 +325,11 @@ const LOGS_ANCHOR = 'logs'
 export function SystemSettings() {
   const { t } = useI18n()
   const cc = t.commandCenter
+  const autostartShown = useGatewayAutostartShown()
   const { hash, key } = useLocation()
   const [logsOpen, setLogsOpen] = useState(hash === `#${LOGS_ANCHOR}`)
+
+  useSettingDeepLink('system')
 
   useEffect(() => {
     if (hash !== `#${LOGS_ANCHOR}`) {
@@ -341,6 +347,15 @@ export function SystemSettings() {
       <SettingsPageDescription>{cc.sectionEntries.system.detail}</SettingsPageDescription>
       <SettingsOverview>
         <SystemStatusSection />
+        {autostartShown && (
+          <SettingsGroup title={t.gatewayAutostart.sectionTitle}>
+            <SettingsCard>
+              <div id={settingElementId(SETTING_IDS.system.gatewayAutostart)}>
+                <GatewayAutostartSetting />
+              </div>
+            </SettingsCard>
+          </SettingsGroup>
+        )}
         <SettingsGroup title={cc.troubleshooting}>
           <SettingsCard>
             <div className="global-settings-card-body py-4">

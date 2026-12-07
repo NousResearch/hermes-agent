@@ -4,6 +4,7 @@ import { type FC, useState } from 'react'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
+import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
@@ -60,9 +61,13 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
       </div>
       {open &&
         (process ? (
-          <LogView className="mt-2 max-h-80 overscroll-x-contain overscroll-y-auto">{report}</LogView>
+          // A cron/background report is only on screen because the reader opened
+          // it, so it renders at its natural height. A capped inner scroller here
+          // trapped long job output in a box the reader could not expand
+          // (HADESK-575); collapsing the row is the way back.
+          <LogView className="mt-2" data-slot="aui_background-report">{report}</LogView>
         ) : (
-          <div className="mt-2 max-h-80 min-w-0 max-w-full overflow-auto overscroll-x-contain overscroll-y-auto wrap-anywhere">
+          <div className="mt-2 min-w-0 max-w-full wrap-anywhere" data-slot="aui_background-report">
             <MarkdownTextContent isRunning={false} text={report} />
           </div>
         ))}
@@ -177,23 +182,9 @@ export const SystemMessage: FC = () => {
   if (reviewNote?.groups) {
     const { label, detail } = reviewCopy(reviewNote.groups, locale)
 
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 max-w-full items-start gap-1.5 self-start py-0.5"
-        data-role="system"
-        data-slot="aui_system-message-root"
-      >
-        <span className="tool-memory-legendary-glyph flex h-(--conversation-line-height) w-3.5 shrink-0 items-center justify-center">
-          <ToolIcon className="text-(--tool-memory-legendary-icon)" name="brain" size="0.875rem" />
-        </span>
-        <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-title shrink-0 text-transparent')}>
-          {label}
-        </span>
-        {detail && (
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-meta min-w-0 wrap-anywhere')}>{detail}</span>
-        )}
-      </MessagePrimitive.Root>
-    )
+    // A newly arriving review plays its one-shot entrance (HADESK-590); every
+    // other mount renders the same row settled.
+    return <ReviewNote detail={detail} label={label} />
   }
 
   const steerNote = text.match(STEER_NOTE_RE)

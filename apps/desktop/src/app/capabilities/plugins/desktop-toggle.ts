@@ -11,7 +11,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { TOOLSETS_QUERY_KEY } from '../toolsets/toolsets-data'
 
 /** The one desktop-plugin switch, shared by the Plugins inventory, the agent's
- *  Plugins page and its Add-ons collection. #96969: when the feature's
+ *  Plugins page and its Plugins collection. #96969: when the feature's
  *  agent-side tools live in a toolset (the built-in Kanban board has no
  *  agent-plugin half), the switch flips that per-profile opt-in with the panel,
  *  through the same PUT /api/tools/toolsets/{name} the Toolsets tab uses. The

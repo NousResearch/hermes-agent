@@ -38,6 +38,8 @@ import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
 import { installClipboardShim } from './lib/clipboard'
+import { listenForCloudSignIn } from './lib/cloud-signin'
+import { installImeEscapeGuard } from './lib/ime'
 import { installPortalBootAttributes } from './lib/portal-boot'
 import { queryClient } from './lib/query-client'
 import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
@@ -52,6 +54,12 @@ import { isAuxiliaryWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
+// Desktop and the Webapp: a Cloud machine's refused Nous login, met by a request the user made,
+// shows the one sign-in prompt.
+listenForCloudSignIn()
+// Before any component mounts its own keydown listener: an IME's Escape cancels
+// the conversion and must not also close the dialog or menu being typed into.
+installImeEscapeGuard()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
 // theme's computed colors inlined; without this guard a dark-theme selection
 // pastes as near-white text into light-background targets.

@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { recordIaAction } from '@/store/ia-metrics'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -147,7 +148,10 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                 description={copy.artworkDescription}
                 id={settingElementId(ids.artwork)}
                 label={copy.artwork}
-                onChange={setArtworkShown}
+                onChange={shown => {
+                  setArtworkShown(shown)
+                  recordIaAction(shown ? 'ia.theme_pick.art_default' : 'ia.theme_pick.art_none')
+                }}
               />
             )}
           </SettingsCard>

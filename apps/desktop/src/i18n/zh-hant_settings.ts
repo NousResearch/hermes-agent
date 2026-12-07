@@ -138,6 +138,7 @@ export const zhHantSettings = {
       keybinds: '鍵盤快捷鍵',
       keysTools: '工具',
       keysSettings: '設定',
+      keysCustom: '自訂',
       mcp: 'MCP',
       archivedChats: '已封存對話',
       sessions: '工作階段',
@@ -194,6 +195,14 @@ export const zhHantSettings = {
       optional: '（選填）',
       createdOn: date => `新增於 ${date}`,
       deleteAction: '移除已儲存項目',
+      editAction: '編輯已儲存項目',
+      editTitle: '編輯已儲存項目',
+      editDescription: '已儲存的密鑰不會再次顯示。將密鑰欄位留空即可保留已儲存的值。',
+      editConfirm: '儲存變更',
+      saving: '正在儲存…',
+      updated: '已更新儲存項目',
+      keepSecretPlaceholder: '留空則保持不變',
+      editUnsupported: '此版本的 Hermes 尚無法編輯已儲存項目。請更新 Hermes，或刪除此項目後重新新增。',
       otpField: '驗證器金鑰',
       otpPlaceholder: 'Base32 金鑰或 otpauth:// 連結',
       otpHint: '啟用兩步驟驗證時網站顯示的「設定金鑰」。儲存後 Hermes 會自動產生驗證碼。',
@@ -1092,7 +1101,16 @@ export const zhHantSettings = {
     keys: {
       loading: '正在載入 API 金鑰和憑證...',
       failedLoad: 'API 金鑰載入失敗',
-      empty: '此類別尚未有任何設定。'
+      empty: '此類別尚未有任何設定。',
+      customTitle: '自訂金鑰',
+      customHint:
+        '.env 中、Hermes 本身未定義的環境變數。可用於技能、指令碼、MCP 伺服器或你自己的工具。',
+      addCustomKey: '新增自訂金鑰',
+      customKeyName: '變數名稱',
+      customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
+      customKeyExists: '已存在同名的變數。',
+      invalidKeyName: '僅能使用字母、數字和底線（必須以字母或底線開頭）。',
+      add: '新增'
     },
     search: {
       placeholder: '搜尋所有設定...',

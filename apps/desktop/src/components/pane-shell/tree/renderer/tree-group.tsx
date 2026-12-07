@@ -82,6 +82,7 @@ import {
   hideOnlyZoneTabs,
   hostsSessionDropTarget,
   isCollapsePane,
+  isLastShownInGroup,
   isSessionStripPane,
   NEW_SESSION_DRAG,
   noteActiveTreeGroup,
@@ -129,6 +130,7 @@ function ZoneMenu({
   minimizeLabel,
   minimized,
   nodeId,
+  onStripGap,
   stripVisible,
   tabMenuPrefix,
   stripless = false,
@@ -146,6 +148,10 @@ function ZoneMenu({
   minimizeLabel?: string
   minimized?: boolean
   nodeId: string
+  /** The right-click landed on the strip's empty space, not on a tab: the menu
+   *  is the zone's own, so no tab's verbs (its domain rows, Reload, Close,
+   *  Close others / to the right) ride along. */
+  onStripGap?: () => boolean
   /** Whether the strip is on screen — the Hide/Show row toggles against what
    *  the user can see, not against the stored mode (a zone on auto has none). */
   stripVisible?: boolean
@@ -170,34 +176,57 @@ function ZoneMenu({
   // Resolved at render: the menu mounts on open, after the right-click set
   // menuPane — so an uncloseable target hides Close instead of offering a
   // dead action, and the counts describe the chip actually clicked.
-  const items = (kit: MenuKit) => {
-    const paneId = closable?.()
+  // What the menu holds for the press that opened it, read at open time (the
+  // same no-subscription contract as `targetPane`).
+  const plan = () => {
+    const gap = onStripGap?.() ?? false
+    const paneId = gap ? undefined : closable?.()
     const targetId = targetPane()
+    const tabCounts = treeTabCloseTargets(targetId)
+    const counts = gap ? { ...tabCounts, others: 0, right: 0 } : tabCounts
+    const closeRows = !((stripless || gap) && paneId === undefined && !counts.all && !counts.others && !counts.right)
+    // The zone's last visible tab gets no Hide row: the setter refuses it.
+    const hideOnly = hideOnlyZoneTabs(nodeId).filter(tab => tab.hidden || !isLastShownInGroup(tab.id))
 
-    const prefix = tabMenuPrefix?.(kit)
+    return { closeRows, counts, gap, hideOnly, paneId, targetId }
+  }
+
+  // A press with nothing to offer (the gap of a strip whose only tab is
+  // pinned, in a zone that cannot minimize) opens no menu: it used to open an
+  // empty one. Every row below except these is the targeted tab's, so a tab
+  // press always has some.
+  const hasRows = () => {
+    const { closeRows, gap, hideOnly } = plan()
+
+    return !gap || closeRows || hideOnly.length > 0 || !stripless || minimizable || includeAppActions
+  }
+
+  const items = (kit: MenuKit) => {
+    const { closeRows, counts, gap, hideOnly, paneId, targetId } = plan()
+
+    const prefix = gap ? null : tabMenuPrefix?.(kit)
 
     return (
       <>
         {prefix}
         {prefix ? <kit.Separator /> : null}
-        {renderActionItem(kit, {
-          icon: 'refresh',
-          label: t.zones.reload,
-          onSelect: () => reloadTreePane(targetId)
-        })}
+        {!gap &&
+          renderActionItem(kit, {
+            icon: 'refresh',
+            label: t.zones.reload,
+            onSelect: () => reloadTreePane(targetId)
+          })}
         {(() => {
-          const counts = treeTabCloseTargets(targetId)
-
-          if (stripless && paneId === undefined && !counts.all && !counts.others && !counts.right) {
+          if (!closeRows) {
             return null
           }
 
           return (
             <>
-              <kit.Separator />
+              {!gap && <kit.Separator />}
               {paneTabCloseItems(kit, {
                 counts,
-                hideDisabled: stripless,
+                hideDisabled: stripless || gap,
                 onClose: paneId !== undefined ? () => closeTabPane(paneId) : undefined,
                 onCloseAll: () => {
                   // Persist-close session tiles first so Bot Mode cannot
@@ -215,8 +244,6 @@ function ZoneMenu({
           // Show/hide rows for the zone's hide-only chrome tabs (sessions /
           // Bots) — their Close replacement. Resolved when the menu OPENS,
           // same no-subscription contract as the close-verb counts above.
-          const hideOnly = hideOnlyZoneTabs(nodeId)
-
           if (hideOnly.length === 0) {
             return null
           }
@@ -275,7 +302,11 @@ function ZoneMenu({
   // `w-40` clips the spelled-out chord (`Ctrl+Alt+T`) under the menu's
   // overflow-x-hidden. Size to the row; `min-w-40` keeps the short rows.
   return (
-    <ActionsContextMenu allowOpen={allowOpen} contentClassName="w-max min-w-40" items={items}>
+    <ActionsContextMenu
+      allowOpen={() => (allowOpen?.() ?? true) && hasRows()}
+      contentClassName="w-max min-w-40"
+      items={items}
+    >
       {children}
     </ActionsContextMenu>
   )
@@ -537,6 +568,27 @@ function tabPinnedFlag(pinned: boolean): true | undefined {
   return pinned ? true : undefined
 }
 
+interface ZoneMenuHit {
+  chip?: string
+  /** On the strip but on no chip (the gap between or after the tabs): the
+   *  menu is the zone's, not the active tab's. */
+  stripGap: boolean
+}
+
+/** What a right-click in a zone landed on. A touch/pen hold opens the menu
+ *  from a pointer timer with no contextmenu, so its press resolves it too.
+ *  Presses inside the zone's PORTALED menu bubble through React as well and
+ *  must not retarget it (a tap on Close would close the active tab): null. */
+function zoneMenuHit(target: EventTarget, zone: HTMLElement | null): ZoneMenuHit | null {
+  if (!(target instanceof Element) || !zone?.contains(target)) {
+    return null
+  }
+
+  const chip = target.closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined
+
+  return { chip, stripGap: chip === undefined && Boolean(target.closest('[data-zone-tabstrip]')) }
+}
+
 function canShowNewTab(newTab: unknown, hideNewTab?: boolean): boolean {
   return Boolean(newTab) && !hideNewTab
 }
@@ -591,12 +643,20 @@ export function TreeGroup({
   const measuredBelowControls = usePanelTitlebar(ref, topEdge && !portal, Boolean(node.minimized))
   // The chip under the last right-click — the pane the zone menu's Split
   // actions carry into the new zone (header background = the active pane).
-  // STATE, not a ref: the menu items (incl. Close's visibility) are JSX
-  // evaluated during THIS component's render — a ref write on right-click
-  // doesn't re-render, so the menu showed the PREVIOUS target's items (Close
-  // missing on an inactive tile tab whose zone-active was the uncloseable
-  // workspace).
-  const [menuPane, setMenuPane] = useState<string | undefined>(undefined)
+  // Read through the ref: Radix asks the open veto inside the same
+  // right-click, before any state commits. The state write still re-renders
+  // the zone, so a right-click on another chip while the menu is open shows
+  // THAT chip's rows rather than the previous target's.
+  const menuHitRef = useRef<ZoneMenuHit>({ stripGap: false })
+  const [, setMenuHit] = useState(menuHitRef.current)
+  const noteMenuHit = (target: EventTarget) => {
+    const hit = zoneMenuHit(target, ref.current)
+
+    if (hit) {
+      menuHitRef.current = hit
+      setMenuHit(hit)
+    }
+  }
   const panes = useContributions('panes')
   const stableHosts = useStablePaneHosts()
   // Coarse drag flag only (set once at drag start/end). The per-frame drop
@@ -751,7 +811,7 @@ export function TreeGroup({
   // (measured: TreeGroup 180 renders cascading into ChatView/Thread/TileChat
   // at ~4.5s each, holding the drag at ~3fps). The menu's items are resolved
   // when it OPENS, so they read the tree with `.get()` at that moment instead.
-  const targetPane = () => menuPane ?? activeId
+  const targetPane = () => menuHitRef.current.chip ?? activeId
 
   // Close targets the right-clicked chip (falling back to the active pane);
   // panes that declare `uncloseable` (the main workspace) or `hideOnly`
@@ -811,6 +871,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
+    onStripGap: () => menuHitRef.current.stripGap,
     stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
@@ -827,9 +888,8 @@ export function TreeGroup({
       // every one of them — otherwise a right-click off the strip reused the
       // PREVIOUS target, and landing on the uncloseable workspace dropped
       // Close from the menu for a pane that closes fine.
-      onContextMenu={e => {
-        setMenuPane((e.target as HTMLElement).closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined)
-      }}
+      onContextMenuCapture={e => noteMenuHit(e.target)}
+      onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >

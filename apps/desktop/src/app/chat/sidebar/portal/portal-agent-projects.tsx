@@ -6,7 +6,6 @@ import { $contextMenu } from '@/app/context-menu/store'
 import { ActionsContextMenu, ActionsMenu, type MenuKit } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -14,6 +13,7 @@ import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { confirm } from '@/store/confirm'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -534,7 +534,6 @@ function PortalProjectRow({
   const collapsedLive = useCollapsedLiveSummary(open, sessions)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [draft, setDraft] = useState(project.name)
   const suppressCloseFocusRef = useRef(false)
 
@@ -626,10 +625,21 @@ function PortalProjectRow({
     notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
   }
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     deletePortalProjectSynced(owner, project)
     notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
   }
+
+  // One shell-level confirm host keeps the question alive across the narrow
+  // breakpoint, where this row (and its sidebar) unmounts.
+  const requestDelete = () =>
+    void confirm({
+      confirmLabel: p.menuDelete,
+      description: p.deleteConfirm,
+      destructive: true,
+      onConfirm: confirmDelete,
+      title: copy.deleteConfirmTitle(project.name)
+    })
 
   const requestRename = () => {
     suppressCloseFocusRef.current = true
@@ -656,7 +666,7 @@ function PortalProjectRow({
     onCloseAutoFocus: onMenuCloseAutoFocus,
     onCopyPath: copyProjectPath,
     onMove,
-    onRequestDelete: () => setConfirmDeleteOpen(true),
+    onRequestDelete: requestDelete,
     onRequestRename: requestRename,
     onStartChat: startChatInProject,
     owner,
@@ -719,15 +729,6 @@ function PortalProjectRow({
         </div>
       </ActionsContextMenu>
 
-      <ConfirmDialog
-        confirmLabel={p.menuDelete}
-        description={p.deleteConfirm}
-        destructive
-        onClose={() => setConfirmDeleteOpen(false)}
-        onConfirm={confirmDelete}
-        open={confirmDeleteOpen}
-        title={copy.deleteConfirmTitle(project.name)}
-      />
 
       <ProjectChats
         hasDraftHere={hasDraftHere}

@@ -34,7 +34,10 @@ describe('agent settings routes', () => {
       'tab=config:appearance',
       'tab=billing',
       'tab=config:model&page=unknown',
-      'tab=agent:limits&page=desktop'
+      'tab=agent:limits&page=desktop',
+      // The Settings and Custom key sub-views only exist on the global Tools & Keys page.
+      'tab=keys&kview=settings',
+      'tab=keys&kview=custom'
     ]) {
       expect(resolveAgentSettingsSection(new URLSearchParams(route))).toBeNull()
     }
@@ -47,6 +50,7 @@ describe('agent settings routes', () => {
     ['providers', 'panel=settings&tab=providers'],
     ['limits', 'panel=settings&tab=config:advanced&page=terminal'],
     ['tools-advanced', 'panel=settings&tab=config:advanced&page=tools'],
+    ['tools-advanced', 'panel=settings&tab=keys&kview=tools'],
     ['browser', 'panel=settings&tab=vault&page=sources']
   ])('opens %s from the link shape app Settings and Capabilities write', (section, link) => {
     expect(resolveAgentSettingsSection(new URLSearchParams(`agentProfile=research&${link}`))).toBe(section)

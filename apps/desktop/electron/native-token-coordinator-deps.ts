@@ -33,7 +33,8 @@ import {
   isCloudAgentAccessLost,
   isCloudDiscoveryUnavailable,
   isCloudLoginRequired,
-  isCloudRateLimited
+  isCloudRateLimited,
+  isCloudSignInRequired
 } from './cloud-auth-errors'
 import { type NativeAccessTokenCoordinatorDeps, NativeAuthChangedError } from './native-access-token'
 import type { NativeTokenSet } from './native-oauth'
@@ -142,6 +143,7 @@ export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): 
     nowSeconds: deps.nowSeconds,
     tokenNeedsRefresh: deps.tokenNeedsRefresh,
     isRefreshAuthRejection: isNativeRefreshAuthRejection,
+    isSurfacedRejection: isCloudSignInRequired,
     // A cloud agent bearer has no refresh token but renews by re-exchange.
     canRefresh: (tokens, baseUrl) => deps.isCloudAgentUrl(baseUrl) || Boolean(tokens.refreshToken),
     refreshTokens: (baseUrl, tokens, context) =>

@@ -330,8 +330,7 @@ class TestSmartModeFiresHooks:
 
 
 def _capture_hooks(run):
-    """Run ``run()`` with the approval hook dispatch captured; drop the per-turn ids
-    every surface adds, so only the prompt payload is compared."""
+    """Capture approval hook dispatch, ignoring IDs tied to the turn or individual prompt."""
     captured = []
     with patch("hermes_cli.plugins.invoke_hook",
                side_effect=lambda name, **kw: captured.append((name, kw)) or []):
@@ -340,7 +339,7 @@ def _capture_hooks(run):
     # (tests/tools/test_human_input_hooks.py); this helper compares the approval pair.
     captured = [(name, kw) for name, kw in captured if not name.startswith("on_human_input_")]
     for _, kw in captured:
-        for key in ("turn_id", "tool_call_id", "session_id"):
+        for key in ("turn_id", "tool_call_id", "session_id", "request_id", "request_digest"):
             kw.pop(key, None)
     return result, captured
 

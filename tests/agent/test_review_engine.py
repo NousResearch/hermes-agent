@@ -462,3 +462,33 @@ def test_format_dispatch_note_sync_surfaces_error_and_bare_dict():
 
     bare = format_dispatch_note({"status": "completed", "summary": "## Solo\n\nok", "results": None}, "")
     assert "## Solo\n\nok" in bare
+
+
+def test_format_dispatch_note_sync_reads_the_child_status_for_an_interrupt():
+    """A reviewer interrupted before any text carries only ``status`` and the loop's placeholder."""
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+    result = {"final_response": "Operation interrupted.", "completed": False, "interrupted": True,
+              "messages": [{"role": "user", "content": "review"},
+                           {"role": "assistant", "content": "Operation interrupted."}]}
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+
+    note = format_dispatch_note({"status": "completed", "results": [entry]}, "")
+
+    assert "Review completed" not in note
+    assert "Review stopped early" in note and "interrupted" in note.split("results:", 1)[1].replace(
+        "Operation interrupted.", "")
+
+
+def test_format_dispatch_note_sync_keeps_the_stop_reason_past_the_cap():
+    reason = "no activity for 300s; it was stopped."
+    entry = {"task_index": 0, "status": "timeout", "summary": "## Long review\n" + "finding " * 1000, "error": reason}
+
+    note = format_dispatch_note({"status": "completed", "results": [entry]}, "")
+
+    assert note.endswith(f"⚠ Review stopped early: {reason}")
+    assert "## Long review" in note and len(note.split("results:\n", 1)[1]) <= 4000

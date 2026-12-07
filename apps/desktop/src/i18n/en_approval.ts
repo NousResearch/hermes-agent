@@ -53,9 +53,9 @@ export const enApproval: ApprovalCopy = {
     title: 'Schedule this job?',
     allowSession: 'Allow for this chat',
     alwaysAllowMenu: 'Always allow new jobs…',
-    alwaysTitle: 'Always allow new scheduled jobs?',
+    alwaysTitle: 'Always allow new jobs?',
     alwaysDescription:
-      'Hermes will create scheduled jobs without asking first. You can turn this back on by removing cron_create from command_allowlist in config.yaml.',
+      'Jobs Hermes suggests that only message you will save without asking first. Jobs that post anywhere else, and every change to a job, still ask. To be asked again, remove cron_create from command_allowlist in config.yaml.',
     timedOutSystemLine:
       'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
     editTitle: 'Change this job?',

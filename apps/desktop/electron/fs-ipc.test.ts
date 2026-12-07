@@ -115,7 +115,7 @@ describe('hermes:fs:logsRoot', () => {
 
 // The Files-pane editor saves through `hermes:fs:writeText`. A save that runs
 // out of disk space must keep the file's old text: truncate-then-write left
-// it empty (Claude Desktop v18.19841.1 fixed the same loss in its Files pane).
+// it empty.
 describe('hermes:fs:writeText', () => {
   const save = (target: string, text: string) => electron.handlers.get('hermes:fs:writeText')!({}, target, text)
 
@@ -168,5 +168,24 @@ describe('hermes:fs:writeText', () => {
     }
 
     expect(fs.readdirSync(dir).sort()).toEqual(['link.sh', 'real.sh'])
+
+    // A dangling link creates the file it names, and stays a link.
+    const dangling = path.join(dir, 'next.md')
+    fs.symlinkSync(path.join(dir, 'drafts', 'next.md'), dangling)
+    fs.mkdirSync(path.join(dir, 'drafts'))
+
+    await expect(save(dangling, 'draft\n')).resolves.toEqual({ path: dangling })
+    expect(fs.lstatSync(dangling).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(path.join(dir, 'drafts', 'next.md'), 'utf8')).toBe('draft\n')
+  })
+
+  it('saves a file whose name is already near the 255-byte limit', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'long-'))
+    const file = path.join(dir, `${'n'.repeat(245)}.md`)
+    fs.writeFileSync(file, 'old\n')
+
+    await expect(save(file, 'new\n')).resolves.toEqual({ path: file })
+    expect(fs.readFileSync(file, 'utf8')).toBe('new\n')
+    expect(fs.readdirSync(dir)).toEqual([path.basename(file)])
   })
 })

@@ -1,0 +1,22 @@
+{
+  "id": "com.hermes-agent.slash-bridge",
+  "name": "Hermes Slash Bridge",
+  "description": "Bridges Mattermost slash commands to Hermes agent instances via WebSocket. Allows any Hermes bot to register and handle slash commands natively without changes to the Hermes adapter.",
+  "homepage_url": "https://github.com/NousResearch/hermes-agent",
+  "support_url": "https://github.com/NousResearch/hermes-agent/issues",
+  "version": "0.1.0",
+  "min_server_version": "9.0.0",
+  "server": {
+    "executables": {
+      "linux-amd64": "server/dist/plugin-linux-amd64",
+      "linux-arm64": "server/dist/plugin-linux-arm64",
+      "darwin-amd64": "server/dist/plugin-darwin-amd64",
+      "darwin-arm64": "server/dist/plugin-darwin-arm64"
+    }
+  },
+  "settings_schema": {
+    "header": "Hermes Slash Bridge routes Mattermost slash commands to Hermes agent bots by posting the command as a regular message in the channel where it was invoked.",
+    "footer": "",
+    "settings": []
+  }
+}

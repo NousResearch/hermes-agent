@@ -36,8 +36,8 @@ The daemon listens on WebSocket at `ws://127.0.0.1:5225` by default.
 Keep `--temp-folder` on the **same filesystem** as `--files-folder`. Without
 `--temp-folder`, the daemon stages downloads in the system temp dir; on
 distros where `/tmp` is tmpfs (Fedora and derivatives, among others) the <!-- no-tmp: ok — names the system temp dir the daemon falls back to -->
-final cross-filesystem move fails silently and every received file wedges at
-100% with a 0-byte destination — no error is logged anywhere. If you set
+final cross-filesystem move of an XFTP download can fail, leaving the transfer
+stuck at 100% with an empty destination file. If you set
 `--files-folder`, also point `platforms.simplex.extra.files_folder` at the
 same path in `config.yaml` (see below).
 :::
@@ -88,7 +88,8 @@ platforms:
 The daemon reports received-attachment paths relative to its `--files-folder`
 and offers no API to query it, so without this setting incoming images and
 documents never reach the agent (the gateway logs one
-`relative file path ... but files_folder is unset` warning per session).
+`relative file path ... but files_folder is unset` warning each time the
+SimpleX adapter starts).
 
 ## Find your contact ID
 

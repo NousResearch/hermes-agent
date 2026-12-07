@@ -298,22 +298,20 @@
   padding-inline-end: 0;
 }
 
-.agent-overview-row + .agent-overview-screen-stopped {
-  border-top: 1px solid var(--portal-stroke-divider);
-}
-
 /* Start stands where the row's hover would bleed on the right, so that hover stops at the row. */
 .agent-overview-screen-stopped > .portal-row-bleed-hover::before {
+  inset-block: calc(-1 * var(--portal-card-pad-block));
   inset-inline-end: 0;
 }
 
-/* A running screen in the Screen row's place: the plugin's tile, on the rows' own rhythm. */
+/* A running screen in its own section: the plugin's tile, on the rows' own rhythm. */
 .agent-overview-screen {
   padding-block: 12px;
 }
 
-.agent-overview-row + .agent-overview-screen {
-  border-top: 1px solid var(--portal-stroke-divider);
+/* The tile is centred in the card rather than hugging its leading edge. */
+.agent-overview-screen .portal-agent-screen-thumbnail {
+  margin-inline: auto;
 }
 
 .portal-agent-screen-thumbnail {

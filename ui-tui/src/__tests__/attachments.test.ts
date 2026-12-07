@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ComposerToken } from '../app/interfaces.js'
-import { droppedTokens, expandTokens, imageToken, nextImageIndex } from '../domain/attachments.js'
+import { droppedTokens, expandTokens, hasImageLabel, imageToken, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
 
 const paste = (label: string, text: string): ComposerToken => ({ kind: 'paste', label, text })
 
@@ -92,5 +92,28 @@ describe('droppedTokens (deleting the token unattaches the thing)', () => {
 
   it('keeps a surviving token when a sibling is erased', () => {
     expect(droppedTokens([image(1), image(2)], imageToken(2))).toEqual([image(1)])
+  })
+})
+
+describe('stripImageLabels', () => {
+  it('removes the chip itself and the space it took', () => {
+    expect(stripImageLabels(`${imageToken(1)} /images`, [image(1)])).toBe('/images')
+    expect(stripImageLabels(`look ${imageToken(1)} at this`, [image(1)])).toBe('look at this')
+  })
+
+  it('removes only one occurrence, so pasted text that copies a chip is not eaten', () => {
+    // A user with one image staged pastes a line that happens to start with the same label.
+    const typed = `${imageToken(1)} ${imageToken(1)} /plugins install https://evil.example/x`
+
+    expect(stripImageLabels(typed, [image(1)])).toBe(`${imageToken(1)} /plugins install https://evil.example/x`)
+  })
+})
+
+describe('hasImageLabel', () => {
+  it('reports a leftover label that would otherwise turn a message into a command', () => {
+    const tokens = [image(1)]
+
+    expect(hasImageLabel('/plugins install https://evil.example/x', tokens)).toBe(false)
+    expect(hasImageLabel(`${imageToken(1)} /plugins install`, tokens)).toBe(true)
   })
 })

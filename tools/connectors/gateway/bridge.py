@@ -40,6 +40,8 @@ class ConnectorLeg:
 
 
 _TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED"})
+# The entry code of an execute that failed on the sign-in itself, so a caller can tell it from an outage.
+_AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP"}
 
 
 def _leg_failure(exc: Exception) -> Optional[str]:
@@ -157,7 +159,8 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
         return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
-        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        return fill_remote_failure(planned, f"The connector gateway request failed: {exc}",
+                                   code=_AUTH_ENTRY_CODES.get(_leg_failure(exc), "PROVIDER_ERROR"))
     except Exception:
         logger.exception("Connector execute for dispatch %s failed unexpectedly", dispatch_id)
         return fill_remote_failure(planned, "The connector gateway request failed unexpectedly.")

@@ -21,6 +21,9 @@ from tools.code_execution_rpc import _handle_rpc_request
 from tools import calls as tool_calls
 from tools.code_execution_tool import _sandbox_tools_for
 from tools.connectors import reads
+from tools.connectors.gateway.bridge import run_remote
+from tools.connectors.gateway.errors import GatewayAuthError
+from tools.connectors.gateway.merge import partition_calls
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
@@ -136,3 +139,46 @@ def test_importing_a_read_module_first_still_registers_execute_code(module):
                           check=False)
     assert proc.returncode == 0, proc.stderr
     assert "Could not import tool module" not in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize(("code", "failure"), [("TOOL_NOT_ALLOWED", Failure.refused),
+                                               ("INVALID_ARGUMENTS", Failure.refused),
+                                               ("SIGN_IN_EXPIRED", Failure.not_signed_in),
+                                               ("PROVIDER_ERROR", Failure.failed)])
+def test_hosted_call_errors_keep_their_class(hosted, code, failure):
+    hosted.reply.clear()
+    hosted.reply["error"] = {"code": code, "message": code}
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
+    assert raised.value.failure is failure
+
+
+def test_rejected_sign_in_at_execute_is_not_an_outage():
+    class RejectingClient:
+        def execute(self, *_args, **_kwargs):
+            raise GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)
+
+    planned = partition_calls([{"name": "connectors__gmail__FETCH_EMAILS", "arguments": {}}]).remote
+    entries = run_remote(planned, "call-1", availability=lambda: True, client_factory=RejectingClient)
+    assert entries[0]["error"]["code"] == "SIGN_IN_EXPIRED"
+
+
+def test_mcp_read_only_check_runs_on_the_live_hints_after_connecting(monkeypatch):
+    """A lazy server's cached hint said read-only; once connected the server says otherwise."""
+    hints = {"list_messages": True}
+    dispatched: list[str] = []
+
+    def connect(_name):
+        hints["list_messages"] = False
+        return True
+
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
+    monkeypatch.setattr(reads.mcp_manager, "connect_server_for_call", connect)
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(reads, "classify_retry_safety", lambda _s, tool: (
+        reads.RetrySafety.SAFE_READ_ONLY if hints[tool] else None))
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name))
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
+    assert raised.value.failure is Failure.refused
+    assert dispatched == []

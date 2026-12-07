@@ -179,12 +179,13 @@ def _lookalike_bindings(tree: ast.Module, name: str) -> list[int]:
     """
     lines = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
-            lines.append(node.lineno)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and _binds(node, name):
-            lines.append(node.lineno)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-                alias.asname == name and alias.name.rsplit(".", 1)[-1] != name for alias in node.names):
+        if not isinstance(node, ast.stmt):
+            continue
+        defines = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)) \
+            and _binds(node, name)
+        renames = isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+            alias.asname == name and alias.name.rsplit(".", 1)[-1] != name for alias in node.names)
+        if defines or renames:
             lines.append(node.lineno)
     return lines
 

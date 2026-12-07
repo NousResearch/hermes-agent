@@ -244,6 +244,24 @@ def _cap_unblock_resets(board, monkeypatch):
     assert board.state("t")["status"] == "ready"
 
 
+def _owner_crash(board, monkeypatch):
+    """The owner itself died (crash, SIGKILL): it noted nothing, so the loss is the card's."""
+    for i in range(kbd.DEFAULT_FAILURE_LIMIT):
+        (board.rerun if i else board.running)("t", bound=False, lost="managed_worker_failed")
+        board.tick()
+    row = board.state("t")
+    assert (row["status"], row["consecutive_failures"]) == ("blocked", kbd.DEFAULT_FAILURE_LIMIT)
+
+
+def _oom_kill(board, monkeypatch):
+    """An out-of-memory kill (signal 9) of the card's own worker still counts."""
+    for i in range(kbd.DEFAULT_FAILURE_LIMIT):
+        (board.rerun if i else board.running)("t", bound=False, owner=False, killed=True)
+        board.tick()
+    row = board.state("t")
+    assert (row["status"], row["consecutive_failures"]) == ("blocked", kbd.DEFAULT_FAILURE_LIMIT)
+
+
 CASES = {
     "bound-restart": _bound_restart,
     "bound-no-note": _bound_no_note,
@@ -255,6 +273,8 @@ CASES = {
     "cap-rate-limited-neutral": _cap_rate_limited_neutral,
     "cap-completed-resets": _cap_completed_resets,
     "cap-unblock-resets": _cap_unblock_resets,
+    "owner-crash": _owner_crash,
+    "oom-kill": _oom_kill,
 }
 
 

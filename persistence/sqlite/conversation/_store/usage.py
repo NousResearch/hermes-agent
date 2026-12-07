@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+import re
 import time
 from typing import Any, Optional
 from persistence.sqlite._holder import StoreHolder
@@ -9,6 +10,11 @@ from persistence.sqlite.conversation._store.sessions import _insert_session_row,
 
 
 _TOKEN_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
+# Retry-provenance route projection: identifiers only, never a URL, credential or "@" form.
+_ROUTE_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_ROUTE_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}\Z")
+_ROUTE_PAIR_LIMIT = 32
+_ROUTE_CHAIN_LIMIT = 64
 
 
 def _token_update_sql(delta: bool) -> str:
@@ -299,6 +305,46 @@ def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, d
         chain,
     )
     return {row["task"]: {k: row[k] for k in row.keys() if k != "task"} for row in rows}
+
+
+def main_loop_route_pairs(holder: StoreHolder, session_id: str) -> Optional[list[tuple[str, str]]]:
+    """Actual main-loop ``(provider, model)`` pairs across a session's compression lineage.
+
+    This provenance read never drains token accounting. If a delta is queued or a writer
+    has claimed a batch, return ``None`` (unknown); hold the queue lock through the read so
+    a new delta cannot arrive between the pending check and the snapshot. Auxiliary rows
+    (``task != ''``), base URLs and credentials are never selected, and unsafe or over-long
+    lineage/pair lists also fail closed (``[]``).
+    """
+    if not session_id:
+        return []
+    with holder._token_queue_cond:
+        if holder._token_queue or holder._token_writer_busy:
+            return None
+        chain = _session_lineage_root_to_tip(holder, session_id)
+        if not chain or len(chain) > _ROUTE_CHAIN_LIMIT:
+            return []
+        for i in range(len(chain) - 1, -1, -1):
+            if _is_explicit_branch_session(holder, chain[i]):
+                chain = chain[i:]
+                break
+        rows = holder._read_all(
+            "SELECT DISTINCT model, billing_provider FROM session_model_usage "
+            f"WHERE session_id IN ({','.join('?' * len(chain))}) AND task = '' "
+            "AND COALESCE(model, '') != '' AND COALESCE(billing_provider, '') != '' "
+            "ORDER BY model, billing_provider",
+            chain,
+        )
+    if len(rows) > _ROUTE_PAIR_LIMIT:
+        return []
+    pairs = []
+    for row in rows:
+        provider, model = row["billing_provider"], row["model"]
+        if (not _ROUTE_PROVIDER_RE.fullmatch(provider) or "@" in provider
+                or not _ROUTE_MODEL_RE.fullmatch(model) or "://" in model or "@" in model):
+            return []
+        pairs.append((provider, model))
+    return pairs
 
 
 def usage_totals(holder: StoreHolder, *, min_message_count: int = 1, include_archived: bool = False) -> dict[str, float]:

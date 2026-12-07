@@ -400,12 +400,17 @@ What a report carries, and nothing else:
 | `status.gateway_exit_reason` | Bounded code or `null`, never free text |
 | `status.gateway_platforms` | Per platform key: `state` and, when one is set, `error_code` |
 | `status.nous_session_valid` | `valid`, `terminal` or `unknown`; absent when the gateway could not read it |
+| `status.version` | The release version, as `/api/status` shows it; absent when it could not be read |
+| `status.memory` | `pressure` (`ok`, `elevated`, `critical` or `unknown`), `system_total_mb`, `system_available_mb`, `last_boot_suspected_oom` and `boot_id` (when this gateway life started); absent when it could not be read |
+| `status.disk` | `pressure` for the volume that holds the Hermes home, the same four levels; absent when it could not be read |
 
-`status` is the form an unverified `/api/status` caller already gets, cut down to
-these fields. Platform keys are the ones that endpoint shows: `<platform>`, or
-`<profile>:<platform>` for a platform the gateway serves for another profile.
-No install id, profile list, session counts, messages, prompts, config, error
-text, paths or version are sent.
+`status` is the form the dashboard's public `/api/status` body already has, cut
+down to these fields. Platform keys are the ones that endpoint shows:
+`<platform>`, or `<profile>:<platform>` for a platform the gateway serves for
+another profile. `memory` and `disk` are the advisory readouts of that body
+without their other numbers: no process size, swap, disk size or free space is
+sent. No install id, profile list, session counts, messages, prompts, config,
+error text, paths or commit are sent.
 
 The contract and its test vectors are in `tests/fixtures/status_report/v1/`; the
 code is `gateway/status_report/`.

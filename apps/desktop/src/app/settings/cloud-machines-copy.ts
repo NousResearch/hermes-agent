@@ -27,6 +27,14 @@ export interface CloudMachinesCopy {
   missing: string
   start: string
   startFailed: string
+  disconnect: string
+  disconnected: string
+  disconnectFailed: string
+  disconnectConfirmTitle: string
+  disconnectConfirmDesc: (label: string, active: boolean) => string
+  disconnectHandSavedDesc: (label: string, active: boolean) => string
+  reconnect: string
+  reconnectFailed: string
   /** Use machine woke it, but it was still starting when the switch's time ran out. */
   /** The install login predates the Cloud scope (`errorCode: cloud_scope_required`). */
   signInAgain: string
@@ -36,7 +44,10 @@ export interface CloudMachinesCopy {
   /** A user's open of a sleeping machine is waiting on its cold start. */
   waking: (label: string) => string
   rowTeam: (team: string) => string
+  /** Remove dialog body for an auto-saved row when the gateway supports persistent disconnect. */
   removeAutoDesc: (label: string, team: string) => string
+  /** Remove dialog body for an auto-saved row on an older runtime that re-adds removed rows on refresh. */
+  removeAutoLegacyDesc: (label: string, team: string) => string
   /** The unified Hermes Cloud view under the Connection mode cards. */
   page: {
     savedTitle: string
@@ -60,6 +71,7 @@ export interface CloudMachinesCopy {
     internal_error: string
     invalid_agent_id: string
     migration_in_progress: string
+    not_connectable: string
     not_startable: string
     org_access_denied: string
     org_not_found: string
@@ -100,6 +112,20 @@ const en: CloudMachinesCopy = {
   missing: 'No longer in this team',
   start: 'Start',
   startFailed: 'Couldn’t start the machine',
+  disconnect: 'Disconnect',
+  disconnected: 'Disconnected',
+  disconnectFailed: 'Couldn’t disconnect the machine',
+  disconnectConfirmTitle: 'Disconnect machine',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `“${label}” will be disconnected from this app and this window will switch back to This device. Hermes won’t add it back automatically, and you can reconnect it here anytime. Your Nous account stays signed in.`
+      : `“${label}” will be disconnected from this app. Hermes won’t add it back automatically, and you can reconnect it here anytime. Your Nous account stays signed in.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `“${label}” will be removed from this app and this window will switch back to This device. Your Nous account stays signed in.`
+      : `“${label}” will be removed from this app. Your Nous account stays signed in.`,
+  reconnect: 'Reconnect',
+  reconnectFailed: 'Couldn’t reconnect the machine',
   signInAgain: 'Sign in again',
   scopeRequiredHint:
     'This sign-in predates Hermes Cloud access. Sign in to Nous again (Providers settings, or `hermes auth login nous`) to open machines from this account.',
@@ -107,6 +133,8 @@ const en: CloudMachinesCopy = {
   waking: label => `Waking ${label}… this can take up to a minute.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `“${label}” will be disconnected from this app and Hermes won’t add it back automatically when listing ${team}’s machines. You can reconnect it from Hermes Cloud anytime.`,
+  removeAutoLegacyDesc: (label, team) =>
     `“${label}” is removed from this app, but Hermes adds it back the next time it lists ${team}’s machines.`,
   page: {
     savedTitle: 'Saved Cloud machines',
@@ -134,6 +162,7 @@ const en: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud hit an error. Try again.',
     invalid_agent_id: 'Hermes Cloud doesn’t know this machine. Refresh the list.',
     migration_in_progress: 'This machine is being moved. Try again in a few minutes.',
+    not_connectable: 'This machine isn’t ready to connect yet. Refresh the list once it finishes starting.',
     not_startable: 'This machine can’t be started in its current state. Refresh the list to see where it is.',
     org_access_denied: 'You no longer have access to this team. Sign in to Nous again with an account in it.',
     org_not_found: 'This team no longer exists on Hermes Cloud.',
@@ -173,6 +202,20 @@ const de: CloudMachinesCopy = {
   missing: 'Nicht mehr in diesem Team',
   start: 'Starten',
   startFailed: 'Die Maschine konnte nicht gestartet werden',
+  disconnect: 'Trennen',
+  disconnected: 'Getrennt',
+  disconnectFailed: 'Die Maschine konnte nicht getrennt werden',
+  disconnectConfirmTitle: 'Maschine trennen',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `„${label}“ wird von dieser App getrennt und dieses Fenster wechselt zurück zu Dieses Gerät. Hermes fügt sie nicht automatisch wieder hinzu, und du kannst sie hier jederzeit wieder verbinden. Dein Nous-Konto bleibt angemeldet.`
+      : `„${label}“ wird von dieser App getrennt. Hermes fügt sie nicht automatisch wieder hinzu, und du kannst sie hier jederzeit wieder verbinden. Dein Nous-Konto bleibt angemeldet.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `„${label}“ wird aus dieser App entfernt und dieses Fenster wechselt zurück zu Dieses Gerät. Dein Nous-Konto bleibt angemeldet.`
+      : `„${label}“ wird aus dieser App entfernt. Dein Nous-Konto bleibt angemeldet.`,
+  reconnect: 'Wieder verbinden',
+  reconnectFailed: 'Die Maschine konnte nicht wieder verbunden werden',
   signInAgain: 'Erneut anmelden',
   scopeRequiredHint:
     'Diese Anmeldung ist älter als der Hermes-Cloud-Zugriff. Melde dich erneut bei Nous an (Anbieter-Einstellungen oder `hermes auth login nous`), um Maschinen mit diesem Konto zu öffnen.',
@@ -180,6 +223,8 @@ const de: CloudMachinesCopy = {
   waking: label => `${label} wird aufgeweckt… das kann bis zu einer Minute dauern.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `„${label}“ wird von dieser App getrennt und Hermes fügt sie beim Abrufen der Maschinen von ${team} nicht automatisch wieder hinzu. Du kannst sie jederzeit unter Hermes Cloud wieder verbinden.`,
+  removeAutoLegacyDesc: (label, team) =>
     `„${label}“ wird aus dieser App entfernt, aber Hermes fügt es wieder hinzu, wenn es das nächste Mal die Maschinen von ${team} abruft.`,
   page: {
     savedTitle: 'Gespeicherte Cloud-Maschinen',
@@ -209,6 +254,8 @@ const de: CloudMachinesCopy = {
     internal_error: 'In Hermes Cloud ist ein Fehler aufgetreten. Versuche es erneut.',
     invalid_agent_id: 'Hermes Cloud kennt diese Maschine nicht. Aktualisiere die Liste.',
     migration_in_progress: 'Diese Maschine wird gerade umgezogen. Versuche es in ein paar Minuten erneut.',
+    not_connectable:
+      'Diese Maschine ist noch nicht bereit für eine Verbindung. Aktualisiere die Liste, sobald sie gestartet ist.',
     not_startable:
       'Diese Maschine lässt sich in ihrem aktuellen Zustand nicht starten. Aktualisiere die Liste, um ihren Zustand zu sehen.',
     org_access_denied:
@@ -252,6 +299,20 @@ const es: CloudMachinesCopy = {
   missing: 'Ya no está en este equipo',
   start: 'Iniciar',
   startFailed: 'No se pudo iniciar la máquina',
+  disconnect: 'Desconectar',
+  disconnected: 'Desconectada',
+  disconnectFailed: 'No se pudo desconectar la máquina',
+  disconnectConfirmTitle: 'Desconectar máquina',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `“${label}” se desconectará de esta app y esta ventana volverá a Este dispositivo. Hermes no la volverá a añadir automáticamente, y podrás reconectarla aquí en cualquier momento. Tu cuenta de Nous seguirá conectada.`
+      : `“${label}” se desconectará de esta app. Hermes no la volverá a añadir automáticamente, y podrás reconectarla aquí en cualquier momento. Tu cuenta de Nous seguirá conectada.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `“${label}” se quitará de esta app y esta ventana volverá a Este dispositivo. Tu cuenta de Nous seguirá conectada.`
+      : `“${label}” se quitará de esta app. Tu cuenta de Nous seguirá conectada.`,
+  reconnect: 'Reconectar',
+  reconnectFailed: 'No se pudo reconectar la máquina',
   signInAgain: 'Volver a iniciar sesión',
   scopeRequiredHint:
     'Este inicio de sesión es anterior al acceso a Hermes Cloud. Vuelve a iniciar sesión en Nous (ajustes de Proveedores o `hermes auth login nous`) para abrir máquinas con esta cuenta.',
@@ -259,6 +320,8 @@ const es: CloudMachinesCopy = {
   waking: label => `Despertando ${label}… puede tardar hasta un minuto.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `“${label}” se desconectará de esta app y Hermes no la volverá a añadir automáticamente al listar las máquinas de ${team}. Puedes reconectarla desde Hermes Cloud en cualquier momento.`,
+  removeAutoLegacyDesc: (label, team) =>
     `“${label}” se quita de esta app, pero Hermes la vuelve a añadir la próxima vez que liste las máquinas de ${team}.`,
   page: {
     savedTitle: 'Máquinas Cloud guardadas',
@@ -288,6 +351,8 @@ const es: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud tuvo un error. Inténtalo de nuevo.',
     invalid_agent_id: 'Hermes Cloud no conoce esta máquina. Actualiza la lista.',
     migration_in_progress: 'Esta máquina se está trasladando. Inténtalo de nuevo en unos minutos.',
+    not_connectable:
+      'Esta máquina aún no está lista para conectarse. Actualiza la lista cuando termine de iniciarse.',
     not_startable: 'Esta máquina no se puede iniciar en su estado actual. Actualiza la lista para ver su estado.',
     org_access_denied:
       'Ya no tienes acceso a este equipo. Vuelve a iniciar sesión en Nous con una cuenta que pertenezca a él.',
@@ -331,6 +396,20 @@ const fr: CloudMachinesCopy = {
   missing: 'Ne fait plus partie de cette équipe',
   start: 'Démarrer',
   startFailed: 'Impossible de démarrer la machine',
+  disconnect: 'Déconnecter',
+  disconnected: 'Déconnectée',
+  disconnectFailed: 'Impossible de déconnecter la machine',
+  disconnectConfirmTitle: 'Déconnecter la machine',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `« ${label} » sera déconnectée de cette app et cette fenêtre reviendra sur Cet appareil. Hermes ne la rajoutera pas automatiquement et vous pourrez la reconnecter ici à tout moment. Votre compte Nous reste connecté.`
+      : `« ${label} » sera déconnectée de cette app. Hermes ne la rajoutera pas automatiquement et vous pourrez la reconnecter ici à tout moment. Votre compte Nous reste connecté.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `« ${label} » sera retirée de cette app et cette fenêtre reviendra sur Cet appareil. Votre compte Nous reste connecté.`
+      : `« ${label} » sera retirée de cette app. Votre compte Nous reste connecté.`,
+  reconnect: 'Reconnecter',
+  reconnectFailed: 'Impossible de reconnecter la machine',
   signInAgain: 'Se reconnecter',
   scopeRequiredHint:
     'Cette connexion est antérieure à l’accès Hermes Cloud. Reconnectez-vous à Nous (réglages Fournisseurs, ou `hermes auth login nous`) pour ouvrir des machines avec ce compte.',
@@ -338,6 +417,8 @@ const fr: CloudMachinesCopy = {
   waking: label => `Réveil de ${label}… cela peut prendre jusqu’à une minute.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `« ${label} » sera déconnectée de cette app et Hermes ne la rajoutera pas automatiquement en listant les machines de ${team}. Vous pourrez la reconnecter depuis Hermes Cloud à tout moment.`,
+  removeAutoLegacyDesc: (label, team) =>
     `« ${label} » est retirée de cette app, mais Hermes la rajoute la prochaine fois qu’il liste les machines de ${team}.`,
   page: {
     savedTitle: 'Machines Cloud enregistrées',
@@ -368,6 +449,8 @@ const fr: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud a rencontré une erreur. Réessayez.',
     invalid_agent_id: 'Hermes Cloud ne connaît pas cette machine. Actualisez la liste.',
     migration_in_progress: 'Cette machine est en cours de déplacement. Réessayez dans quelques minutes.',
+    not_connectable:
+      'Cette machine n’est pas encore prête à se connecter. Actualisez la liste une fois qu’elle aura fini de démarrer.',
     not_startable:
       'Cette machine ne peut pas être démarrée dans son état actuel. Actualisez la liste pour voir où elle en est.',
     org_access_denied:
@@ -410,6 +493,20 @@ const ja: CloudMachinesCopy = {
   missing: 'このチームにはもうありません',
   start: '起動',
   startFailed: 'マシンを起動できませんでした',
+  disconnect: '切断',
+  disconnected: '切断済み',
+  disconnectFailed: 'マシンを切断できませんでした',
+  disconnectConfirmTitle: 'マシンを切断',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `「${label}」をこのアプリから切断し、このウィンドウはこのデバイスに戻ります。Hermes が自動で再追加することはなく、いつでもここから再接続できます。Nous アカウントはサインインしたままです。`
+      : `「${label}」をこのアプリから切断します。Hermes が自動で再追加することはなく、いつでもここから再接続できます。Nous アカウントはサインインしたままです。`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `「${label}」をこのアプリから削除し、このウィンドウはこのデバイスに戻ります。Nous アカウントはサインインしたままです。`
+      : `「${label}」をこのアプリから削除します。Nous アカウントはサインインしたままです。`,
+  reconnect: '再接続',
+  reconnectFailed: 'マシンに再接続できませんでした',
   signInAgain: 'もう一度サインイン',
   scopeRequiredHint:
     'このサインインは Hermes Cloud へのアクセスより前のものです。このアカウントでマシンを開くには、Nous にもう一度サインインしてください（プロバイダー設定、または `hermes auth login nous`）。',
@@ -417,6 +514,8 @@ const ja: CloudMachinesCopy = {
   waking: label => `${label} を起動しています… 最大 1 分かかることがあります。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `「${label}」はこのアプリから切断され、${team} のマシンを一覧しても Hermes が自動で再追加しなくなります。Hermes Cloud からいつでも再接続できます。`,
+  removeAutoLegacyDesc: (label, team) =>
     `「${label}」はこのアプリから削除されますが、次に ${team} のマシンを一覧するときに Hermes が再び追加します。`,
   page: {
     savedTitle: '保存済みの Cloud マシン',
@@ -446,6 +545,7 @@ const ja: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud でエラーが発生しました。もう一度お試しください。',
     invalid_agent_id: 'Hermes Cloud はこのマシンを認識していません。一覧を更新してください。',
     migration_in_progress: 'このマシンは移動中です。数分後にもう一度お試しください。',
+    not_connectable: 'このマシンはまだ接続できる状態ではありません。起動が完了したら一覧を更新してください。',
     not_startable: 'このマシンは現在の状態では起動できません。一覧を更新して状態を確認してください。',
     org_access_denied:
       'このチームへのアクセス権がなくなりました。チームに所属するアカウントで Nous にもう一度サインインしてください。',
@@ -486,13 +586,29 @@ const zh: CloudMachinesCopy = {
   missing: '已不在此团队中',
   start: '启动',
   startFailed: '无法启动机器',
+  disconnect: '断开连接',
+  disconnected: '已断开',
+  disconnectFailed: '无法断开机器连接',
+  disconnectConfirmTitle: '断开机器连接',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `“${label}”将从此应用断开连接，此窗口将切换回此设备。Hermes 不会自动重新添加它，你可以随时在此重新连接。你的 Nous 账户仍保持登录状态。`
+      : `“${label}”将从此应用断开连接。Hermes 不会自动重新添加它，你可以随时在此重新连接。你的 Nous 账户仍保持登录状态。`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `“${label}”将从此应用中移除，此窗口将切换回此设备。你的 Nous 账户仍保持登录状态。`
+      : `“${label}”将从此应用中移除。你的 Nous 账户仍保持登录状态。`,
+  reconnect: '重新连接',
+  reconnectFailed: '无法重新连接机器',
   signInAgain: '重新登录',
   scopeRequiredHint:
     '此登录早于 Hermes Cloud 访问权限。请重新登录 Nous（在提供商设置中，或运行 `hermes auth login nous`），以便用此账户打开机器。',
   signInNous: '登录 Nous',
   waking: label => `正在唤醒 ${label}… 最多可能需要一分钟。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
-  removeAutoDesc: (label, team) => `“${label}”会从此应用中移除，但 Hermes 下次列出 ${team} 的机器时会再次添加它。`,
+  removeAutoDesc: (label, team) =>
+    `“${label}”将从此应用断开连接，Hermes 在列出 ${team} 的机器时不会自动重新添加它。你可以随时在 Hermes Cloud 中重新连接。`,
+  removeAutoLegacyDesc: (label, team) => `“${label}”会从此应用中移除，但 Hermes 下次列出 ${team} 的机器时会再次添加它。`,
   page: {
     savedTitle: '已保存的 Cloud 机器',
     savedDesc: '你手动保存的机器。使用其中一台不会更改默认设置。',
@@ -517,6 +633,7 @@ const zh: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud 出错了。请重试。',
     invalid_agent_id: 'Hermes Cloud 无法识别这台机器。请刷新列表。',
     migration_in_progress: '这台机器正在迁移。请几分钟后重试。',
+    not_connectable: '这台机器尚未准备好连接。待其启动完成后再刷新列表。',
     not_startable: '这台机器在当前状态下无法启动。请刷新列表查看其状态。',
     org_access_denied: '你已无权访问此团队。请用属于该团队的账户重新登录 Nous。',
     org_not_found: '此团队在 Hermes Cloud 上已不存在。',
@@ -554,13 +671,29 @@ const zhHant: CloudMachinesCopy = {
   missing: '已不在此團隊中',
   start: '啟動',
   startFailed: '無法啟動機器',
+  disconnect: '中斷連線',
+  disconnected: '已中斷連線',
+  disconnectFailed: '無法中斷機器連線',
+  disconnectConfirmTitle: '中斷機器連線',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `「${label}」將從此應用程式中斷連線，此視窗將切換回此裝置。Hermes 不會自動重新加入它，你可以隨時在此重新連線。你的 Nous 帳戶仍會保持登入狀態。`
+      : `「${label}」將從此應用程式中斷連線。Hermes 不會自動重新加入它，你可以隨時在此重新連線。你的 Nous 帳戶仍會保持登入狀態。`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `「${label}」將從此應用程式中移除，此視窗將切換回此裝置。你的 Nous 帳戶仍會保持登入狀態。`
+      : `「${label}」將從此應用程式中移除。你的 Nous 帳戶仍會保持登入狀態。`,
+  reconnect: '重新連線',
+  reconnectFailed: '無法重新連線機器',
   signInAgain: '重新登入',
   scopeRequiredHint:
     '此登入早於 Hermes Cloud 存取權限。請重新登入 Nous（在提供者設定中，或執行 `hermes auth login nous`），以便用此帳戶開啟機器。',
   signInNous: '登入 Nous',
   waking: label => `正在喚醒 ${label}… 最多可能需要一分鐘。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
-  removeAutoDesc: (label, team) => `「${label}」會從此應用程式中移除，但 Hermes 下次列出 ${team} 的機器時會再次加入。`,
+  removeAutoDesc: (label, team) =>
+    `「${label}」將從此應用程式中斷連線，Hermes 在列出 ${team} 的機器時不會自動重新加入它。你可以隨時在 Hermes Cloud 中重新連線。`,
+  removeAutoLegacyDesc: (label, team) => `「${label}」會從此應用程式中移除，但 Hermes 下次列出 ${team} 的機器時會再次加入。`,
   page: {
     savedTitle: '已儲存的 Cloud 機器',
     savedDesc: '你手動儲存的機器。使用其中一台不會變更預設設定。',
@@ -585,6 +718,7 @@ const zhHant: CloudMachinesCopy = {
     internal_error: 'Hermes Cloud 發生錯誤。請重試。',
     invalid_agent_id: 'Hermes Cloud 無法辨識這台機器。請重新整理清單。',
     migration_in_progress: '這台機器正在搬移。請幾分鐘後重試。',
+    not_connectable: '這台機器尚未準備好連線。待其啟動完成後再重新整理清單。',
     not_startable: '這台機器在目前狀態下無法啟動。請重新整理清單查看其狀態。',
     org_access_denied: '你已無權存取此團隊。請用屬於該團隊的帳戶重新登入 Nous。',
     org_not_found: '此團隊在 Hermes Cloud 上已不存在。',
@@ -623,6 +757,20 @@ const ru: CloudMachinesCopy = {
   missing: 'Больше не в этой команде',
   start: 'Запустить',
   startFailed: 'Не удалось запустить машину',
+  disconnect: 'Отключить',
+  disconnected: 'Отключена',
+  disconnectFailed: 'Не удалось отключить машину',
+  disconnectConfirmTitle: 'Отключить машину',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `«${label}» будет отключена от приложения, а это окно переключится обратно на Это устройство. Hermes не добавит её снова автоматически, и вы сможете подключить её обратно в любой момент. Ваш аккаунт Nous останется в системе.`
+      : `«${label}» будет отключена от приложения. Hermes не добавит её снова автоматически, и вы сможете подключить её обратно в любой момент. Ваш аккаунт Nous останется в системе.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `«${label}» будет удалена из приложения, а это окно переключится обратно на Это устройство. Ваш аккаунт Nous останется в системе.`
+      : `«${label}» будет удалена из приложения. Ваш аккаунт Nous останется в системе.`,
+  reconnect: 'Подключить снова',
+  reconnectFailed: 'Не удалось подключить машину снова',
   signInAgain: 'Войти снова',
   scopeRequiredHint:
     'Этот вход сделан до появления доступа к Hermes Cloud. Войдите в Nous снова (настройки провайдеров или `hermes auth login nous`), чтобы открывать машины с этого аккаунта.',
@@ -630,6 +778,8 @@ const ru: CloudMachinesCopy = {
   waking: label => `Пробуждаем ${label}… это может занять до минуты.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `«${label}» будет отключена от приложения, и Hermes не добавит её автоматически при обновлении списка машин ${team}. Вы сможете подключить её снова в разделе Hermes Cloud в любой момент.`,
+  removeAutoLegacyDesc: (label, team) =>
     `«${label}» будет удалена из приложения, но Hermes снова добавит её, когда в следующий раз получит список машин ${team}.`,
   page: {
     savedTitle: 'Сохранённые машины Cloud',
@@ -659,6 +809,7 @@ const ru: CloudMachinesCopy = {
     internal_error: 'В Hermes Cloud произошла ошибка. Попробуйте снова.',
     invalid_agent_id: 'Hermes Cloud не знает эту машину. Обновите список.',
     migration_in_progress: 'Машина переносится. Попробуйте снова через несколько минут.',
+    not_connectable: 'Эта машина ещё не готова к подключению. Обновите список, когда она завершит запуск.',
     not_startable: 'Машину нельзя запустить в её текущем состоянии. Обновите список, чтобы увидеть её состояние.',
     org_access_denied: 'У вас больше нет доступа к этой команде. Войдите в Nous заново с аккаунтом из неё.',
     org_not_found: 'Этой команды больше нет в Hermes Cloud.',
@@ -698,6 +849,20 @@ const ar: CloudMachinesCopy = {
   missing: 'لم يعد في هذا الفريق',
   start: 'تشغيل',
   startFailed: 'تعذّر تشغيل الجهاز',
+  disconnect: 'قطع الاتصال',
+  disconnected: 'غير متصل',
+  disconnectFailed: 'تعذّر قطع الاتصال بالجهاز',
+  disconnectConfirmTitle: 'قطع الاتصال بالجهاز',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `سيُقطع اتصال «${label}» بهذا التطبيق وستعود هذه النافذة إلى هذا الجهاز. لن يعيد Hermes إضافته تلقائيًا، ويمكنك إعادة الاتصال به هنا في أي وقت. سيبقى حساب Nous الخاص بك مسجّل الدخول.`
+      : `سيُقطع اتصال «${label}» بهذا التطبيق. لن يعيد Hermes إضافته تلقائيًا، ويمكنك إعادة الاتصال به هنا في أي وقت. سيبقى حساب Nous الخاص بك مسجّل الدخول.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `سيُزال «${label}» من هذا التطبيق وستعود هذه النافذة إلى هذا الجهاز. سيبقى حساب Nous الخاص بك مسجّل الدخول.`
+      : `سيُزال «${label}» من هذا التطبيق. سيبقى حساب Nous الخاص بك مسجّل الدخول.`,
+  reconnect: 'إعادة الاتصال',
+  reconnectFailed: 'تعذّرت إعادة الاتصال بالجهاز',
   signInAgain: 'تسجيل الدخول مجددًا',
   scopeRequiredHint:
     'تسجيل الدخول هذا أقدم من صلاحية الوصول إلى Hermes Cloud. سجّل الدخول إلى Nous مجددًا (من إعدادات المزوّدين، أو `hermes auth login nous`) لفتح الأجهزة من هذا الحساب.',
@@ -705,6 +870,8 @@ const ar: CloudMachinesCopy = {
   waking: label => `جارٍ إيقاظ ${label}… قد يستغرق ذلك حتى دقيقة.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
+    `سيُقطع اتصال «${label}» بهذا التطبيق ولن يعيد Hermes إضافته تلقائيًا عند سرد أجهزة ${team}. يمكنك إعادة الاتصال به من Hermes Cloud في أي وقت.`,
+  removeAutoLegacyDesc: (label, team) =>
     `سيُزال «${label}» من هذا التطبيق، لكن Hermes يعيد إضافته في المرة التالية التي يسرد فيها أجهزة ${team}.`,
   page: {
     savedTitle: 'أجهزة Cloud المحفوظة',
@@ -731,6 +898,7 @@ const ar: CloudMachinesCopy = {
     internal_error: 'حدث خطأ في Hermes Cloud. حاول مجددًا.',
     invalid_agent_id: 'لا يعرف Hermes Cloud هذا الجهاز. حدّث القائمة.',
     migration_in_progress: 'يجري نقل هذا الجهاز. حاول مجددًا بعد بضع دقائق.',
+    not_connectable: 'هذا الجهاز ليس جاهزًا للاتصال بعد. حدّث القائمة بعد انتهاء تشغيله.',
     not_startable: 'لا يمكن تشغيل هذا الجهاز في حالته الحالية. حدّث القائمة لمعرفة حالته.',
     org_access_denied: 'لم يعد لديك وصول إلى هذا الفريق. سجّل الدخول إلى Nous مجددًا بحساب ينتمي إليه.',
     org_not_found: 'لم يعد هذا الفريق موجودًا في Hermes Cloud.',

@@ -51,7 +51,7 @@ import {
 } from './model'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
-import { tabStripVisibleForZone } from './renderer/strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
@@ -805,30 +805,14 @@ export const $newSessionTabAction = atom<(() => void) | null>(null)
  * pane sat earlier in the list (classic after-⌘W-shift offset).
  */
 export function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
-  const hidden = $hiddenTreePanes.get()
-  const routeCollapsed = $routeCollapsedPanes.get()
   const registered = registry.getArea('panes')
-  const paneFor = (id: string) => registered.find(c => c.id === id)
 
-  return group.panes.filter(id => {
-    const pane = paneFor(id)
-
-    if (!pane) {
-      return false
-    }
-
-    if (hidden.has(id) || routeCollapsed.has(id)) {
-      return false
-    }
-
-    // Match TreeGroup's paneShown for the narrow breakpoint — collapsible
-    // panes drop out of the strip when the viewport collapses them.
-    if (isNarrowViewport() && Boolean((pane.data as { collapsible?: boolean } | undefined)?.collapsible)) {
-      return false
-    }
-
-    return true
-  })
+  return resolveDisplayedGroupPanes(group, {
+    hiddenPanes: $hiddenTreePanes.get(),
+    narrow: isNarrowViewport(),
+    paneFor: id => registered.find(c => c.id === id),
+    routeCollapsed: $routeCollapsedPanes.get()
+  }).shown
 }
 
 /** Is this zone showing a tab strip right now? The store's adapter over the
@@ -2135,7 +2119,7 @@ export function setTreeGroupTabStrip(groupId: string, tabStrip: TabStripMode | u
  * eligibility of any tab verb — the whole point of the command is to reach a
  * zone showing no chrome, so it must not require the chrome it restores.
  */
-const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
+export const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
 
 /** Is the toggle's target zone currently showing a strip? Null when no zone
  *  qualifies — the ⌘K row reads this to describe what pressing it will do. */
@@ -2145,23 +2129,37 @@ export function targetZoneTabStripVisible(): boolean | null {
   return group ? tabStripVisibleForGroup(group) : null
 }
 
+/** Flip a zone's strip against what is currently displayed (`opts` lets callers
+ *  that resolved edit-mode displayed panes reuse them without drifting). */
+export function toggleGroupTabStrip(
+  group: GroupNode,
+  opts?: {
+    active?: string
+    paneFor?: Parameters<typeof tabStripVisibleForZone>[0]['paneFor']
+    shown?: readonly string[]
+  }
+): TabStripMode {
+  const visible = opts
+    ? tabStripVisibleForZone({
+        active: opts.active ?? group.active,
+        isCollapsePane,
+        mode: group.tabStrip,
+        paneFor: opts.paneFor ?? (id => registry.getArea('panes').find(c => c.id === id)),
+        shown: opts.shown ?? shownPanesInGroup(group)
+      })
+    : tabStripVisibleForGroup(group)
+  const next: TabStripMode = visible ? 'never' : 'always'
+  setTreeGroupTabStrip(group.id, next)
+
+  return next
+}
+
 /** Flip the target zone's strip. Returns the mode written, or null when there
  *  was no zone to act on. */
 export function toggleTargetZoneTabStrip(): TabStripMode | null {
   const group = tabStripTargetGroup()
 
-  if (!group) {
-    return null
-  }
-
-  // Toggle against what is ON SCREEN, not against the stored mode: a zone on
-  // auto has no stored mode, and "toggle" means "do the other thing to what I
-  // am looking at". Both outcomes are explicit, so the zone leaves auto either
-  // way rather than drifting with its tab count afterwards.
-  const next: TabStripMode = tabStripVisibleForGroup(group) ? 'never' : 'always'
-  setTreeGroupTabStrip(group.id, next)
-
-  return next
+  return group ? toggleGroupTabStrip(group) : null
 }
 
 export function setTreeSplitWeights(splitId: string, weights: number[]) {

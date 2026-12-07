@@ -62,13 +62,17 @@ def save_connection(payload: dict = Body(...)) -> dict:
 
 @router.delete("/api/gateway-connections/{connection_id}")
 def remove_connection(connection_id: str) -> dict:
+    from hermes_cli.cloud_agents import passes, sync
+    from hermes_cli.gateway_connections_reach import forget
     from hermes_cli.web_routers.webapp_relay_proxy import close_gateway_sockets
 
-    from hermes_cli.gateway_connections_reach import forget
-
+    existing = _call(lambda: store.find_connection(connection_id))
     registry = _call(lambda: store.remove_connection(connection_id))
     close_gateway_sockets(connection_id)
     forget(connection_id)
+    link = sync.machine_link(existing) if existing else None
+    if link is not None:
+        passes.forget_machine(*link)
     return _answer(registry)
 
 

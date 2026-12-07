@@ -11,10 +11,18 @@ import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timesta
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
-import { OverflowTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  isKeyboardFocusVisible,
+  OverflowTip,
+  Tip,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger
+} from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { displayPath } from '@/lib/display-path'
 import { MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
@@ -23,7 +31,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -41,7 +49,16 @@ import {
   MAX_FOLDED_UNREAD_KEEP,
   MAX_FOLDED_VISITED_KEEP
 } from './portal/agent-chat-cap'
+import { usePortalBranchCopy } from './portal/portal-branch-copy'
+import {
+  branchDisplayTitle,
+  firstNewUserMessageText,
+  groupPortalBranches,
+  type PortalBranchCluster,
+  visibleBranchesForCluster
+} from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
+import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
@@ -73,7 +90,7 @@ export interface SessionListCap {
   loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
-  shown: SessionInfo[]
+  shown: PortalBranchCluster[]
   hiddenCount: number
   isExpanded: boolean
   /** Show less is offered only when folding back would hide a chat: a page that brought in no
@@ -82,8 +99,12 @@ interface SessionFoldState {
   foldable: boolean
 }
 
+function clusterRows(cluster: PortalBranchCluster): SessionInfo[] {
+  return cluster.branches.length ? [cluster.parent, ...cluster.branches] : [cluster.parent]
+}
+
 function resolveSessionFold(
-  ordered: SessionInfo[],
+  ordered: PortalBranchCluster[],
   cap: SessionListCap | undefined,
   searching: boolean,
   keep: (row: SessionInfo) => boolean,
@@ -94,16 +115,19 @@ function resolveSessionFold(
     return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
-  const softKeep = (row: SessionInfo) =>
-    (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+  const keepCluster = (cluster: PortalBranchCluster) => clusterRows(cluster).some(keep)
+  const softKeepCluster = (cluster: PortalBranchCluster) =>
+    clusterRows(cluster).some(
+      row => (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+    )
   const extra = cap.extra ?? 0
-  const folded = capAgentChats(ordered, cap.limit + extra, keep, {
+  const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep
+    softKeep: softKeepCluster
   })
-  const baseFolded = capAgentChats(ordered, cap.limit, keep, {
+  const baseFolded = capAgentChats(ordered, cap.limit, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep
+    softKeep: softKeepCluster
   })
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
@@ -171,8 +195,12 @@ function SessionFoldBar({
 }
 
 interface SimplifiedSessionListProps {
+  /** Per-chat worktree branch tags (HADESK-531); absent unless the project spans 2+ lanes. */
+  branchTags?: PortalWorktreeTags
   cap?: SessionListCap
   searching?: boolean
+  /** Full non-archived session list used to recover parent context when only a branch matches search. */
+  contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
@@ -223,11 +251,21 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-function formatRowAge(
-  row: SessionInfo,
-  now: number,
+/** The row's spoken name: title, worktree branch when tagged, live status. Kept out of
+ *  `SessionRow` so the accessible-name format stays one contract and the row carries no branch
+ *  for it. */
+function sessionRowAccessibleName(
+  title: string,
+  branchTag: PortalWorktreeTag | undefined,
+  stateLabel: string | undefined,
   t: Translations
-): { absolute: string; age: string; iso: string } {
+): string {
+  return [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined, stateLabel]
+    .filter(Boolean)
+    .join(', ')
+}
+
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
@@ -311,9 +349,51 @@ interface SessionRowProps extends Omit<
   /** Drag bindings and the keyboard move, when the list can be reordered. */
   sortable?: ReturnType<typeof useSortableBindings>
   onMove?: (step: -1 | 1) => void
+  /** Set when rendered as an indented branch row beneath its parent chat. */
+  branchParent?: SessionInfo | null
+  /** True when this parent row was pulled in solely as context for a search-matched branch. */
+  searchContextParent?: boolean
 }
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
+
+/** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
+ *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
+const ROW_MENU_ROOM_PX = 320
+const ROW_MENU_BESIDE_LTR = { align: 'start', side: 'right' } as const
+// Radix's `side` is physical: under dir=rtl the sidebar sits on the window's right edge, so the
+// menu opens to the LEFT, into the canvas, instead of across the sidebar.
+const ROW_MENU_BESIDE_RTL = { align: 'start', side: 'left' } as const
+const ROW_MENU_BELOW = { align: 'end', side: 'bottom' } as const
+
+type RowMenuPlacement = typeof ROW_MENU_BELOW | typeof ROW_MENU_BESIDE_LTR | typeof ROW_MENU_BESIDE_RTL
+
+/** Free room on the canvas side of the trigger, and the placement that opens into it. */
+function besidePlacement(trigger: HTMLElement): [room: number, placement: RowMenuPlacement] {
+  const rect = trigger.getBoundingClientRect()
+
+  return getComputedStyle(trigger).direction === 'rtl'
+    ? [rect.left, ROW_MENU_BESIDE_RTL]
+    : [window.innerWidth - rect.right, ROW_MENU_BESIDE_LTR]
+}
+
+/** HADESK-467: a chat's … menu opens beside the button, toward the canvas (right in LTR, left in
+ *  RTL), top-aligned to it, so it never covers the chats under the row; a window with no room
+ *  there keeps the below/end drop. Decided on each open (pointer or keyboard), before the menu
+ *  mounts. */
+function useRowMenuPlacement() {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const [placement, setPlacement] = useState<RowMenuPlacement>(ROW_MENU_BESIDE_LTR)
+
+  const onOpenChange = (next: boolean) => {
+    if (next && triggerRef.current) {
+      const [room, beside] = besidePlacement(triggerRef.current)
+      setPlacement(room >= ROW_MENU_ROOM_PX ? beside : ROW_MENU_BELOW)
+    }
+  }
+
+  return { onOpenChange, placement, triggerRef }
+}
 
 /** A row of a list the user can arrange: dragged by the row itself, or moved with Alt+Up/Down. */
 function SortableSessionRow(props: SessionRowProps) {
@@ -362,11 +442,26 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }: SessionRowProps) {
+function SessionRow({
+  row,
+  selected,
+  surface,
+  now,
+  sortable,
+  onMove,
+  branchParent,
+  searchContextParent,
+  ...props
+}: SessionRowProps) {
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
-  const title = sessionTitle(row)
+  const liveBranchMessage = useStoreSelector($messages, messages =>
+    branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
+  )
+  const title = branchParent
+    ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
+    : sessionTitle(row)
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
@@ -377,7 +472,9 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   const popoverId = subagentPopoverIdFor(row.id)
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
-  const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
+  const branchTag = props.branchTags?.get(row.id)
+  const [branchTipOpen, setBranchTipOpen] = useState(false)
+  const rowAccessibleName = sessionRowAccessibleName(title, branchTag, stateLabel, t)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -398,6 +495,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
   const carryable = !ambiguous && Boolean(row.id)
+  const menu = useRowMenuPlacement()
 
   const actions = {
     archived: Boolean(row.archived),
@@ -533,11 +631,19 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
         aria-label={rowAccessibleName}
         className="portal-session-open"
         onBlur={() => {
+          setBranchTipOpen(false)
+
           if (popoverOpenHere) {
             scheduleSubagentPopoverHide()
           }
         }}
-        onFocus={() => {
+        onFocus={event => {
+          // The branch pill is a visual duplicate of the row's accessible name, so it is not its
+          // own tab stop. Keyboard focus on the row reveals its worktree tip instead.
+          if (branchTag && isKeyboardFocusVisible(event.currentTarget)) {
+            setBranchTipOpen(true)
+          }
+
           if (popoverEligible && rowRef.current) {
             scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, true)
           }
@@ -545,6 +651,19 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       >
         {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
+      {branchTag && (
+        <Tip
+          hoverable
+          label={displayPath(branchTag.worktreePath)}
+          onOpenChange={setBranchTipOpen}
+          open={branchTipOpen}
+          placement="row"
+        >
+          <span aria-hidden="true" className="portal-session-branch" data-slot="session-branch-tag">
+            {branchTag.branchLabel}
+          </span>
+        </Tip>
+      )}
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>
@@ -566,7 +685,9 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     <div
       className="portal-session-item"
       data-actions={ambiguous ? undefined : ''}
+      data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
+      data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
       ref={sortable?.ref}
       style={sortable?.style}
@@ -574,11 +695,12 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       {button}
       {!ambiguous && (
         <Tooltip>
-          <SessionActionsMenu {...actions}>
+          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
             <TooltipTrigger asChild>
               <Button
                 aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
                 className="portal-row-action"
+                ref={menu.triggerRef}
                 size="icon-xs"
                 variant="ghost"
               >
@@ -644,12 +766,14 @@ export function SimplifiedSessionList({
   ...props
 }: SimplifiedSessionListProps) {
   const { t } = useI18n()
+  const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
   const dots = useStore($sessionDotStateById)
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
+  const [expandedBranchParents, setExpandedBranchParents] = useState<Record<string, boolean>>({})
 
   // Chats opened from past the fold, most recent first: they stay put after the user moves on
   // instead of vanishing behind Show more the moment another chat is selected. `held` is the
@@ -659,23 +783,36 @@ export function SimplifiedSessionList({
     keys: []
   })
 
+  const allClusters = groupPortalBranches(sessions, {
+    contextSessions: props.contextSessions,
+    preserveOrder: Boolean(props.showAgent || props.searching),
+    searching: Boolean(props.searching)
+  })
+
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
   // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
   // its first partition is empty and every row can still be dragged onto Pinned.)
-  const partition = (rows: SessionInfo[]) =>
-    props.showAgent ? [rows] : [rows.filter(isPinned), rows.filter(row => !isPinned(row))]
+  const partitionClusters = (clusters: PortalBranchCluster[]) =>
+    props.showAgent
+      ? [clusters]
+      : [
+          clusters.filter(cluster => isPinned(cluster.parent)),
+          clusters.filter(cluster => !isPinned(cluster.parent))
+        ]
 
-  const ordered = partition(sessions).flat()
+  const orderedClusters = partitionClusters(allClusters).flat()
 
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
-  const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
+  const opened = orderedClusters
+    .filter(cluster => clusterRows(cluster).some(isSelected))
+    .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
-    const indexOf = new Map(ordered.map((row, index) => [sessionRowKey(row), index]))
+    const indexOf = new Map(orderedClusters.map((cluster, index) => [sessionRowKey(cluster.parent), index]))
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
     const held = visited.held.filter(key => opened.includes(key))
@@ -693,7 +830,7 @@ export function SimplifiedSessionList({
     isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
-    ordered,
+    orderedClusters,
     cap,
     Boolean(props.searching),
     keep,
@@ -704,14 +841,19 @@ export function SimplifiedSessionList({
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
-  const byKey = new Map(ordered.map(row => [sessionRowKey(row), row]))
+  const clusterByParentKey = new Map(orderedClusters.map(cluster => [sessionRowKey(cluster.parent), cluster]))
+  const byKey = new Map(orderedClusters.flatMap(cluster => clusterRows(cluster).map(row => [sessionRowKey(row), row])))
 
   const commit = (keys: string[]) => {
     reorder?.(
       mergeVisibleReorder(
-        ordered.map(row => sessionRowKey(row)),
+        orderedClusters.map(cluster => sessionRowKey(cluster.parent)),
         keys
-      ).map(key => byKey.get(key)!)
+      ).flatMap(key => {
+        const cluster = clusterByParentKey.get(key)
+
+        return cluster ? clusterRows(cluster) : []
+      })
     )
   }
 
@@ -752,36 +894,87 @@ export function SimplifiedSessionList({
     target: () => queryVisible<HTMLElement>(UNPIN_DROP_SELECTOR)
   }
 
-  const lists = partition(shown).map((rows, part) => {
-    const keys = rows.map(row => sessionRowKey(row))
+  const lists = partitionClusters(shown).map((clusters, part) => {
+    const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
     const pinnable = reorder && !props.showAgent && part === 1
-    const unpinnable = reorder && props.showAgent && rows.length > 0
-    const sortable = reorder && (rows.length > 1 || pinnable || unpinnable)
+    const unpinnable = reorder && props.showAgent && clusters.length > 0
+    const sortable = reorder && (clusters.length > 1 || pinnable || unpinnable)
     const Row = sortable ? SortableSessionRow : SessionRow
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
-    const renderRow = (index: number) => (
-      <Row
-        {...props}
-        key={keys[index]}
-        now={now}
-        onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
-        row={rows[index]}
-        selected={isSelected(rows[index])}
-        surface={surface}
-      />
-    )
+    const renderCluster = (index: number) => {
+      const cluster = clusters[index]
+      const parentKey = keys[index]
+      const parentRow = (
+        <Row
+          {...props}
+          key={parentKey}
+          now={now}
+          onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
+          row={cluster.parent}
+          searchContextParent={cluster.searchContextParent}
+          selected={isSelected(cluster.parent)}
+          surface={surface}
+        />
+      )
+
+      if (cluster.branches.length === 0) {
+        return parentRow
+      }
+
+      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
+      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isSelected)
+
+      return (
+        <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
+          {parentRow}
+          <div className="portal-branch-list" data-slot="portal-branch-list">
+            {visible.map(branch => (
+              <SessionRow
+                {...props}
+                branchParent={cluster.parent}
+                key={sessionRowKey(branch)}
+                now={now}
+                row={branch}
+                selected={isSelected(branch)}
+                surface={surface}
+              />
+            ))}
+            {hiddenCount > 0 && (
+              <div className="portal-branch-more-item" data-slot="portal-branch-more-item">
+                <RowButton
+                  aria-expanded={false}
+                  className="portal-branch-more"
+                  data-branch-more={parentKey}
+                  onClick={event => {
+                    const branchList = event.currentTarget.closest('[data-slot="portal-branch-list"]')
+                    const revealIndex = visible.length
+                    setExpandedBranchParents(current => ({ ...current, [parentKey]: true }))
+                    requestAnimationFrame(() => {
+                      const buttons = branchList?.querySelectorAll<HTMLElement>('[data-slot="row-button"]')
+                      buttons?.[revealIndex]?.focus()
+                    })
+                  }}
+                >
+                  {branchCopy.moreBranches(hiddenCount)}
+                </RowButton>
+              </div>
+            )}
+          </div>
+        </div>
+      )
+    }
 
     // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
     // near the sidebar's viewport mount (the drag context still holds every key).
     const list =
-      rows.length > WINDOW_ROWS_AT ? (
-        <WindowedRows keys={keys} renderRow={renderRow} />
+      clusters.length > WINDOW_ROWS_AT ? (
+        <WindowedRows keys={keys} renderRow={renderCluster} />
       ) : (
-        rows.map((_, index) => renderRow(index))
+        clusters.map((_, index) => renderCluster(index))
       )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.

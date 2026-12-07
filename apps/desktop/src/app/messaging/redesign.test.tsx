@@ -160,9 +160,64 @@ describe('Messaging redesign list', () => {
     expect(await screen.findByRole('heading', { name: 'Set up' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Not set up' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Available to install' })).toBeTruthy()
-    expect(screen.getByText('Connected')).toBeTruthy()
-    expect(screen.getByText('Needs setup')).toBeTruthy()
-    expect(screen.getByText('Verified')).toBeTruthy()
+    expect(within(rowFor('Telegram')).getByText('Connected')).toBeTruthy()
+    expect(within(rowFor('Feishu')).getByText('Verified')).toBeTruthy()
+
+    // A Not set up row is only its name, description and Set up action — no status chip.
+    const matrix = rowFor('Matrix')
+    expect(within(matrix).getByText('A platform.')).toBeTruthy()
+    expect(within(matrix).getByRole('button', { name: 'Set up' })).toBeTruthy()
+    expect(within(matrix).queryByRole('button', { name: 'Manage' })).toBeNull()
+    expect(within(matrix).queryByText('Needs setup')).toBeNull()
+    expect(matrix.querySelector('.msg-chip')).toBeNull()
+    expect((matrix.closest('section') as HTMLElement).querySelector('h2')?.textContent).toBe('Not set up')
+  })
+
+  it('keeps status chips on Set up rows, including Needs setup for a configured platform missing values', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [
+        platform({ configured: true, enabled: true, id: 'telegram', name: 'Telegram', state: 'connected' }),
+        platform({ configured: true, enabled: true, id: 'discord', name: 'Discord', state: 'pending_restart' }),
+        platform({ configured: true, enabled: true, id: 'slack', name: 'Slack', state: 'startup_failed' }),
+        platform({ configured: true, enabled: true, id: 'teams', name: 'Microsoft Teams', state: 'not_configured' }),
+        platform({
+          configured: false,
+          id: 'signal',
+          name: 'Signal',
+          relay_exclusive: true,
+          state: 'disabled'
+        }),
+        platform({ id: 'matrix', name: 'Matrix' })
+      ]
+    })
+
+    await renderMessaging()
+
+    expect(await screen.findByRole('heading', { name: 'Set up' })).toBeTruthy()
+    expect(within(rowFor('Telegram')).getByText('Connected')).toBeTruthy()
+    expect(within(rowFor('Discord')).getByText('Restart needed')).toBeTruthy()
+    expect(within(rowFor('Slack')).getByText('Startup failed')).toBeTruthy()
+    expect(within(rowFor('Microsoft Teams')).getByText('Needs setup')).toBeTruthy()
+    expect(within(rowFor('Signal')).getByText('Team Gateway')).toBeTruthy()
+
+    const teamsSection = rowFor('Microsoft Teams').closest('section') as HTMLElement
+
+    expect(teamsSection.querySelector('h2')?.textContent).toBe('Set up')
+    expect(within(rowFor('Matrix')).queryByText('Needs setup')).toBeNull()
+  })
+
+  it('keeps the Official and Verified badges on Available to install rows', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      available: [qqbot, { ...createCatalog('feishu', 'Feishu'), badge: 'verified' as const }],
+      platforms: [platform({ configured: true, enabled: true, id: 'telegram', name: 'Telegram', state: 'connected' })]
+    })
+
+    await renderMessaging()
+
+    expect(await screen.findByRole('heading', { name: 'Available to install' })).toBeTruthy()
+    expect(within(rowFor('qqbot')).getByText('Official')).toBeTruthy()
+    expect(within(rowFor('Feishu')).getByText('Verified')).toBeTruthy()
   })
 
   it('hides an empty section entirely', async () => {

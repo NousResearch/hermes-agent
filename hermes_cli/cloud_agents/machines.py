@@ -48,6 +48,7 @@ class AccountListing:
     error: Optional[str] = None
     error_code: Optional[str] = None
     loading: bool = False
+    seq: int = 0
 
 
 _listings: dict[str, AccountListing] = {}
@@ -152,7 +153,7 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     if accounts.is_held(account):
         no_scope.pop(account.id, None)
         _store_if_newest(account.id, seq, AccountListing(machines=machines, org=body.get("org") or account.org,
-                                                         listed_at=time.time()))
+                                                         listed_at=time.time(), seq=seq))
     return account
 
 
@@ -241,10 +242,13 @@ def _connection_id(rows: list[dict], account_id: str, machine: dict) -> Optional
     return own["id"] if own else None
 
 
-def _machine(machine: dict, account_id: str, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+def _machine(machine: dict, account_id: str, rows: list[dict], disconnected: set[tuple[str, str]],
+             is_self: SelfIdentity) -> dict[str, Any]:
     mine = is_self.matches(machine)
-    return {**machine, "accountId": account_id, "connectionId": None if mine else _connection_id(rows, account_id, machine),
+    conn_id = None if mine else _connection_id(rows, account_id, machine)
+    return {**machine, "accountId": account_id, "connectionId": conn_id,
             "missing": False, "self": mine,
+            "disconnected": (not mine) and conn_id is None and (account_id, machine["id"]) in disconnected,
             "asleep": machine.get("isSleeping") is True or machine.get("status") != "RUNNING"}
 
 
@@ -252,7 +256,7 @@ def _missing(row: dict, account_id: str) -> dict[str, Any]:
     return {"id": row["cloudMachineId"], "name": row.get("name") or row["label"], "status": "UNKNOWN",
             "dashboardUrl": row.get("url"), "dashboardGatewayState": "unknown", "isSleeping": None,
             "health": "UNKNOWN", "accountId": account_id, "connectionId": row["id"], "missing": True,
-            "self": False, "asleep": True}
+            "self": False, "disconnected": False, "asleep": True}
 
 
 def _state(entry: AccountListing) -> str:
@@ -263,13 +267,14 @@ def _state(entry: AccountListing) -> str:
     return "ready" if entry.listed_at is not None else "idle"
 
 
-def _account_snapshot(account: Account, session: Session, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+def _account_snapshot(account: Account, session: Session, rows: list[dict],
+                      disconnected: set[tuple[str, str]], is_self: SelfIdentity) -> dict[str, Any]:
     entry = listing(account.id)
     refused = pass_refused(account.id, session)
     if entry.error_code is None and refused:
         # Listed fine, but this login cannot open them: the card asks for a new sign-in.
         entry = replace(entry, error_code=SCOPE_REQUIRED)
-    machines = [_machine(m, account.id, rows, is_self) for m in entry.machines]
+    machines = [_machine(m, account.id, rows, disconnected, is_self) for m in entry.machines]
     if entry.listed_at is not None:
         machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
                                                                         (m["id"] for m in entry.machines))]
@@ -285,10 +290,71 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
     install = pairs[0][0] if pairs else None
     if install is not None or accounts.install_signed_out():
         _settle_install(install)
-    rows = store.read_registry()["connections"]
+    reg = store.read_registry()
+    rows = reg["connections"]
+    disconnected = sync.disconnected_links(reg)
     return {"portalBaseUrl": accounts.portal_base_url(),
-            "accounts": [_account_snapshot(a, s, rows, is_self) for a, s in pairs],
+            "accounts": [_account_snapshot(a, s, rows, disconnected, is_self) for a, s in pairs],
+            "canDisconnect": True,
             "self": {"machineId": is_self.machine_id}}
+
+
+def _apply_reconnect(account: Account, owner_id: str, entry: AccountListing, target: dict,
+                     machine_id: str, is_self: SelfIdentity) -> bool:
+    team = ((entry.org or account.org or {}).get("name")) or ""
+    applied = False
+
+    def _still_fresh() -> bool:
+        nonlocal applied
+        applied = accounts.is_held(account) and _land(owner_id, entry.seq)
+        return applied
+
+    sync.reconcile(
+        sync.Listing(owner_id, team, (target,)),
+        is_self.matches,
+        _still_fresh,
+        unblock=((account.id, owner_id), machine_id),
+    )
+    return applied
+
+
+def _require_connectable_target(entry: AccountListing, machine_id: str, is_self: SelfIdentity) -> dict:
+    if entry.error:
+        raise CloudAgentsError(entry.error, 502, entry.error_code or "portal_error")
+    target = next((m for m in entry.machines if m.get("id") == machine_id), None)
+    if target is None:
+        raise CloudAgentsError("That machine is no longer in this team.", 404, "agent_not_found")
+    if is_self.matches(target) or not sync.connectable(target):
+        raise CloudAgentsError("This machine is not ready to connect yet.", 409, "not_connectable")
+    return target
+
+
+def reconnect(account: Account, session: Session, machine_id: str, is_self: SelfIdentity) -> dict[str, Any]:
+    """Clear disconnect suppression and re-save *machine_id* atomically; never wakes an asleep machine."""
+    owner_id = accounts.listed_id(account)
+    entry = listing(owner_id)
+    target = next((m for m in entry.machines if m.get("id") == machine_id), None)
+    if entry.listed_at is None or entry.error or target is None or not sync.connectable(target):
+        relist_now(account, session, is_self)
+        owner_id = accounts.listed_id(account)
+        entry = listing(owner_id)
+    target = _require_connectable_target(entry, machine_id, is_self)
+
+    if not _apply_reconnect(account, owner_id, entry, target, machine_id, is_self):
+        # A newer listing overtook entry.seq before we took the registry lock; retry once with the fresh cache.
+        owner_id = accounts.listed_id(account)
+        entry = listing(owner_id)
+        if entry.listed_at is None or entry.error:
+            relist_now(account, session, is_self)
+            owner_id = accounts.listed_id(account)
+            entry = listing(owner_id)
+        target = _require_connectable_target(entry, machine_id, is_self)
+        if not _apply_reconnect(account, owner_id, entry, target, machine_id, is_self):
+            if not accounts.is_held(account):
+                raise CloudAgentsError("Sign in to Nous Portal first.", 409, "portal_signin_required")
+            raise CloudAgentsError("Your machine list just updated — try reconnecting again.", 409, "busy")
+
+    return build(is_self)
 
 
 def forget(account_id: str) -> None:

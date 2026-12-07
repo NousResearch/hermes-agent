@@ -52,4 +52,34 @@ describe('Bot Mode wording per shell', () => {
       }
     }
   })
+
+  // The redesign names the destructive group chat action "Delete group chat" everywhere it is
+  // offered, confirmed, retried or reported; classic keeps "Disband".
+  const disbandVerb: Record<string, RegExp> = {
+    // "حلّ" alone also means "replaced" (حلّت محل), so match it only on a group chat.
+    ar: /(^|\s)حلّ?\s(محادثة|المجموعة|المحادثة|الدردشة)|حلها|حُلّت المجموعة/,
+    de: /auflös|aufgelöst|Auflösung/i,
+    en: /disband/i,
+    es: /disol|disuel/i,
+    fr: /dissou|dissol/i,
+    ja: /解散/,
+    ru: /распус|роспуск/i,
+    zh: /解散/,
+    'zh-hant': /解散/
+  }
+
+  it.each(Object.entries(disbandVerb))('says Delete group chat, never Disband, in the redesign (%s)', (locale, verb) => {
+    register()
+    const english = BOTS_LOCALES.en as Record<string, Record<string, unknown>>
+
+    for (const namespace of ['group', 'canonical']) {
+      for (const [key, value] of Object.entries(english[namespace])) {
+        const text = translatePlugin(ID, locale, `${namespace}.${key}`, typeof value === 'function' ? ['Launch crew', 3] : [], 'redesign')
+
+        expect(text, `${namespace}.${key}`).not.toMatch(verb)
+      }
+    }
+
+    expect(translatePlugin(ID, 'en', 'group.disbandAction', [], 'classic')).toBe('Disband')
+  })
 })

@@ -268,11 +268,10 @@ def _curses_prompt_choice(question: str, choices: list, default: int = 0, descri
 def prompt_choice(question: str, choices: list, default: int = 0, description: str | None = None) -> int:
     """Prompt for a choice from a list with arrow key navigation. Escape cancels an active setup
     wizard; outside setup it keeps the default (the curses component owns its own numbered
-    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard."""
+    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard.
+    Only a cancel reports a skip: Enter on the highlighted default row is a deliberate choice."""
     idx = _curses_prompt_choice(question, choices, default, description=description)
     if idx < 0:
-        return default
-    if idx == default:
         _info("  Skipped (keeping current)", None)
         return default
     print()

@@ -21,10 +21,10 @@ from typing import Any, Iterable
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_diagnostics as diagnostics
 
-# The running-worker liveness diagnostic is implemented in kanban_diagnostics.
-# Accept both kind names without duplicating process-identity checks here.
-# This watchdog only routes the diagnostic it is given.
-_RUNNING_WITHOUT_WORKER_KINDS = frozenset({"dead_running", "running_without_live_worker"})
+# A ``running`` card whose claim expired with no live recorded worker is the
+# "running without a worker" case; kanban_diagnostics names it ``stale_running``
+# (``_rule_stale_running``).  This watchdog only routes that diagnostic.
+_RUNNING_WITHOUT_WORKER_KINDS = frozenset({"stale_running"})
 _WATCHED_DIAGNOSTIC_KINDS = frozenset({"stranded_in_ready", "stranded_in_review"}) | _RUNNING_WITHOUT_WORKER_KINDS
 _DEPLOYMENT_MARKERS = ("deployment-required", "deployment required", "requires deployment")
 

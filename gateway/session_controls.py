@@ -707,8 +707,19 @@ class AuthorityConnection:
         return {'sessions': await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker),
                 'scope': 'live'}
 
-    async def resume(self, ref, params):
+    async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
+        if live.source is None or live.source.platform != Platform.LOCAL:
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        from gateway.session_policy import policy_for_source, refresh_profile_hooks
+        policy = policy_for_source(self.authority.runner, live.source)
+        if not live_reconnect:
+            await asyncio.to_thread(refresh_profile_hooks, policy)
+        if opening is not None:
+            opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
+        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
+
+    async def resume(self, ref, params):
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects
@@ -761,17 +772,20 @@ class AuthorityConnection:
         # never re-lights DB-derived liveness with no new activity.
         self.authority.authorize(self.actor, ref, 'session:read')
         mounted = self.authority.sessions[ref.session_id].source
+        replay_from = replay_from if ref.session_id == requested else None
+        live_reconnect = reconnect and replay_from is not None
         # Only a local route has a stored creation policy to refresh; a platform lane's turns read the profile.
         if 'session:control' in self.actor.capabilities and getattr(mounted, 'platform', None) == Platform.LOCAL:
             # A client attaching (main's `hermes -c` was a new process) re-reads the config-derived settings
-            # (CFG-2); a snapshot poll on this attachment does not. Any open still adopts a frozen Bot Chat
-            # whose earlier open found it busy (Desktop's warm `session.activate` resumes on one connection).
+            # (CFG-2); a snapshot poll on this attachment or a live same-epoch reconnect does not. Any open
+            # still adopts a frozen Bot Chat whose earlier open found it busy (Desktop's warm
+            # `session.activate` resumes on one connection).
             from gateway.session_policy_refresh import refresh_resumed_policy
-            await refresh_resumed_policy(self.authority, ref, attached=ref.session_id in self.subscriptions)
+            await refresh_resumed_policy(
+                self.authority, ref, attached=(ref.session_id in self.subscriptions or live_reconnect))
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
         omit = params.get('omit_messages') is True
-        replay_from = replay_from if ref.session_id == requested else None
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -789,15 +803,8 @@ class AuthorityConnection:
             self._spawn_notice(ref)
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
-            info = {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            if live.source is not None and live.source.platform == Platform.LOCAL:
-                from gateway.session_policy import policy_for_source, refresh_profile_hooks
-                policy = policy_for_source(self.authority.runner, live.source)
-                await asyncio.to_thread(refresh_profile_hooks, policy)
-                if opening is not None:
-                    opening.fire(policy, live.route)
-                info = await snapshot_info(self.authority, snapshot.handle.ref)
+            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()

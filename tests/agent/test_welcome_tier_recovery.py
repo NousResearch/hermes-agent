@@ -53,8 +53,14 @@ class TestDarkTier403:
         assert result.retryable is False and result.should_fallback is True
         assert result.error_context["welcome_route"] == "tier_disabled"
 
-    def test_the_same_403_from_the_paid_host_stays_an_ordinary_403(self):
-        assert "welcome_route" not in _classify(_generic_403(), base_url=PAID).error_context
+    def test_the_same_403_from_the_paid_host_refuses_the_request_not_the_sign_in(self):
+        """Nous answers a bad key with 401, so this 403 (an upstream model refusing one request) must
+        not refresh the grant or bench the account's only login."""
+        result = _classify(_generic_403(), model="stealth/tinsel-alpha", base_url=PAID)
+        assert "welcome_route" not in result.error_context
+        assert result.reason == FailoverReason.provider_policy_blocked
+        assert not result.is_auth and result.should_rotate_credential is False
+        assert result.retryable is False and result.should_fallback is True
 
     def test_a_403_that_says_something_else_keeps_its_own_classification(self):
         """A safety refusal or a billing wall on the welcome host is not the tier going dark."""

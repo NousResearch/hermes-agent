@@ -36,25 +36,23 @@ const paneOf = (name: string) => `preview-tile:${tabId(name)}`
 beforeAll(() => {
   watchContributedPanes()
   watchPreviewTiles()
-})
 
-// The real stores plus the preview-tile watchers on the wide portal: `openPreview` docks the
-// tab in the side panel and its reveal fronts the Overview on the way to the preview. Closing
-// the tab must return to the tab it was opened from, and the store's re-select (and its
-// reveal) must follow what the tree fronted rather than choosing the slot neighbour.
-it('closing a preview opened from A in [A, B, C] selects and fronts A; once forgotten, the tree and store agree', () => {
   for (const id of ['workspace', 'portal-overview', 'tool']) {
     registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
   }
 
   declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
   $selectedStoredSessionId.set('primary')
+})
 
+const panel = () => findGroupOfPane($layoutTree.get()!, 'tool')!
+
+/** The side panel holds Overview, A, B, C and the tool tab, with A selected and in front. */
+function openPanelWithABC() {
   for (const name of ['a', 'b', 'c']) {
     openPreview(file(name))
   }
 
-  const panel = () => findGroupOfPane($layoutTree.get()!, paneOf('a'))!
   $layoutTree.set(
     split('row', [
       group(['workspace'], { active: 'workspace', id: 'main' }),
@@ -63,6 +61,14 @@ it('closing a preview opened from A in [A, B, C] selects and fronts A; once forg
   )
   noteActiveTreeGroup('panel')
   selectRightRailTab(tabId('a'))
+}
+
+// The real stores plus the preview-tile watchers on the wide portal: `openPreview` docks the
+// tab in the side panel and its reveal fronts the Overview on the way to the preview. Closing
+// the tab must return to the tab it was opened from, and the store's re-select (and its
+// reveal) must follow what the tree fronted rather than choosing the slot neighbour.
+it('closing a preview opened from A in [A, B, C] selects and fronts A; once forgotten, the tree choice stays in front', () => {
+  openPanelWithABC()
 
   openPreview(file('d'))
   expect(panel().panes).toContain(paneOf('d'))
@@ -73,11 +79,26 @@ it('closing a preview opened from A in [A, B, C] selects and fronts A; once forg
   expect(panel().active).toBe(paneOf('a'))
 
   // E opens from A, the user visits the tool tab and comes back: the opener is forgotten, and
-  // the selection names whatever the tree fronted.
+  // the tree's own close choice stays in front. Here that is E's slot neighbour, the tool tab,
+  // which no preview reveal overrides; the selection moves to a remaining preview behind it.
   openPreview(file('e'))
   activateTreePane(panel().id, 'tool')
   activateTreePane(panel().id, paneOf('e'))
   closeRightRailTab(tabId('e'))
 
-  expect(`preview-tile:${$rightRailActiveTabId.get()}`).toBe(panel().active)
+  expect(panel().active).toBe('tool')
+  expect($rightRailActiveTabId.get()).toBe(tabId('c'))
+})
+
+// The rail selection is stale (A) while the tool tab is in front: opening D re-shows A on the
+// way, which must not become D's opener, and the close must leave the tool tab in front.
+it('closing a preview opened from the tool tab fronts the tool tab again', () => {
+  openPanelWithABC()
+  activateTreePane(panel().id, 'tool')
+
+  openPreview(file('d'))
+  expect(panel().active).toBe(paneOf('d'))
+  closeRightRailTab(tabId('d'))
+
+  expect(panel().active).toBe('tool')
 })

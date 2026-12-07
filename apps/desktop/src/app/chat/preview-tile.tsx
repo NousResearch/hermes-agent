@@ -48,6 +48,7 @@ import {
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
@@ -278,7 +279,7 @@ export function watchPreviewTiles(): void {
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
 
-    if (tabId && targetFor(tabId)) {
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld()) {
       revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
     }
   }
@@ -290,6 +291,11 @@ export function watchPreviewTiles(): void {
   // THEN reveal the tab the re-home left active. Registered after the mirror,
   // so the pane set is already synced when this runs.
   $visiblePreviewTabs.listen(() => {
+    // A close picks the next selection itself, after the tree's close choice.
+    if (isPreviewSelectionHeld()) {
+      return
+    }
+
     rehome()
 
     if (!isSilentPreviewTabUpdate()) {

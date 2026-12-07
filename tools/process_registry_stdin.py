@@ -14,6 +14,8 @@ import threading
 import weakref
 from dataclasses import dataclass, field
 
+from hermes_platform.host.facts import os_family
+
 try:
     import termios
 except ImportError:  # Windows: pywinpty has no line discipline here and never records a write
@@ -189,10 +191,30 @@ def _erase_char(line: bytearray, _c, utf8: bool) -> None:
         line.pop()
 
 
-def _erase_word(line: bytearray, _c, _utf8) -> None:
-    while line and chr(line[-1]).isspace():
+def _erase_word_linux(line: bytearray, _c, utf8: bool) -> None:
+    """n_tty's eraser(WERASE): erase back over non-word characters, then the word; letters, digits
+    and '_' make a word (the kernel's Latin-1 ``isalnum``), so punctuation is a boundary."""
+    seen_word = False
+    while line:
+        start = len(line) - 1
+        while utf8 and start > 0 and line[start] & 0xC0 == 0x80:
+            start -= 1
+        if utf8 and line[start] & 0xC0 == 0x80:
+            return  # n_tty never erases part of a character
+        c = line[start]
+        if c < 0x80 and (chr(c).isalnum() or c == 0x5F) or c >= 0xC0 and c not in (0xD7, 0xF7):
+            seen_word = True
+        elif seen_word:
+            return
+        del line[start:]
+
+
+def _erase_word_bsd(line: bytearray, _c, _utf8) -> None:
+    """BSD/macOS ttyinput(VWERASE) without ALTWERASE: erase back over blanks, then to the previous
+    space or tab."""
+    while line and line[-1] in b" \t":
         line.pop()
-    while line and not chr(line[-1]).isspace():
+    while line and line[-1] not in b" \t":
         line.pop()
 
 
@@ -202,7 +224,8 @@ _EDITS = {
     "kill": lambda line, _c, _utf8: line.clear(),
     "skip": lambda _line, _c, _utf8: None,
     "erase": _erase_char,
-    "werase": _erase_word,
+    "werase": lambda line, c, utf8: (_erase_word_linux if os_family().startswith("linux") else _erase_word_bsd)(
+        line, c, utf8),
 }
 
 

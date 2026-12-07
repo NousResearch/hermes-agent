@@ -719,7 +719,8 @@
   white-space: nowrap;
 }
 
-/* HADESK-305 §4: what needs setup, where the description would be: 12px at 72% ink, never a badge. */
+/* HADESK-305 §4: what needs setup, where the description would be: 12px in tertiary ink (64% dark,
+   72% light), never a badge. */
 .agent-overview-row-reason,
 .agent-collection-row-reason {
   min-width: 0;

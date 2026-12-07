@@ -139,15 +139,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
   const setupReason = needsSetupReason(tools.data, copy)
 
-  // Machine offline (HADESK-305 §2): one Retry asks the roster (and, for this window's own machine,
-  // the gateway) again and re-reads every row, so the page fills back in once the machine answers.
-  const retryMachine = () => {
-    void refreshFleetRoster({ force: true })
-
-    if (offline === 'selected') {
-      void reconnectGateway().catch(() => undefined)
-    }
-
+  const refetchAllRows = () => {
     void config.refetch()
     void skills.refetch()
     void tools.refetch()
@@ -155,6 +147,43 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     void messaging.refetch()
     connectors.retry()
     plugins.retry()
+  }
+
+  // Machine back online (HADESK-305 §2): rows that failed while it was offline read again once it
+  // answers, whether Retry brought it back or it reconnected by itself. This window's own machine
+  // counts as back only once its socket is open, not while it is still connecting.
+  const [recovering, setRecovering] = useState<'other' | 'selected' | false>(false)
+
+  useEffect(() => {
+    if (offline) {
+      setRecovering(offline)
+
+      return
+    }
+
+    if (!recovering || (recovering === 'selected' && !connected)) {
+      return
+    }
+
+    setRecovering(false)
+    refetchAllRows()
+    // Only the offline -> online edge re-reads; the row handles change every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, offline, recovering])
+
+  // One Retry asks the roster (and, for this window's own machine, the gateway) again. For this
+  // window's machine the rows wait for the socket: the online effect above re-reads them once it
+  // opens, so nothing is asked of a closed socket.
+  const retryMachine = () => {
+    void refreshFleetRoster({ force: true })
+
+    if (offline === 'selected') {
+      void reconnectGateway().catch(() => undefined)
+
+      return
+    }
+
+    refetchAllRows()
   }
 
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })

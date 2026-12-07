@@ -19,8 +19,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
-    GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, MAX_BATCH_TICKETS, PLUGIN_SOCKET, RELAY_SOCKET,
-    SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, validate_plugin_id)
+    BatchTicketParseError, GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, MAX_BATCH_TICKET_BODY_BYTES,
+    PLUGIN_SOCKET, RELAY_SOCKET, SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET,
+    parse_socket_ticket_batch, validate_plugin_id)
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -245,54 +246,33 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
     PLUGIN_SOCKET: ("gateway_ticket", True),
 }
 
-#: One dial, one ticket — but a reconnect burst dials one socket per session, so the ROUND TRIP is
-#: worth batching. ``MAX_BATCH_TICKETS`` (64) is well past the largest burst measured on a real
-#: wake (9, #165247) and bounds one request's mint work.
-
-
-def _refuse_oversized_batch(asked: int) -> None:
-    """429 for a batch the REQUEST asks for, before a list of that size is built for it.
-
-    ``asked`` is a number out of the body, never the length of a list built from the body:
-    ``[socket] * count`` is a count-sized allocation this process pays before any cap could refuse
-    it, for a body of ~50 bytes.
-    """
-    if asked > MAX_BATCH_TICKETS:
-        raise HTTPException(429, f"at most {MAX_BATCH_TICKETS} tickets per request")
+async def _read_bounded_body(request: Request, limit: int) -> bytes:
+    """Read *request*'s body up to *limit* bytes, answering 413 before buffering past it."""
+    too_large = f"Batch ticket body exceeds {limit} bytes"
+    for raw_length in request.headers.getlist("content-length"):
+        try:
+            declared = int(raw_length)
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid Content-Length") from exc
+        if declared < 0:
+            raise HTTPException(400, "Invalid Content-Length")
+        if declared > limit:
+            raise HTTPException(413, too_large)
+    body = bytearray()
+    async for part in request.stream():
+        if len(body) + len(part) > limit:
+            raise HTTPException(413, too_large)
+        body.extend(part)
+    return bytes(body)
 
 
 async def _batch_socket_names(request: Request, socket: str) -> list[str] | None:
-    """The sockets one POST asks for, in order — None for the body-less single-ticket query form.
-
-    Body: ``{"sockets": [name, ...]}`` (one ticket per entry) or ``{"socket": name, "count": n}``
-    (n dials of that socket; ``socket`` defaults to the query's). Nothing else is accepted: a batch
-    names sockets explicitly, so a typo is a 400 rather than a silence. ``count`` is bounded from the
-    number itself, before it is materialised, so ``{"socket": "gateway", "count": 1000000000}`` is a
-    429 rather than a count-sized list.
-    """
-    raw = await request.body()
-    if not raw:
-        return None
+    """The sockets one POST asks for, in order — None for the body-less single-ticket query form."""
+    raw = await _read_bounded_body(request, MAX_BATCH_TICKET_BODY_BYTES)
     try:
-        body = json.loads(raw)
-    except ValueError as exc:
-        raise HTTPException(400, "Batch ticket body is not JSON") from exc
-    if not isinstance(body, dict):
-        raise HTTPException(400, "Batch ticket body must be an object")
-    count, names = body.get("count"), body.get("sockets")
-    if count is not None:
-        if names is not None:
-            raise HTTPException(400, "Batch ticket takes {sockets: [...]} or {socket, count}, not both")
-        if type(count) is not int or count < 1:
-            raise HTTPException(400, "count must be a positive integer")
-        _refuse_oversized_batch(count)
-        names = [body.get("socket") or socket] * count
-    if not isinstance(names, list) or not names:
-        raise HTTPException(400, "Batch ticket needs {sockets: [...]} or {socket, count}")
-    _refuse_oversized_batch(len(names))
-    if not all(isinstance(name, str) and name for name in names):
-        raise HTTPException(400, "Unknown socket")
-    return names
+        return parse_socket_ticket_batch(raw, socket)
+    except BatchTicketParseError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
 
 
 def _check_socket_surface(request: Request, socket: str) -> bool:

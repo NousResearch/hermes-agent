@@ -65,49 +65,28 @@ def restart_wait_read(runner, method, path) -> bool:
             and restart_wait_open(runner))
 
 
-#: Upper bound on the JSON body inspected by the restart-wait gate for ``POST /api/webapp/socket-ticket``.
-#: A 64-entry ``{"sockets": ["gateway", ...]}`` payload is < 1 KiB; 8 KiB leaves ample headroom
-#: without buffering an unbounded request body while draining.
-RESTART_WAIT_SOCKET_TICKET_BODY_MAX = 8 * 1024
-
-
-def _is_gateway_only_ticket_batch(body: bytes, query_sockets: list[str] | None) -> bool:
-    """True when *body* is a valid socket-ticket batch requesting only ``GATEWAY_SOCKET``."""
-    from hermes_cli.web_session_sockets import GATEWAY_SOCKET, MAX_BATCH_TICKETS
-
-    if len(body) > RESTART_WAIT_SOCKET_TICKET_BODY_MAX:
-        return False
-    try:
-        parsed = json.loads(body)
-    except ValueError:
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    count, names = parsed.get("count"), parsed.get("sockets")
-    if count is not None:
-        if names is not None or type(count) is not int or count < 1 or count > MAX_BATCH_TICKETS:
-            return False
-        target = parsed.get("socket")
-        if target is None or target == "":
-            return query_sockets == [GATEWAY_SOCKET]
-        return target == GATEWAY_SOCKET
-    return (isinstance(names, list) and 0 < len(names) <= MAX_BATCH_TICKETS
-            and all(name == GATEWAY_SOCKET for name in names))
-
-
 def restart_wait_socket_ticket(runner, method, path, query, body: bytes | None = None) -> bool:
     """True for a gateway-socket ticket mint (single or gateway-only batch) while *runner* is in
     a restart's after-turn wait.
 
     Exempts the request from the drain's refusal only: it does not authenticate it."""
     from urllib.parse import parse_qs
-    from hermes_cli.web_session_sockets import GATEWAY_SOCKET
+    from hermes_cli.web_session_sockets import (
+        GATEWAY_SOCKET,
+        BatchTicketParseError,
+        parse_socket_ticket_batch,
+    )
     if method != "POST" or path != "/api/webapp/socket-ticket" or not restart_wait_open(runner):
         return False
     query_sockets = parse_qs(query or "").get("socket")
     if not body:
         return query_sockets == [GATEWAY_SOCKET]
-    return _is_gateway_only_ticket_batch(body, query_sockets)
+    default_socket = query_sockets[0] if query_sockets and len(query_sockets) == 1 else ""
+    try:
+        names = parse_socket_ticket_batch(body, default_socket)
+    except BatchTicketParseError:
+        return False
+    return bool(names) and all(name == GATEWAY_SOCKET for name in names)
 
 # The WebSocket verbs an interactive client may still call during that wait: attach to and read the
 # parked session, answer its prompt (or interrupt the turn so the restart can finish) and commit

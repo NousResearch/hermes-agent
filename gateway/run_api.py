@@ -486,16 +486,13 @@ async def _read_bounded_http_body(scope, receive, limit: int) -> tuple[bytes | N
 
 
 async def _restart_wait_socket_ticket(runner, scope, receive) -> tuple[bool, Any]:
-    from gateway.drain_control import (
-        RESTART_WAIT_SOCKET_TICKET_BODY_MAX,
-        restart_wait_open,
-        restart_wait_socket_ticket,
-    )
+    from gateway.drain_control import restart_wait_open, restart_wait_socket_ticket
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKET_BODY_BYTES
     if (scope['type'] != 'http' or scope.get('method') != 'POST'
             or scope.get('path') != '/api/webapp/socket-ticket'
             or not restart_wait_open(runner)):
         return False, receive
-    body, replay_receive = await _read_bounded_http_body(scope, receive, RESTART_WAIT_SOCKET_TICKET_BODY_MAX)
+    body, replay_receive = await _read_bounded_http_body(scope, receive, MAX_BATCH_TICKET_BODY_BYTES)
     if body is None:
         return False, receive
     query = scope.get('query_string', b'').decode('latin-1')

@@ -445,7 +445,7 @@ async def test_restart_wait_admits_gateway_only_ticket_batches_without_query_sel
     import httpx
 
     from gateway.run_api import GatewayRuntimeAPI
-    from hermes_cli.web_routers.webapp import MAX_BATCH_TICKETS
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKETS
     from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 
     web = serve_webapp(tmp_path, monkeypatch).server

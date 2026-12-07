@@ -157,6 +157,7 @@ describe('new activity after the seed', () => {
 
     trackInboundActivity([chatting('researcher', 5000)])
     $selectedBot.set('researcher')
+    hostMock.setFocused('researcher-chat', { connectionId: 'local', profile: 'researcher' })
     trackInboundActivity([chatting('researcher', 6000)])
 
     expect(markUnreadMock).not.toHaveBeenCalled()
@@ -264,7 +265,7 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock.mock.calls).toEqual([['bot-chat', 'worker']])
   })
 
-  it('falls back to the visible session when an older gateway sends no canonical id', async () => {
+  it('skips marking an unchanged visible session when an older gateway advances canonical_session without an id', async () => {
     const { trackInboundActivity } = await loadActions()
 
     const noCanonicalId = (lastActive: number) =>
@@ -277,7 +278,44 @@ describe('new activity after the seed', () => {
     trackInboundActivity([noCanonicalId(5000)])
     trackInboundActivity([noCanonicalId(6000)])
 
+    expect(markUnreadMock).not.toHaveBeenCalled()
+  })
+
+  it('still marks a visible side chat unread when the bot is selected on its canonical Bot Chat', async () => {
+    const { $selectedBot, trackInboundActivity } = await loadActions()
+
+    const sideChatMoved = (visibleLastActive: number) =>
+      ({
+        canonical_session: { id: 'bot-chat', last_active: 100, preview: 'quiet' },
+        last_session: { id: 'visible-1', last_active: visibleLastActive, preview: 'side reply' },
+        name: 'worker'
+      }) as RosterRow
+
+    trackInboundActivity([sideChatMoved(5000)])
+    $selectedBot.set('worker')
+    hostMock.setFocused('bot-chat', { connectionId: 'local', profile: 'worker' })
+    trackInboundActivity([sideChatMoved(6000)])
+
     expect(markUnreadMock.mock.calls).toEqual([['visible-1', 'worker']])
+  })
+
+  it('still marks canonical Bot Chat unread when a visible side chat of the same selected bot is focused', async () => {
+    const { $selectedBot, trackInboundActivity } = await loadActions()
+
+    const botChatMoved = (canonicalLastActive: number) =>
+      ({
+        canonical_session: { id: 'bot-chat', last_active: canonicalLastActive, preview: 'dm arrived' },
+        last_session: { id: 'visible-1', last_active: 100, preview: 'side chat' },
+        name: 'worker'
+      }) as RosterRow
+
+    trackInboundActivity([botChatMoved(5000)])
+    // bindProfileSync sets $selectedBot from the focused side chat's owner.
+    $selectedBot.set('worker')
+    hostMock.setFocused('visible-1', { connectionId: 'local', profile: 'worker' })
+    trackInboundActivity([botChatMoved(6000)])
+
+    expect(markUnreadMock.mock.calls).toEqual([['bot-chat', 'worker']])
   })
 
   it('does not mark a visible last_session unread while it is the focused session', async () => {

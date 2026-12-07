@@ -22,9 +22,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { ackStoredSessionId, openBotCanonicalChat } = vi.hoisted(() => ({
+const { ackStoredSessionId, openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
   ackStoredSessionId: vi.fn(),
-  openBotCanonicalChat: vi.fn()
+  openBotCanonicalChat: vi.fn(),
+  prepareBotSource: vi.fn(async () => undefined)
 }))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => {
@@ -38,7 +39,7 @@ vi.mock('./canonical-chat', () => ({
   ensureBotMetadata: vi.fn(async () => ({})),
   notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat,
-  prepareBotSource: vi.fn(async () => undefined),
+  prepareBotSource,
   PROFILE_SESSION_LIST_LIMIT: 200
 }))
 
@@ -49,6 +50,7 @@ const { releaseStaleOpenBotChat } = await import('./roster-pane')
 
 beforeEach(() => {
   vi.clearAllMocks()
+  prepareBotSource.mockResolvedValue(undefined)
   $openBotChat.set(null)
   $lastRoster.set([])
 })
@@ -95,6 +97,26 @@ describe('an open claims both identities of the chat it opened', () => {
       }),
       expect.any(Object)
     )
+  })
+
+  it('does not ack unread markers when source activation fails before the Bot Chat opens', async () => {
+    $lastRoster.set([
+      {
+        canonical_session: { id: 'reg-1', resolved_id: 'tip-9', last_active: 100 },
+        name: 'home'
+      } as RosterRow
+    ])
+    prepareBotSource.mockRejectedValueOnce(new Error('gateway unreachable'))
+
+    const ok = await openRosterBot({
+      connectionId: 'local',
+      name: 'home',
+      sourceScoped: true,
+      targetProfile: 'home'
+    } as RosterRow)
+
+    expect(ok).toBe(false)
+    expect(ackStoredSessionId).not.toHaveBeenCalled()
   })
 })
 

@@ -108,14 +108,16 @@ function isActivitySessionFocused(bot: RosterRow, activity: ReturnType<typeof bo
   return ownerProfile === botUnreadProfile(bot) || ownerProfile === bot.name
 }
 
-/** Resolve the session id that actually moved: canonical Bot Chat when it is
- *  at least as fresh as `last_session` (matching `botActivitySession`'s
- *  tie-break), otherwise the newest visible session's own id. */
-function resolveAdvancedSessionId(bot: RosterRow): null | string {
-  const advancedByCanonical =
-    Boolean(bot.canonical_session) && (bot.canonical_session?.last_active || 0) >= (bot.last_session?.last_active || 0)
+/** Session id for the exact conversation returned by `botActivitySession`:
+ *  uses the lineage tip (`resolved_id`) when present, else `id`, and returns
+ *  `null` when the advancing row carries no usable id (older gateway) rather
+ *  than misattributing activity to an unchanged sibling chat. */
+function activitySessionId(activity: ReturnType<typeof botActivitySession>): null | string {
+  if (!activity) {
+    return null
+  }
 
-  return (advancedByCanonical ? botCanonicalSessionId(bot) : null) ?? bot.last_session?.id ?? null
+  return ('resolved_id' in activity && activity.resolved_id) || activity.id || null
 }
 
 /** Detect new inbound activity from a fresh roster: last_active moved past
@@ -151,10 +153,20 @@ export function trackInboundActivity(roster: RosterRow[]) {
       continue
     }
 
-    // Activity in the exact bot owner or focused session the user is currently
-    // looking at is already visible — never badge the open chat or its twin.
-    if ($selectedBot.get() === key || isActivitySessionFocused(bot, activity)) {
-      refreshOpenBotChat(bot)
+    // Activity in the exact conversation on screen is already visible — never
+    // badge the focused chat. On modern hosts we check the owner-qualified
+    // focused session id directly so selecting a bot via a visible side chat
+    // never suppresses canonical Bot Chat activity (or vice versa).
+    const isCanonicalActivity = Boolean(bot.canonical_session) && activity === bot.canonical_session
+
+    const activityOnScreen = host.state.focusedStoredSessionId
+      ? isActivitySessionFocused(bot, activity)
+      : isCanonicalActivity && $selectedBot.get() === key
+
+    if (activityOnScreen) {
+      if (isCanonicalActivity) {
+        refreshOpenBotChat(bot)
+      }
 
       continue
     }
@@ -167,7 +179,7 @@ export function trackInboundActivity(roster: RosterRow[]) {
     // Chat does not have, and opening the Bot Chat then clears a dot for
     // content the user never read. The session that moved carries its own row
     // and its own marker.
-    const advancedSessionId = resolveAdvancedSessionId(bot)
+    const advancedSessionId = activitySessionId(activity)
 
     if (advancedSessionId) {
       // Straight into core's unread store, keyed by the same id the matching
@@ -363,19 +375,20 @@ export async function openRosterBot(
     openGroupChat(currentGroup, groupOpenOrigin(currentGroup))
   }
 
-  // The persisted half of clear-on-open. The transient dot is retired by
-  // core's own selection path once the chat lands; this retires the marker,
-  // which the selection listener alone would file against the wrong profile —
-  // a bot open deliberately leaves the gateway on the launch profile.
-  ackBotCanonicalIds(bot, [botCanonicalSessionId(bot), bot.canonical_session?.id, bot.canonical_session?.resolved_id])
-
   const fronted = focusExistingBotTab(bot)
 
   if (fronted) {
     // The canonical chat is on screen: no source activation, no registry
-    // round-trip. Both identities are recorded so the reclaim listener and
-    // the roster-activity refresh treat it exactly like a registry open.
-    ackBotCanonicalIds(bot, [fronted.registryId, fronted.storedSessionId])
+    // round-trip. Retire every known canonical identity under the bot's owning
+    // profile only once fronting succeeds, and record both identities so the
+    // reclaim listener and roster-activity refresh treat it like a registry open.
+    ackBotCanonicalIds(bot, [
+      fronted.registryId,
+      fronted.storedSessionId,
+      botCanonicalSessionId(bot),
+      bot.canonical_session?.id,
+      bot.canonical_session?.resolved_id
+    ])
     $openBotChat.set({ key, openedRegistryId: fronted.registryId, openedSessionId: fronted.storedSessionId })
 
     // Fronting is presentation-only: the pane keeps whatever transcript it
@@ -430,10 +443,15 @@ export async function openRosterBot(
 
     if (opened) {
       // Retire both the durable registry id and the compression-lineage tip under
-      // the bot's owning profile — a cold open before the roster populated
-      // canonical_session (or a lineage rotation) could not ack them pre-open,
-      // and core's selection listener has no profile hint for hidden rows.
-      ackBotCanonicalIds(bot, [opened.registryId, opened.openedId])
+      // the bot's owning profile once the chat actually opened — a failed or
+      // superseded open leaves the unread indicator intact.
+      ackBotCanonicalIds(bot, [
+        opened.registryId,
+        opened.openedId,
+        botCanonicalSessionId(bot),
+        bot.canonical_session?.id,
+        bot.canonical_session?.resolved_id
+      ])
 
       // This is not an identity preference: opening already completed through
       // the name registry. Keep only enough ephemeral state to release the

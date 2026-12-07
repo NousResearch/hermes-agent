@@ -257,4 +257,29 @@ describe('ChartRenderer', () => {
     expect(Math.min(...xs)).toBeGreaterThan(left)
     expect(Math.max(...xs)).toBeLessThan(right)
   })
+  it('labels tiny values with distinct ticks instead of rounding them all to 0', () => {
+    const { container } = render(
+      <ChartRenderer code={'{"type":"line","x":["a","b","c"],"series":[{"values":[0.001,0.003,0.005]}]}'} />
+    )
+
+    const ticks = [...container.querySelectorAll('svg text')]
+      .map(text => text.textContent)
+      .filter(t => /\d/.test(t ?? ''))
+
+    expect(new Set(ticks).size).toBe(ticks.length)
+    expect(ticks).toContain('0.005')
+  })
+
+  it('cuts a long axis label on whole characters, never half an emoji', () => {
+    const label = '📈'.repeat(20)
+    const { container } = render(
+      <ChartRenderer code={JSON.stringify({ series: [{ values: [1] }], type: 'bar', x: [label] })} />
+    )
+
+    const drawn = [...container.querySelectorAll('svg text')]
+      .map(text => text.textContent ?? '')
+      .find(t => t.includes('📈'))
+
+    expect(drawn).toBe(`${'📈'.repeat(11)}…`)
+  })
 })

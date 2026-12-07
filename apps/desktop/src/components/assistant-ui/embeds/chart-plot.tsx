@@ -1,18 +1,6 @@
+import { formatTick, SERIES_COLORS } from './chart-format'
 import { type LinearScale, linearScale } from './chart-scale'
 import type { CategoryChartSpec, PointChartSpec } from './chart-spec'
-
-// The app's chart hues (styles.css, a light and a dark value each), one per
-// series. Painting with var() keeps the chart in step with mode and skin
-// changes without re-rendering.
-export const SERIES_COLORS = [
-  'var(--ui-blue)',
-  'var(--ui-green)',
-  'var(--ui-orange)',
-  'var(--ui-purple)',
-  'var(--ui-red)',
-  'var(--ui-cyan)',
-  'var(--ui-yellow)'
-] as const
 
 // The SVG is drawn at the column's measured width in real pixels (one viewBox
 // unit = one px), so axis text never scales down in a narrow column.
@@ -30,13 +18,16 @@ export interface PlotBox {
 
 const plotBox = (width: number): PlotBox => ({ bottom: HEIGHT - 28, left: 44, right: width - 12, top: 12 })
 
-const tickFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, notation: 'compact' })
-
 // Room each x label gets before labels start being skipped.
 const X_LABEL_SLOT = 64
 const MAX_LABEL_CHARS = 12
 
-const clip = (label: string) => (label.length > MAX_LABEL_CHARS ? `${label.slice(0, MAX_LABEL_CHARS - 1)}…` : label)
+// By code point, so a cut never splits an emoji's surrogate pair.
+function clip(label: string): string {
+  const chars = Array.from(label)
+
+  return chars.length > MAX_LABEL_CHARS ? `${chars.slice(0, MAX_LABEL_CHARS - 1).join('')}…` : label
+}
 
 export function YAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
   return scale.ticks.map(tick => (
@@ -50,7 +41,7 @@ export function YAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
         y2={scale.at(tick)}
       />
       <text dominantBaseline="middle" fill="currentColor" textAnchor="end" x={plot.left - 6} y={scale.at(tick)}>
-        {tickFormat.format(tick)}
+        {formatTick(tick)}
       </text>
     </g>
   ))
@@ -67,7 +58,7 @@ function XLabel({ children, plot, x }: { children: string; plot: PlotBox; x: num
 export function ValueXAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
   return scale.ticks.map(tick => (
     <XLabel key={tick} plot={plot} x={scale.at(tick)}>
-      {tickFormat.format(tick)}
+      {formatTick(tick)}
     </XLabel>
   ))
 }
@@ -90,7 +81,6 @@ export function CategoryXAxis({ geometry, labels }: { geometry: CategoryGeometry
 
 export interface CategoryGeometry {
   band: number
-  /** Center of category i. */
   center: (i: number) => number
   plot: PlotBox
   y: LinearScale
@@ -127,12 +117,15 @@ function runs(values: readonly (number | null)[]): [index: number, value: number
   return out
 }
 
+const runPath = (run: readonly [number, number][], { center, y }: CategoryGeometry) =>
+  run.map(([i, value], k) => `${k === 0 ? 'M' : 'L'}${center(i)},${y.at(value)}`).join('')
+
 // A lone value (gaps on both sides) becomes a zero-length segment, which the
 // round line cap draws as a dot.
-function linePath(values: readonly (number | null)[], { center, y }: CategoryGeometry): string {
+function linePath(values: readonly (number | null)[], geometry: CategoryGeometry): string {
   return runs(values)
     .map(run => {
-      const path = run.map(([i, value], k) => `${k === 0 ? 'M' : 'L'}${center(i)},${y.at(value)}`).join('')
+      const path = runPath(run, geometry)
 
       return run.length === 1 ? `${path}L${path.slice(1)}` : path
     })
@@ -145,11 +138,10 @@ function areaPath(values: readonly (number | null)[], geometry: CategoryGeometry
 
   return runs(values)
     .map(run => {
-      const top = run.map(([i, value], k) => `${k === 0 ? 'M' : 'L'}${center(i)},${y.at(value)}`).join('')
       const first = run[0]![0]
       const last = run[run.length - 1]![0]
 
-      return `${top}L${center(last)},${base}L${center(first)},${base}Z`
+      return `${runPath(run, geometry)}L${center(last)},${base}L${center(first)},${base}Z`
     })
     .join('')
 }

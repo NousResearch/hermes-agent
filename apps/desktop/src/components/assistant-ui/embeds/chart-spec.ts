@@ -4,7 +4,7 @@
 
 export type CategoryChartType = 'area' | 'bar' | 'line'
 
-export interface CategorySeries {
+interface CategorySeries {
   name: string
   values: readonly (number | null)[]
 }
@@ -19,7 +19,7 @@ export interface CategoryChartSpec {
 
 export type ChartPoint = readonly [x: number, y: number]
 
-export interface PointSeries {
+interface PointSeries {
   name: string
   points: readonly ChartPoint[]
 }
@@ -33,7 +33,7 @@ export interface PointChartSpec {
 
 export type ChartSpec = CategoryChartSpec | PointChartSpec
 
-export type ChartType = ChartSpec['type']
+type ChartType = ChartSpec['type']
 
 type Json = Record<string, unknown>
 
@@ -46,7 +46,11 @@ const MAX_SOURCE_CHARS = 64 * 1024
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+// Finite is not enough: near ±1e308 the axis span itself overflows to Infinity.
+const MAX_MAGNITUDE = 1e15
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_MAGNITUDE
 
 const isValue = (value: unknown): value is number | null => value === null || isFiniteNumber(value)
 
@@ -94,7 +98,7 @@ function readCategoryChart(raw: Json, type: CategoryChartType): CategoryChartSpe
     return null
   }
 
-  const read = readAll<CategorySeries>(series, entry => {
+  const parsed = readAll<CategorySeries>(series, entry => {
     const values = isObject(entry) ? entry.values : undefined
 
     if (!isObject(entry) || !Array.isArray(values) || values.length !== x.length || !values.every(isValue)) {
@@ -106,11 +110,11 @@ function readCategoryChart(raw: Json, type: CategoryChartType): CategoryChartSpe
     return name === null ? null : { name, values }
   })
 
-  if (!read?.some(entry => entry.values.some(value => value !== null))) {
+  if (!parsed?.some(entry => entry.values.some(value => value !== null))) {
     return null
   }
 
-  return { kind: 'category', series: read, title: readTitle(raw), type, x: x.map(String) }
+  return { kind: 'category', series: parsed, title: readTitle(raw), type, x: x.map(String) }
 }
 
 function readPointChart(raw: Json): PointChartSpec | null {
@@ -118,7 +122,7 @@ function readPointChart(raw: Json): PointChartSpec | null {
     return null
   }
 
-  const read = readAll<PointSeries>(raw.series, entry => {
+  const parsed = readAll<PointSeries>(raw.series, entry => {
     const points = isObject(entry) ? entry.points : undefined
 
     if (
@@ -136,7 +140,7 @@ function readPointChart(raw: Json): PointChartSpec | null {
     return name === null ? null : { name, points }
   })
 
-  return read && { kind: 'points', series: read, title: readTitle(raw), type: 'scatter' }
+  return parsed && { kind: 'points', series: parsed, title: readTitle(raw), type: 'scatter' }
 }
 
 const readTitle = (raw: Json) => (typeof raw.title === 'string' ? raw.title : '')

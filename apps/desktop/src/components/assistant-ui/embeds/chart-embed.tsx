@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 
+import { formatValue } from './chart-format'
 import {
   CATEGORY_MARKS,
   categoryGeometry,
@@ -23,7 +24,7 @@ import {
 } from './chart-plot'
 import { type CategoryChartSpec, type ChartSpec, parseChartSpec, type PointChartSpec } from './chart-spec'
 import { ChartTable } from './chart-table'
-import { ChartTooltip, SeriesSwatch, TooltipRow, valueFormat } from './chart-tooltip'
+import { ChartTooltip, SeriesSwatch, TooltipRow } from './chart-tooltip'
 import { SourcePreview } from './source-preview'
 import type { RichFenceProps } from './types'
 
@@ -67,6 +68,7 @@ function ChartFrame({ children, label, onLeave, tooltip, width }: ChartFrameProp
       <svg
         aria-label={label}
         className="block text-[11px] text-muted-foreground"
+        direction="ltr"
         height={HEIGHT}
         onPointerLeave={onLeave}
         role="img"
@@ -99,16 +101,7 @@ function CategoryChart({ label, spec, width }: ChartProps<CategoryChartSpec>) {
     >
       <span className="font-medium">{spec.x[active]}</span>
       {spec.series.map((entry, s) => {
-        const value = entry.values[active]
-
-        return (
-          <TooltipRow
-            key={s}
-            label={entry.name}
-            series={s}
-            value={value === null || value === undefined ? '—' : valueFormat.format(value)}
-          />
-        )
+        return <TooltipRow key={s} label={entry.name} series={s} value={formatValue(entry.values[active])} />
       })}
     </ChartTooltip>
   )
@@ -135,7 +128,7 @@ function PointChart({ label, spec, width }: ChartProps<PointChartSpec>) {
       <TooltipRow
         label={spec.series[active.series]?.name ?? ''}
         series={active.series}
-        value={`x ${valueFormat.format(point[0])} · y ${valueFormat.format(point[1])}`}
+        value={`x ${formatValue(point[0])} · y ${formatValue(point[1])}`}
       />
     </ChartTooltip>
   )
@@ -154,7 +147,11 @@ function PointChart({ label, spec, width }: ChartProps<PointChartSpec>) {
 // Mounted only for a valid spec, so the figure it measures exists on its
 // first layout. The width arrives from the shared resize observer, never
 // from a layout read during render.
-function ChartView({ spec }: { spec: ChartSpec }) {
+interface ChartViewProps {
+  spec: ChartSpec
+}
+
+function ChartView({ spec }: ChartViewProps) {
   const { t } = useI18n()
   const figure = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(DEFAULT_WIDTH)

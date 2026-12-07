@@ -182,6 +182,18 @@ def test_a_new_port_is_saved_and_a_gateway_serving_the_old_one_restarts_once(wor
     out = capsys.readouterr().out
     assert "Set webapp.port: 9200" in out and "Restarting it to apply them" in out
     assert world["calls"]["restarted"] == [world["root"]] and world["calls"]["opened"] == [LINK]
+    # Attached again after the restart: the detached replacement may still be coming up.
+    assert world["calls"]["ensure"] == [world["root"], world["root"]]
+
+
+def test_a_moved_address_never_restarts_a_second_time(world, capsys):
+    """The restart for a saved address is the run's one restart, even when the gateway it brings back
+    still reports the Webapp off."""
+    world["config"].write_text("webapp:\n  enabled: true\n", encoding="utf-8")
+    world["answers"]["webapp-launch"] = {"ok": False, "error": "RuntimeError: The Webapp is off."}
+    assert launcher.cmd_webapp(_args(port=9200)) == 1
+    assert len(world["calls"]["restarted"]) == 1
+    assert launcher.STARTED_BEFORE_ON in capsys.readouterr().out
 
 
 def test_the_address_already_served_is_not_rewritten_or_restarted(world):
@@ -198,8 +210,22 @@ def test_a_new_address_whose_restart_fails_asks_for_it_and_opens_nothing(world, 
     world["restarts"][0] = "Refusing to restart: 1 chat is still running"
     assert launcher.cmd_webapp(_args(port=9200)) == 1
     out = capsys.readouterr().out
-    assert "1 chat is still running" in out and launcher.RESTART_COMMAND in out
+    assert "1 chat is still running" in out and "Run hermes -p default gateway restart" in out
     assert _launches(world) == 0 and world["calls"]["opened"] == []
+
+
+def test_a_failed_restart_names_the_profile_whose_gateway_it_was(world, capsys):
+    """A standalone profile runs its own gateway: a bare ``hermes gateway restart`` follows the sticky
+    profile to another one, so the hint names the profile the automatic restart targeted."""
+    work = world["root"] / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("gateway:\n  standalone: true\nwebapp:\n  enabled: true\n", encoding="utf-8")
+    world["monkeypatch"].setenv("HERMES_HOME", str(work))
+    world["answers"]["webapp-status"] = SERVING
+    world["restarts"][0] = "Refusing to restart: 1 chat is still running"
+    assert launcher.cmd_webapp(_args(port=9200)) == 1
+    assert world["calls"]["restarted"] == [work]
+    assert "Run hermes -p work gateway restart to serve the Webapp" in capsys.readouterr().out
 
 
 def test_a_bind_beyond_this_machine_keeps_the_sign_in_gate(world, capsys):
@@ -264,6 +290,25 @@ def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_
     monkeypatch.setattr(launcher.subprocess, "run",
                         lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "", ""))
     assert launcher._restart_gateway(tmp_path) is None
+
+
+@pytest.mark.parametrize("profile", [None, "work"])
+def test_the_restart_names_the_gateway_homes_profile_and_runs_in_that_home(monkeypatch, tmp_path, profile):
+    """``-p default`` for the root: without it the child follows a sticky ``hermes profile use`` and
+    restarts another profile's gateway. The child runs in the gateway's home either way."""
+    root = tmp_path / ".hermes"
+    target = root / "profiles" / profile if profile else root
+    target.mkdir(parents=True)
+    (target / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    seen = []
+    monkeypatch.setattr(launcher.subprocess, "run",
+                        lambda command, **kwargs: seen.append((command, kwargs))
+                        or subprocess.CompletedProcess(command, 0, "", ""))
+    assert launcher._restart_gateway(target) is None
+    command, kwargs = seen[0]
+    assert command[-5:] == ["-p", profile or "default", "gateway", "restart", "--detach"]
+    assert kwargs["env"]["HERMES_HOME"] == str(target)
 
 
 @pytest.mark.parametrize(("saved", "asked"), [
@@ -392,3 +437,51 @@ def test_a_write_that_fails_leaves_no_partial_settings(world, capsys):
     assert "Could not save the Webapp settings" in capsys.readouterr().out
     assert world["config"].read_text(encoding="utf-8") == COMMENTED
     assert (world["calls"]["ensure"], world["calls"]["opened"]) == ([], [])
+
+
+def _pin(world, tmp_path, pinned: str) -> None:
+    """The administrator's managed scope pins *pinned* (a config.yaml text)."""
+    from hermes_cli import managed_scope
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(pinned, encoding="utf-8")
+    world["monkeypatch"].setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+
+
+@pytest.mark.parametrize(("pinned", "config", "flags", "key"), [
+    ("webapp:\n  port: 9120\n", "webapp:\n  enabled: true\n", {"port": 9200}, "webapp.port"),
+    ("webapp:\n  enabled: false\n", COMMENTED, {}, "webapp.enabled"),
+])
+def test_a_setting_the_administrator_manages_is_left_as_it_is(world, capsys, tmp_path, pinned, config, flags, key):
+    """The managed scope wins over config.yaml at load, so a value written under it never takes effect:
+    the command says so, and writes, builds and restarts nothing."""
+    _pin(world, tmp_path, pinned)
+    world["config"].write_text(config, encoding="utf-8")
+    assert launcher.cmd_webapp(_args(**flags)) == 1
+    assert f"{key} is managed by your administrator" in capsys.readouterr().out
+    assert world["config"].read_text(encoding="utf-8") == config
+    assert (world["calls"]["build"], world["calls"]["restarted"]) == (0, [])
+
+
+@pytest.mark.parametrize("profile", [False, True])
+@pytest.mark.parametrize(("pinned", "config", "flags"), [
+    ("webapp:\n  enabled: true\n", "model: x\n", {}),
+    ("webapp:\n  port: 9200\n", "webapp:\n  enabled: true\n", {"port": 9200}),
+])
+def test_what_the_administrator_already_sets_opens_without_a_write_or_restart(world, tmp_path, profile, pinned,
+                                                                              config, flags):
+    """The gateway serves what the managed scope pins, so a run that asks for the same (including
+    ``hermes -p <profile> webapp`` for a profile the default gateway serves) just opens it."""
+    _pin(world, tmp_path, pinned)
+    world["config"].write_text(config, encoding="utf-8")
+    if profile:
+        work = world["root"] / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("model: y\n", encoding="utf-8")
+        world["monkeypatch"].setenv("HERMES_HOME", str(work))
+    world["answers"]["webapp-status"] = _serving("http://127.0.0.1:9200" if flags else "http://127.0.0.1:9120",
+                                                 "127.0.0.1")
+    assert launcher.cmd_webapp(_args(**flags)) == 0
+    assert world["config"].read_text(encoding="utf-8") == config
+    assert world["calls"]["restarted"] == [] and world["calls"]["opened"] == [LINK]

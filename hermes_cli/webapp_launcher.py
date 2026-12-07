@@ -366,6 +366,19 @@ def _explain_refused_launch(target: Path, response: dict) -> int:
     return 1
 
 
+def _managed_refusal(changes: dict) -> str | None:
+    """Why *changes* cannot take effect, else None: the administrator's managed scope pins one of their
+    keys, and it wins over config.yaml at load (``hermes config set`` refuses such a key too)."""
+    from hermes_cli import managed_scope
+    managed = [key for key in changes if managed_scope.is_key_managed(key)]
+    if not managed:
+        return None
+    where = managed_scope.get_managed_dir()  # set whenever a key is managed
+    source = f" ({where / 'config.yaml'})" if where is not None else ""
+    return (f"{', '.join(managed)} {'is' if len(managed) == 1 else 'are'} managed by your administrator"
+            f"{source}, so hermes webapp cannot change it.")
+
+
 def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[dict, str | None]:
     """The ``webapp.*`` keys to write to *target*'s config so the gateway serves the Webapp (on *host*
     and *port* when given), and why it cannot, as ``(changes, refusal)``. Writes nothing: the config
@@ -397,6 +410,8 @@ def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[d
         changes["webapp.enabled"] = True
     if not changes:
         return {}, None
+    if (managed := _managed_refusal(changes)) is not None:
+        return {}, managed
     if hosted_by_nous_cloud():
         # The Hermes Cloud Portal runs this agent and uses its dashboard: its config is not this command's.
         return {}, ("This agent is run by Hermes Cloud, so hermes webapp does not change its config. "
@@ -551,7 +566,7 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
         if was_running and (moved or _bound_elsewhere(target)):
             print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
             if (why := _restart_once(target)) is not None:
-                print(f"The restart failed ({why}). Run {RESTART_COMMAND} to serve the Webapp at the new address.")
+                print(f"The restart failed ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
                 return None
             restarted = True
         response = _control(target, "webapp-launch", _profile_choice(home, target))
@@ -567,6 +582,14 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
     except GatewayUnreachable as exc:
         print(str(exc))
         return None
+
+
+def _restart_hint(target: Path) -> str:
+    """The restart command for *target*'s gateway, naming its profile as the automatic restart does: a bare
+    one follows the sticky profile, or an exported ``HERMES_HOME``, to another gateway."""
+    from hermes_constants import profile_name_for_home
+    name = profile_name_for_home(target)
+    return f"hermes -p {name} gateway restart" if name else RESTART_COMMAND
 
 
 def _gated_note(host: str) -> str | None:

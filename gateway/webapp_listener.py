@@ -67,15 +67,17 @@ class WebappMount:
 
 def _config_document(home: Path) -> dict:
     """*home*'s config: the merged one (managed overlay, ``${ENV}`` expansion) for this process's own
-    home, which is always the case in the gateway; otherwise that home's file as written, which only
-    ``hermes webapp`` reads, about the gateway it targets, before asking that gateway itself."""
+    home, which is always the case in the gateway; otherwise that home's file as written under the
+    administrator's managed overlay (machine-wide, so that home's gateway applies it too), which
+    ``hermes webapp`` reads about the gateway it targets, before asking that gateway itself."""
     from hermes_cli.config import load_config_readonly, read_user_config_raw
+    from hermes_cli.managed_scope import apply_managed_overlay
     from hermes_constants import get_hermes_home
     try:
         own = home.resolve() == Path(get_hermes_home()).resolve()
     except OSError:
         own = False
-    return load_config_readonly() if own else read_user_config_raw(home / "config.yaml")
+    return load_config_readonly() if own else apply_managed_overlay(read_user_config_raw(home / "config.yaml"))
 
 
 def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:

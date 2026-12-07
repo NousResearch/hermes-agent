@@ -210,6 +210,9 @@ def _serve_with(monkeypatch, handler):
         return resp
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    # Served tests populate the process-wide payload memo directly; reset it so the download
+    # served here never answers a later test's lookups in another (per-test tmp_path) home.
+    monkeypatch.setattr(pc, "_live_payload_memo", None, raising=False)
 
 
 def _serve(monkeypatch, doc: dict):
@@ -570,3 +573,22 @@ def test_force_refresh_updates_the_shared_copy(_shared_live_fetch):
     current["home"] = "b"
     assert pc.fetch_live_catalog() is not None
     assert downloads["count"] == 2
+
+
+def test_update_invalidation_drops_the_shared_payload(_shared_live_fetch, monkeypatch):
+    """#119340 on the shared copy too: `hermes update` deletes every home's live cache, and the
+    process-wide memo fetched before the bump must go down with it — otherwise the next lookup
+    re-serves the pre-update document from memory and recreates the invalidated cache."""
+    _clock, homes, current, downloads = _shared_live_fetch
+    payload = pc.fetch_live_catalog()
+    assert payload is not None and downloads["count"] == 1  # memo and home-a copy populated
+
+    def unreachable(*_a, **_k):
+        raise OSError("catalog host unreachable")
+
+    monkeypatch.setattr(pc, "_download_live_catalog", unreachable)  # network dies
+    pc.invalidate_live_cache_for_home(homes[current["home"]])       # the update invalidation runs
+
+    assert pc.fetch_live_catalog() is None  # nothing left to serve: in-tree takes over
+    assert downloads["count"] == 1  # no second download was possible — and none was served
+    assert not (homes[current["home"]] / "cache" / "plugin-catalog.json").exists()

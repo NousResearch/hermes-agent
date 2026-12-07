@@ -398,7 +398,15 @@ def invalidate_live_cache_for_home(home: Path) -> None:
     The next :func:`fetch_live_catalog` re-fetches the published doc, or falls back to the
     in-tree catalog while the network is down — both newer than what was deleted. Safe when the
     cache is absent (first run, other profiles that never opened the plugins hub).
+
+    The process-wide payload memo is dropped with the same stroke: it holds the same pre-update
+    document, and a lookup after the invalidation would otherwise re-serve it from memory and
+    recreate the invalidated cache (#119340). The next fetch repopulates it with a document at
+    least as new as the checkout the update installed.
     """
+    global _live_payload_memo
+    with _live_fetch_lock:
+        _live_payload_memo = None
     try:
         (Path(home) / "cache" / "plugin-catalog.json").unlink(missing_ok=True)
     except Exception as exc:

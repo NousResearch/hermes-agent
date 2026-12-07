@@ -26,6 +26,9 @@ from tools import registry as tools_registry
 @pytest.fixture(autouse=True)
 def _isolated_live_catalog(monkeypatch, tmp_path):
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0, raising=False)
+    # The process-wide payload memo is live-catalog state too: an earlier test's download must
+    # not answer this test's lookups across the per-test tmp_path home boundary.
+    monkeypatch.setattr(pc, "_live_payload_memo", None, raising=False)
     monkeypatch.setattr(pc, "_live_cache_path", lambda: tmp_path / "cache" / "plugin-catalog.json")
     tools_registry.invalidate_check_fn_cache()
     _web_server_dashboard._invalidate_plugins_hub_cache()

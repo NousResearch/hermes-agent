@@ -294,8 +294,8 @@ Hermes can continue without Relay plugins after initialization fails. It also sk
 - Without an override, Relay reads its user file and then its system file.
 - With `HERMES_NEMO_RELAY_PLUGINS_TOML`, the selected file replaces the user file. The system file still takes precedence.
 - Dynamic plugin records follow Relay's configuration and policy rules, not a separate Hermes loader.
-- The first hosted profile initializes one Relay plugin host for the process. Other profiles in that process share its middleware, exporter destinations, plugin code, and plugin credentials.
-- Sessions remain separately scoped, but that is not separate plugin policy. Use separate Hermes processes when profiles need different destinations or trust settings.
+- The first hosted agent initializes one Relay plugin host for the process. Other agents in that process share its middleware, exporter destinations, plugin code, and plugin credentials.
+- Sessions remain separately scoped, but that is not separate plugin policy. Use separate Hermes processes when agents need different destinations or trust settings.
 - Changes take effect after the process restarts. Reading a file with no enabled component or selected dynamic plugin does not by itself enable managed middleware.
 
 Run `hermes doctor` to inspect the effective file paths and validation findings. See [Relay's configuration reference](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/plugin-configuration-files) for discovery locations and merge rules.
@@ -347,7 +347,7 @@ The former Hermes `observability/nemo_relay` plugin and the old `HERMES_NEMO_REL
 hermes migrate relay
 ```
 
-Use `hermes migrate relay --all-profiles` for all profile homes. Unless an explicit override is already set, the migration validates the generated configuration, writes `<hermes home>/relay-plugins.toml`, sets the override in that profile's `.env`, and comments out the old variables. The generated file replaces the user file; system configuration still applies. Restart Hermes and check the output.
+Use `hermes migrate relay --all-profiles` for all agent homes. Unless an explicit override is already set, the migration validates the generated configuration, writes `<hermes home>/relay-plugins.toml`, sets the override in that agent's `.env`, and comments out the old variables. The generated file replaces the user file; system configuration still applies. Restart Hermes and check the output.
 
 Remove the former Hermes plugin entry from `plugins.enabled` as well; the exporter migration does not do that for you. For manual migration, move exporter settings into `plugins.toml`. The [built-in plugin migration note](../user-guide/features/built-in-plugins.md#nemo-relay-native-integration-migration-note) includes a complete migrated configuration.
 
@@ -359,7 +359,7 @@ Remove the former Hermes plugin entry from `plugins.enabled` as well; the export
 | File is in an unexpected directory | Relative output paths use Hermes's working directory. Use an absolute path for services. |
 | Duplicate records | A start/end pair sharing a UUID is normal. For duplicate starts or ends, check old append-mode output and whether multiple exporters target the same destination. |
 | Hermes works but a Relay plugin does not | Initialization can fail without stopping Hermes. Check validation, plugin compatibility, integrity, trust policy, and startup warnings. |
-| Configuration changes have no effect | Restart the owning Hermes process. Check system configuration and the first profile's process-wide configuration. |
+| Configuration changes have no effect | Restart the owning Hermes process. Check system configuration and the first agent's process-wide configuration. |
 | Turns appear but the parent session does not | The session scope may still be open. End it normally or configure segmentation. |
 | A model or tool call is missing | Check overlapping turns, nested managed callbacks, work outside an agent turn, and the selected provider's codec support. |
 | Unexpected remote export | Inspect user/system configuration and inherited `OTEL_EXPORTER_OTLP_*ENDPOINT` variables. Explicit Relay endpoints and automatic export can coexist. |

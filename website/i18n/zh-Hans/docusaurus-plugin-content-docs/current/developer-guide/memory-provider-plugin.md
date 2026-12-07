@@ -167,7 +167,7 @@ def sync_turn(self, user_content, assistant_content):
     self._sync_thread.start()
 ```
 
-## Profile 隔离
+## 智能体隔离 {#profile-隔离}
 
 所有存储路径**必须**使用 `initialize()` 中的 `hermes_home` kwarg，而不是硬编码的 `~/.hermes`：
 
@@ -241,7 +241,7 @@ def register_cli(subparser) -> None:
 
 ### 参考实现
 
-完整示例请参见 Honcho 插件的 [`cli.py`](https://github.com/plastic-labs/honcho/blob/main/hermes-plugin-honcho/cli.py)，包含 13 个子命令、跨 profile 管理（`--target-profile`）以及配置读写。
+完整示例请参见 Honcho 插件的 [`cli.py`](https://github.com/plastic-labs/honcho/blob/main/hermes-plugin-honcho/cli.py)，包含 13 个子命令、跨智能体管理（`--target-profile`）以及配置读写。
 
 ### 含 CLI 的目录结构
 

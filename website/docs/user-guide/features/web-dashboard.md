@@ -41,7 +41,7 @@ This starts a local web server and opens `http://127.0.0.1:9119` in your browser
 | `--host` | `127.0.0.1` | Bind address |
 | `--no-open` | — | Don't auto-open the browser |
 | `--insecure` | off | **Deprecated / no-op.** Formerly bypassed auth on a non-loopback bind; it no longer disables authentication — a public bind always requires an auth provider (password or OAuth) |
-| `--isolated` | off | When launched from a named profile (`worker dashboard`), run a dedicated per-profile server instead of routing to the machine dashboard. It lists only that profile; this is not a security boundary (see [Managing multiple profiles](#managing-multiple-profiles)) |
+| `--isolated` | off | When launched from a named agent (`worker dashboard`), run a dedicated per-agent server instead of routing to the machine dashboard. It lists only that agent; this is not a security boundary (see [Managing multiple agents](#managing-multiple-profiles)) |
 
 ```bash
 # Custom port
@@ -53,21 +53,21 @@ hermes dashboard --no-open
 
 For remote/non-loopback browser access, use the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md).
 
-## Managing multiple profiles
+## Managing multiple agents {#managing-multiple-profiles}
 
 The dashboard is a **machine-level** management surface: one server manages
-every [profile](../profiles.md) on the machine. A profile switcher in the
-sidebar (visible whenever more than one profile exists) decides which
-profile the management pages read and write — Config, API Keys, Skills,
-MCP, Models, and the Chat tab all follow it. While a profile other than
-the dashboard's own is selected, an amber banner names the managed profile
+every [agent](../profiles.md) on the machine. An agent switcher in the
+sidebar (visible whenever more than one agent exists) decides which
+agent the management pages read and write — Config, API Keys, Skills,
+MCP, Models, and the Chat tab all follow it. While an agent other than
+the dashboard's own is selected, an amber banner names the managed agent
 so the write target is never ambiguous.
 
 The selection lives in the URL (`?profile=<name>`), so deep links like
 `http://127.0.0.1:9119/skills?profile=worker` land with the switcher
 preselected and survive refresh.
 
-Launching the dashboard from a profile alias routes to the machine
+Launching the dashboard from an agent alias routes to the machine
 dashboard instead of starting a second server:
 
 ```bash
@@ -79,39 +79,39 @@ worker dashboard
 A dashboard started this way keeps `worker` as its fallback scope for the
 whole server lifetime: a deep link that omits `?profile=` (for example a
 `/chat?resume=<id>` link) still opens under `worker`, so the embedded chat
-sees that profile's MCP servers, model and skills. An explicit `?profile=`
+sees that agent's MCP servers, model and skills. An explicit `?profile=`
 in the URL always wins.
 
-Pass `--isolated` to opt out and run a dedicated server for that profile
-(the pre-unification behavior). Its profile list, `/api/status` profile
-names, unified session sidebar and the Desktop profile rail (and so its
-SOUL editor) show only the launch profile.
+Pass `--isolated` to opt out and run a dedicated server for that agent
+(the pre-unification behavior). Its agent list, `/api/status` agent
+names, unified session sidebar and the Desktop agent rail (and so its
+SOUL editor) show only the launch agent.
 
 :::warning `--isolated` is not a security boundary
 `--isolated` is a routing and operations convenience, not tenant isolation.
-Every profile under one OS user can read every other profile's files: on
-the dedicated server, routes that take a profile selector, `/api/fs/*` and
-the agent's own terminal and file tools can still reach sibling profiles
-(`~/.hermes/profiles/*`). Different auth per profile's server
+Every agent under one OS user can read every other agent's files: on
+the dedicated server, routes that take an agent selector, `/api/fs/*` and
+the agent's own terminal and file tools can still reach sibling agents
+(`~/.hermes/profiles/*`). Different auth per agent's server
 does not change that. To keep people's data apart (family members,
 customers, teams), run each tenant's Hermes as a **separate OS user** or in
 a **separate container**. See [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.2.
 :::
 
 The **Chat** tab follows the switcher too: a scoped chat spawns its PTY
-child with the selected profile's `HERMES_HOME`, so the conversation runs
-with that profile's model, skills, memory, and session history. Switching
-profiles starts a fresh terminal session.
+child with the selected agent's `HERMES_HOME`, so the conversation runs
+with that agent's model, skills, memory, and session history. Switching
+agents starts a fresh terminal session.
 
 Hub actions (skill install/update/uninstall, MCP add, toolset setup)
-run with the target profile's own secret scope — its `.env` and configured
+run with the target agent's own secret scope — its `.env` and configured
 secret sources — not the dashboard process's environment; this includes
-actions targeting the `default` profile from the machine dashboard.
+actions targeting the `default` agent from the machine dashboard.
 
-What stays per-profile and is *not* absorbed by the switcher: gateway
-processes (manage them via `hermes -p <name> gateway …`), each profile's
+What stays per-agent and is *not* absorbed by the switcher: gateway
+processes (manage them via `hermes -p <name> gateway …`), each agent's
 session database, and cron schedulers (the Cron page already aggregates
-across profiles with its own filter).
+across agents with its own filter).
 
 ## Prerequisites
 
@@ -176,9 +176,9 @@ The **Chat** tab embeds the full Hermes TUI (the same interface you get from `he
 
 **Resume an existing session:** from the **Sessions** tab, click the play icon (▶) next to any session. That jumps to `/chat?resume=<id>` and launches the TUI with `--resume`, loading the full history.
 
-**Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active profile — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
+**Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active agent — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
 
-**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per profile and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
+**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
 
 **Prerequisites:**
 
@@ -192,7 +192,7 @@ To point [Hermes Desktop](#connecting-hermes-desktop-to-a-remote-backend) at a d
 
 ### Connecting Hermes Desktop to a remote backend
 
-Hermes Desktop normally launches its own local backend, but it can also attach to a dashboard running on a remote machine (a VM, a homelab box, etc.) via **Settings → Gateways → Remote gateway**. This is the most common source of "Desktop says the backend is ready but chat never works" reports, because Desktop's readiness check verifies less than the live chat connection actually needs.
+Hermes Desktop normally launches its own local backend, but it can also attach to a dashboard running on a remote machine (a VM, a homelab box, etc.) via **Settings → Machines → Remote machine**. This is the most common source of "Desktop says the backend is ready but chat never works" reports, because Desktop's readiness check verifies less than the live chat connection actually needs.
 
 :::info Prerequisite: a `hermes dashboard` must be running on the remote host
 The "remote backend" Desktop connects to **is** a `hermes dashboard` process running on the remote machine — the same server this page documents. It has to be up and reachable before any of the steps below matter; Desktop attaches to it, it doesn't start it for you. Keep it running under `systemd`/`tmux`/etc. so it survives logout and reboots. The **gateway** (Telegram/Discord/Slack/etc.) is a *separate* long-running process — start it independently if you rely on messaging channels; it is not the thing the desktop app connects to.
@@ -242,11 +242,11 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 - `auth_required: true` but no `"basic"` provider → the username/password env vars aren't loaded. Fix those first.
 :::
 
-If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateways → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
+If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Machines → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
 #### Dashboard chats run in the gateway (`dashboard.sessions`)
 
-By default (`dashboard.sessions: gateway`, or unset) a standalone `hermes serve` / `hermes dashboard` hands each `/api/ws` chat to the gateway that owns the same profile instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
+By default (`dashboard.sessions: gateway`, or unset) a standalone `hermes serve` / `hermes dashboard` hands each `/api/ws` chat to the gateway that owns the same agent instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
 
 ```yaml
 dashboard:
@@ -255,14 +255,14 @@ dashboard:
 
 On an agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) the default is `legacy`: the dashboard keeps running its own chats, as before, unless that agent's config sets `dashboard.sessions: gateway`.
 
-**Starting the dashboard starts a sessions-only gateway.** With the default, starting `hermes dashboard` or `hermes serve` starts this profile's gateway if none is running. A gateway the dashboard starts this way serves chats only: it does not connect the messaging platforms configured for the profile (Telegram, Discord, Slack and the rest) and does not run scheduled (cron) jobs on their schedule. **Run now** on the Cron page still works through it. It exits on its own once idle after the dashboard stops. If a gateway is already running (an installed gateway service, `hermes gateway run`, or the one Hermes Desktop starts), the dashboard uses it as it is, and if a gateway service is installed but stopped, the dashboard starts that service, which is the full gateway. Starting the full gateway later (an installed gateway service, `hermes gateway run`, Hermes Desktop, or `hermes webapp`) replaces the sessions-only one, so your bots and scheduled jobs come up. Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
+**Starting the dashboard starts a sessions-only gateway.** With the default, starting `hermes dashboard` or `hermes serve` starts this agent's gateway if none is running. A gateway the dashboard starts this way serves chats only: it does not connect the messaging platforms configured for the agent (Telegram, Discord, Slack and the rest) and does not run scheduled (cron) jobs on their schedule. **Run now** on the Cron page still works through it. It exits on its own once idle after the dashboard stops. If a gateway is already running (an installed gateway service, `hermes gateway run`, or the one Hermes Desktop starts), the dashboard uses it as it is, and if a gateway service is installed but stopped, the dashboard starts that service, which is the full gateway. Starting the full gateway later (an installed gateway service, `hermes gateway run`, Hermes Desktop, or `hermes webapp`) replaces the sessions-only one, so your bots and scheduled jobs come up. Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
 
-With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops (except with `local_runtime.enabled` when serve started the managed local model server, which stops with serve). Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
+With `gateway`, each `/api/ws` socket is piped to that agent's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops (except with `local_runtime.enabled` when serve started the managed local model server, which stops with serve). Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
 
 - **Cron Run now:** the dashboard's Run now is handed to the gateway too, which runs the job with its live messaging connections. When no gateway answers, it returns `503` naming the relay's reason (the one `session_relay` shows on `GET /api/status`) and runs nothing.
-- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that profile. With `legacy` the in-process path ignores it and they land in serve's own profile.
+- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that agent. With `legacy` the in-process path ignores it and they land in serve's own agent.
 - **Unreachable gateway:** the socket closes with code `4513` and a named reason, also shown as `session_relay` on `GET /api/status`. `4514` means the gateway's socket ended without a close frame.
-- **Session maintenance:** while a gateway owns the profile, the Sessions page's bulk delete, **Delete empty** and prune are carried out by that gateway; serve never writes the session store beside it. A backup import still needs the gateway stopped.
+- **Session maintenance:** while a gateway owns the agent, the Sessions page's bulk delete, **Delete empty** and prune are carried out by that gateway; serve never writes the session store beside it. A backup import still needs the gateway stopped.
 - **Not relayed:** the terminal socket (`/api/console`) still runs in serve's own process.
 - **Hosts where serve may not start a gateway** (an elevated Windows service session, a NixOS / Home Manager install whose gateway is its own unit): while no gateway runs, chats stay in serve's process as with `legacy`, and `session_relay.state` reads `local`.
 - **Older clients:** the old request shapes (a prompt with no submission id, `session.activate`, lazy resumes, old `session.create` options) are rewritten for the gateway, and approval and clarify prompts reach a client that sent one of those old shapes as the request cards it expects. A Desktop app older than v0.23.0 that only watches a session someone else started may not see those prompts; update it.
@@ -364,14 +364,14 @@ Create and manage scheduled cron jobs that run agent prompts on a recurring sche
 
 ### Profiles
 
-Create and manage [profiles](../profiles.md) — isolated Hermes instances with their own config, skills, and sessions.
+Create and manage [agents](../profiles.md) — isolated Hermes instances with their own config, skills, and sessions.
 
-- **Profile cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
-- **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Profile Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
-- **Manage skills & tools** — jumps to the Skills page scoped to that profile (sets the sidebar profile switcher)
-- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the profile switcher's job
-- **Edit model / description / SOUL** — inline editors writing into that profile
-- **Rename / Delete** — named profiles only
+- **Agent cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
+- **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Agent Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
+- **Manage skills & tools** — jumps to the Skills page scoped to that agent (sets the sidebar agent switcher)
+- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the agent switcher's job
+- **Edit model / description / SOUL** — inline editors writing into that agent
+- **Rename / Delete** — named agents only
 
 ### Skills
 
@@ -451,7 +451,7 @@ A consolidated administration panel for installation-wide operations:
 - **Operations** — run `doctor`, a security audit, create a backup, restore from a backup archive, update skills, show the system-prompt size breakdown, generate a support dump, or migrate config for retired settings. Each spawns a background action whose live log streams into the page.
 - **Checkpoints** — see the `/rollback` shadow store size and prune it
 - **Shell hooks** — list configured hooks with their consent + executable status, **create** a hook (event, command, matcher, timeout, with an opt-in consent grant), and remove one. Hooks run arbitrary commands, so the create form carries a security warning and the hook only fires after consent is granted.
-- **Move to a single Hermes** — shown only when an older Hermes server (`hermes dashboard` or `hermes serve`) still serves the selected profile's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
+- **Move to a single Hermes** — shown only when an older Hermes server (`hermes dashboard` or `hermes serve`) still serves the selected agent's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
 
 ![System admin page — host stats and Nous Portal status](/img/dashboard/admin-system-top.png)
 
@@ -540,15 +540,15 @@ gateway would refuse, a public URL it would refuse, or the Webapp already enable
 6 this kind of backend cannot be migrated automatically (Nix, s6 or another container, a systemd
 system unit, Windows, or a host where the gateway cannot be a service). Exit 6 prints the steps to do
 it by hand, one per line, each `hermes` command naming this home (`hermes -p PROFILE ...`; for the default
-home `hermes -p default ...`, so a profile chosen with `hermes profile use` does not redirect it; under a
+home `hermes -p default ...`, so an agent chosen with `hermes profile use` does not redirect it; under a
 Hermes root other than the standard one they also set it, e.g. `HERMES_HOME=/srv/team-hermes hermes -p work ...`, or
 `$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...` in PowerShell). They stop the old backend first, then install, start or restart the gateway by the line `hermes
 gateway status` prints (the steps quote it), and end with `hermes webapp --status`. A gateway that has just
 started takes a few seconds to serve the address; until then that prints "The gateway is not running", so
 wait a few seconds and run it again. A by-hand move passes the same checks as an automatic one: an address the gateway
 would refuse, a Webapp already enabled elsewhere, or a `webapp:` block the gateway would still refuse
-after the move blocks it (exit 3) with no steps printed. A named profile whose gateway is another home's (the live host gateway serves it) is not
-planned: the dry run names that gateway and stops. When it cannot tell which gateway serves the profile
+after the move blocks it (exit 3) with no steps printed. A named agent whose gateway is another home's (the live host gateway serves it) is not
+planned: the dry run names that gateway and stops. When it cannot tell which gateway serves the agent
 (no service of its own and no running gateway serving it), it blocks and asks you to identify it. For a system unit only one line, `sudo
 systemctl disable --now UNIT`, needs root, and the next one shows the unit is no longer active. For Nix
 and containers the steps say what to change in the Nix configuration or the container definition
@@ -725,7 +725,7 @@ only, such as Windows or a system unit, `--apply --detach` starts nothing and pr
 with JSON `"plan_changed": true`, unless the backend found now is the one whose `expect_token` the
 `--dry-run --json` plan printed; a unit restarting keeps its token, a hand-started process replaced on the
 same port does not), `--json`. Commands the engine prints
-name this profile (`hermes -p NAME ...`). `--status --json`
+name this agent (`hermes -p NAME ...`). `--status --json`
 includes `manual_steps` when a rollback was incomplete. Only one run (apply, restore, or the rollback of an
 interrupted run) can change a home at a time: a second one started meanwhile exits 3 with "already
 running" and changes nothing (the dashboard's buttons answer 409); `--status` and `--dry-run` never wait for it.
@@ -740,11 +740,11 @@ the entry aside before `hermes gateway install`; they run as typed in PowerShell
 browser signs in once more afterwards.
 
 The dashboard's **System** page offers the same move as a **Move to a single Hermes** card. The card
-appears only when an older server serves the home of the profile the dashboard manages, or when the
+appears only when an older server serves the home of the agent the dashboard manages, or when the
 last run needs reporting (rolled back, failed or still running); otherwise the page looks as before. It
 says what was found and what the move changes, shows the blockers in plain words, and asks for a
 confirmation before it starts `hermes -p PROFILE gateway migrate --backends --apply --yes --detach` for
-that profile. The move is bound to the backend and address you confirmed: if the server now finds a
+that agent. The move is bound to the backend and address you confirmed: if the server now finds a
 different one, nothing starts, and the card shows what it found and asks you to confirm again. **Move
 anyway** appears only when the sole blockers are running replies, which the move then interrupts. While
 the move runs, the card follows `--status` across the switch. When the dashboard that served the page
@@ -758,14 +758,14 @@ not report in time), the card says the outcome is not known and gives the
 `hermes -p PROFILE gateway migrate --backends --status` command. It reports that the move did not start
 only when the run recorded why. After a finished move it gives the `--restore` command for undoing it,
 and for a run whose process died part-way it gives the same command as the way back. Every command the
-card shows names the profile. The card asks the server for the plan once per page load. The server
+card shows names the agent. The card asks the server for the plan once per page load. The server
 answers repeated loads for five minutes from one scan of this machine's processes and units, and
 starting a move or an undo always scans again.
 
 The card uses four routes, which other clients (Hermes Desktop's Web Access banner) use too:
 `GET /api/gateway/migrate/backends/plan`, `POST .../apply`, `POST .../restore` and `GET .../status`.
-Each takes `?profile=NAME` and acts on that profile's home, or on the server's own home without it. A
-profile this server does not have gets a 404 with `"error": "unknown_profile"` and never falls back to
+Each takes `?profile=NAME` and acts on that agent's home, or on the server's own home without it. A
+agent this server does not have gets a 404 with `"error": "unknown_profile"` and never falls back to
 another home. They need the same sign-in as the dashboard's other routes, and `apply` and `restore`
 count as writes. `apply` and `restore` answer 200 when the background run confirmed it holds the home's
 run lock, and 202 with `"confirmed": false` when nothing confirmed it either way. A run already going or
@@ -773,7 +773,7 @@ unfinished, a home already migrated, and a run that could not be started outside
 (`not_started`) get a 409, and so does an `apply` whose `expect` (the plan's opaque `expect_token`) no longer
 matches the server's fresh plan (`plan_changed`, with that plan); the background run gets the same token
 as `--expect` and checks it again before it changes anything. A `running` status also says whether the run's process is still
-`alive`. Commands in the answers name the profile, spelled as the CLI prints them (a profile outside
+`alive`. Commands in the answers name the agent, spelled as the CLI prints them (an agent outside
 the standard root keeps its `HERMES_HOME=…` pin; plan and status carry the status and restore commands
 as `commands`), and no answer carries a URL's user name or password.
 
@@ -782,7 +782,7 @@ Where the command exits 6, the move is done by hand: [Docker and Compose](../doc
 [Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply --detach` starts nothing
 either: it prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
 prints no steps: fix what it names and run it again. After an update, `hermes update` names an old backend that
-still serves this profile and points at the dry run; it changes nothing itself. A backend still running a Hermes
+still serves this agent and points at the dry run; it changes nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
 hermes first, then run the dry run again.
 
@@ -820,17 +820,17 @@ This re-reads `~/.hermes/.env` into the running process's environment. Useful wh
 
 The web dashboard exposes a REST API that the frontend consumes. You can also call these endpoints directly for automation:
 
-:::tip Profile-scoped endpoints
+:::tip Agent-scoped endpoints
 The management endpoint families — `/api/config`, `/api/env`, `/api/skills`,
 `/api/tools/toolsets`, `/api/mcp`,
 `/api/model/{info,options,auxiliary,set,recommended-default}`,
 `/api/cron/{delivery-targets,blueprints}`, `/api/audio/voice-config`,
 `/api/ops/debug-share`, `/api/learning/{graph,node}`, and `/api/dashboard/plugins/hub` —
 accept an optional `?profile=<name>` query parameter (or `"profile"` in the
-JSON body for writes) that scopes the read/write to that profile's
-`HERMES_HOME`. Omitted = the dashboard's own profile. Unknown profile names
+JSON body for writes) that scopes the read/write to that agent's
+`HERMES_HOME`. Omitted = the dashboard's own agent. Unknown agent names
 return `404`. The `/api/pty` WebSocket accepts the same parameter to spawn
-a chat under the selected profile.
+a chat under the selected agent.
 :::
 
 ### GET /api/status
@@ -873,7 +873,7 @@ are coarse (whole MB, whole-percent) since `/api/status` is public.
 
 ### GET /api/chat/workspaces
 
-Directories a fresh Chat-tab session may start in: the profile's projects (with folders) and discovered git repositories (`root`, `label`, `sessions`, `last_active`), plus `default_cwd` (where a chat lands when nothing is picked) and `home`. `?scan=1` rescans `desktop.repo_scan_roots` on the host first. Pair with `/api/pty?cwd=<path>`, which fails closed on a missing directory.
+Directories a fresh Chat-tab session may start in: the agent's projects (with folders) and discovered git repositories (`root`, `label`, `sessions`, `last_active`), plus `default_cwd` (where a chat lands when nothing is picked) and `home`. `?scan=1` rescans `desktop.repo_scan_roots` on the host first. Pair with `/api/pty?cwd=<path>`, which fails closed on a missing directory.
 
 ### GET /api/sessions
 
@@ -921,7 +921,7 @@ Full-text search across message content. Query parameter: `q`. Returns matching 
 
 ### GET /api/profiles/sessions
 
-The paged session list across profiles (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
+The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
 
 ### DELETE /api/sessions/\{session_id\}
 
@@ -929,7 +929,7 @@ Deletes a session and its message history. The request must carry the mutation i
 the client read from `GET /api/sessions/{id}/mutation-snapshot` (`request_id`,
 `expected_revision`, and `expected_generation`); a partial identity is answered `409
 mutation_identity_required`, and a request with none of it (Desktop 0.22.2 and older) `409
-client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the profile's gateway, so a
+client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the agent's gateway, so a
 session with a running or queued turn is refused with `409 session_busy` and one whose
 last turn was lost across a gateway restart with `409 unknown_execution` — nothing is
 removed in either case. With `keep_pinned=true` (Desktop's History clean-up sends it) the delete
@@ -950,7 +950,7 @@ ids it names.
 `POST /api/sessions/bulk-delete`, `DELETE /api/sessions/empty`, `POST /api/sessions/prune`
 (non-dry-run) and `POST /api/sessions/owner-backfill` rewrite many rows at once and
 bypass the per-session revision fence, so they are **offline maintenance**: they take the
-profile's exclusive `gateway.lock`. While that profile's gateway is running they return
+agent's exclusive `gateway.lock`. While that agent's gateway is running they return
 `409` with `Exclusive maintenance refused: Gateway runtime already owns profile <home>.
 Drain and stop the gateway, then retry.` and change nothing. Stop the gateway
 (`hermes gateway stop`), run the maintenance call, then start it again. `dry_run` prune
@@ -1041,7 +1041,7 @@ same auth gate as the rest of `/api/`.
 | `GET /api/hermes/update/check` | Report update availability (commits behind, install method) without applying. For git installs that are behind, also returns a `commits` list (`sha`, `summary`, `author`, `at`) of what's changed. `?force=1` busts the 24h cache (the check goes through the GitHub API, never `git fetch`) |
 | `GET /api/curator` · `PUT .../paused` · `POST .../run` | Skill-curator status + pause/resume + run |
 | `GET /api/portal` | Nous Portal auth + Tool Gateway routing (read-only) |
-| `GET /api/cloud/machines` · `POST /api/cloud/machines/refresh` | Hermes Cloud machines of this Hermes's own Nous sign-in (the default profile's: the Nous sign-in is global, so every `/api/cloud/*` route reads it whichever profile the request names): `{portalBaseUrl, canDisconnect: true, accounts: [{account: {id, userId, label, org, canCreate, canConnect, source: install}, machines: [{id, name, status, dashboardUrl, dashboardGatewayState, isSleeping, asleep, health, accountId, connectionId, missing, disconnected, self}], state, error, listedAt}], self: {machineId}}`. The GET reads cached listings and re-lists any older than 60 s in the background; refresh (body `{accountId?}`) re-lists first, joining a re-list already running for the account. A Nous sign-in completed on this gateway lists on its own. The Webapp reaches a saved machine through this gateway's relay for every request (a sleeping one wakes on it); a read marked `X-Hermes-Background: 1` (the Webapp's roster poll) answers `409 {error: "machine_asleep"}` instead of waking it. The header means nothing to this gateway's own routes. Each successful listing saves connectable machines as `cloud` connections (a hand-saved row at the same address is adopted: it keeps its kind and label and gains the machine link; the machine this gateway is, `self`, never; machines listed in `disconnectedCloudMachines` are skipped until reconnected or signed out) |
+| `GET /api/cloud/machines` · `POST /api/cloud/machines/refresh` | Hermes Cloud machines of this Hermes's own Nous sign-in (the default agent's: the Nous sign-in is global, so every `/api/cloud/*` route reads it whichever agent the request names): `{portalBaseUrl, canDisconnect: true, accounts: [{account: {id, userId, label, org, canCreate, canConnect, source: install}, machines: [{id, name, status, dashboardUrl, dashboardGatewayState, isSleeping, asleep, health, accountId, connectionId, missing, disconnected, self}], state, error, listedAt}], self: {machineId}}`. The GET reads cached listings and re-lists any older than 60 s in the background; refresh (body `{accountId?}`) re-lists first, joining a re-list already running for the account. A Nous sign-in completed on this gateway lists on its own. The Webapp reaches a saved machine through this gateway's relay for every request (a sleeping one wakes on it); a read marked `X-Hermes-Background: 1` (the Webapp's roster poll) answers `409 {error: "machine_asleep"}` instead of waking it. The header means nothing to this gateway's own routes. Each successful listing saves connectable machines as `cloud` connections (a hand-saved row at the same address is adopted: it keeps its kind and label and gains the machine link; the machine this gateway is, `self`, never; machines listed in `disconnectedCloudMachines` are skipped until reconnected or signed out) |
 | `GET /api/cloud/agents` | Hermes Cloud machines of this Hermes's own Nous sign-in (`?account=`, when given, must name it, else `404 unknown_account`): `{agents, org, account}`, or `{needsOrgSelection, orgs}` (pick with `?org=`). Not signed in → `409 portal_signin_required` |
 | `POST /api/cloud/agents/{id}/start` | Start one machine (`?account=`): `{agent}` with `lastError` / `statusChangedAt`, `200` running or `202` still starting. Portal refusals keep their status and code (`402` carries `minBalanceUsd`) |
 | `POST /api/cloud/agents/{id}/connect` | Reconnect one previously disconnected machine without waking it (`?account=`): clears its `disconnectedCloudMachines` entry and re-saves its connection atomically (re-listing if cached state is cold, errored, or not yet connectable), returning the refreshed `/api/cloud/machines` snapshot (`404 agent_not_found` / `409 not_connectable` / `409 busy` keep suppression intact) |

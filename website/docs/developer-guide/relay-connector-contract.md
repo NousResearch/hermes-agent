@@ -124,8 +124,8 @@ Both absent ⇒ byte-identical to today. A connector that never sends them, or a
 
 `PassthroughForward` is the wire form of a forwarded passthrough-plane request
 (Class-2/3 webhooks — Discord interactions, Twilio): `{platform, botId, method, path, headers: [[k,v],…], bodyB64, profile?}`. `profile` is optional — the
-connector stamps it when NAS resolves the target profile for a Team-Gateway
-interaction; omitting it (single-profile gateways) preserves legacy routing to
+connector stamps it when NAS resolves the target agent for a Team-Gateway
+interaction; omitting it (single-agent gateways) preserves legacy routing to
 the default `agent:main` session namespace, mirroring the `profile` field the
 `inbound` frame's `SessionSource` already carries (#60586). The body is
 base64-encoded so arbitrary bytes survive the newline-delimited-JSON transport;
@@ -401,10 +401,10 @@ primitives assume:
    platform (Photon iMessage's gRPC stream, BlueBubbles, a bot token dialled from
    the gateway itself) holds a socket the connector cannot buffer or poke for, so
    a suspend with one live loses its inbound and never wakes. The gate counts the
-   enabled launch-profile platforms AND the live adapters of every served
-   profile (`gateway.multiplex_profiles` secondaries included), and the idle
+   enabled launch-agent platforms AND the live adapters of every served
+   agent (`gateway.multiplex_profiles` secondaries included), and the idle
    watcher asks it again before each dormant sequence so a direct adapter that
-   came up after startup (profile reconcile) keeps the instance awake.
+   came up after startup (agent reconcile) keeps the instance awake.
 
 These are guarantees the behaviour layer OWES the primitives; the primitives owe
 the behaviour layer only what §3.2/§3.3 already specify (a flip-on-going_idle,
@@ -442,11 +442,11 @@ as proof when that command fits one message (`max_message_length`); a longer one
 frame's `metadata` carries the tenant discriminators the gateway captured from
 the inbound (`scope_id`, `user_id`) and, on a multiplexed gateway, the Hermes
 `profile` the connector routed that chat's inbound to; `follow_up` frames carry
-the profile encoded in their `session_key` namespace. The connector MUST stamp
+the agent encoded in their `session_key` namespace. The connector MUST stamp
 the same `profile` on the next `passthrough_forward` / `inbound` for that chat or
 interaction, so a Discord button press after a slash command lands in the same
-profile's session (`gateway/relay/adapter.py::_with_scope`, `send_follow_up`).
-Single-profile gateways never emit the key — frames stay byte-identical.
+agent's session (`gateway/relay/adapter.py::_with_scope`, `send_follow_up`).
+Single-agent gateways never emit the key — frames stay byte-identical.
 
 **`send_media` (Phase 2 media egress).** Media crosses the wire BY REFERENCE:
 `source_url` is either (a) a **connector re-host** the gateway previously

@@ -99,12 +99,13 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 route.redeclare(device, transport)
                 route.grants.drop()  # the app forgets its grants when the setting changes
             else:
-                _routes[key] = SessionDeviceRoute(route.authority, route.session_id, device, transport)
+                _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
-def note_connection(authority, session_id, transport) -> None:
+def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
     """A connection attached to or submitted in *session_id*: a device-declaring one becomes the
-    session's sticky device; any other changes nothing."""
+    session's sticky device; any other changes nothing. *route_type* is how its requests travel
+    (the legacy sidecar's: ``tui_gateway/user_device_sidecar.py``)."""
     device = getattr(transport, "user_device", None)
     if not isinstance(device, Mapping):
         return
@@ -114,7 +115,7 @@ def note_connection(authority, session_id, transport) -> None:
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
             route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return
-        _routes[key] = SessionDeviceRoute(authority, str(session_id), device, transport)
+        _routes[key] = route_type(authority, str(session_id), device, transport)
 
 
 def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:

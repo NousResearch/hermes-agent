@@ -17,6 +17,9 @@ LOCAL_CONNECTION_ID = "local"
 REGISTRY_QUARANTINE_CAP = 20
 LABEL_MAX = 64
 KINDS = ("local", "remote", "cloud", "ssh")
+#: A stored row's owner: the dashboard principal that saved it (``gateway_connections``); a row
+#: without it is everyone's.
+OWNER_FIELD = "savedBy"
 _RESERVED_REMOTE_PROFILES = {"hermes", "test", "tmp", "root", "sudo"}
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _FORBIDDEN_HEADERS = {
@@ -260,7 +263,15 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
         if kind == "cloud" and value:
             clean[field] = value
     clean.update(_cloud_machine_fields(entry))
+    clean.update(_owner_field(entry))
     return None
+
+
+def _owner_field(entry: dict) -> dict:
+    """The dashboard principal that saved a stored row (``gateway_connections`` sets it; a client's
+    save never carries it), kept when it is a non-empty string."""
+    owner = entry.get(OWNER_FIELD)
+    return {OWNER_FIELD: owner} if isinstance(owner, str) and owner else {}
 
 
 def _cloud_machine_fields(entry: dict) -> dict:
@@ -295,6 +306,7 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
     if owner_tokens:
         clean["ownerTokens"] = owner_tokens
+    clean.update(_owner_field(entry))
     return None
 
 
@@ -444,9 +456,12 @@ def _remote_input(data: dict, cid: str, kind: str, registry: dict) -> dict:
     return entry
 
 
-def normalize_connection_input(data: dict, registry: dict) -> dict:
+def normalize_connection_input(data: dict, registry: dict, *, peers: Optional[dict] = None) -> dict:
     """``normalizeConnectionInput``: validate a save payload into a registry entry. Keys absent from
-    *data* are TS ``undefined``."""
+    *data* are TS ``undefined``. *peers* (default *registry*) holds the rows the URL / SSH-target
+    duplicate check compares with (the saving principal's own, ``gateway_connections``); labels and
+    ids are checked against all of *registry*."""
+    peers = registry if peers is None else peers
     label = js_str(data.get("label")).strip()
     input_id = data.get("id") or None
     _check_label(label, input_id, registry)
@@ -458,9 +473,9 @@ def normalize_connection_input(data: dict, registry: dict) -> dict:
     cid = input_id or connection_id_for_label(label, [c["id"] for c in registry["connections"]])
     data = {**data, "_label": label}
     if kind == "ssh":
-        return _ssh_input(data, cid, registry)
+        return _ssh_input(data, cid, peers)
     if kind in ("remote", "cloud"):
-        return _remote_input(data, cid, kind, registry)
+        return _remote_input(data, cid, kind, peers)
     raise ConnectionStoreError(f"Unknown connection kind: {js_str(kind) if kind is not None else 'undefined'}")
 
 

@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from hermes_cli import gateway_connections as store
 from hermes_cli.gateway_connections_normalize import (
+    OWNER_FIELD,
     ConnectionStoreError,
     connection_id_for_label,
     label_key,
@@ -83,8 +84,10 @@ def _place(connections: list[dict], listing: Listing, machine: dict, released: d
     """Save *machine* into *connections*; an auto row it no longer needs goes into *released*, mapped
     to the row that took the machine over."""
     url = url_key(machine["dashboardUrl"])
+    # A row someone saved for themselves (``gateway_connections.OWNER_FIELD``) stays theirs: the
+    # machine's own listing never adopts it, so the machine keeps a row everyone sees.
     at_url = next((c for c in connections if c["id"] not in released and c.get("kind") in ("cloud", "remote")
-                   and url_key(c.get("url")) == url), None)
+                   and OWNER_FIELD not in c and url_key(c.get("url")) == url), None)
     own = next((c for c in connections
                 if c.get("cloudAccountId") == listing.account_id and c.get("cloudMachineId") == machine["id"]), None)
     if own is not None:

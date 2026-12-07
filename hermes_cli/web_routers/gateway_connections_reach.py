@@ -10,6 +10,9 @@ sign-in gate:
   address (the browser was on another machine, so the redirect reached that machine's loopback);
 - ``GET|POST|DELETE /api/gateway-connections/{id}/ssh``: tunnel status / bring it up / tear it
   down together with the owned remote serve.
+
+Every route acts as the signed-in person (:func:`act_as_dashboard_principal`), so another person's
+row answers as an unknown one before anything is dialled or torn down.
 """
 
 from __future__ import annotations
@@ -17,15 +20,17 @@ from __future__ import annotations
 import html
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_ssh as ssh
+from hermes_cli.dashboard_auth import principal as dashboard_principal
+from hermes_cli.web_routers._common import act_as_dashboard_principal
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(act_as_dashboard_principal)])
 
 _STATUS: tuple[tuple[type, int], ...] = (
     (store.NoSuchConnection, 404),
@@ -140,6 +145,14 @@ async def ssh_connect(connection_id: str) -> dict:
     return await _call(lambda: (ssh.ensure_tunnel(_ssh_entry(connection_id)), _tunnel_view(connection_id))[1])
 
 
+def _ssh_disconnect(connection_id: str) -> bool:
+    # A tunnel outlives nothing but its own row; behind dashboard auth only a row the caller may see
+    # is torn down (another person's answers as one with no tunnel).
+    if dashboard_principal.current() is not None and store.find_connection(connection_id) is None:
+        return False
+    return ssh.disconnect(connection_id)
+
+
 @router.delete("/api/gateway-connections/{connection_id}/ssh")
 async def ssh_disconnect(connection_id: str) -> dict:
-    return {"ok": True, "disconnected": await _call(lambda: ssh.disconnect(connection_id))}
+    return {"ok": True, "disconnected": await _call(lambda: _ssh_disconnect(connection_id))}

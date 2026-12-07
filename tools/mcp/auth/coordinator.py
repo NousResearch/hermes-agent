@@ -965,10 +965,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         storage = self._hermes_storage()
         if meta is None or storage is None:
             return
-        try:
-            existing = storage.load_oauth_metadata()
-        except OSError:  # unreadable: rewrite it from the live discovery, which is never worse
-            existing = None
+        existing = storage.load_oauth_metadata()
         if existing is None or str(existing.token_endpoint) != str(meta.token_endpoint):
             storage.save_oauth_metadata(meta)
 

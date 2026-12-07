@@ -392,7 +392,13 @@ class HermesTokenStorage:
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
     def load_oauth_metadata(self) -> OAuthMetadata | None:
-        return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+        """Cached discovery, or None. Unlike the token and client files, an unreadable cache reads as
+        absent: it is replaceable by re-discovery, so it must not block a valid stored grant."""
+        try:
+            return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+        except OSError as exc:
+            logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
+            return None
 
     def mark_cimd_rejected(self) -> None:
         """Durably record that this server refused our CIMD document so a restart does not re-present

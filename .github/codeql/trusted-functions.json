@@ -32,6 +32,12 @@
       "sha256": "ccf3124fdd40a178446ac200c1116fe41287b6e6465abf0a95ba5a9452942756"
     },
     {
+      "file": "hermes_cli/profiles.py",
+      "name": "_get_default_hermes_home",
+      "trusted_for": "Where _get_profiles_root anchors: the hermes root from the process environment, never from a profile name.",
+      "sha256": "01f89292bf5da4a6e43ed10608b90d88f41d2f93ac2cbba78d575c933942e408"
+    },
+    {
       "file": "hermes_cli/kanban_db.py",
       "name": "_normalize_board_slug",
       "trusted_for": "Returns None or a value matching _BOARD_SLUG_RE; raises otherwise. hermes/py/path-injection treats its result as a safe path component.",
@@ -82,7 +88,7 @@
     {
       "file": "gateway/platforms/base_log_safety.py",
       "name": "safe_url_for_log",
-      "trusted_for": "Does the stripping safe_proxy_url_for_log relies on: keeps only a parsed scheme://host[:port] and a media file name, else the placeholder.",
+      "trusted_for": "Does the stripping safe_proxy_url_for_log relies on: keeps only a parsed scheme://host[:port] and a media file name, else the placeholder. A host-less file: URL keeps its whole path here, which is why safe_proxy_url_for_log returns the placeholder for file: first.",
       "sha256": "85094442511232c380a24aa534b34c6c6ac604713c450c569529ce5fa03e3943"
     },
     {
@@ -90,6 +96,12 @@
       "name": "_authority_for_log",
       "trusted_for": "Builds the host[:port] safe_url_for_log keeps; must drop userinfo and return None for an authority it cannot parse.",
       "sha256": "03fb99b0ada2ad7463b276f4f4327fa481a210316b023ea4a81dfae7cac89dbe"
+    },
+    {
+      "file": "gateway/platforms/base_log_safety.py",
+      "name": "_PLAUSIBLE_HOST",
+      "trusted_for": "The host shape _authority_for_log accepts: a DNS name, IPv4 or IPv6 literal; no userinfo or path characters.",
+      "sha256": "4144d946c3f057505f97f9d30dc26f3d3f42c4b30840d84ecd0b7c5441eebae8"
     },
     {
       "file": "gateway/platforms/base_log_safety.py",

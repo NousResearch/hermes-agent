@@ -17,7 +17,7 @@ import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
-import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
+import { $activeGatewayProfile, $gatewaySwapTarget, $profiles, normalizeProfileKey } from '@/store/profile'
 import { allProjectTreeSessions } from '@/store/project-tree'
 import {
   $cronSessions,
@@ -25,6 +25,7 @@ import {
   $messagingSessions,
   $sessions,
   commitWorkspaceCwdForSelectedSession,
+  forgetSessionOwnerHintsForSession,
   getSessionOwnerHint,
   knownSessionOwner,
   ownerLookupSessionRows,
@@ -74,6 +75,7 @@ import {
   livePlaceOnCommittedPage,
   replyAfterLastTool
 } from './committed-reply'
+import { sessionCreatedThisRun } from './created-this-run'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
   isGatewaySystemMarker,
@@ -1955,6 +1957,15 @@ export async function probeStoredSession(
       // An explicit owner is fail-closed. Probing the ambient or another
       // profile would turn a stale route into a cross-connection open.
       recordFailure(error)
+
+      // The owner itself answered an explicit session 404: a saved hint naming
+      // it is disproved, and keeping it sends every retry back to the same
+      // backend (#143348). Anything less than that answer (network, auth, a
+      // proxy's bare 404, a swap in flight, a draft with no stored row yet)
+      // proves nothing and keeps the hint.
+      if (allGone && !$gatewaySwapTarget.get() && !sessionCreatedThisRun(storedSessionId)) {
+        forgetSessionOwnerHintsForSession(storedSessionId, ownerRoute)
+      }
 
       return { status: allGone ? 'gone' : 'inconclusive' }
     }

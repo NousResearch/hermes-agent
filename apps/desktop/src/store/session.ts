@@ -1348,20 +1348,26 @@ export function forgetSessionOwnerHintsForConnection(connectionId: string): void
   }
 }
 
-/** Drop every persisted route for one session. Untagged rows are owned by the
- * ambient backend that returned them, so a stale explicit hint must not force a
- * later resume onto a different connection. */
-export function forgetSessionOwnerHintsForSession(sessionId: string): void {
+/** Drop every persisted route for one session, or only `route` when given.
+ * Untagged rows are owned by the ambient backend that returned them, so a stale
+ * explicit hint must not force a later resume onto a different connection. */
+export function forgetSessionOwnerHintsForSession(
+  sessionId: string,
+  route?: Pick<SessionOwnerRoute, 'connectionId' | 'profile' | 'targetProfile'>
+): void {
   const id = sessionId.trim()
 
   if (!id) {
     return
   }
 
+  const only = route ? sessionOwnerHintKey(id, route) : null
+  const target = (r: Pick<SessionOwnerRoute, 'profile' | 'targetProfile'>) =>
+    (r.targetProfile || r.profile).trim() || 'default'
   let changed = false
 
   for (const [key, entry] of [...sessionOwnerHints]) {
-    if (entry.id === id) {
+    if (entry.id === id && (!route || (key === only && target(entry.route) === target(route)))) {
       sessionOwnerHints.delete(key)
       changed = true
     }

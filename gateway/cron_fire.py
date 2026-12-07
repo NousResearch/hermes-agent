@@ -131,6 +131,10 @@ def _delivery_adapters(runner: Any, profile: Optional[str]) -> Any:
 def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
     from cron.scheduler_provider import provider_claim_fire_kwargs, provider_supports_split_fire
     job_id, token = params.get("job_id"), params.get("token")
+    from gateway.run_sessions_only import SESSIONS_ONLY_FIRE_ERROR, runner_sessions_only
+    if runner_sessions_only(runner):  # scheduled fires belong to the full gateway; manual Run now stays
+        logger.info("cron fire for %s refused: this gateway serves sessions only", job_id)
+        return _answer(409, error=SESSIONS_ONLY_FIRE_ERROR, job_id=job_id)
     with _ADMISSIONS.reserve() as handoff:
         provider = _wait_for_scheduler(runner, received_at)
         if provider is None:

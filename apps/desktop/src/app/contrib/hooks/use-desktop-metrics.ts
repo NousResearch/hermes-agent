@@ -31,6 +31,8 @@ import {
 import { $findInPage } from '@/store/find-in-page'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { observeInstanceReady } from '@/store/ia-first-result'
+import { observeIaFlows } from '@/store/ia-flow-metrics'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
@@ -232,7 +234,9 @@ export function useDesktopMetrics({
       $profiles.listen(() => setDesktopBotCount(botCount())),
       $profilesByConnection.listen(() => setDesktopBotCount(botCount())),
       observeSlowFrames(),
-      observeOnboardingMetrics()
+      observeOnboardingMetrics(),
+      observeIaFlows(),
+      observeInstanceReady()
     ]
 
     setDesktopBotCount(botCount())

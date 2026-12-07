@@ -57,6 +57,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
+import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
 export interface SessionListCap {
@@ -67,11 +68,17 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
+   *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
+  loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
   shown: SessionInfo[]
   hiddenCount: number
   isExpanded: boolean
+  /** Show less is offered only when folding back would hide a chat: a page that brought in no
+   *  more of this list leaves it expanded with nothing to fold. */
+  collapsible: boolean
   foldable: boolean
 }
 
@@ -84,7 +91,7 @@ function resolveSessionFold(
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const softKeep = (row: SessionInfo) =>
@@ -101,9 +108,10 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || (isExpanded && baseFolded.length < ordered.length)
+  const collapsible = isExpanded && baseFolded.length < ordered.length
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
 function SessionFoldBar({
@@ -123,7 +131,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 && (
+      {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
@@ -131,8 +139,20 @@ function SessionFoldBar({
         >
           {t.simplifiedAgents.showMoreChats}
         </RowButton>
+      ) : (
+        cap.loadMore && (
+          <RowButton
+            aria-busy={cap.loadMore.loading || undefined}
+            className="portal-session-more"
+            data-load-more=""
+            disabled={cap.loadMore.loading}
+            onClick={cap.loadMore.onLoad}
+          >
+            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          </RowButton>
+        )
       )}
-      {fold.isExpanded && (
+      {fold.collapsible && (
         <RowButton
           aria-expanded={true}
           className="portal-session-more portal-session-less"
@@ -154,6 +174,8 @@ interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
   showAgent?: boolean
+  /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
+  agentLabel?: (row: SessionInfo) => null | string
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -182,8 +204,8 @@ const PIN_METRIC = {
   agent: 'ia.pin.agent_request'
 } as const
 
-/** Live status marks the row. Every row leads with a dot, quiet when settled (notif 16292:15533,
- *  16292:15604), so the titles of a list share one inset. */
+/** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
+ *  so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
@@ -192,7 +214,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   // notification: a color set from the row menu (or a project color landing
   // later) repaints the mark in place. Reading it through `sessionColorFor` from
   // a subscription that only watched the map would go stale for a row the map
-  // misses. With no color the CSS ink stands, keeping the shared row inset.
+  // misses. With no color the settled mark stays empty, keeping the shared row inset.
   const color = useStoresSelector(
     [$sessionColorById, $projects, $projectOwnerBySessionId, $sessionColorOverrides],
     () => sessionColorFor(row)
@@ -223,10 +245,12 @@ interface SessionRowTrailingMetaProps {
   pinned: boolean
   row: SessionInfo
   showAgent?: boolean
+  agentLabel?: (row: SessionInfo) => null | string
 }
 
 function SessionRowTrailingMeta({
   activeSubagents,
+  agentLabel,
   dotState,
   mode,
   now,
@@ -239,7 +263,7 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? defaultAgentDisplayName(row.profile || 'default') : null
+  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const label = (
     <PortalTypeLabel
       align="end"
@@ -254,9 +278,11 @@ function SessionRowTrailingMeta({
     <span className="portal-session-meta" data-slot="session-meta">
       {profile && (
         <>
-          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
-            {profile}
-          </span>
+          <OverflowTip label={profile} placement="row">
+            <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+              {profile}
+            </span>
+          </OverflowTip>
           <span aria-hidden="true" className="portal-session-meta-sep">
             ·
           </span>
@@ -524,6 +550,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
+        agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}
         now={now}
@@ -736,17 +763,26 @@ export function SimplifiedSessionList({
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
-    const list = rows.map((row, index) => (
+    const renderRow = (index: number) => (
       <Row
         {...props}
         key={keys[index]}
         now={now}
         onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
-        row={row}
-        selected={isSelected(row)}
+        row={rows[index]}
+        selected={isSelected(rows[index])}
         surface={surface}
       />
-    ))
+    )
+
+    // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
+    // near the sidebar's viewport mount (the drag context still holds every key).
+    const list =
+      rows.length > WINDOW_ROWS_AT ? (
+        <WindowedRows keys={keys} renderRow={renderRow} />
+      ) : (
+        rows.map((_, index) => renderRow(index))
+      )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.
     return (

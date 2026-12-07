@@ -46,8 +46,9 @@ async def subagent_control(connection, ref, params, *, steer):
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
     live, sub = connection.authority.sessions[ref.session_id], params['subagent_id']
+    target = physical_target(connection.authority, ref)  # reads storage: before the event lock
     with live.event_stream.lock:
-        _require_current_route(connection.authority, ref)
+        _require_current_route(connection.authority, ref, target=target)
         child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
     if not steer:
         from agent.interrupt_compat import request_hard_interrupt
@@ -241,35 +242,47 @@ async def read(connection, ref, params, *, kind):
     live = authority.sessions[ref.session_id]
 
     def project():
-        # The lineage walk reads state.db, so it runs BEFORE the event lock: ``approval.pending`` takes that
-        # lock on the loop, and a slow read under it would stall every chat.
-        lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
-        return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage))
+        if kind == 'control':  # persisted state only: no live object to read under the event lock
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind), lock=False)
+
+        def run():
+            # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
+            # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
+            target = physical_target(authority, ref)
+            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
+            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+
+        return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
 
 
-def locked_projection(authority, live, ref, project):
-    """``project()`` under the session's event lock, off the loop (``session.transcript`` reads a
-    ``subagent_id``'s roster here)."""
-    with live.event_stream.lock:
-        try:
-            return project()
-        except KeyError:
-            # Popped from authority.sessions before or during the projection (retire_live_sessions runs
-            # on the loop without this lock): the projection re-indexes the map, and a popped session is
-            # not_found.
-            if authority.sessions.get(ref.session_id) is not live:
-                raise AuthorityRefusal('not_found') from None
-            raise
+def _while_live(authority, live, ref, fn):
+    """Run *fn()*; a ``KeyError`` after delete/prune popped *live* from ``authority.sessions`` is
+    ``not_found``, not a dispatch crash."""
+    try:
+        return fn()
+    except KeyError:
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found') from None
+        raise
 
 
-def _project(authority, ref, params, kind, lineage=frozenset()):
+def locked_projection(authority, live, ref, project, *, lock=True):
+    """``project()`` under the session's event lock (``lock=False``: without it), off the loop
+    (``session.transcript`` reads a ``subagent_id``'s roster here)."""
+    from contextlib import nullcontext
+    with live.event_stream.lock if lock else nullcontext():
+        return _while_live(authority, live, ref, project)
+
+
+def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
         # route moved on to another conversation.
         return {'control': control_snapshot(authority, ref)}
-    _require_current_route(authority, ref)
-    agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents')
+    _require_current_route(authority, ref, target=target)
+    agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
         return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
     if kind == 'tail':
@@ -288,8 +301,8 @@ async def _owned_targets(connection, ref, params, *, select):
 
     live = authority.sessions[ref.session_id]
 
-    def targets(lineage):
-        _require_current_route(authority, ref)
+    def targets(lineage, target):
+        _require_current_route(authority, ref, target=target)
         agent, records = _owner_objects(authority, ref)
         module = sys.modules.get('terminal_backends.process_registry')
         if module is None:
@@ -300,7 +313,10 @@ async def _owned_targets(connection, ref, params, *, select):
             return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
 
     def lookup():
-        return locked_projection(authority, live, ref, partial(targets, _process_lineage(authority, ref, live)))
+        return _while_live(
+            authority, live, ref,
+            lambda: locked_projection(authority, live, ref, partial(
+                targets, _process_lineage(authority, ref, live), physical_target(authority, ref))))
     return await asyncio.to_thread(lookup)
 
 
@@ -456,10 +472,10 @@ def _interrupt_delegations(authority, ref):
                                         parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
-def _require_current_route(authority, ref):
+def _require_current_route(authority, ref, *, target=None):
     """The route still serves this conversation (a reused route must not lend its objects)."""
     live = authority.sessions[ref.session_id]
-    target = physical_target(authority, ref)
+    target = physical_target(authority, ref) if target is None else target
     store = authority.runner.session_store
     with store._lock:
         entry = store._entries.get(live.route)
@@ -467,7 +483,7 @@ def _require_current_route(authority, ref):
             raise AuthorityRefusal('stale_generation')
 
 
-def _owner_objects(authority, ref, *, include_fallback_evicted=False):
+def _owner_objects(authority, ref, *, include_fallback_evicted=False, stored=None):
     """``(agent, subagent records)`` of this in-process session. Process-local registries cannot
     describe (or stop) another interpreter's live objects: a managed worker is refused rather than
     answered with an empty success."""
@@ -475,11 +491,11 @@ def _owner_objects(authority, ref, *, include_fallback_evicted=False):
     if managed_policy(authority, ref) is not None:
         raise AuthorityRefusal('unsupported_projection')
     agent = authority.agent(ref)
-    session_id = physical_target(authority, ref) if include_fallback_evicted else None
+    session_id = (ref.session_id if stored is not None else physical_target(authority, ref)) if include_fallback_evicted else None
     route = authority.sessions[ref.session_id].route if include_fallback_evicted else None
     session_db = getattr(authority, 'persistence', None) if include_fallback_evicted else None
     return agent, subagent_records(
-        agent, session_id=session_id, session_db=session_db, route=route,
+        agent, session_id=session_id, session_db=session_db, route=route, target_sids=stored,
         include_fallback_evicted=include_fallback_evicted)
 
 
@@ -550,7 +566,8 @@ def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, regis
     return False
 
 
-def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True):
+def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True,
+                     target_sids=None):
     registry = sys.modules.get('agent.subagents.registry')
     target_sid = (session_id or getattr(parent, 'session_id', None)) if include_fallback_evicted else None
     if registry is None or (parent is None and not target_sid):
@@ -558,7 +575,8 @@ def subagent_records(parent, session_id=None, *, session_db=None, route=None, in
     expected_db = session_db if session_db is not None else getattr(parent, '_session_db', None)
     effective_route = route if route is not None else getattr(parent, 'gateway_session_key', None)
     # A rotating /compress moves the conversation to a new stored id; an evicted parent keeps its earlier one.
-    target_sids = _compression_lineage(expected_db, target_sid)
+    # *target_sids*: that walk, read by a caller that holds the event lock (no storage I/O under it).
+    target_sids = _compression_lineage(expected_db, target_sid) if target_sids is None else target_sids
     with registry._active_subagents_lock:
         records = list(registry._active_subagents.values())
         owned = {id(record): record for record in records

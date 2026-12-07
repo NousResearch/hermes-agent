@@ -92,7 +92,7 @@ def test_step_up_requests_billing_scope_and_reuses_prior_urls(monkeypatch, _stub
     granted = step_up_nous_billing_scope()
     assert granted is True
     # Requests the granted inference scope plus billing access.
-    assert captured["scope"] == "inference:invoke billing:manage"
+    assert captured["scope"] == "inference:invoke billing:manage cloud_agents:manage"
     # Reuses the prior credential's deployment URLs (so a preview stays a preview).
     assert captured["portal_base_url"] == "https://preview.example.com"
     assert captured["client_id"] == "hermes-cli"

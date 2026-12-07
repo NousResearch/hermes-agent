@@ -1059,15 +1059,22 @@ def _forceable(plan: BackendPlan, blocker: str, consent: str, force_interrupt: b
 
 
 def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> None:
-    """A gateway of this home running outside its service: one the dashboard's chat started (it ends itself
-    when idle) or one started by hand, which may run messaging bots. With consent the move stops it right after
-    the old backend, so the gateway service can take over; a legacy ``hermes.service`` is replaced instead."""
+    """A gateway of this home running outside its service. One started to end itself when idle (an old backend's
+    relay, a chat window's own) with no work running is stopped with the old backend: that interrupts nobody.
+    One with work running or unreadable, and one started by hand, which may run messaging bots, is stopped only
+    with consent, right after the old backend. A legacy ``hermes.service`` is replaced instead."""
     stray = host.stray_gateway(pid)
     if any(u.get("main_pid") == pid or u["unit"] == stray.get("unit") for u in plan.legacy_units):
         return  # the legacy unit's own gateway: replaced, not stopped by hand
+    if idle_gateway(stray):
+        who = "started by the old backend for its chats" if relay_gateway_of(plan.rec, stray) else "started by a chat window"
+        plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; nothing is running on it): "
+                               f"stopped with the old backend; the gateway service takes over.")
+        plan.stray_gateway = stray
+        return
     what = ("started by a chat window; it ends by itself when idle" if stray["idle_exit"]
             else "started by hand or by another program")
-    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {stray['chats']} chat(s) running on it")
+    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {running_on(stray)} running on it")
     stop = f"{hermes_command(plan.home, powershell=plan.powershell)} gateway stop"
     _forceable(plan, f"A gateway for this home runs outside its service (pid {pid}, {what}{chats}). The move stops "
                      f"it and runs the gateway as a service in its place; re-run with --force-interrupt to allow that "
@@ -1076,6 +1083,28 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
                f"takes over its chats and messaging bots.", force_interrupt)
     if force_interrupt:
         plan.stray_gateway = stray
+
+
+def idle_gateway(stray: dict) -> bool:
+    """May the move stop this gateway outside its service without consent? It was started to end itself when
+    idle and it says, live, that it is running nothing: no chat, cron job or background work. Unreadable work
+    (``chats`` None) is not idle."""
+    return bool(stray.get("idle_exit")) and stray.get("chats") == 0
+
+
+def running_on(stray: dict) -> str:
+    """``N chat(s)``, or ``N task(s) (cron, ...)`` when some of what the gateway runs is not a chat."""
+    kinds = stray.get("kinds") or []
+    return f"{stray['chats']} task(s) ({', '.join(kinds)})" if kinds else f"{stray['chats']} chat(s)"
+
+
+def relay_gateway_of(rec: Optional[dict], stray: dict) -> bool:
+    """For the plan's wording only: did the old backend *rec* start *stray* for its own chats? Its parent is the
+    old backend's live process and it started after it. Not so after that backend restarted (it reattaches to
+    the same gateway) nor on macOS, where the gateway is never the backend's child."""
+    pid, born, started = (rec or {}).get("pid"), (rec or {}).get("start_time"), stray.get("start_time")
+    return bool(pid and stray.get("idle_exit") and stray.get("parent") == pid
+                and (born is None or started is None or started >= born))
 
 
 _LEGACY_ENV_DROPIN = "hermes-legacy-environment.conf"
@@ -1201,6 +1230,11 @@ def _own_cgroup_inside(plan: BackendPlan) -> bool:
     return _inside(_pid_cgroup(), plan.rec.get("control_group"))
 
 
+#: Why an agent the Hermes Cloud Portal runs is never moved (``hosting.hosted_by_nous_cloud``).
+HERMES_CLOUD_REFUSAL = ("This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to "
+                        "the gateway here.")
+
+
 def build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
     plan = _build_plan(host, address=address, keep_webapp=keep_webapp, force_interrupt=force_interrupt)
     if plan.no_service:  # built last, from the selected target, once every check has run
@@ -1246,6 +1280,13 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         # here or by hand.
         plan.blockers.append(f"{elsewhere} Nothing changed.")
         plan.unsupported, plan.candidates = [], []
+        return plan
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    if (plan.unsupported or plan.candidates) and hosted_by_nous_cloud():
+        # Listed as not moved here, with the reason and no step to follow by hand: every entry point
+        # (--apply in any form, the dry run, the dashboard's routes, the update's dry run) refuses on it.
+        found = [entry[0] for entry in plan.unsupported] + plan.candidates
+        plan.unsupported, plan.candidates = [(item, HERMES_CLOUD_REFUSAL, []) for item in found], []
         return plan
     if (plan.unsupported or plan.candidates) and (problem := _owner_problem(host)):
         plan.blockers.append(problem)
@@ -1311,9 +1352,9 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
         return lines + ["  ✓ No old backend (hermes dashboard / serve) serves this home: nothing to migrate."]
     for item, text, steps in plan.unsupported:
         where = f"{item.supervisor} {item.unit or ''}".strip() if item else "gateway service"
-        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}",
-                  "    Steps, in this order (one command per line):"]
-        lines += [f"      {s}" for s in steps]
+        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}"]
+        if steps:
+            lines += ["    Steps, in this order (one command per line):", *[f"      {s}" for s in steps]]
     if plan.rec:
         lines += _plan_body(plan)
     if plan.takes_over:

@@ -120,8 +120,13 @@ class MCPServerTask:
         self._reconnect_event = asyncio.Event()
         self._tools: list = []
         self._registered_tool_names: list[str] = []
+        self._parked_tool_names: set[str] = set()
+        self._adopter_tool_names: dict[str, set[str]] = {}
+        self._in_connect_attempt: bool = False
+        self._connect_failure_seq: int = 0
         self._config: dict = {}
-        self._error: Optional[Exception] = None
+        self._error: Optional[BaseException] = None
+        self._editor_frozen_manifest: Optional[str] = None
         self._sampling: Optional[SamplingHandler] = None
         self._elicitation: Optional[ElicitationHandler] = None
         self._reconnect_retries: int = 0
@@ -312,12 +317,16 @@ class MCPServerTask:
                 )
 
     async def _keepalive_probe(self) -> None:
+        session = self.session
+        if session is None:
+            raise RuntimeError(f"MCP server '{self.name}' has no active session")
+
         async def list_tools():
-            await asyncio.wait_for(self.session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
             try:
-                await asyncio.wait_for(self.session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
                 return
             except Exception as exc:
                 if _is_method_not_found_error(exc):
@@ -394,7 +403,7 @@ class MCPServerTask:
             await asyncio.sleep(0.25)
 
     @staticmethod
-    async def _cancel_waiters(*tasks: asyncio.Task) -> None:
+    async def _cancel_waiters(*tasks: asyncio.Future[Any]) -> None:
         pending = [t for t in tasks if not t.done()]
         for t in pending:
             t.cancel()
@@ -525,6 +534,11 @@ class MCPServerTask:
         self._park_reason = revival_reason
         self._park_quiet = quiet
         self._advance_generation()
+        self.session = None
+        if self._error is None:
+            self._ready.clear()
+        if self._registered_tool_names:
+            self._parked_tool_names.update(self._registered_tool_names)
         self._deregister_tools()
         self._reconnect_event.clear()
         paused = False
@@ -680,12 +694,18 @@ class MCPServerTask:
                 self._header_auth_park = None
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
-                lifecycle_reason = await self._run_attempt(config, run_transport)
+                self._reconnect_event.clear()
+                self._in_connect_attempt = True
+                try:
+                    lifecycle_reason = await self._run_attempt(config, run_transport)
+                finally:
+                    self._in_connect_attempt = False
                 if not await self._on_clean_return(lifecycle_reason, budget):
                     break
             except asyncio.CancelledError:
                 self._advance_generation()
                 self.session = None
+                self._ready.clear()
                 raise
             except Exception as exc:  # health: allow BLE001 -- top-level reconnect supervisor classifies every transport error
                 self.session = None
@@ -752,10 +772,14 @@ class MCPServerTask:
         return True
 
     async def _backoff_sleep(self, budget: _RetryBudget) -> None:
-        await asyncio.sleep(_jittered(budget.backoff))
-        budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
+        outcome = await self._wait_for_reconnect_or_shutdown(timeout=_jittered(budget.backoff))
+        if outcome == "reconnect":
+            budget.backoff = 1.0
+        elif outcome == "self-probe":
+            budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
+        self._connect_failure_seq += 1
         root = _errors._unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
@@ -768,6 +792,7 @@ class MCPServerTask:
             self._recycled_reason = None
         if not self._ever_connected:
             return await self._on_initial_connect_error(exc, root, failure_class, budget)
+        self._ready.clear()
         if self._shutdown_event.is_set():
             logger.debug("MCP server '%s' disconnected during shutdown: %s: %s", self.name, type(root).__name__, root)
             return False
@@ -959,8 +984,11 @@ class MCPServerTask:
                 task.cancel()
             await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
             self._pending_refresh_tasks.clear()
+        self._parked_tool_names.clear()
+        self._adopter_tool_names.clear()
         self._deregister_tools()
         self.session = None
+        self._ready.clear()
 
     def _deregister_tools(self) -> None:
         for tool_name in list(getattr(self, "_registered_tool_names", [])):
@@ -1020,8 +1048,9 @@ class MCPServerTask:
         capabilities = build_caps(offered) if callable(build_caps) else types.ClientCapabilities()
         client_info = getattr(session, "_client_info", None) or types.Implementation(name="hermes-agent", version="0")
         result = await session.send_request(
-            types.InitializeRequest(params=types.InitializeRequestParams(
-                protocolVersion=offered, capabilities=capabilities, clientInfo=client_info)),
+            types.InitializeRequest(params=types.InitializeRequestParams.model_validate({
+                "protocolVersion": offered, "capabilities": capabilities, "clientInfo": client_info,
+            })),
             types.InitializeResult,
         )
         session.adopt(result.model_copy(update={"protocol_version": offered}))
@@ -1035,6 +1064,8 @@ class MCPServerTask:
         if mark_lifecycle:
             self._mark_lifecycle_started()
         await self._discover_tools()
+        self._in_connect_attempt = False
+        self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
         _models._reset_server_error(self.name)
@@ -1047,6 +1078,7 @@ class MCPServerTask:
                 events_task.cancel()
         if reason in ("reconnect", "shutdown"):
             self.session = None
+            self._ready.clear()
         if label and reason == "reconnect":
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
         return reason
@@ -1068,6 +1100,8 @@ class MCPServerTask:
         ):
             raise eg
         logger.debug("MCP server '%s': transport TaskGroup exited after live session (%r) — reconnecting", self.name, eg)
+        self.session = None
+        self._ready.clear()
         return "reconnect"
 
     def _build_oauth_auth(self, url: str, config: dict):
@@ -1293,12 +1327,14 @@ class MCPServerTask:
         with _store.lock:
             owned = [key for key, live in _store.servers.items() if live is self]
         if self._registered_tool_names:
+            self._parked_tool_names.clear()
             for key in owned:
                 _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
             return
         if not owned and not self._ready.is_set():
             return
         self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
+        self._parked_tool_names.clear()
         with _store.lock:
             for key in owned:
                 if _store.servers.get(key) is self:

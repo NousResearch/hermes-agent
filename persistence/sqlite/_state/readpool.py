@@ -34,6 +34,12 @@ logger = logging.getLogger("hermes_state")
 # IOERR there means a real storage/fd problem.
 _READ_POOL_MAX = 8
 
+# Bounded wait for an in-flight pooled reader to return a connection before degrading to the
+# locked writer connection: short enough not to wedge under NFS/stalled readers, long enough
+# that bursty readers get a real WAL read connection in milliseconds instead of hijacking the
+# writer mutex and starving turn-lease heartbeats.
+_READ_POOL_WAIT_S = 0.5
+
 # Ceiling ALIVE in this PROCESS across every state.db (a multiplexed gateway
 # opens one per profile); three profiles' worth, then readers degrade likewise.
 # _READ_POOL_MAX bounds one file. A multiplexed gateway serves N profiles from one process and each profile
@@ -60,6 +66,37 @@ _FD_HEADROOM_RESERVE = 64
 _FD_USAGE_CACHE_SECONDS = 0.25
 
 _process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
+
+# Process-wide generation counter + Condition for overflow readers: incremented whenever ANY
+# holder on ANY path returns a pooled read connection, releases a permit, or closes. Coupling
+# the pre-check generation to wait_for_slot_since() eliminates lost wakeups and lets cross-path
+# process-permit releases wake waiting readers immediately.
+_slot_cond = threading.Condition()
+_slot_generation = 0
+
+
+def slot_generation() -> int:
+    with _slot_cond:
+        return _slot_generation
+
+
+def notify_slot_returned() -> None:
+    """Wake overflow readers waiting for a pooled connection or process permit."""
+    global _slot_generation
+    with _slot_cond:
+        _slot_generation += 1
+        _slot_cond.notify_all()
+
+
+def wait_for_slot_since(seen_generation: int, timeout_s: float) -> bool:
+    """Wait up to *timeout_s* for a slot event newer than *seen_generation*; True if one occurred."""
+    with _slot_cond:
+        if _slot_generation != seen_generation:
+            return True
+        if timeout_s <= 0:
+            return False
+        _slot_cond.wait(timeout=timeout_s)
+        return _slot_generation != seen_generation
 
 # Read opens refused for low descriptor headroom — the only visible signal the
 # guard fires. Guarded by _read_budgets_lock.
@@ -166,6 +203,9 @@ class _PathReadBudget:
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
 
+    def notify_slot_returned(self) -> None:
+        notify_slot_returned()
+
     def register(self, db: "StoreHolder") -> None:
         with self._lock:
             self._members.add(db)
@@ -213,17 +253,20 @@ class _PathReadBudget:
             with _read_budgets_lock:
                 _read_open_denied_fd_headroom += 1
             return False
-        if not self._acquire_process_permit():
+        # Acquire the per-path permit first (both are non-blocking): a path-saturated reader
+        # never takes and returns a temporary process permit, preventing missed cross-path wakeups.
+        if not self._acquire_path_permit(requester):
             return False
-        if self._acquire_path_permit(requester):
+        if self._acquire_process_permit():
             return True
-        _process_read_permits.release()
+        self.permits.release()
         return False
 
     def release(self) -> None:
         """Return one connection's permits. Pairs with a successful acquire()."""
         self.permits.release()
         _process_read_permits.release()
+        self.notify_slot_returned()
 
     def _acquire_process_permit(self) -> bool:
         # Another thread may take a freed permit first: legitimate loss, no looping.

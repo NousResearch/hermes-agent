@@ -11,12 +11,18 @@
   /* Media cards and the collections they sit beside (Library 1163:18113: 12px; its table draws 15,
      held to the card's step). */
   --portal-radius-tile: 12px;
+  /* Messaging platform drawer logo (HADESK-411, Figma 2936:10604: 57px tile, 10px radius). */
+  --portal-radius-sheet-tile: 0.625rem;
   /* Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). */
   --portal-radius-surface: 6px;
   /* Popovers, dialogs, choice tiles (616:1685). */
   --portal-radius-floating: 8px;
   /* The outer top corner of panels, the stage and the composer (906:19804). */
   --portal-radius-panel: 9px;
+  /* The redesigned composer's one rounded rectangle (HADESK-378). */
+  --portal-radius-composer: 0.75rem;
+  /* The composer's 36px icon buttons — plus, mic, ×, ■, Mute, … (HADESK-378, Yuna's 10px). */
+  --portal-radius-composer-control: 0.625rem;
   /* The workspace frame: the one card the chat sidebar and the stage (or a page's nav and body) sit
      in, inset from the window (Content 16292:14463). Global Settings' cards round the same
      (Card 16292:16456). */

@@ -75,8 +75,16 @@ import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } fr
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
-import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  refreshProjectTree,
+  requestStartWorkSession,
+  scanAndRecordRepos
+} from '@/store/projects'
+import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -110,6 +118,7 @@ import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
+import { useAgentSettingsItems } from './agent-settings-items'
 import { usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { MarketplaceThemePage } from './marketplace-theme-page'
@@ -625,7 +634,24 @@ function useModHeld(): boolean {
   return modHeld
 }
 
+/** Ensure Projects (including host-scanned repos) are loaded even when the
+ *  sidebar is collapsed (narrow/tablet viewports) or ⌘K opens from another view. */
+export function useEnsurePaletteProjects(): void {
+  useEffect(() => {
+    if ($gatewayState.get() !== 'open') {
+      return
+    }
+
+    if ($projectTree.get().length === 0) {
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    } else {
+      void scanAndRecordRepos()
+    }
+  }, [])
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+  useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
@@ -774,6 +800,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   }, [pendingSeed])
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
+
+  // The active agent's own settings pages: ⌘K is the settings search everywhere.
+  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
 
   // Sessions: plain select = open beside what's already loaded (focus existing
   // tile/main, else a new tab — main only when it's a blank draft);
@@ -988,13 +1017,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
       {
         heading: cc.commandCenter,
         items: [
-          {
-            icon: Archive,
-            id: 'cc-sessions',
-            keywords: ['command center', 'sessions', 'pin'],
-            label: cc.sections.sessions,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
-          },
+          // The redesign's Command Center panels live in Settings (Usage, System) and Chats, which
+          // its own Settings destinations already search — so these three rows retire with it.
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Archive,
+                  id: 'cc-sessions',
+                  keywords: ['command center', 'sessions', 'pin'],
+                  label: cc.sections.sessions,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
+                }
+              ]),
           {
             icon: Download,
             id: 'session-import',
@@ -1002,26 +1037,30 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: t.sessionImport.action,
             run: go(SESSION_IMPORT_ROUTE)
           },
-          {
-            icon: Activity,
-            id: 'cc-system',
-            keywords: ['command center', 'system', 'status', 'logs'],
-            label: cc.sections.system,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
-          },
-          {
-            icon: BarChart3,
-            id: 'cc-usage',
-            keywords: ['command center', 'usage', 'tokens', 'cost'],
-            label: cc.sections.usage,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
-          },
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Activity,
+                  id: 'cc-system',
+                  keywords: ['command center', 'system', 'status', 'logs'],
+                  label: cc.sections.system,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
+                },
+                {
+                  icon: BarChart3,
+                  id: 'cc-usage',
+                  keywords: ['command center', 'usage', 'tokens', 'cost'],
+                  label: cc.sections.usage,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
+                }
+              ]),
           {
             icon: RefreshCw,
             id: 'cc-restart-gateway',
             keywords: ['machine', 'hermes', 'gateway', 'restart', 'messaging', 'reconnect', 'system'],
             label: cc.restartGateway,
-            run: () => void runGatewayRestart()
+            run: () => void runGatewayRestart(undefined, { confirm: true })
           },
           // Hermes Cloud updates its agents itself.
           ...(updateVersionLabel === null
@@ -1319,6 +1358,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
       result.push({ heading: t.commandCenter.settingsFields, items: fieldItems })
     }
 
+    if (portal && agentSettingsItems.length > 0) {
+      result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
+    }
+
     if (settingsCatalog.pluginEntries.length > 0) {
       result.push({
         heading: t.skills.tabPlugins,
@@ -1368,6 +1411,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     return result
   }, [
+    agentSettingsItems,
     archivedSessions,
     availableThemes,
     connections,
@@ -1448,10 +1492,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           items: settingsCatalog.credentialEntries.map(settingsEntryItem)
         })
       }
+
+      if (portal && agentSettingsItems.length > 0) {
+        result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
+      }
     }
 
     return result
-  }, [connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
+  }, [agentSettingsItems, connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
 
   // Nested palette pages (VS Code-style submenus). Reusable: add an entry here
   // and point a root item at it via `to`.

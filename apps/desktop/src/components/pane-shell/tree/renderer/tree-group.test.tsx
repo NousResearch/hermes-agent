@@ -152,6 +152,25 @@ describe('TreeGroup', () => {
       }
     })
 
+    it('updates a mounted zone strip live when tabStripDefault changes', () => {
+      mountCrowdedStrip(800, 'left')
+      const originalDefault = $tabStripDefault.get()
+
+      try {
+        act(() => setTabStripDefault('auto'))
+        render(<TreeGroup leftEdge node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }} rightEdge topEdge />)
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+        act(() => setTabStripDefault('never'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+        act(() => setTabStripDefault('always'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+      } finally {
+        act(() => setTabStripDefault(originalDefault))
+      }
+    })
+
     it('renders page controls inside their own panel in the normal tab space', () => {
       mountCrowdedStrip(800)
       act(() => {
@@ -180,7 +199,26 @@ describe('TreeGroup', () => {
 
       expect(fixed.length).toBeGreaterThan(0)
     })
+
+    // The strip is the drag container (data-window-drag); styles.css carves the
+    // controls inside it. The pane body below must contain no drag chrome at all,
+    // so no scrolled content can ever annotate a no-drag region over the header.
+    it('keeps the strip and its handle in the header, out of the pane body', () => {
+      mountCrowdedStrip(800)
+      const zone = container!.querySelector<HTMLElement>('[data-tree-group]')!
+      const header = zone.querySelector<HTMLElement>('[data-panel-header]')!
+      const body = header.nextElementSibling as HTMLElement
+      const strip = zone.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+
+      expect(strip.getAttribute('data-window-drag')).toBe('')
+      expect(header.querySelector('[data-window-drag-handle]')).not.toBeNull()
+      expect(header.contains(strip)).toBe(true)
+      expect(body.contains(strip)).toBe(false)
+      expect(body.querySelector('[data-window-drag]')).toBeNull()
+      expect(body.querySelector('[data-window-drag-handle]')).toBeNull()
+    })
   })
+
 
   it('hides a keep-alive pane through hide/restore while a plain pane still parks', () => {
     const disposeBrowser = registry.register({

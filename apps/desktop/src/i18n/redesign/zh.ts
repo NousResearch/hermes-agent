@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任务完成后，结果会出现在这里。',
+    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
@@ -275,9 +275,6 @@ export const zhRedesign: RedesignOverlay = {
       sshDesc: '通过 SSH 连接到一台机器。',
       remoteTitle: '远程机器',
       remoteAuthHint: '托管机器使用 OAuth 或用户名密码；自托管机器也可能使用会话 token。',
-      cloudSavedTitle: '已保存的云机器',
-      cloudSavedDesc: '使用已保存的机器，不更改默认机器。在下方登录以添加实例。在已保存的连接列表中管理名称和登录。',
-      cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
       authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',
@@ -734,7 +731,8 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
-    browseAllSessions: '浏览所有对话…'
+    browseAllSessions: '浏览所有对话…',
+    sessionControls: '对话控制'
   },
   statusStack: {
     agents: '智能体',

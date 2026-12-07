@@ -214,9 +214,7 @@ class SessionTranscriptMixin:
             self._transcript_append_failures.pop(session_id, None)
         for dropped in remaining:
             if _spool_dropped(session_id, dropped) is None:
-                logger.warning(
-                    "pending fallback failed for replaced state.db transcript on %s", session_id,
-                    exc_info=True)
+                logger.warning("pending fallback failed for replaced state.db transcript on %s", session_id)
         try:
             from hermes_constants import get_hermes_home
             from session_rescue import divert_session_transcript_jsonl
@@ -521,7 +519,10 @@ class SessionTranscriptMixin:
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
-        session_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        resolved_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        if not resolved_id:
+            return None
+        session_id = resolved_id
         store = self._persistence_for_session_id(session_id)
         if not store:
             return None

@@ -6,6 +6,7 @@ connector batches). The three Tool Search bridge tools are caught here by name. 
 ``tools.arg_coercion``: the inline executors import it without loading the tools.
 """
 
+import importlib
 import json
 import logging
 import time
@@ -22,10 +23,29 @@ from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 
+
+def _legacy_parked_mcp_tool_selected(
+    _tool_name: str,
+    _server_name: str,
+    _enabled_toolsets: Optional[list[str]],
+    _disabled_toolsets: Optional[list[str]],
+) -> bool:
+    """Fail closed: parked-MCP revival stays disabled in a v0.23.6 process until restart."""
+    return False
+
+
+# v0.23.6 processes cache tools.toolsets at boot before is_parked_mcp_tool_selected existed.
+is_parked_mcp_tool_selected = getattr(
+    importlib.import_module("tools.toolsets"),
+    "is_parked_mcp_tool_selected",
+    _legacy_parked_mcp_tool_selected,
+)
+
 logger = logging.getLogger(__name__)
 
 
 _post_tool_call_hook_suppressed: ContextVar[bool] = ContextVar("post_tool_call_hook_suppressed", default=False)
+_validate_deferred_after_revival: ContextVar[bool] = ContextVar("validate_deferred_after_revival", default=False)
 
 
 @contextmanager
@@ -45,8 +65,8 @@ _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 # Legacy tool-name aliases accepted at every dispatch seam (old sessions/saved
 # prompts keep working); schemas advertise only new names.
-_LEGACY_TOOL_ALIASES = {
-    **dict.fromkeys(TODO_LEGACY_ALIASES, TODO_SCHEMA["name"]), "cronjob": "cronjob_manage", "process": "process_manage",
+_LEGACY_TOOL_ALIASES: dict[str, str] = {
+    **dict.fromkeys(TODO_LEGACY_ALIASES, str(TODO_SCHEMA["name"])), "cronjob": "cronjob_manage", "process": "process_manage",
     "tour": "gui_tour", "tip": "show_tip",
 }
 
@@ -113,6 +133,35 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     return sorted(set(enabled_tools) | reachable)
 
 
+def _resolve_parked_bridge_call(
+    ts: Any,
+    args: dict[str, Any],
+    enabled_toolsets: Optional[list[str]],
+    disabled_toolsets: Optional[list[str]],
+):
+    """Read-only bridge resolution for a parked MCP tool (no reconnect).
+
+    Returns ``None`` when *args* does not name a parked MCP tool in scope, ``(error, None)``
+    when hosted or session toolset policy blocks it, or ``(None, (name, raw_args))`` to hand
+    off to ``handle_function_call`` so hooks and approval middleware run before revival.
+    """
+    entries, parse_err = ts.normalize_tool_call_entries(args)
+    if parse_err or len(entries) != 1:
+        return None
+    name = entries[0]["name"]
+    if not isinstance(name, str) or not name.startswith("mcp__"):
+        return None
+    from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+    server_name = lookup_parked_mcp_tool(name)
+    if server_name is None:
+        return None
+    if refusal := tool_context.hosted_tool_refusal(name):
+        return tool_error(refusal), None
+    if not is_parked_mcp_tool_selected(name, server_name, enabled_toolsets, disabled_toolsets):
+        return tool_error(ts.scope_block_reason(name)), None
+    return None, (name, entries[0]["arguments"], True)
+
+
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
                           ids: Optional[CallIds] = None):
@@ -146,23 +195,27 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # session (clarify in a subagent) must not be told to "call it directly".
     underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
     if err or not underlying_name:
+        if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
+            return parked
         return tool_error(err or "tool_call could not be resolved"), None
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
             return tool_error("Connectors are not available in this session."), None
-        return None, (underlying_name, underlying_args)
+        return None, (underlying_name, underlying_args, False)
     # Defense in depth: resolve_underlying_call only checks the global
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
     # tool_search can never surface them in this session.
     if underlying_name not in ts.scoped_deferrable_names(current_defs):
+        if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
+            return parked
         return tool_error(ts.scope_block_reason(underlying_name)), None
     # Validate against the deferred tool's concrete schema — the generic
     # ``arguments: object`` bridge schema can't enforce it.
     probe_err = ts.validate_deferred_call_args(underlying_name, underlying_args)
     if probe_err is not None:
         return probe_err, None
-    return None, (underlying_name, underlying_args)
+    return None, (underlying_name, underlying_args, False)
 
 
 def _apply_request_middleware(
@@ -236,7 +289,9 @@ def _approval_observability(ids: CallIds):
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
-                  *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool) -> Any:
+                  *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
+                  enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
+                  validate_deferred_after_revival: bool = False) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration."""
     dispatch_kwargs: dict[str, Any] = {
@@ -258,6 +313,23 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+        if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
+            from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+            if parked_server := lookup_parked_mcp_tool(function_name):
+                if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
+                    return tool_error(f"'{function_name}' is not available in this session.")
+                if revival_err := try_revive_parked_tool(function_name):
+                    return tool_error(revival_err)
+                if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
+                    enabled_toolsets, disabled_toolsets, quiet_mode=True
+                ):
+                    return tool_error(f"'{function_name}' is not available in this session.")
+                next_args = coerce_tool_args(function_name, next_args)
+        if validate_deferred_after_revival:
+            from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
+            if probe_err := ts.validate_deferred_call_args(function_name, next_args):
+                return probe_err
+            next_args = coerce_tool_args(function_name, next_args)
         return registry.dispatch(function_name, next_args, **dispatch_kwargs)
 
     with _approval_observability(ids):
@@ -346,12 +418,17 @@ def handle_function_call(
         # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
         # no request middleware and no execution middleware at all. Same rule as the
         # connector batch re-dispatch (tools/connectors/dispatch.py).
-        return handle_function_call(
-            *underlying, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
-            skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
-            skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
-            enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-        )
+        underlying_name, underlying_args, needs_validation = underlying
+        validate_token = _validate_deferred_after_revival.set(needs_validation)
+        try:
+            return handle_function_call(
+                underlying_name, underlying_args, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
+                skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
+                skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
+                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+            )
+        finally:
+            _validate_deferred_after_revival.reset(validate_token)
 
     from tools.connectors import is_connector_name
     from tools.connectors.gateway.names import parse_connector_name
@@ -387,7 +464,9 @@ def handle_function_call(
         if function_name == "execute_code" and enabled_tools is not None:
             enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
+                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
+                               enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                               validate_deferred_after_revival=_validate_deferred_after_revival.get())
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

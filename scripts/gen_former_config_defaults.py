@@ -110,12 +110,13 @@ def build() -> dict[str, list]:
             sources.append(_template_at(ref))
     table: dict[str, list] = {}
     for path, (parts, default) in leaves.items():
-        if isinstance(default, dict):
+        if isinstance(default, dict):  # a section: only a scalar replacing it is reported, never matched here
             continue
         seen: list = []
         for source in sources:
             value = _get(source, parts)
-            if value is _MISSING or isinstance(value, dict) or value == default or value in seen:
+            # A mapping over a scalar default counts too (the template's ``model:`` block over ``model: ""``).
+            if value is _MISSING or value == default or value in seen:
                 continue
             seen.append(value)
         if seen:

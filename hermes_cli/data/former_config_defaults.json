@@ -93,7 +93,12 @@
   ]
  ],
  "model": [
-  "anthropic/claude-opus-4.6"
+  "anthropic/claude-opus-4.6",
+  {
+   "base_url": "https://openrouter.ai/api/v1",
+   "default": "anthropic/claude-opus-4.6",
+   "provider": "auto"
+  }
  ],
  "prompt_caching.cache_ttl": [
   "5m"

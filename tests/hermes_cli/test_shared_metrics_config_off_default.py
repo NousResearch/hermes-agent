@@ -15,10 +15,12 @@ from pathlib import Path
 
 import pytest
 
+import hermes_yaml
 from hermes_cli import lifecycle
 from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
+from hermes_cli.observability.shared_metrics_config_off_default import off_default_settings
 from tests.hermes_cli import test_relay_shared_metrics_runtime as runtime_tests
 
 direct_runtime = runtime_tests.direct_runtime
@@ -59,6 +61,12 @@ def test_the_daily_snapshot_names_only_changed_shipped_settings(direct_runtime, 
     for unshipped in ("bob@acme.com", "acme-internal", "providers.acme-internal"):
         assert not contract.counter_dimensions_are_valid(
             contract.CONFIG_OFF_DEFAULT_METRIC, {"origin": "custom", "setting": unshipped})
+    # The unchanged install template is Hermes-written; an explicit empty fallback list (default null) is a choice.
+    template = hermes_yaml.safe_load((Path(__file__).resolve().parents[2] / "cli-config.yaml.example").read_text(
+        encoding="utf-8-sig"))
+    assert {row["origin"] for row in off_default_settings(template)} <= {"former_default"}
+    assert off_default_settings({"delegation": {"fallback_providers": []}}) == [
+        {"origin": "custom", "setting": "delegation.fallback_providers"}]
 
 
 def test_each_setting_counts_once_a_day_and_packages_against_the_v4_schema(tmp_path):

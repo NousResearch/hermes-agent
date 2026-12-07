@@ -1,0 +1,169 @@
+"""Plugin hooks on a cron run, fired for every job type (agent and ``no_agent`` script jobs).
+
+- ``pre_cron_delivery`` (decision, fail-open): at the scheduler's single send point, after the
+  ``[SILENT]`` and fire-claim checks and before the notice goes to the durable queue or a direct
+  send. A plugin may allow it, replace the text, or hold it (nothing is sent; the run's saved
+  output records which plugin held it and why). Failure notices never reach it: every failed run
+  opens a cron incident, and a plugin must not be able to silence a broken check.
+- ``on_cron_run_finished`` (observer, fail-open): once the run's terminal execution record is
+  written, with its outcome and what happened to its notice.
+
+Both run inside the firing span ``_run_one_job_body`` sets up, so under the job's own profile
+scope, and each callback is bounded by ``plugins.hook_callback_timeout``.
+"""
+from __future__ import annotations
+
+import importlib
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+from agent.monitoring.cron_health import classify_cron_error
+from cron.executions import get_execution
+from cron.scheduler_delivery import _resolve_delivery_targets
+from hermes_constants import get_hermes_home, profile_name_for_home
+
+logger = logging.getLogger(__name__)
+
+PRE_CRON_DELIVERY = "pre_cron_delivery"
+CRON_RUN_FINISHED = "on_cron_run_finished"
+
+# executions.db delivery_outcome -> the ``delivered`` value plugins read.
+_DELIVERED_BY_OUTCOME = {
+    "delivered": "yes", "failed": "failed", "queued": "unknown", "held": "no",
+    "suppressed": "no", "suppressed_acked": "no", "not_configured": "no",
+}
+_FAILED_STATUSES = frozenset({"failed", "cancelled", "unknown"})
+
+
+@dataclass(frozen=True)
+class _Hold:
+    plugin: str
+    reason: str
+
+
+def prepare() -> None:
+    """Load the hook path and this profile's plugins before the run body: a hook fired after it
+    must not import from a tree an in-place ``hermes update`` replaced meanwhile, and a script job
+    builds no agent that would discover plugins for it."""
+    importlib.import_module("hermes_cli.lifecycle")  # fired through after the body
+    from hermes_cli.plugins import discover_plugins
+
+    try:
+        discover_plugins()
+    except Exception:  # health: allow BLE001 -- a broken plugin tree must not fail the run; its hooks just do not fire
+        logger.warning("Cron plugin discovery failed; cron run hooks will not fire", exc_info=True)
+
+
+def _targets(job: dict, *, for_failure: bool) -> list[dict[str, Any]]:
+    """Where the notice goes, as plain ``{platform, chat_id, thread_id}`` dicts (``[]`` for local)."""
+    try:
+        resolved = _resolve_delivery_targets(job, for_failure=for_failure) or []
+    except Exception:  # health: allow BLE001 -- target listing is informational; a resolver error is reported by the send itself
+        logger.debug("Job '%s': delivery targets unresolved for plugin hooks", job.get("id"), exc_info=True)
+        return []
+    return [{"platform": t.get("platform"), "chat_id": t.get("chat_id"), "thread_id": t.get("thread_id")}
+            for t in resolved]
+
+
+def _profile() -> Optional[str]:
+    return profile_name_for_home(get_hermes_home())
+
+
+def _decide(results: list[tuple[str, Any]], text: str, job_id: str) -> str | _Hold:
+    """Apply callback results in registration order: the first ``hold`` wins; each ``replace``
+    hands its text to the rest of the decision; anything else allows."""
+    for plugin, result in results:
+        if not isinstance(result, dict):
+            continue
+        action = result.get("action")
+        if action == "hold":
+            return _Hold(plugin or "unknown", str(result.get("reason") or "").strip() or "no reason given")
+        if action == "replace" and isinstance(result.get("text"), str) and result["text"].strip():
+            text = result["text"]
+        elif action not in (None, "allow"):
+            logger.warning("Job '%s': plugin %s returned an unknown pre_cron_delivery action %r; allowing",
+                           job_id, plugin, action)
+    return text
+
+
+def _record_hold(job: dict, output_file: Optional[Path], hold: _Hold) -> None:
+    logger.info("Job '%s': delivery held by plugin %s: %s", job["id"], hold.plugin, hold.reason)
+    if output_file is None:
+        return
+    try:
+        with open(output_file, "a", encoding="utf-8") as fh:
+            fh.write(f"\n\n## Delivery held\n\nPlugin `{hold.plugin}` held this run's notice: {hold.reason}\n")
+    except OSError:
+        logger.warning("Job '%s': could not record the delivery hold in %s", job["id"], output_file, exc_info=True)
+
+
+def pre_cron_delivery(d, content: str, output_file: Optional[Path]) -> Optional[str]:
+    """The text to send for run ``d`` (a ``_RunDelivery``), or ``None`` when a plugin held it.
+
+    A failure notice is returned untouched without calling any plugin. A callback that raises or
+    times out counts as allowing."""
+    job = d.job
+    if not d.success:
+        return content
+    try:
+        from hermes_cli.plugins import has_hook, invoke_hook_by_plugin
+
+        if not has_hook(PRE_CRON_DELIVERY):
+            return content
+        results = invoke_hook_by_plugin(
+            PRE_CRON_DELIVERY, job_id=job["id"], job_name=job.get("name") or job["id"],
+            execution_id=job.get("execution_id"), profile=_profile(), no_agent=bool(job.get("no_agent")),
+            outcome="ok", text=content, targets=_targets(job, for_failure=False))
+    except Exception:  # health: allow BLE001 -- fail-open decision seam: a broken plugin layer sends the notice unchanged
+        logger.warning("Job '%s': pre_cron_delivery failed; sending the notice unchanged", job["id"], exc_info=True)
+        return content
+    decision = _decide(results, content, job["id"])
+    if isinstance(decision, _Hold):
+        d.held_by = decision.plugin
+        _record_hold(job, output_file, decision)
+        return None
+    return decision
+
+
+def _outcome(record: dict, d) -> tuple[str, Optional[str]]:
+    """``(outcome, error_class)`` of a finished run; the class is the closed label set cron health
+    metrics use, never raw error text."""
+    status = record.get("status")
+    if status in _FAILED_STATUSES:
+        if status == "cancelled":
+            return "failed", "cancelled"
+        return "failed", classify_cron_error(record.get("error"))
+    if d is not None and d.success and not d.should_deliver:
+        return "silent", None
+    return "ok", None
+
+
+def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
+    """Fire ``on_cron_run_finished`` for a run that started and whose terminal execution record
+    exists; never raises. A row with no ``started_at`` never ran here (a spent one-shot, a claim
+    lost before start), so it reports nothing.
+
+    ``d`` is the run's ``_RunDelivery``, or ``None`` when the run raised before composing a notice."""
+    if not execution_id:
+        return
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+
+        if not has_hook(CRON_RUN_FINISHED):
+            return
+        record = get_execution(execution_id)
+        if not record or not record.get("started_at") or not record.get("finished_at"):
+            return
+        outcome, error_class = _outcome(record, d)
+        for_failure = outcome == "failed"
+        invoke_hook(
+            CRON_RUN_FINISHED, job_id=job["id"], job_name=job.get("name") or job["id"],
+            execution_id=execution_id, profile=_profile(), no_agent=bool(job.get("no_agent")),
+            started_at=record.get("started_at"), ended_at=record.get("finished_at"),
+            outcome=outcome, error_class=error_class,
+            delivered=_DELIVERED_BY_OUTCOME.get(record.get("delivery_outcome") or "", "no"),
+            held_by=getattr(d, "held_by", None), targets=_targets(job, for_failure=for_failure))
+    except Exception:  # health: allow BLE001 -- observer seam: a broken plugin or ledger read must never change the run's recorded result
+        logger.warning("Job '%s': on_cron_run_finished hook failed", job.get("id"), exc_info=True)

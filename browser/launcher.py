@@ -121,13 +121,40 @@ def running_in_docker() -> bool:
         return False
 
 
+# Chromium's namespace sandbox clones a new user, PID and network namespace; exit 3 = the kernel refused.
+_USERNS_PROBE = ("import ctypes, sys; sys.exit(3 if ctypes.CDLL(None, use_errno=True)"
+                 ".unshare(0x10000000 | 0x20000000 | 0x40000000) else 0)")
+_userns_blocked: Optional[bool] = None
+
+
+def userns_sandbox_blocked() -> bool:
+    """True when this host refuses the namespaces Chromium's sandbox needs, asked of the kernel in a child.
+
+    Container markers cannot answer this: a seccomp-filtered runtime with no ``/.dockerenv`` (containerd,
+    gVisor, a hosted microVM) blocks ``unshare`` just like Docker, and Chromium then dies with 'No usable
+    sandbox!' on every launch, the dock's Browser icon included. Cached per process."""
+    global _userns_blocked
+    if _userns_blocked is None:
+        if not os.path.exists("/proc/self/ns/user"):  # not Linux, or a kernel without user namespaces
+            _userns_blocked = False
+        else:
+            try:
+                rc = subprocess.run([sys.executable, "-I", "-S", "-c", _USERNS_PROBE], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False).returncode
+            except (OSError, subprocess.TimeoutExpired):
+                rc = 0  # unprobeable: keep the sandbox, as before this check existed
+            _userns_blocked = rc == 3
+    return _userns_blocked
+
+
 def needs_chromium_sandbox_bypass() -> bool:
-    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns)."""
+    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
+    whose kernel refuses the sandbox's namespaces)."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
         return True
-    return apparmor_restricts_unprivileged_userns()
+    return apparmor_restricts_unprivileged_userns() or userns_sandbox_blocked()
 
 
 def _chromium_missing_hint() -> str:

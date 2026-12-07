@@ -16,6 +16,8 @@ import {
 /** Bound background secondary gateway list reads so an offline or slow relay
  *  never blocks the primary sidebar render. Matches Electron's 10s budget. */
 const RELAYED_SESSION_LIST_TIMEOUT_MS = 10_000
+/** Backend FastAPI page cap for `/api/profiles/sessions` (`le=500`). */
+const AGGREGATE_SESSION_PAGE_LIMIT = 500
 
 type SessionRecord = Record<string, unknown>
 
@@ -186,6 +188,179 @@ async function fetchRelayedSliceFallback(
   }
 }
 
+function rowIdentityKey(row: SessionRecord): string | null {
+  const id = typeof row.id === 'string' ? row.id.trim() : ''
+
+  if (!id) {
+    return null
+  }
+
+  const profile = typeof row.profile === 'string' ? row.profile.trim() : ''
+
+  return `${profile}\0${id}`
+}
+
+function nonNegativeTotal(payload: SessionSlicePayload | null | undefined): number | null {
+  const raw = payload?.total
+
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return null
+  }
+
+  return Math.floor(raw)
+}
+
+function appendPagedRows(
+  pageRows: SessionRecord[],
+  windowedCount: number,
+  sessions: SessionRecord[],
+  backfilled: SessionRecord[],
+  seenIds: Set<string>,
+  backfilledIds: Set<string>
+): void {
+  for (const row of pageRows.slice(0, windowedCount)) {
+    const id = rowIdentityKey(row)
+
+    if (id && seenIds.has(id)) {
+      continue
+    }
+
+    if (id) {
+      seenIds.add(id)
+      backfilledIds.delete(id)
+    }
+
+    sessions.push(row)
+  }
+
+  for (const row of pageRows.slice(windowedCount)) {
+    const id = rowIdentityKey(row)
+
+    if (id && (seenIds.has(id) || backfilledIds.has(id))) {
+      continue
+    }
+
+    if (id) {
+      backfilledIds.add(id)
+    }
+
+    backfilled.push(row)
+  }
+}
+
+/** Read a gateway's prefix `[0, prefixLimit)` in chunks no larger than
+ *  `pageCap`, deduplicating rows while preserving pinned backfill across pages
+ *  so merged multi-gateway pagination applies `offset` exactly once. */
+async function fetchPagedSessionPrefix(
+  basePath: string,
+  searchParams: URLSearchParams,
+  prefixLimit: number,
+  pageCap: number,
+  fetchPage: (path: string) => Promise<SessionSlicePayload>
+): Promise<SessionSlicePayload> {
+  const sessions: SessionRecord[] = []
+  const backfilled: SessionRecord[] = []
+  const seenIds = new Set<string>()
+  const backfilledIds = new Set<string>()
+  const collectedErrors: unknown[] = []
+  const collectedFailedProfiles = new Set<string>()
+  let first: SessionSlicePayload | undefined
+  let anyFailed = false
+  let pageOffset = 0
+  let targetOffset = Math.max(1, prefixLimit)
+
+  while (pageOffset < targetOffset) {
+    const pageLimit = Math.min(pageCap, targetOffset - pageOffset)
+    const pageParams = new URLSearchParams(searchParams)
+    pageParams.set('limit', String(pageLimit))
+    pageParams.set('offset', String(pageOffset))
+
+    const page = await fetchPage(`${basePath}?${pageParams}`)
+    first ??= page
+    anyFailed ||= Boolean(page?.failed)
+    collectedErrors.push(...sliceErrors(page))
+
+    for (const profile of sliceFailedProfiles(page)) {
+      collectedFailedProfiles.add(profile)
+    }
+
+    const pageRows = rowsOf(page)
+    const total = nonNegativeTotal(page)
+    const windowedCount =
+      total !== null ? Math.min(pageLimit, Math.max(0, total - pageOffset)) : Math.min(pageLimit, pageRows.length)
+
+    appendPagedRows(pageRows, windowedCount, sessions, backfilled, seenIds, backfilledIds)
+
+    if (total !== null) {
+      targetOffset = Math.min(targetOffset, total)
+    } else if (pageRows.length < pageLimit) {
+      break
+    }
+
+    if (pageRows.length === 0) {
+      break
+    }
+
+    pageOffset += pageLimit
+  }
+
+  for (const row of backfilled) {
+    const id = rowIdentityKey(row)
+
+    if (id && seenIds.has(id)) {
+      continue
+    }
+
+    if (id) {
+      seenIds.add(id)
+    }
+
+    sessions.push(row)
+  }
+
+  return {
+    ...(first ?? {}),
+    ...(anyFailed ? { failed: true } : {}),
+    ...(collectedErrors.length > 0 ? { errors: collectedErrors } : {}),
+    ...(collectedFailedProfiles.size > 0 ? { profiles_failed: [...collectedFailedProfiles] } : {}),
+    sessions
+  }
+}
+
+async function fetchGatewayAggregatePage(
+  bootstrap: BrowserBootstrap,
+  request: HermesApiRequest,
+  pathname: string,
+  searchParams: URLSearchParams,
+  options: { passive: boolean; timeoutMs?: number }
+): Promise<unknown> {
+  const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
+  const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
+  const needsPrefixPaging = pathname === '/api/profiles/sessions' && (offset > 0 || limit > AGGREGATE_SESSION_PAGE_LIMIT)
+
+  if (!needsPrefixPaging) {
+    return browserApi(bootstrap, {
+      ...request,
+      ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+    })
+  }
+
+  return fetchPagedSessionPrefix(
+    pathname,
+    searchParams,
+    offset + limit,
+    AGGREGATE_SESSION_PAGE_LIMIT,
+    pagePath =>
+      browserApi<SessionSlicePayload>(bootstrap, {
+        ...request,
+        ...(options.passive ? { method: 'GET', passive: true, profile: undefined } : {}),
+        path: pagePath,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+      })
+  )
+}
+
 async function fetchSecondarySessions(
   bootstrap: BrowserBootstrap,
   path: string,
@@ -197,12 +372,13 @@ async function fetchSecondarySessions(
   // all-profiles list, and always mark secondary fan-out `passive: true` so
   // sleeping Hermes Cloud machines stay asleep (409 -> uncovered_connections).
   try {
-    return await browserApi(bootstrap, {
-      method: 'GET',
-      passive: true,
-      path,
-      timeoutMs
-    })
+    return await fetchGatewayAggregatePage(
+      bootstrap,
+      { method: 'GET', path },
+      pathname,
+      searchParams,
+      { passive: true, timeoutMs }
+    )
   } catch (error) {
     if (!isNotFoundApiError(error)) {
       throw error
@@ -285,9 +461,13 @@ export async function fetchMergedBrowserSessions<T>(
     }
   })
 
-  const primaryPromise = browserApi(bootstrapFor(owner), request).then(raw =>
-    tagRegistrySessionResponse(request.path, raw, owner)
-  )
+  const primaryPromise = fetchGatewayAggregatePage(
+    bootstrapFor(owner),
+    request,
+    parsed.pathname,
+    parsed.searchParams,
+    { passive: false }
+  ).then(raw => tagRegistrySessionResponse(request.path, raw, owner))
 
   const [primaryResponse, secondaryResults] = await Promise.all([primaryPromise, Promise.all(secondaryPromises)])
   const okSecondaries = secondaryResults.filter(

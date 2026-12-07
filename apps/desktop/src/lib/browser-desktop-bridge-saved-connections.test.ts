@@ -1190,4 +1190,66 @@ describe('saved SSH machines in the Webapp', () => {
     expect(sidebar.recents.profiles_failed).toEqual(['agent-a'])
     expect(sidebar.errors).toEqual([{ error: 'database is locked', profile: 'agent-a' }])
   })
+
+  it('paginates multi-gateway archive pages past offset=500 without double-slicing rows away', async () => {
+    const localArchived = Array.from({ length: 600 }, (_, index) => ({
+      archived: true,
+      id: `local-arch-${index}`,
+      last_active: 5000 - index,
+      profile: 'default'
+    }))
+    const miniArchived = Array.from({ length: 5 }, (_, index) => ({
+      archived: true,
+      id: `mini-arch-${index}`,
+      last_active: 4300 - index,
+      profile: 'agent-a'
+    }))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        const offset = Number(url.searchParams.get('offset') || 0)
+        const limit = Number(url.searchParams.get('limit') || 50)
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          expect(limit).toBeLessThanOrEqual(500)
+
+          return json({
+            sessions: localArchived.slice(offset, offset + limit),
+            total: localArchived.length
+          })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+          expect(limit).toBeLessThanOrEqual(500)
+
+          return json({
+            sessions: miniArchived.slice(offset, offset + limit),
+            total: miniArchived.length
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const page2 = await desktop.api<{
+      sessions: Array<{ connection_id?: string; id: string }>
+      total: number
+    }>({
+      path: '/api/profiles/sessions?limit=500&offset=500&archived=only&order=recent&profile=all'
+    })
+
+    expect(page2.total).toBe(605)
+    expect(page2.sessions).toHaveLength(105)
+    expect(page2.sessions[0]).toMatchObject({ connection_id: 'local', id: 'local-arch-500' })
+    expect(page2.sessions[99]).toMatchObject({ connection_id: 'local', id: 'local-arch-599' })
+    expect(page2.sessions[100]).toMatchObject({ connection_id: 'mini', id: 'mini-arch-0' })
+    expect(page2.sessions[104]).toMatchObject({ connection_id: 'mini', id: 'mini-arch-4' })
+  })
 })

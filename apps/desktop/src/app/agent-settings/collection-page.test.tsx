@@ -153,6 +153,49 @@ describe('collection page states', () => {
     expect(onToggleAll).toHaveBeenCalledWith(false)
   })
 
+  it('gives a needs-setup row its reason under the name and Set up in place of the switch, no badge', () => {
+    const onSetup = vi.fn()
+    const view = render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[
+          { enabled: true, id: 'a', name: 'A' },
+          {
+            description: 'Read and send mail',
+            enabled: true,
+            id: 'google',
+            name: 'google-workspace',
+            needsSetup: 'Needs a Google sign-in'
+          }
+        ]}
+        loading={false}
+        onRetry={() => {}}
+        onSetup={onSetup}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    const row = screen.getByText('google-workspace').closest('.agent-collection-row') as HTMLElement
+    const reason = row.querySelector('.agent-collection-row-reason')
+
+    expect(reason?.textContent).toBe('Needs a Google sign-in')
+    expect(reason?.previousElementSibling?.textContent).toBe('google-workspace')
+    expect(row.querySelector('[data-slot="status-label"], .status-label')).toBeNull()
+    expect(row.querySelector('[role="switch"]')).toBeNull()
+    expect(row.querySelector('a')).toBeNull()
+
+    const setUp = screen.getByRole('button', { name: 'Set up' })
+
+    expect(setUp.getAttribute('aria-describedby')).toBe(reason?.id)
+    fireEvent.click(setUp)
+    expect(onSetup).toHaveBeenCalledWith(expect.objectContaining({ id: 'google' }))
+    // The row that is set up keeps its switch.
+    expect(view.container.querySelectorAll('[role="switch"]')).toHaveLength(1)
+  })
+
   it('retries the failed memory write from the banner', async () => {
     saveFields.mockRejectedValueOnce(new Error('gateway down'))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

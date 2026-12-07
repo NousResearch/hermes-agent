@@ -95,6 +95,10 @@ const en = {
   deleteAgentDescription:
     'This deletes the agent and its folder, with its chats, memory and skills. This can’t be undone.',
   deleteAgent: 'Delete agent',
+  machineOffline: (machine: string) => `${machine} is offline. Its settings will show again once it reconnects.`,
+  couldNotLoad: 'Couldn’t load',
+  needsSetupSummary: (name: string, more: number) =>
+    more ? `${name} and ${more} more need setup` : `${name} needs setup`,
 }
 
 export type AgentOverviewCopy = typeof en
@@ -193,6 +197,10 @@ const copy = {
     deleteAgentDescription:
       'Cela supprime l’agent et son dossier, avec ses discussions, sa mémoire et ses compétences. C’est irréversible.',
     deleteAgent: 'Supprimer l’agent',
+    machineOffline: (machine: string) => `${machine} est hors ligne. Ses réglages réapparaîtront dès sa reconnexion.`,
+    couldNotLoad: 'Chargement impossible',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} et ${more} autres à configurer` : `${name} est à configurer`,
   },
   de: {
     needsAttention: 'Braucht deine Aufmerksamkeit',
@@ -285,6 +293,10 @@ const copy = {
     deleteAgentDescription:
       'Dadurch werden der Agent und sein Ordner samt Chats, Gedächtnis und Skills gelöscht. Das lässt sich nicht rückgängig machen.',
     deleteAgent: 'Agent löschen',
+    machineOffline: (machine: string) => `${machine} ist offline. Die Einstellungen erscheinen wieder, sobald die Verbindung steht.`,
+    couldNotLoad: 'Konnte nicht geladen werden',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} und ${more} weitere müssen eingerichtet werden` : `${name} muss eingerichtet werden`,
   },
   es: {
     needsAttention: 'Necesita tu atención',
@@ -377,6 +389,10 @@ const copy = {
     deleteAgentDescription:
       'Esto elimina el agente y su carpeta, con sus chats, memoria y habilidades. No se puede deshacer.',
     deleteAgent: 'Eliminar agente',
+    machineOffline: (machine: string) => `${machine} está sin conexión. Sus ajustes volverán a mostrarse cuando se reconecte.`,
+    couldNotLoad: 'No se pudo cargar',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} y ${more} más necesitan configuración` : `${name} necesita configuración`,
   },
   ja: {
     needsAttention: '確認が必要です',
@@ -467,6 +483,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `${name}を削除しますか？`,
     deleteAgentDescription: 'エージェントとそのフォルダー、チャット、メモリ、スキルを削除します。元に戻せません。',
     deleteAgent: 'エージェントを削除',
+    machineOffline: (machine: string) => `${machine} はオフラインです。再接続すると設定が再び表示されます。`,
+    couldNotLoad: '読み込めませんでした',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} ほか ${more} 件の設定が必要です` : `${name} の設定が必要です`,
   },
   zh: {
     needsAttention: '需要你关注',
@@ -557,6 +577,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `删除 ${name}？`,
     deleteAgentDescription: '这会删除该智能体及其文件夹，包括它的对话、记忆和技能。此操作无法撤销。',
     deleteAgent: '删除智能体',
+    machineOffline: (machine: string) => `${machine} 已离线。重新连接后将再次显示其设置。`,
+    couldNotLoad: '无法加载',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} 及其他 ${more} 项需要设置` : `${name} 需要设置`,
   },
   'zh-hant': {
     needsAttention: '需要你關注',
@@ -647,6 +671,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `刪除 ${name}？`,
     deleteAgentDescription: '這會刪除該智慧體及其資料夾，包括它的對話、記憶和技能。此操作無法復原。',
     deleteAgent: '刪除智慧體',
+    machineOffline: (machine: string) => `${machine} 已離線。重新連線後將再次顯示其設定。`,
+    couldNotLoad: '無法載入',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} 及其他 ${more} 項需要設定` : `${name} 需要設定`,
 
   },
   ru: {
@@ -739,6 +767,10 @@ const copy = {
     deleteAgentDescription:
       'Это удалит агента и его папку вместе с чатами, памятью и навыками. Отменить это нельзя.',
     deleteAgent: 'Удалить агента',
+    machineOffline: (machine: string) => `${machine} не в сети. Настройки снова появятся после переподключения.`,
+    couldNotLoad: 'Не удалось загрузить',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} и ещё ${more} требуют настройки` : `${name} требует настройки`,
   },
   ar: {
     needsAttention: 'يحتاج إلى انتباهك',
@@ -829,6 +861,10 @@ const copy = {
     deleteAgentTitle: (name: string) => `حذف ${name}؟`,
     deleteAgentDescription: 'سيؤدي هذا إلى حذف الوكيل ومجلده مع محادثاته وذاكرته ومهاراته. لا يمكن التراجع عن ذلك.',
     deleteAgent: 'حذف الوكيل',
+    machineOffline: (machine: string) => `${machine} غير متصل. ستظهر إعداداته مجددًا عند إعادة الاتصال.`,
+    couldNotLoad: 'تعذّر التحميل',
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`,
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 

@@ -40,7 +40,6 @@ import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-da
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
 import { PageCard, PageSection } from '../redesign/page-section'
-import { StatusLabel } from '../redesign/status-label'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
 import { toolsetDisplayLabel } from '../settings/helpers'
@@ -219,15 +218,26 @@ export function SwitchCollection({
     <div className="agent-collection-row" data-disabled={pending.has(item.id) ? '' : undefined} key={item.id}>
       <span className="agent-collection-row-text">
         <span className="agent-collection-row-title">{item.name}</span>
-        {item.description && <span className="agent-collection-row-description">{item.description}</span>}
+        {/* HADESK-305 §4: a row that needs setup says why under its name, no badge and no link. */}
+        {item.needsSetup ? (
+          <span className="agent-collection-row-reason" id={reasonId(item)}>
+            {item.needsSetup}
+          </span>
+        ) : (
+          item.description && <span className="agent-collection-row-description">{item.description}</span>
+        )}
       </span>
       {item.needsSetup ? (
-        <>
-          <StatusLabel tone="warn">{item.needsSetup}</StatusLabel>
-          <Button onClick={() => onSetup?.(item)} size="sm" variant="secondary">
-            {copy.setUp}
-          </Button>
-        </>
+        // Set up stands where the switch goes; the switch returns once the row is set up.
+        <Button
+          aria-describedby={reasonId(item)}
+          className="agent-collection-setup"
+          onClick={() => onSetup?.(item)}
+          size="sm"
+          variant="secondary"
+        >
+          {copy.setUp}
+        </Button>
       ) : (
         <>
           {onConfigure && item.settings !== false && (
@@ -370,6 +380,11 @@ export function SwitchCollection({
       <span className="sr-only">{bulkNoun}</span>
     </div>
   )
+}
+
+/** The id the Set up button points its description at. */
+function reasonId(item: CollectionItem): string {
+  return `agent-collection-reason-${item.id.replace(/[^\w-]/g, '_')}`
 }
 
 export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): CollectionItem[] {

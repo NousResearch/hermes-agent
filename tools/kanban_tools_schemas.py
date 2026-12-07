@@ -221,7 +221,7 @@ KANBAN_SCHEDULE_SCHEMA = _schema(
         )),
         "until": _prop("string", (
             "Optional ISO8601 wake deadline, e.g. 2026-10-14T09:30:00+03:00; "
-            "a naive stamp is machine-local."
+            "a stamp without an offset is in the configured Hermes timezone."
         )),
     },
     [],

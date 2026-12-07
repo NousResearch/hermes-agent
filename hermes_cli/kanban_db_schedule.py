@@ -14,6 +14,8 @@ import re
 import sqlite3
 from typing import Any, Optional
 
+from hermes_time import get_timezone
+
 # The marker grammar ``kanban_schedule`` documents. Explicit rather than
 # permissive: a near-miss spelling must never turn a timed park into one nobody
 # wakes, and a stated time must never be cut down to its date (that would wake
@@ -32,10 +34,15 @@ _MARKER_LEAD_PUNCT = "`'\"([<{"
 
 
 def parse_until_iso(text: str) -> Optional[int]:
-    """ISO8601 instant -> epoch seconds; a naive stamp is machine-local.
-    ``None`` on any parse failure (callers decide whether that is an error)."""
+    """ISO8601 instant -> epoch seconds. A naive stamp is read in the configured
+    Hermes timezone (the zone workers see times in and cron schedules by), or
+    server-local when none is set. ``None`` on any parse failure (callers
+    decide whether that is an error)."""
     try:
-        return int(datetime.datetime.fromisoformat(text).timestamp())
+        stamp = datetime.datetime.fromisoformat(text)
+        if stamp.tzinfo is None and (zone := get_timezone()) is not None:
+            stamp = stamp.replace(tzinfo=zone)
+        return int(stamp.timestamp())
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -156,7 +163,8 @@ def schedule_task(
     ``SCHEDULED_UNTIL=<ISO8601>`` marker in ``reason``; with one, the dispatcher
     tick (``recompute_ready``) wakes the park once it passes. Without one,
     ``unblock_task`` is the only exit. Raises ``ValueError`` for a non-blank
-    ``until`` that does not parse; a garbage marker just parks without a timer."""
+    ``until`` or a ``SCHEDULED_UNTIL`` marker that does not parse, before any
+    write, so the caller learns its park would have had no timer."""
     from hermes_cli import kanban_db as _kb
 
     deadline = resolve_deadline(reason, until)

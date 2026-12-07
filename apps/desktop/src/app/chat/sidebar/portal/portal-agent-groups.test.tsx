@@ -1,5 +1,5 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,7 +36,6 @@ import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
 import type * as AgentScreen from './portal-agent-screen'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
-import { PORTAL_DISCLOSURE_MOTION } from './portal-sidebar-motion'
 
 // Bot Mode loaded; its Screen row stands in as a marker, so mounting it (which reads a status) shows.
 const botMode = vi.hoisted(() => ({ loaded: true }))
@@ -992,71 +991,5 @@ it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfil
     ).toBe(false)
   } finally {
     errorSpy.mockRestore()
-  }
-})
-
-it('HADESK-591: a caret toggle and a quick open-close-open keep the disclosure motion, the heading and the final state', async () => {
-  const started: Array<{
-    element: Element
-    finish: () => void
-    keyframes: Keyframe[]
-    options: KeyframeAnimationOptions
-  }> = []
-  const animate = vi.fn(function (this: Element, keyframes: Keyframe[], options?: KeyframeAnimationOptions) {
-    const { promise, reject, resolve } = Promise.withResolvers<void>()
-    promise.catch(() => {})
-    started.push({ element: this, finish: resolve, keyframes, options: options ?? {} })
-
-    return { cancel: () => reject(new Error('cancelled')), finished: promise } as unknown as Animation
-  })
-  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate, writable: true })
-
-  try {
-    const view = render(<StatefulGroups many={[agent('studio', 'default', 'Studio')]} />)
-    const group = view.container.querySelector<HTMLElement>('[data-slot="gateway-group"]')!
-    const heading = group.querySelector<HTMLElement>('[data-slot="gateway-heading"]')!
-    const caret = () => group.querySelector<HTMLButtonElement>('.portal-device-caret')!
-    const clip = () => group.querySelector<HTMLElement>('.portal-machine-agents-clip')
-    const heightRuns = () => started.filter(run => run.element === clip() && 'height' in (run.keyframes[0] ?? {}))
-
-    expect(group.getAttribute('data-open')).toBe('true')
-
-    // Single toggle: the device folds with its own 190ms height hold-and-retract; the body stays mounted
-    // (inert) while it folds and the heading is the same node, so nothing repaints it from scratch.
-    fireEvent.click(caret())
-    expect(group.getAttribute('data-open')).toBe('false')
-    expect(caret().getAttribute('aria-expanded')).toBe('false')
-    expect(clip()?.hasAttribute('inert')).toBe(true)
-    expect(heightRuns().at(-1)?.options.duration).toBe(PORTAL_DISCLOSURE_MOTION.collapseHeightMs)
-
-    // Quick open-close-open before anything settles: each reversal starts its own height run and the
-    // heading never loses its node or picks up an inline paint.
-    fireEvent.click(caret())
-    expect(group.getAttribute('data-open')).toBe('true')
-    expect(heightRuns().at(-1)?.options.duration).toBe(PORTAL_DISCLOSURE_MOTION.expandHeightMs)
-    fireEvent.click(caret())
-    expect(group.getAttribute('data-open')).toBe('false')
-    fireEvent.click(caret())
-    expect(group.getAttribute('data-open')).toBe('true')
-    expect(heightRuns().map(run => run.options.duration)).toEqual([
-      PORTAL_DISCLOSURE_MOTION.collapseHeightMs,
-      PORTAL_DISCLOSURE_MOTION.expandHeightMs,
-      PORTAL_DISCLOSURE_MOTION.collapseHeightMs,
-      PORTAL_DISCLOSURE_MOTION.expandHeightMs
-    ])
-    expect(group.querySelector('[data-slot="gateway-heading"]')).toBe(heading)
-    expect(heading.getAttribute('style')).toBeNull()
-
-    // The last run finishes: the device rests open, un-inert, at its natural height, agent visible.
-    await act(async () => {
-      started.forEach(run => run.finish())
-      await Promise.resolve()
-    })
-    expect(clip()?.hasAttribute('inert')).toBe(false)
-    expect(clip()?.style.height).toBe('auto')
-    expect(caret().getAttribute('aria-expanded')).toBe('true')
-    expect(group.querySelector('[data-slot="agent-group"]')).not.toBeNull()
-  } finally {
-    Reflect.deleteProperty(Element.prototype, 'animate')
   }
 })

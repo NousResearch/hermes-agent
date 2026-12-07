@@ -499,11 +499,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         succeeded = index + 1
       }
     } catch (error) {
-      setEnabledInCache<ToolsetInfo>(
-        key,
-        new Set(targets.slice(succeeded).map(toolset => toolset.name)),
-        !enabled
-      )
+      setEnabledInCache<ToolsetInfo>(key, new Set(targets.slice(succeeded).map(toolset => toolset.name)), !enabled)
       throw error
     } finally {
       invalidateSlashCompletions()
@@ -542,9 +538,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
             return
           }
 
-          const changed = (tools.data ?? []).filter(
-            toolset => toolset.configured && toolset.enabled !== enabled
-          )
+          const changed = (tools.data ?? []).filter(toolset => toolset.configured && toolset.enabled !== enabled)
 
           if (!changed.length) {
             return
@@ -582,7 +576,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         <Sheet onOpenChange={open => !open && setSetup(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
             <div className="agent-sheet-toprow">
-              <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
+              <SheetCloseButton
+                aria-label={t.common.close}
+                asDialogClose
+                className="agent-sheet-close"
+                srLabel={t.common.close}
+              />
             </div>
             <header className="agent-sheet-header">
               <SheetTitle className="agent-sheet-title">{toolsetDisplayLabel(setup)}</SheetTitle>
@@ -694,7 +693,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     }
 
     // A unified package's desktop half goes with its agent half; its folder grants follow.
-    const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
+    const desktop =
+      Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
 
     return runAgentPluginUninstall(
       request,
@@ -747,7 +747,11 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           notify({
             action: {
               label: copy.undo,
-              onClick: () => void setMany(changed.filter(item => items.some(row => row.id === item.id)), !enabled)
+              onClick: () =>
+                void setMany(
+                  changed.filter(item => items.some(row => row.id === item.id)),
+                  !enabled
+                )
             },
             kind: 'success',
             message: copy.bulkDone(changed.length, enabled),
@@ -829,7 +833,11 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
           ))}
         </PageCard>
       </PageSection>
-      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+      <button
+        className="agent-sheet-more"
+        onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))}
+        type="button"
+      >
         {copy.moreSettings}
         <Codicon aria-hidden name="chevron-right" />
       </button>

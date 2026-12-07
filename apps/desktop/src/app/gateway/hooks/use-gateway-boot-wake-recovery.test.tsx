@@ -571,7 +571,9 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     const refusal = () => {
       try {
-        unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' }))
+        unwrapCloudSignInIpc(
+          cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' })
+        )
       } catch (error) {
         return error
       }

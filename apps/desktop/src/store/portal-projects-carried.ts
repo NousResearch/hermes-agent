@@ -45,10 +45,9 @@ export const $portalDetachedSessionIds = persistentAtom<Readonly<Record<string, 
         continue
       }
 
-      const clean = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].slice(
-        0,
-        MAX_PERSISTED_DETACHED_PER_OWNER
-      )
+      const clean = [
+        ...new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+      ].slice(0, MAX_PERSISTED_DETACHED_PER_OWNER)
 
       if (clean.length > 0) {
         out[key] = clean

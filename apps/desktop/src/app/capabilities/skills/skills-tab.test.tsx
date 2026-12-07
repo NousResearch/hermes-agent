@@ -110,7 +110,10 @@ vi.mock('@/components/chat/code-editor', () => ({
 const { CapabilitiesView } = await import('../index')
 const { $shellChoice } = await import('@/store/shell-variant')
 
-const LONG_BODY_LINES = Array.from({ length: 245 }, (_, index) => `- Checklist step ${index + 1}: verify path ${index + 1}.`).join('\n')
+const LONG_BODY_LINES = Array.from(
+  { length: 245 },
+  (_, index) => `- Checklist step ${index + 1}: verify path ${index + 1}.`
+).join('\n')
 const LONG_SKILL_MD = `---\nname: path-simulation\ndescription: Walk every workflow path before shipping.\ncategory: workflow\n---\n\n# Path Simulation Checklist\n\n${LONG_BODY_LINES}\n`
 
 const LOCKED_LOCAL_SKILL: SkillInfo = {
@@ -216,9 +219,9 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
 
     await waitFor(() => expect(setSkillLocked).toHaveBeenCalledWith('path-simulation', false, 'default'))
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: TRANSLATIONS.en.skills.lock }).getAttribute('aria-pressed')).toBe(
-        'false'
-      )
+      expect(
+        within(dialog).getByRole('button', { name: TRANSLATIONS.en.skills.lock }).getAttribute('aria-pressed')
+      ).toBe('false')
     )
     expect(within(dialog).getByText(TRANSLATIONS.en.skills.unlockedHint)).toBeTruthy()
     await waitFor(() => expect(card.querySelector('[data-slot="skill-locked-indicator"]')).toBeNull())

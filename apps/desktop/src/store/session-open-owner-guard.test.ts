@@ -4,12 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 import { $notifications, clearNotifications } from './notifications'
 import { _resetSessionOwnerHintsForTests, setSelectedStoredSessionId, setSessionOwnerHint } from './session'
 import { canOpenSessionOwner } from './session-owner-open'
-import {
-  $sessionTiles,
-  focusOpenSession,
-  openSessionTile,
-  setSessionTileWorkspaceScope
-} from './session-states'
+import { $sessionTiles, focusOpenSession, openSessionTile, setSessionTileWorkspaceScope } from './session-states'
 import { $shellChoice } from './shell-variant'
 
 const id = 'shared-session'

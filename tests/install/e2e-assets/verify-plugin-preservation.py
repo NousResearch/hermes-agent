@@ -847,17 +847,27 @@ def _entries_equal(before_rec: dict, after_rec: dict) -> bool:
     )
 
 
+def _json_equal(a: object, b: object) -> bool:
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        return len(a) == len(b) and all(k in b and _json_equal(v, b[k]) for k, v in a.items())
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def _modification_tolerated(before_rec: dict, after_rec: dict) -> bool:
     if before_rec.get("kind") != "file" or after_rec.get("kind") != "file":
         return False
     old_sidecar = before_rec.get("catalog_sidecar")
     new_sidecar = after_rec.get("catalog_sidecar")
-    if isinstance(old_sidecar, dict) and isinstance(new_sidecar, dict) and old_sidecar == new_sidecar:
+    if isinstance(old_sidecar, dict) and isinstance(new_sidecar, dict) and _json_equal(old_sidecar, new_sidecar):
         return True
     old_meta = before_rec.get("install_metadata")
     new_meta = after_rec.get("install_metadata")
     if isinstance(old_meta, dict) and isinstance(new_meta, dict):
-        return all(k in new_meta and new_meta[k] == v for k, v in old_meta.items())
+        return all(k in new_meta and _json_equal(v, new_meta[k]) for k, v in old_meta.items())
     return False
 
 

@@ -694,6 +694,55 @@ def test_install_metadata_additive_update_tolerated_but_loss_or_tampering_fails(
     assert "plugins/.install-metadata.json" in bad_delete["deleted"]
 
 
+def test_metadata_comparison_rejects_json_type_coercions_like_bool_to_int(home):
+    meta = home / "plugins" / ".install-metadata.json"
+    initial = {
+        "user-plugin": {
+            "pinned": True,
+            "disabled": False,
+            "revision": "a" * 40,
+            "nested": {"flags": [True, False], "count": 1},
+        }
+    }
+    meta.write_text(json.dumps(initial), encoding="utf-8")
+
+    plugin = home / "plugins" / "hermes-mobile-app-connector"
+    plugin.mkdir(parents=True)
+    _write_catalog_sidecar(
+        plugin,
+        installed_at="2026-12-07T21:23:27Z",
+        extra={"verified": True, "nested": [False, 1]},
+    )
+
+    snap = vpp.snapshot_home(str(home))
+
+    for mutated_record in (
+        {**initial["user-plugin"], "pinned": 1},
+        {**initial["user-plugin"], "disabled": 0},
+        {**initial["user-plugin"], "nested": {"flags": [1, False], "count": 1}},
+        {**initial["user-plugin"], "nested": {"flags": [True, 0], "count": 1}},
+        {**initial["user-plugin"], "nested": {"flags": [True, False], "count": 1.0}},
+    ):
+        meta.write_text(
+            json.dumps({"user-plugin": mutated_record, "added-plugin": {"revision": "b" * 40}}),
+            encoding="utf-8",
+        )
+        bad = vpp.verify_home(str(home), snap)
+        assert not bad["ok"], mutated_record
+        assert "plugins/.install-metadata.json" in bad["modified"]
+
+    meta.write_text(json.dumps(initial), encoding="utf-8")
+    for mutated_extra in (
+        {"verified": 1, "nested": [False, 1]},
+        {"verified": True, "nested": [0, 1]},
+        {"verified": True, "nested": [False, 1.0]},
+    ):
+        _write_catalog_sidecar(plugin, installed_at="2026-12-07T21:26:59Z", extra=mutated_extra)
+        bad = vpp.verify_home(str(home), snap)
+        assert not bad["ok"], mutated_extra
+        assert "plugins/hermes-mobile-app-connector/.hermes-catalog.json" in bad["modified"]
+
+
 def test_cli_survives_default_plugin_background_install_and_sidecar_timestamp_refresh(home, tmp_path):
     staging = home / "profiles" / "e2e-second" / "plugins" / ".install-tl0g1tpi" / "plugin" / ".git"
     staging.mkdir(parents=True)

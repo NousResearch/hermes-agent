@@ -953,17 +953,24 @@
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools {
   grid-area: tools;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
   min-width: 0;
 }
 
+/* The model slot asks for a readable name (5.5rem) before anything else gives way, and grows up to
+   its full label. When even that does not fit beside the actions (a narrow card, or Steer · Queue ·
+   Stop during a turn), the actions wrap under it as one unit instead of squeezing the name to an
+   ellipsis or overlapping it. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-model {
   display: flex;
+  flex: 1 1 5.5rem;
   align-items: center;
   gap: 2px;
   min-width: 0;
+  max-width: max-content;
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-actions {
@@ -1527,22 +1534,7 @@
   }
 }
 
-/* Below a 320px card (19rem inside its padding and border) the lane cannot hold a readable name
-   beside the actions: the model takes its own line and the actions wrap under it as one unit,
-   rather than overlapping `+` or the mic. */
-@container portal-composer (width < 19rem) {
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model {
-    flex: 1 0 100%;
-    justify-content: flex-end;
-  }
-}
-
-/* Coarse pointers get 44px targets; the row grows with them, it never wraps. */
+/* Coarse pointers get 44px targets; the row grows with them. */
 @media (hover: none), (pointer: coarse) {
   :root[data-shell='portal'] [data-portal-composer] {
     --composer-control-size: var(--portal-touch-target);

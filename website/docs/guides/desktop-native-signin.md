@@ -116,13 +116,13 @@ held by **Hermes itself**, not by the app window:
 ### Your account
 
 - **This Hermes's own Nous sign-in.** When Hermes is signed in to Nous in any
-  way (`hermes auth login nous`, the setup wizard, or the Providers page), every
+  way (`hermes auth add nous`, the setup wizard, or the Providers page), every
   machine on that account is listed without any extra step. Signing out is
   `hermes auth logout nous`. To open and start machines, that login needs the
   `cloud_agents:manage` permission, which Hermes asks for when you sign in (the
   Nous Connect screen names it). A login made before that permission existed
   shows **Sign in again** on its account: sign in to Nous again (the Providers
-  page, or `hermes auth login nous`). Hermes running **on** a Hermes Cloud
+  page, or `hermes auth add nous`). Hermes running **on** a Hermes Cloud
   machine never asks for it, so a Cloud machine does not reach its teammates'
   machines by default.
 - Signing this Hermes out of Nous, or into another account, removes the

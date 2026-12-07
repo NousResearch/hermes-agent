@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
+import { routeSessionId } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
@@ -122,7 +123,11 @@ import {
   resetTileRuntimeBindings
 } from '@/store/session-states'
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
-import { isPeerInstanceWindow, secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import {
+  isPeerInstanceWindow,
+  relayedWindowOwnerRoute,
+  windowProfileOverride
+} from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -204,9 +209,12 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
  * origin's saved default, is selected on top of the primary instead of becoming it.
  */
 async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
+  const hashTargetsSession = Boolean(routeSessionId(window.location.hash.replace(/^#/, '')))
   const profile =
     windowProfileOverride() ??
-    (startup && !isPeerInstanceWindow() ? (await desktop.profile?.getDefault?.())?.profile?.trim() : null)
+    (startup && !isPeerInstanceWindow() && !hashTargetsSession
+      ? (await desktop.profile?.getDefault?.())?.profile?.trim()
+      : null)
 
   if (!profile || normalizeProfileKey(profile) === primary) {
     return
@@ -797,10 +805,10 @@ export function useGatewayBoot({
     // default profile's last session (#82285). The override wins over the
     // stored preference; absent, behavior is unchanged.
     async function getWindowBackend(startup = false): Promise<HermesConnection> {
-      // Webapp: a secondary session pop-out may target a relayed saved gateway;
-      // every other tab uses the serving gateway's own socket (openWebappTabProfile).
+      // Webapp: a secondary session pop-out or relayed agent peer window targets
+      // a relayed saved gateway; every other tab uses the serving gateway's socket.
       if (hostHas('servingOriginConnection')) {
-        const relayed = secondaryWindowOwnerRoute()
+        const relayed = relayedWindowOwnerRoute()
 
         if (relayed && relayed.connectionId !== LOCAL_CONNECTION_ID) {
           if (!desktop.getConnectionFor) {

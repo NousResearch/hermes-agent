@@ -359,6 +359,16 @@ function setEnabledInCache<T extends { name: string; enabled: boolean }>(
   )
 }
 
+/** Runs a bulk flip's Undo. A revert that fails is reported the way a failed flip is, with a retry,
+ *  rather than left as an unhandled rejection (or swallowed) while the list quietly snaps back. */
+export function undoBulkFlip(revert: () => Promise<void>, copy: { retry: string; saveFailed: string }): void {
+  revert().catch(error => {
+    notifyError(error, copy.saveFailed, {
+      action: { label: copy.retry, onClick: () => undoBulkFlip(revert, copy) }
+    })
+  })
+}
+
 function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const navigate = useNavigate()
@@ -429,9 +439,13 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
             action: {
               label: copy.undo,
               onClick: () =>
-                void setMany(
-                  changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
-                  !enabled
+                undoBulkFlip(
+                  () =>
+                    setMany(
+                      changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
+                      !enabled
+                    ),
+                  copy
                 )
             },
             kind: 'success',
@@ -529,12 +543,15 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
             notify({
               action: {
                 label: copy.undo,
-                onClick: () => {
-                  void setMany(
-                    changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
-                    !enabled
-                  ).catch(() => {})
-                }
+                onClick: () =>
+                  undoBulkFlip(
+                    () =>
+                      setMany(
+                        changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
+                        !enabled
+                      ),
+                    copy
+                  )
               },
               kind: 'success',
               message: copy.bulkDone(changed.length, enabled),

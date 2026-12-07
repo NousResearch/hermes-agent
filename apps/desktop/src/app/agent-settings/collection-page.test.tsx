@@ -11,8 +11,16 @@ import {
   $agentPluginsStatus
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $notifications, clearNotifications } from '@/store/notifications'
 
-import { AddonsCollection, bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'
+import {
+  AddonsCollection,
+  bulkDelta,
+  type CollectionItem,
+  MemoryCollection,
+  SwitchCollection,
+  undoBulkFlip
+} from './collection-page'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -229,5 +237,40 @@ describe('AddonsCollection desktop plugins', () => {
     settleConfirm(true)
 
     await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+  })
+})
+
+describe('undoing a bulk flip', () => {
+  const copy = { retry: 'Retry', saveFailed: 'Couldn’t save. The switch was put back.' }
+
+  afterEach(() => clearNotifications())
+
+  it('reports a failed revert with a retry instead of failing silently', async () => {
+    const revert = vi.fn(async () => {})
+
+    revert.mockRejectedValueOnce(new Error('gateway down'))
+    undoBulkFlip(revert, copy)
+
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+    const [toast] = $notifications.get()
+
+    expect(toast?.kind).toBe('error')
+    expect(toast?.title).toBe(copy.saveFailed)
+    expect(toast?.action?.label).toBe('Retry')
+
+    toast?.action?.onClick()
+
+    await waitFor(() => expect(revert).toHaveBeenCalledTimes(2))
+    expect($notifications.get()).toHaveLength(1)
+  })
+
+  it('stays quiet when the revert succeeds', async () => {
+    const revert = vi.fn(async () => {})
+
+    undoBulkFlip(revert, copy)
+
+    await waitFor(() => expect(revert).toHaveBeenCalledTimes(1))
+    expect($notifications.get()).toEqual([])
   })
 })

@@ -24,7 +24,8 @@ from typing import Any, Callable, Mapping, Optional
 
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
-from tools.user_device.routes import DeviceRequestError, GrantBook, bind_turn_route, unbind_turn_route
+from tools.user_device.binding import bind_turn_route, unbind_turn_route
+from tools.user_device.routes import DeviceRequestError, GrantBook
 
 
 class SessionDeviceRoute:

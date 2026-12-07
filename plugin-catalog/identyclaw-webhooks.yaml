@@ -1,20 +1,33 @@
 name: identyclaw-webhooks
-title: IdentyClaw Webhooks
+title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 3a45ad1bcc11a2ac791f3cb7820eed41b8abbd1a
+sha: 967e9161576a9d373120cb810e13c4484aa00076
 subdir: packages/webhooks
-version: "0.2.2"
+version: "0.3.0"
 description: >-
-  RODiT-signed webhook ingress for Hermes on /hooks/wake and /hooks/agent
-  (Ed25519 verified via the identyclaw-auth sidecar). Separate from Hermes HMAC
-  /webhooks/{route}. Provides send_rodit_webhook for signed outbound pings.
-  Requires plugin identyclaw-auth (>=0.4.0) with sidecar on :9910 (bearer token).
-  Disclosure — opens a local HTTP listener for /hooks/* (default
-  127.0.0.1:9911; IDENTYCLAW_HOOKS_HOST/PORT); verifies inbound signatures by
-  calling the localhost auth sidecar; outbound send_rodit_webhook posts signed
-  payloads only to https public hosts; inbound user_id is the verified signer
-  (optional IDENTYCLAW_HOOKS_ALLOWED_USERS); treat /hooks/agent bodies as untrusted peer
-  content; no telemetry. Monorepo discernible-io/hermes-identyclaw subdir packages/webhooks.
+  Consolidated IdentyClaw peer platform for Hermes: RODiT-signed /hooks/wake and
+  /hooks/agent (Ed25519 via the identyclaw-auth sidecar) plus Passport A2A beside
+  bundled platforms/a2a (platform identyclaw_a2a; tools identyclaw_a2a_*; no
+  tools.override). Authn-open conversation for any validating Passport JWT;
+  authz-tiered via A2A_PEER_TIERS (stranger|acquaintance|trusted;
+  A2A_TRUSTED_PEERS deprecated→trusted); stranger tasks/get|list are peer-scoped
+  to the caller; cancel/push-config/subscribe stay trusted-only. Requires
+  identyclaw-auth (>=0.4.8) with sidecar on :9910 (bearer token). Disclosure —
+  opens a local HTTP listener for /hooks/* (default 127.0.0.1:9911; prefer
+  profile config.extra host/port over env); verifies inbound signatures via the
+  localhost auth sidecar (secret_scope then token file; redirects refused;
+  non-loopback IDENTYCLAW_AUTH_HOST needs opt-in); outbound send_rodit_webhook
+  posts signed payloads only to https public hosts with hook_path
+  hooks/wake|hooks/agent; inbound user_id is the verified signer (optional
+  IDENTYCLAW_HOOKS_ALLOWED_USERS); treat /hooks/agent and inbound A2A as
+  untrusted peer content. A2A listener default bind is loopback (:9900) unless
+  A2A_HOST opts in; Passport mint is human checkout at purchase.identyclaw.com
+  (this plugin does not openly issue Passports); stranger-tier inbound turns are
+  full agent turns under Hermes tool/approval policy but cannot call trusted
+  methods; mint only for peers under a2a_agents (raw URLs refused); no telemetry.
+  Monorepo discernible-io/hermes-identyclaw subdir packages/webhooks (A2A vendored
+  under packages/webhooks/a2a). Do not also install a separate identyclaw-a2a
+  catalog entry.
 maintainer: discernible-io
 tier: community
 category: platform
@@ -22,11 +35,17 @@ docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages
 readme: true
 platforms: []
 known_issues:
-  - Requires identyclaw-auth installed/enabled and a healthy auth sidecar before signed /hooks/* work.
-  - Bind defaults to loopback; use 0.0.0.0 only behind your own reverse proxy on a trusted network.
+  - Requires identyclaw-auth installed/enabled and a healthy auth sidecar before signed /hooks/* or Passport A2A work.
+  - Hooks bind defaults to loopback; use 0.0.0.0 only behind your own reverse proxy on a trusted network.
+  - Legacy standalone identyclaw-a2a installs should be disabled — A2A now registers from this plugin.
 capabilities:
   provides_tools:
     - send_rodit_webhook
+    - identyclaw_a2a_discover
+    - identyclaw_a2a_call
+    - identyclaw_a2a_list
+    - identyclaw_a2a_history
+    - identyclaw_a2a_orchestrate
   provides_hooks: []
   provides_middleware: []
   requires_env: []

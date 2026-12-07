@@ -271,3 +271,72 @@ def test_retry_sleep_uses_real_cancel_wait_for_single_and_nested_events(monkeypa
         assert r2._retry_sleep(0.01, cancel=threading.Event()) is True
     finally:
         r2._ACTIVE_CANCELS.reset(token)
+
+
+def test_file_sha256_observes_ambient_cancellation_mid_hash(tmp_path):
+    cancel = threading.Event()
+    sample = tmp_path / "big.bin"
+    sample.write_bytes(b"a" * (5 * 1024 * 1024))
+
+    real_open = open
+    reads = [0]
+
+    class CancellingReader:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+        def readable(self):
+            return True
+
+        def read(self, n=-1):
+            reads[0] += 1
+            if reads[0] == 1:
+                cancel.set()
+            return self._inner.read(n)
+
+        def readinto(self, b):
+            reads[0] += 1
+            if reads[0] == 1:
+                cancel.set()
+            return self._inner.readinto(b)
+
+    token = r2._ACTIVE_CANCELS.set((cancel,))
+    try:
+        with pytest.raises(r2._DownloadCancelled):
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr("builtins.open", lambda *a, **kw: CancellingReader(real_open(*a, **kw)))
+                r2.file_sha256(sample)
+    finally:
+        r2._ACTIVE_CANCELS.reset(token)
+    assert reads[0] == 1
+
+
+def test_non_idempotent_signed_post_does_not_retry_cloudflare_524(request, monkeypatch):
+    server = request.getfixturevalue("r2_server")
+    original_post = _R2StubHandler.do_POST
+    attempts = [0]
+
+    def fail_524(handler):
+        attempts[0] += 1
+        handler._send(524, b"origin timeout")
+
+    monkeypatch.setattr(_R2StubHandler, "do_POST", fail_524)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
+    try:
+        with pytest.raises(r2.R2RequestError) as raised:
+            r2.signed_request(
+                "POST",
+                f"http://127.0.0.1:{server.server_port}/hermes-releases/key?uploads=",
+                creds={"access_key_id": "AKIAIOSFODNN7EXAMPLE", "secret_key": "secret"},
+                now="20150830T123600Z",
+            )
+        assert raised.value.status == 524
+        assert attempts[0] == 1
+    finally:
+        monkeypatch.setattr(_R2StubHandler, "do_POST", original_post)

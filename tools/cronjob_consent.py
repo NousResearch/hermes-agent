@@ -236,6 +236,8 @@ def outward_reasons(job: dict[str, Any]) -> list[str]:
             reasons.append(f"it can use the MCP server {', '.join(aliased)}")
         elif _NO_MCP not in toolsets and servers:
             reasons.append("it can use your MCP servers")
+    if _runs_code(job):  # code on this machine is beyond a message: own card, and a grant never covers it
+        reasons.append("it runs a script on this machine")
     for key in ("deliver", "failure_deliver"):
         if job.get(key) and not _reaches_only_the_user(job, job[key]):
             reasons.append(f"it posts to {audience(job, job[key])}")
@@ -405,7 +407,9 @@ def _dry_run(args: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 def _fingerprint(job: dict[str, Any]) -> str:
-    return _summary(job)
+    """What a shared card showed for a job, minus its run time: a relative schedule ("in 3h") prepared
+    again at save moves by the minutes the card waited, and must not re-ask an answered job."""
+    return f"{job['name']}: {approval_task(job)}"
 
 
 # ---- the create hook ----------------------------------------------------------------------------
@@ -429,10 +433,11 @@ class NewJobConsent:
         if outward:
             self.tier = "outward"
             return self._own_card(job, request, outward)
-        if request and not _runs_code(job) and not job.get("model") and not _skip_reason(CREATE_KEY):
+        batch = _round.get()
+        answered = batch is not None and self.key in batch.decided  # a shared card already answered it
+        if request and not answered and not job.get("model") and not _skip_reason(CREATE_KEY):
             if smart.smart_job_review(request, _summary(job)) == "approve":
                 self.tier, self.notice = "asked", undo_line(job)
-                batch = _round.get()
                 if batch is not None:  # saved already: a sibling's shared card must not list it again
                     batch.decided[self.key] = (True, _fingerprint(job))
                 return None
@@ -469,7 +474,7 @@ class NewJobConsent:
         if len(group) == 1:
             description = f"Schedule {_summary(job)}\n{_why(request)}"
         else:
-            description = "\n".join([f"Schedule these {len(group)} jobs (uncheck any you don't want):",
+            description = "\n".join([f"Schedule these {len(group)} jobs:",
                                      *(f"{i}. {_summary(j)}" for i, (_k, j) in enumerate(group, 1)), _why(request)])
         try:
             result = ask_card(action="create", name=job["name"], description=description,

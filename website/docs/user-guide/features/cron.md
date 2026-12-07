@@ -29,9 +29,9 @@ Hermes is proactive with jobs: when you mention something time-bound or worth wa
 
 | Tier | What it is | What happens |
 |---|---|---|
-| You asked | Your own message this turn asked for it, and the job can only message you (your chat, Inbox or home channel; no script; read-only toolsets) | A quick review by the approval model (`auxiliary.approval`) checks your message against the job. On approval it saves without a card, and Hermes replies with one line naming the job and the undo command (`/cron remove <id>`). Any other verdict, an error or no approval model shows the card instead; it never saves silently. |
-| Hermes suggested | Hermes proposed it, and it only messages you (a script job is at most this tier, with the script shown) | One **Schedule this job?** card per turn lists every job Hermes proposed, each with its own checkbox. |
-| Acts outward | It can post somewhere other than your own chat, or use toolsets that write, run code or reach your apps | Its own card every time, with the reason it asks. **Always allow new jobs** never covers it. |
+| You asked | Your own message this turn asked for it, and the job can only message you (your chat, Inbox or home channel; no script; read-only toolsets; not pinned to a model) | A quick review by the approval model (`auxiliary.approval`) checks your message against the job. On approval it saves without a card, and Hermes replies with one line naming the job and the undo command (`/cron remove <id>`). Any other verdict, an error or no approval model shows the card instead; it never saves silently. |
+| Hermes suggested | Hermes proposed it, and it only messages you | One **Schedule this job?** card per turn lists every job Hermes proposed. The CLI, TUI and Desktop give each job its own checkbox; on messaging platforms the buttons allow or deny the whole card. |
+| Acts outward | It can post somewhere other than your own chat, runs a script (its code is shown), or uses toolsets that write, run code or reach your apps | Its own card every time, with the reason it asks. **Always allow new jobs** never covers it. |
 
 A job Hermes makes without toolsets you named runs with the read-only set `web`, `search`, `x_search`, `vision`, `session_search` (no MCP servers), so its tier is true of the job that runs. Each card says why it appeared (quoting what you said), when the job runs and when it stops (`1 run only`, `3 runs, last ...`, `runs until you stop it`), the model it runs on, and who sees the result.
 

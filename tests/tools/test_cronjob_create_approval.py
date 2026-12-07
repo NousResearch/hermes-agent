@@ -742,3 +742,50 @@ def test_cron_proactive_in_config_yaml_decides_the_line(cron_store, monkeypatch,
     agent = SimpleNamespace(platform="cli", valid_tool_names={"cronjob_manage"}, _oneshot_session=False)
     line = system_prompt._cron_guidance(agent)
     assert (line is not None and "Be proactive with cronjob_manage" in line) is shown
+
+
+def test_a_script_job_gets_its_own_card_even_after_always_allow(cron_store, monkeypatch):
+    """Greptile: the grant covers jobs that only message the user; code on this machine always asks."""
+    from approval.gate import approve_session
+    from approval.context import get_current_session_key
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)
+    (get_hermes_home() / "scripts" / "check.py").write_text("print('sale?')\n", encoding="utf-8")
+    approve_session(get_current_session_key(), "cron_create")
+    asked = _asking_batch(monkeypatch, "deny")
+    result = json.loads(registry.dispatch("cronjob_manage", {**_CREATE, "script": "check.py"}))
+    assert "declined" in result, result
+    assert len(asked) == 1 and asked[0][3] is False and "runs a script" in asked[0][1]
+    assert result["declined"] is True and not cron_store.load_jobs()
+
+
+def test_a_job_left_out_on_a_shared_card_is_not_saved_by_a_later_review(cron_store, monkeypatch):
+    from approval import smart
+    from tools.cronjob_consent import job_proposal_round
+    proposed = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    asked_for = {**_CREATE, "name": "Call the bank", "schedule": "in 3h", "repeat": None}
+    monkeypatch.setattr(smart, "smart_job_review", lambda _m, job: "approve" if "Call the bank" in job else "escalate")
+    asked = _asking_batch(monkeypatch, _Kept("once", [1]))
+    with _user_said("remind me in 3 hours to call the bank"), job_proposal_round(_round_of(proposed, asked_for)):
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (proposed, asked_for)]
+    assert len(asked) == 1 and results[1]["declined"] is True
+    assert [j["name"] for j in cron_store.load_jobs()] == ["Pack"]
+
+
+def test_a_relative_time_moving_while_the_card_waits_does_not_ask_again(cron_store, monkeypatch):
+    from tools.cronjob_consent import job_proposal_round
+    first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None}
+    second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    real_now, asked = cron_store._hermes_now, []
+
+    def answer_late(command, description, **_):
+        asked.append(description)
+        later = real_now() + timedelta(minutes=7)
+        monkeypatch.setattr(cron_store, "_hermes_now", lambda: later)
+        return "once"
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    terminal_tool.set_approval_callback(answer_late)
+    with job_proposal_round(_round_of(first, second)):
+        results = [json.loads(registry.dispatch("cronjob_manage", c)) for c in (first, second)]
+    assert len(asked) == 1 and all(r["success"] for r in results)
+    assert sorted(j["name"] for j in cron_store.load_jobs()) == ["Check-in", "Pack"]

@@ -43,7 +43,7 @@ from terminal_backends.process_registry_results import load_completed_results, o
 from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
-from terminal_backends.process_registry_pty_eof import record_pty_write, send_pty_eof
+from tools.process_registry_stdin import record_pty_write, send_pty_eof
 
 logger = logging.getLogger(__name__)
 

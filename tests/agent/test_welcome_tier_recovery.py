@@ -42,8 +42,8 @@ def _refusal(reason: str, *, retry_after: int = 0, alternates=None) -> MockAPIEr
                                 "alternates": alternates or [], "upgrade_url": "https://portal.example/signup"})
 
 
-def _classify(err: MockAPIError, *, model: str = "nous/welcome", base_url: str = WELCOME):
-    return classify_api_error(err, provider="nous", model=model, base_url=base_url, api_key=make_jwt())
+def _classify(err: MockAPIError, *, model: str = "nous/welcome", base_url: str = WELCOME, provider: str = "nous"):
+    return classify_api_error(err, provider=provider, model=model, base_url=base_url, api_key=make_jwt())
 
 
 class TestDarkTier403:
@@ -53,10 +53,11 @@ class TestDarkTier403:
         assert result.retryable is False and result.should_fallback is True
         assert result.error_context["welcome_route"] == "tier_disabled"
 
-    def test_the_same_403_from_the_paid_host_refuses_the_request_not_the_sign_in(self):
+    @pytest.mark.parametrize("provider", ["nous", "nous-portal", "nousresearch"])
+    def test_the_same_403_from_the_paid_host_refuses_the_request_not_the_sign_in(self, provider):
         """Nous answers a bad key with 401, so this 403 (an upstream model refusing one request) must
-        not refresh the grant or bench the account's only login."""
-        result = _classify(_generic_403(), model="stealth/tinsel-alpha", base_url=PAID)
+        not refresh the grant or bench the account's only login, under any name Nous is configured by."""
+        result = _classify(_generic_403(), model="stealth/tinsel-alpha", base_url=PAID, provider=provider)
         assert "welcome_route" not in result.error_context
         assert result.reason == FailoverReason.provider_policy_blocked
         assert not result.is_auth and result.should_rotate_credential is False

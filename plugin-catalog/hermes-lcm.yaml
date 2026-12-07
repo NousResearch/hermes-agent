@@ -1,0 +1,39 @@
+name: hermes-lcm
+title: Hermes LCM
+repo: https://github.com/stephenschoettler/hermes-lcm
+sha: "3dc6005ea055572a4dfa5204cd6ed63973df3a8a"
+description: >-
+  Stores conversation history in a local SQLite database, compacts older turns
+  into linked summaries, and lets Hermes search and expand the original messages.
+maintainer: stephenschoettler
+tier: community
+category: memory
+requires_hermes: "==0.23.6"
+version: "1.0.0-rc.2"
+image: "https://raw.githubusercontent.com/stephenschoettler/hermes-lcm/3dc6005ea055572a4dfa5204cd6ed63973df3a8a/docs/media/HXoSBeAaQAADYEA.jpg"
+readme: true
+platforms: [linux]
+capabilities:
+  provides_tools:
+    - lcm_grep
+    - lcm_recall
+    - lcm_query_state
+    - lcm_compute
+    - lcm_compile_evidence
+    - lcm_evidence_pack
+    - lcm_retrieve
+    - lcm_recent
+    - lcm_load_session
+    - lcm_describe
+    - lcm_expand
+    - lcm_expand_query
+    - lcm_status
+    - lcm_inspect
+    - lcm_doctor
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - subagent_start
+    - subagent_stop
+  provides_middleware: []
+  requires_env: []

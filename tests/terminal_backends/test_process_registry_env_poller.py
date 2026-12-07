@@ -126,6 +126,7 @@ class TestEnvPollerIncrementalRead:
         _register_piped_sudo_password("hunter2")  # the old log ends in a prefix of it, held back unread
         session = _make_session(sid="proc_rotate")
         session.exited = False
+        session.watch_patterns = ["hufresh"]  # only the end of the old log and the start of the new one
         # The second read reports offset 0 even though the first one left off
         # at byte 11. The file no longer reaches that byte, so it was rotated
         # or truncated and the buffer we hold no longer matches it.
@@ -138,6 +139,7 @@ class TestEnvPollerIncrementalRead:
             ],
         )
         assert session.output_buffer == "fresh"
+        assert session._watch_hits == 0
 
     def test_unreadable_header_leaves_the_buffer_alone(self, registry):
         session = _make_session(sid="proc_bad", output="keep me")

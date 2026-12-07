@@ -44,6 +44,7 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.watch_lines import WatchLineMatcher
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -177,6 +178,7 @@ class ProcessSession:
     _heartbeat_last: float = field(default=0.0, repr=False)          # time of the last heartbeat (or spawn)
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
     _heartbeat_seq: int = field(default=0, repr=False)
+    _watch_lines: WatchLineMatcher = field(default_factory=WatchLineMatcher, repr=False)
     _watch_hits: int = field(default=0, repr=False)          # total matches delivered
     _watch_suppressed: int = field(default=0, repr=False)    # matches dropped by rate limit
     _watch_disabled: bool = field(default=False, repr=False) # permanently killed after strike limit
@@ -402,9 +404,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # avoids stale notifications minutes after the process ended.
         if session.exited:
             return
-        hits = [  # (first matching pattern, line) — one match per line
-            (next(p for p in session.watch_patterns if p in line), line.rstrip())
-            for line in new_text.splitlines() if any(p in line for p in session.watch_patterns)]
+        hits = session._watch_lines.feed(new_text, session.watch_patterns)
         if not hits:
             return
         matched_pattern = hits[0][0]
@@ -445,7 +445,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if lifetime_exhausted:
                 session._watch_disabled = True
                 session.notify_on_complete = True
-        output = "\n".join(matched_lines[:20])
+        output = "\n".join([line for line in matched_lines if line is not None][:20]) or matched_pattern
         if len(output) > 2000:
             output = output[:2000] + "\n...(truncated)"
         if self._global_watch_admit(now):
@@ -1029,7 +1029,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                         with session._lock:
                             if session.exited:
                                 return
-                            session.output_buffer = ""
+                            session.output_buffer, session._watch_lines = "", WatchLineMatcher()
                             session._scrubber.flush()  # with any value prefix held back from the old log
                     prev_output_bytes = reply.size
                 if delta:

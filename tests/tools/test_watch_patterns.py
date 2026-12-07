@@ -20,6 +20,7 @@ from terminal_backends.process_registry import (
     ProcessSession,
     WATCH_GLOBAL_MAX_PER_WINDOW,
 )
+from tests.waiting import wait_until
 
 
 @pytest.fixture()
@@ -83,6 +84,50 @@ class TestCheckWatchPatterns:
         evt = registry.completion_queue.get_nowait()
         # Should only have 20 lines max
         assert evt["output"].count("\n") <= 20
+
+
+class TestLineSplitAcrossReads:
+    """The reader wakes for whatever the process has written so far, so a read can end inside a line."""
+
+    def test_line_written_in_two_parts_notifies(self, registry, tmp_path):
+        session = registry.spawn_local(
+            "until [ -e watched ]; do sleep 0.01; done; printf 'SERVER '; "
+            "until [ -e go ]; do sleep 0.01; done; printf 'READY on :80\\n'; sleep 60",
+            cwd=str(tmp_path), task_id="t1")
+        try:
+            session.watch_patterns = ["SERVER READY"]
+            (tmp_path / "watched").touch()
+            wait_until(lambda: session.output_buffer.endswith("SERVER "), what="the first half of the line")
+            (tmp_path / "go").touch()
+            evt = registry.completion_queue.get(timeout=10)
+        finally:
+            registry.kill_process(session.id)
+        assert (evt["type"], evt["pattern"]) == ("watch_match", "SERVER READY")
+
+    @pytest.mark.parametrize("text, matches", [
+        ("boot\nSERVER READY on :80\nidle\n", 1),
+        ("SERVER \nREADY", 0),
+        ("=====\n", 1),
+    ])
+    def test_match_is_found_once_wherever_a_read_ends(self, registry, text, matches):
+        for reads in [[text[:cut], text[cut:]] for cut in range(len(text) + 1)] + [list(text)]:
+            session = _make_session(watch_patterns=["DOWN", "SERVER READY", "==="])
+            for read in reads:
+                registry._check_watch_patterns(session, read)
+            assert session._watch_hits + session._watch_suppressed == matches, reads
+
+    @pytest.mark.parametrize("rest, output", [
+        ("rization: Bearer first\n", "Authorization:"),
+        ("rization: Bearer first\nERROR 401\n", "ERROR 401"),
+    ])
+    def test_rest_of_a_split_match_is_not_shown(self, registry, rest, output):
+        """Without the start of the line, redaction cannot recognise the secret. The pattern must not be
+        put above other lines either: redaction would take the next line for the header's value."""
+        session = _make_session(watch_patterns=["Authorization:", "ERROR"])
+        for read in ["> Autho", rest]:
+            registry._check_watch_patterns(session, read)
+        evt = registry.completion_queue.get_nowait()
+        assert (evt["pattern"], evt["output"]) == ("Authorization:", output)
 
 
 # =========================================================================

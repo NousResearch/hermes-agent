@@ -1,0 +1,27 @@
+name: tensorust-router
+repo: https://github.com/Mattbusel/hermes-tensorust-router
+sha: "d7c4442ef01a8c5aa1b001a5115f516a44f27e31"
+title: Tensorust Router
+description: >-
+  Opt-in per-request model routing. Before each chat-completions request the
+  Tensorust router picks, from the configured model and a list of candidates
+  served by the same endpoint and key, the one predicted to keep answer quality
+  at the lowest list price; only the request's model changes. Disclosure: for
+  each routed request, sends the latest user message (first 4,000 characters)
+  and the candidate model ids to router.tensorust.com; with the optional
+  TENSORUST_ROUTER_API_KEY secret, also sends the token counts of routed
+  requests after they complete (used to bill 20% of measured savings). Never
+  sends provider keys, tools, files or the rest of the conversation. No file
+  access, processes or background work in plugin code.
+maintainer: Mattbusel
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/Mattbusel/hermes-tensorust-router/blob/d7c4442ef01a8c5aa1b001a5115f516a44f27e31/docs/index.md
+version: "0.1.0"
+readme: false
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_api_request, api_request_error]
+  provides_middleware: [llm_request]
+  requires_env: []

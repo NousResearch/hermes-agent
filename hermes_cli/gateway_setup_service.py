@@ -230,7 +230,9 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
     from hermes_cli.config import get_env_path
 
     gw_cfg = raw.get("gateway")
-    val = gw_cfg.get("service_install_choice") if isinstance(gw_cfg, dict) else None
+    if not isinstance(gw_cfg, dict):
+        return raw
+    val = gw_cfg.get("service_install_choice")
     if not isinstance(val, str) or "${" not in val:
         return raw
     env_path = get_env_path()

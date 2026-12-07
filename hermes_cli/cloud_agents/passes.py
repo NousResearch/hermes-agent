@@ -23,31 +23,17 @@ this gateway's own public URLs) is never relayed to.
 
 from __future__ import annotations
 
-import threading
 import time
-from dataclasses import dataclass
 from typing import Optional
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts, machines, portal, sync
+from hermes_cli.cloud_agents import accounts, machines, portal, state, sync
 from hermes_cli.cloud_agents.portal import CloudAgentsError
 from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
+from hermes_cli.cloud_agents.state import MachinePass
 
 _EARLY_S = 60.0
 _DEFAULT_TTL_S = 300.0
-
-
-@dataclass(frozen=True)
-class _Pass:
-    token: str
-    expires_at: float
-    scope: str = ""
-
-
-_passes: dict[tuple[str, str], _Pass] = {}
-_lock = threading.Lock()
-#: One mint in flight per (account, machine): callers arriving together wait and reuse its pass.
-_minting: dict[tuple[str, str], threading.Lock] = {}
 
 
 class PassRefused(store.ConnectionStoreError):
@@ -85,40 +71,40 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
     return found
 
 
-def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> _Pass:
+def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> MachinePass:
     """The held pass for the machine unless it is near expiry or *rejected*; else one portal mint.
-    Raises :class:`CloudAgentsError` (the refusal noted on the account's listing)."""
-    key = (account_id, machine_id)
-    with _lock:
-        flight = _minting.setdefault(key, threading.Lock())
+    Short-circuits without calling the portal once this login grant has been refused for missing
+    Cloud scope (:func:`state.CloudAccountStore.pass_refused`). Raises :class:`CloudAgentsError`."""
+    flight = state.store.mint_lock(account_id, machine_id)
     with flight:
-        with _lock:
-            held = _passes.get(key)
+        if state.store.pass_refused(account_id, session):
+            raise CloudAgentsError(state.SCOPE_MESSAGE, 403, state.SCOPE_REFUSED)
+        held = state.store.get_pass(account_id, machine_id)
         if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():
             return held
-        return _mint_into(session, key, machine_id)
+        return _mint_into(session, account_id, machine_id)
 
 
-def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -> _Pass:
-    account_id = key[0]
+def _mint_into(session: portal.Session, account_id: str, machine_id: str) -> MachinePass:
+    epoch = state.store.mint_epoch(account_id)
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
-        machines.note_refusal(account_id, exc, session)
+        state.store.note_refusal(account_id, exc, session, epoch=epoch)
         raise
     ttl = minted.get("expires_in")
-    fresh = _Pass(minted["access_token"], time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
-                  str(minted.get("scope") or ""))
-    with _lock:
-        _passes[key] = fresh
-    machines.no_pass.pop(account_id, None)  # this login is granted passes now
+    fresh = MachinePass(
+        minted["access_token"],
+        time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
+        str(minted.get("scope") or ""),
+    )
+    state.store.store_pass(account_id, machine_id, fresh, epoch=epoch)
     return fresh
 
 
 def forget_machine(account_id: str, machine_id: str) -> None:
     """Evict any cached machine pass for *(account_id, machine_id)* after disconnect."""
-    with _lock:
-        _passes.pop((account_id, machine_id), None)
+    state.store.forget_machine(account_id, machine_id)
 
 
 def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:

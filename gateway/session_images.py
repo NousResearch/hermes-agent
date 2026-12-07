@@ -2,6 +2,7 @@
 import asyncio
 from pathlib import Path
 
+from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -11,7 +12,7 @@ async def attach_bytes(connection, ref, params):
             or any(not isinstance(value, str) for value in params.values())):
         raise AuthorityRefusal('invalid_params')
     if ref.session_id not in connection.subscriptions:
-        raise AuthorityRefusal('permission_denied')
+        raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
     # The declared ``profile`` selector names this owner's own home or is refused (dokterdok N73).
     from gateway.session_busy_controls import authorize
     authorize(connection, ref, params, 'session:submit')

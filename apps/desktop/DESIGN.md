@@ -903,6 +903,12 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
 | `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
+| `--portal-badge-online-fill` | `color-mix(in srgb, var(--portal-status-online) 12%, transparent)` | ″ | Status badges (components/ui/badge.tsx success / warn): the status ink on a tint of itself, so each mode's ink brings its own tint. |
+| `--portal-badge-pending-fill` | `color-mix(in srgb, var(--portal-status-pending) 12%, transparent)` | ″ |  |
+| `--portal-surface-alert` | `var(--portal-raw-ink-2)` | ″ | Alerts (components/ui/alert.tsx): the redesign card, ink 2 under an ink 5 hairline; the variant speaks through its icon's status ink only. |
+| `--portal-stroke-alert` | `var(--portal-raw-ink-5)` | ″ |  |
+| `--portal-surface-keycap` | `var(--portal-raw-ink-4)` | ″ | Keycaps (components/ui/kbd.tsx and the New agent row, 1038:7401): ink 4 under a 1px ink 14 rim. |
+| `--portal-stroke-keycap` | `var(--portal-raw-ink-14)` | ″ |  |
 | `--portal-pr-merged-ink` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` | GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green, closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. |
 | `--portal-pr-open-ink` | `var(--portal-raw-green-ink-dark)` | `var(--portal-raw-green-deep)` |  |
 | `--portal-pr-closed-ink` | `var(--portal-raw-red-ink-dark)` | `var(--portal-raw-red-ink-light)` |  |
@@ -969,7 +975,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-type-body-size` | `0.875rem` | ″ | Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and its lists (design review 2026-11-17: 14px body in the redesign). |
 | `--portal-type-ui-size` | `0.875rem` | ″ | Nav row, sidebar row, menu item, description. Figma draws 13px (1036:7410); the designer asked for 14 after seeing it in the app (2026-11-13). |
 | `--portal-type-meta-size` | `0.75rem` | ″ | Timestamps, row meta, the composer's model row (906:19738). |
-| `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, keycaps, the "You" label (1036:7434). |
+| `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, the "You" label (1036:7434). |
+| `--portal-type-keycap-size` | `0.6875rem` | ″ | Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. |
 | `--portal-type-composer-size` | `0.9375rem` | ″ | The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the queued line and the sub-row's pills ride the prototype's 13. |
 | `--portal-type-composer-line` | `1.375rem` | ″ |  |
 | `--portal-type-compact-size` | `0.8125rem` | ″ |  |
@@ -1296,6 +1303,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-branch-row` | `2rem` | ″ |  |
 | `--portal-sidebar-branch-gap` | `0.25rem` | ″ |  |
 | `--portal-sidebar-branch-pad` | `0.625rem` | ″ |  |
+| `--portal-sidebar-branch-arrow-slot` | `1rem` | ″ | The corner arrow before a nested chat's title (3159:10935): a 10x11 glyph in a 16px slot, tertiary ink quieted to Figma's .42 so the marker reads without competing with the title. |
+| `--portal-sidebar-branch-arrow-ink` | `color-mix(in srgb, var(--ui-text-tertiary) 42%, transparent)` | ″ |  |
 | `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
@@ -1567,22 +1576,24 @@ page components at `--portal-sidebar-*`.
 Phase B unified cards (U1: 2% fill, 5% hairline, r4), page rhythm (U2: 32), page tabs (U3), in-card
 dividers (U4: ink 3, light ink 5), row hover outside the sidebar (U5), danger (U10), display-lg (U11),
 the text ladder outside the sidebar (U12), dialogs and drawers (U13: 24 padding and gap, 44px footer
-actions), page focus rings (U16), brand selection (U17: 25% / light 12%) and control and floating
-states (U18). What remains, one reviewable change per row:
+actions), page focus rings (U16), brand selection (U17: 25% / light 12%), control and floating
+states (U18) and units (U19: the guard finds no px or rem font size, line height or radius and its
+baseline is empty; the agent pages, `agent-settings.css` and `settings-editor.css`, state every
+length in rem or a token, with only strokes in px). Keycaps (U9: ink 4 under a 1px ink 14 rim, r3,
+11px, on pages and the New agent row), badges (U21: status tones in `--portal-status-online` /
+`--portal-status-pending`, brand tones in the brand roles), alerts (U22: the ink 2 / ink 5 / r4
+card on pages and in dialogs, one status ink per variant on its icon) and field sizes (U23: 24 /
+28 / 36 / 40px for xs / sm / default / lg, a danger stroke on an invalid field) are unified through
+their data slots in `portal-controls.css`. What remains, one reviewable change per row:
 
 | # | Role | Today: value · where | Winner |
 |---|---|---|---|
 | U6 | Neutral selection | the pane tab-strip's active tab (ink 5, no stroke) | ink 5 + 0.5px ink 5 stroke (1036:7409) |
 | U7 | Caption | new-session picker label 0.08em/500/brand ink; gateway menu `tracking-[0.08em]` | 10/1.4, `--portal-tracking-caption` 0.06em, 400, tertiary (1036:7408) |
 | U8 | Chip and Count | new-session tag 0.06em/500/r3; RUNNING/EMPTY chip line boxes | Chip h14 9/0.04em r2, Count h14 10/500 r2 (1036:7318, 856:3474) |
-| U9 | Keycap | New agent row keycaps (0.5px ink 5 rim, ink 5 fill, `portal-pages.css`) vs `[data-slot=kbd]` field ink 4 + 1px control stroke | ink 4 fill, 1px ink 14, r3, 11px (1038:7401) |
 | U14 | Small text in mixed TSX | 14 sizes between 0.6 and 0.82rem and 0.07–0.2em tracking in the classic/portal branches | caption / micro / meta / ui sizes |
 | U15 | Radius by role | `0.5rem` / `0.375rem` (agent overview menu and items), Tailwind `rounded-*` in redesign TSX (G2 warnings) | the seven `--portal-radius-*` roles |
-| U19 | Units | px font sizes, line heights and radii in `agent-settings.css`, `history.css`, capabilities `page.css` (the guard's baseline lists them) | rem through the type tokens |
-| U20 | Spacing drift | 3/5/7/9/11/13/15/17/22/23px insets (catalog, history, settings editor) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
-| U21 | Status and brand badges | `Badge` success / warn paint Tailwind emerald / amber; default / solid paint the skin's `--dt-primary` (`components/ui/badge.tsx`) | `--portal-status-online` / `--portal-status-pending` and the brand roles in `color.css` |
-| U22 | Alert | the classic card (`rounded-lg`, `bg-card`, `shadow-xs`); warning and success look the same (`components/ui/alert.tsx`) | the redesign card (ink 2 fill, ink 5 hairline, r4) with one status ink per variant |
-| U23 | Field sizes and invalid | Input xs / sm / default render at one height in the redesign; `aria-invalid` has no visible treatment (`components/ui/control.ts`) | one height per size; a danger stroke on an invalid field |
+| U20 | Spacing drift | off-grid insets: the catalog filter row's 15px gap (`catalog-discovery.css`); the agent sheet's 5px window inset and the agent directory's 35px section gap (`agent-settings.css`, kept exact in rem) | the 4px scale; Figma optical offsets keep `/* token-exempt */` |
 
 ### Rules of thumb
 
@@ -1810,8 +1821,12 @@ Notes:
 ## Badges — one component
 
 `src/components/ui/badge.tsx`. Variants: `default` (tinted primary), `muted`,
-`warn`, `destructive`, `outline`, `solid` (primary fill — icon-corner counts).
-Sizes: `default`, `xs`, `overlay` (titlebar glyph counts).
+`success`, `warn`, `destructive`, `outline`, `solid` (primary fill — icon-corner counts).
+Sizes: `default`, `xs`, `overlay` (titlebar glyph counts). The badge carries its
+`data-variant`; the redesign paints the tones from it (`portal-controls.css`): `success` /
+`warn` in the online / pending status inks on their own tint, `default` / `solid` in the
+brand roles, `destructive` in the danger family. Pass a variant, not colour classes: the
+redesign repaints by variant, so a colour override on a call site does not reach it.
 
 ## Profile rail
 
@@ -1831,7 +1846,9 @@ blurred backdrop.
 ## Form controls
 
 - **`controlVariants`** (`src/components/ui/control.ts`) is the shared shape for
-  `Input` / `Textarea` / `SelectTrigger`. New text-entry controls compose it.
+  `Input` / `Textarea` / `SelectTrigger`. New text-entry controls compose it, and carry
+  `data-field-size` (their size): the redesign gives each size its own height from it (xs 24,
+  sm 28, default 36, lg 40px) and strokes an `aria-invalid` field in the danger family.
 - **`SearchField`** — borderless, underline-on-focus, auto-width. The only
   search input. Don't build boxed search bars; don't wrap it in a bordered tile.
   Empty lists hide their search field.

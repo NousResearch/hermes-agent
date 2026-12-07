@@ -32,6 +32,10 @@ CLOSE_GATEWAY_UNAVAILABLE = 4513
 CLOSE_GATEWAY_LOST = 4514
 _UNSENDABLE = frozenset({1005, 1006, 1015})
 _KEEPER_MAX_DELAY = 30.0
+#: How long a failed send to the client waits for the client's own disconnect to arrive.
+_CLOSE_GRACE_S = 0.2
+#: Bounded client frames buffered while ``dial_gateway`` is still connecting.
+_MAX_EARLY_FRAMES = 64
 
 
 def sessions_mode() -> str:
@@ -120,6 +124,60 @@ def ticket_subject(identity: dict | None) -> str | None:
 
 def _reason_text(text: str) -> str:
     return text.encode("utf-8")[:120].decode("utf-8", "ignore")
+
+
+async def _cancel_task(task: asyncio.Task | None) -> None:
+    """Cancel ``task`` if present and suppress any cancellation or error."""
+    if task is None:
+        return
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+
+
+async def _settle_dial(task: asyncio.Task) -> None:
+    """Cancel ``task``; close any gateway socket it opened in the race so none leaks."""
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        if (gateway := await task) is not None:
+            await asyncio.shield(gateway.close())
+
+
+async def _dial_with_client_watch(
+    ws: Any, home: Path, subject: str | None
+) -> tuple[Any, list[dict], asyncio.Task | None] | None:
+    """Race ``dial_gateway`` against ``ws.receive()`` so a client disconnect cancels the dial
+    promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
+    dial = asyncio.create_task(dial_gateway(home, subject))
+    reader: asyncio.Task | None = asyncio.create_task(ws.receive())
+    early: list[dict] = []
+    try:
+        while not dial.done():
+            await asyncio.wait({dial, reader} if reader is not None else {dial},
+                               return_when=asyncio.FIRST_COMPLETED)
+            if reader is None or not reader.done():
+                continue
+            try:
+                message = reader.result()
+            except Exception:  # health: allow BLE001 -- client socket failed while dialing
+                await _settle_dial(dial)
+                return None
+            if message["type"] == "websocket.disconnect":
+                await _settle_dial(dial)
+                return None
+            early.append(message)
+            # Stop reading once the buffer is full; any further frames stay in the ASGI receive
+            # queue until `_pipe` starts, matching base behavior instead of dropping burst reconnects.
+            reader = (asyncio.create_task(ws.receive())
+                      if not dial.done() and len(early) < _MAX_EARLY_FRAMES else None)
+        return dial.result(), early, reader
+    except GatewayUnavailable:
+        await _cancel_task(reader)
+        raise
+    except BaseException:
+        await _cancel_task(reader)
+        await asyncio.shield(_settle_dial(dial))
+        raise
 
 
 def attach_only_reason(home: Path | None = None) -> str | None:
@@ -405,20 +463,28 @@ class SessionRelay:
                     self._local_sockets -= 1
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
         try:
-            gateway = await dial_gateway(self._home_for(ws), ticket_subject(identity))
+            dialed = await _dial_with_client_watch(ws, self._home_for(ws), ticket_subject(identity))
         except GatewayUnavailable as exc:
             if ws.query_params.get("profile"):
                 _log.warning("session relay: refused profile=%s: %s", ws.query_params.get("profile"), exc)
             else:
                 self._note(exc.reason, exc.detail)
-            await ws.close(code=CLOSE_GATEWAY_UNAVAILABLE, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
+            with contextlib.suppress(Exception):
+                await ws.close(code=CLOSE_GATEWAY_UNAVAILABLE, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
             return
+        if dialed is None:
+            return
+        (gateway, early, reader), dialed = dialed, None
         if not ws.query_params.get("profile"):
             self._note(None)
         watch = self.display_admissions.watch(getattr(gateway, "hermes_api_origin", None), admitted)
         try:
-            await self._pipe(ws, gateway, watch)
+            # The pipe owns the early frames and the pending read from here: an upload forwarded from
+            # either is not held for the life of the socket.
+            pipe, reader = self._pipe(ws, gateway, watch, early=early, reader=reader), None
+            await pipe
         finally:
+            await _cancel_task(reader)
             with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
                 await asyncio.shield(gateway.close())
 
@@ -428,28 +494,67 @@ class SessionRelay:
         from hermes_cli.web_server_display_relay import relay_display
         await relay_display(self, ws, ticket)
 
-    async def _pipe(self, ws: Any, gateway: Any, watch: Any = None) -> None:
+    async def _pipe(
+        self,
+        ws: Any,
+        gateway: Any,
+        watch: Any = None,
+        *,
+        early: list[dict] | None = None,
+        reader: asyncio.Task | None = None,
+    ) -> None:
         from websockets.exceptions import ConnectionClosed
 
         from hermes_cli.web_server_session_relay_prompts import OldPromptWire
         prompts = OldPromptWire()  # an older client's approval / clarify prompts, both ways
+        ws_send_lock = asyncio.Lock()
+        pending, reader = reader, None
+        backlog = early if early is not None else []
+
+        def client_close(msg: dict) -> tuple[str, int, str]:
+            return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
+
+        async def client_close_or_relay(exc: Exception) -> tuple[str, int, str]:
+            """A send to the client failed: a client closing on its own reports disconnect on its next
+            read, so its code and reason are kept when that read comes within the grace window."""
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _CLOSE_GRACE_S
+            with contextlib.suppress(Exception):  # the window ran out, or the read failed as well
+                while (left := deadline - loop.time()) > 0:
+                    if (msg := await asyncio.wait_for(ws.receive(), left))["type"] == "websocket.disconnect":
+                        return client_close(msg)
+            return "relay", 1011, type(exc).__name__
 
         async def client_to_gateway() -> tuple[str, int, str]:
+            nonlocal pending
             while True:
-                msg = await ws.receive()
+                # Nothing already forwarded stays referenced while the next read waits.
+                msg = data = text = reply = None
+                if backlog:
+                    msg = backlog.pop(0)
+                elif pending is not None:
+                    msg, pending = await pending, None  # dropped once read: a finished task keeps its result
+                else:
+                    msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
-                    return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
+                    return client_close(msg)
                 data = msg.get("bytes")
                 if (text := msg.get("text")) is not None:
                     if (data := fix_up_old_shape(text)) is not text:
                         prompts.mark_old()  # this client speaks the old wire: its prompts are translated
                     data, reply = prompts.to_gateway(data)
                     if reply is not None:
-                        await ws.send_text(reply)
+                        try:
+                            async with ws_send_lock:
+                                await ws.send_text(reply)
+                        except Exception as exc:  # health: allow BLE001 -- the client leg broke
+                            return await client_close_or_relay(exc)
                     if data is None:
                         continue
                     if watch is not None and isinstance(data, str):
                         watch.request(data)
+                if data is None:
+                    continue
                 try:
                     await gateway.send(data)  # waits while the gateway's socket is backed up
                 except ConnectionClosed:
@@ -462,20 +567,34 @@ class SessionRelay:
                         continue
                     if watch is not None and isinstance(data, str):
                         watch.reply(data)
-                    await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))
+                    try:
+                        async with ws_send_lock:
+                            await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))
+                    except Exception as exc:  # health: allow BLE001 -- the client leg broke, not the gateway's
+                        return "relay", 1011, type(exc).__name__
             return "gateway", gateway.close_code or 1006, gateway.close_reason or ""
 
-        tasks = (asyncio.create_task(client_to_gateway()), asyncio.create_task(gateway_to_client()))
+        to_gateway = asyncio.create_task(client_to_gateway())
+        to_client = asyncio.create_task(gateway_to_client())
+        tasks = (to_gateway, to_client)
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             # Both may finish together (the client echoed the gateway's close): the gateway's end wins.
-            side, code, reason = (tasks[1] if tasks[1] in done else tasks[0]).result()
-        except Exception as exc:  # health: allow BLE001 -- a broken pipe (client send failed) closes both ends
+            side, code, reason = (to_client if to_client in done else to_gateway).result()
+            if side == "relay":
+                # A send to the client failed: a client closing on its own reports disconnect on its next read.
+                if not to_gateway.done():
+                    await asyncio.wait({to_gateway}, timeout=_CLOSE_GRACE_S)
+                if to_gateway.done() and not to_gateway.cancelled() and to_gateway.exception() is None:
+                    if (client := to_gateway.result())[0] == "client":
+                        side, code, reason = client
+        except Exception as exc:  # health: allow BLE001 -- a broken pipe (client read failed) closes both ends
             side, code, reason = "relay", 1011, type(exc).__name__
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await _cancel_task(pending)
         sendable = code if code not in _UNSENDABLE else (1000 if side == "client" else CLOSE_GATEWAY_LOST)
         _log.debug("session relay: %s closed code=%s", side, code)
         with contextlib.suppress(Exception):

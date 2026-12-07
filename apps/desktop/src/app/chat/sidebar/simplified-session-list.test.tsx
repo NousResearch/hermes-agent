@@ -983,3 +983,64 @@ describe('the full-title tooltip on truncated chat rows', () => {
     expect(screen.getByRole('menu')).toBeTruthy()
   })
 })
+
+describe('branched chat markers (HADESK-585)', () => {
+  const parent = makeCwdSession('/repo/app', {
+    connection_id: 'local',
+    id: 'parent',
+    last_active: 300,
+    profile: 'default',
+    source: 'desktop',
+    title: 'Plan a long weekend in Lisbon'
+  })
+  const branch = makeCwdSession('/repo/app', {
+    _branched_from: 'parent',
+    connection_id: 'local',
+    id: 'branch',
+    last_active: 290,
+    parent_session_id: 'parent',
+    profile: 'default',
+    source: 'desktop',
+    title: 'Make day 2 a beach day'
+  })
+  const normal = makeCwdSession('/repo/app', {
+    connection_id: 'local',
+    id: 'normal',
+    last_active: 200,
+    profile: 'default',
+    source: 'desktop',
+    title: 'Unrelated chat'
+  })
+
+  it('draws one decorative 16px-slot arrow inside a branch row and none on parent or normal rows', () => {
+    const { container } = mount([parent, branch, normal])
+    const branchRow = container.querySelector('[data-branch-row="true"]')!
+
+    expect(branchRow.querySelectorAll('[data-slot="branch-arrow"]')).toHaveLength(1)
+
+    const arrow = branchRow.querySelector('[data-slot="branch-arrow"]')
+
+    expect(arrow?.getAttribute('aria-hidden')).toBe('true')
+    expect(arrow?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(arrow?.querySelector('svg')?.getAttribute('width')).toBe('10')
+    expect(arrow?.querySelector('svg')?.getAttribute('height')).toBe('11')
+
+    expect(
+      screen.getByRole('button', { name: 'Plan a long weekend in Lisbon' }).querySelector('[data-slot="branch-arrow"]')
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Unrelated chat' }).querySelector('[data-slot="branch-arrow"]')
+    ).toBeNull()
+  })
+
+  it('keeps the arrow on a selected branch and announces the parent', () => {
+    const { container } = mount([parent, branch, normal], 'branch')
+    const branchRow = container.querySelector('[data-branch-row="true"]')!
+
+    expect(branchRow.querySelector('[data-slot="branch-arrow"]')).toBeTruthy()
+    expect(branchRow.querySelector('.portal-session-row')?.getAttribute('aria-current')).toBe('page')
+    expect(
+      screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
+    ).toBeTruthy()
+  })
+})

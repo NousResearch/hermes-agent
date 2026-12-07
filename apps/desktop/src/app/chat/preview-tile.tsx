@@ -29,6 +29,7 @@ import {
   revealTreePane,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
@@ -47,6 +48,7 @@ import {
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
@@ -277,7 +279,7 @@ export function watchPreviewTiles(): void {
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
 
-    if (tabId && targetFor(tabId)) {
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld()) {
       revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
     }
   }
@@ -289,6 +291,11 @@ export function watchPreviewTiles(): void {
   // THEN reveal the tab the re-home left active. Registered after the mirror,
   // so the pane set is already synced when this runs.
   $visiblePreviewTabs.listen(() => {
+    // A close picks the next selection itself, after the tree's close choice.
+    if (isPreviewSelectionHeld()) {
+      return
+    }
+
     rehome()
 
     if (!isSilentPreviewTabUpdate()) {
@@ -311,15 +318,19 @@ export function watchPreviewTiles(): void {
       // remember the chat that owned the open and hand its group back below.
       const chatPane = $focusedTreePaneId.get()
 
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-      prepareDeveloperToolPanel(paneId)
+      // One open for opener tracking: fronting the Overview on the way must not
+      // make it the preview's opener (closing the preview returns to its opener).
+      holdTabOpeners(() => {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+        prepareDeveloperToolPanel(paneId)
 
-      if (chatPane && chatPane !== paneId) {
-        revealTreePane(chatPane)
-      }
+        if (chatPane && chatPane !== paneId) {
+          revealTreePane(chatPane)
+        }
 
-      revealTreePane(paneId)
+        revealTreePane(paneId)
+      }, () => $layoutTree.get())
 
       return
     }

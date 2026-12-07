@@ -12,10 +12,12 @@ import {
   $sessions,
   $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
+  _resetSessionOwnerHintsForTests,
   setSelectedStoredSessionId,
+  setSessionOwnerHint,
   setSessions
 } from './session'
-import { clearAllSessionStates } from './session-states'
+import { $sessionTiles, clearAllSessionStates, openSessionTile } from './session-states'
 import {
   $sessionSeenCounts,
   $unreadFinishedMarkers,
@@ -35,6 +37,8 @@ function resetAll() {
   $cronSessions.set([])
   $messagingSessions.set([])
   $unlistedSessionOwnerRows.set([])
+  _resetSessionOwnerHintsForTests({ storage: true })
+  $sessionTiles.set([])
   $selectedStoredSessionId.set(null)
   $activeGatewayProfile.set('default')
   $sessionSeenCounts.set({})
@@ -258,6 +262,65 @@ describe('persisted unread (session-unread)', () => {
 
     expect($unreadFinishedMarkers.get()).toEqual({})
     expect($unreadFinishedSessionIds.get()).toEqual([])
+  })
+
+  it('honors explicit profileHint in markSessionUnreadFinished and ackStoredSessionId even when another profile has a loaded row with the same id', () => {
+    $activeGatewayProfile.set('alpha')
+    setSessions([session({ id: 's1', message_count: 5, profile: 'alpha' })])
+    markSessionUnreadFinished('s1', 'alpha')
+
+    markSessionUnreadFinished('s1', 'beta')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'], beta: ['s1'] })
+
+    ackStoredSessionId('s1', 'beta')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
+  })
+
+  it('opening beta hidden s1 in a tile or selection leaves alpha loaded s1 marker intact', () => {
+    $activeGatewayProfile.set('alpha')
+    setSessions([session({ id: 's1', message_count: 5, profile: 'alpha' })])
+    markSessionUnreadFinished('s1', 'alpha')
+    markSessionUnreadFinished('s1', 'beta')
+
+    // Tile open carrying beta's ownerProfile clears beta's bucket without touching alpha's.
+    openSessionTile('s1', 'right', undefined, undefined, {
+      ownerProfile: 'beta',
+      workspaceMode: 'bots',
+      workspaceOwnerKey: 'local::beta',
+      workspaceTabTitle: 'Bot Chat'
+    })
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+
+    // Re-docking beta's tile without an explicitScope retains beta's owner instead of falling back to alpha.
+    markSessionUnreadFinished('s1', 'beta')
+    openSessionTile('s1', 'left')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+
+    // Re-mark beta and open via main selection with beta's owner hint set (sdk/index.ts path).
+    markSessionUnreadFinished('s1', 'beta')
+    setSessionOwnerHint('s1', { connectionId: 'local', mode: 'local', profile: 'beta', targetProfile: 'beta' })
+    setSelectedStoredSessionId('s1')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+
+    // A subsequent list refresh for alpha's colliding row while beta remains selected must not
+    // advance alpha's watermark or erase alpha's marker.
+    setSessions([session({ id: 's1', message_count: 9, profile: 'alpha' })])
+    expect($sessionSeenCounts.get().alpha?.s1).toBe(5)
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+
+    // When no tile owns s1 and both alpha and beta hold owner hints, an unscoped selection and
+    // list refresh skip guessing alpha.
+    $sessionTiles.set([])
+    setSelectedStoredSessionId(null)
+    markSessionUnreadFinished('s1', 'beta')
+    setSessionOwnerHint('s1', { connectionId: 'local', mode: 'local', profile: 'alpha', targetProfile: 'alpha' })
+    setSelectedStoredSessionId('s1')
+    setSessions([session({ id: 's1', message_count: 12, profile: 'alpha' })])
+    expect($sessionSeenCounts.get().alpha?.s1).toBe(5)
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'], beta: ['s1'] })
+    ackStoredSessionId('s1', 'beta')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
   })
 
   it('retires hidden-session markers in loaded profiles on ackAllSessionsRead while keeping collapsed profiles unread', () => {

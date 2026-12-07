@@ -234,7 +234,14 @@ _SOURCE_FAILURE_PREFIXES = (
 )
 # Path diagnostics carry no captured output; echo their first sentence only when the path is a
 # plain filename (a script body stored as the path holds whitespace and stays local, #99988).
-_PATH_DIAGNOSTIC = re.compile(r"^(Script not found|Script path is not a file): (\S+?)(?:\. Cron scripts |$)")
+_PATH_DIAGNOSTIC = re.compile(
+    r"^(Script not found|Script path is not a file|Interpreter not found|Interpreter path is not a file"
+    r"|Interpreter is not executable): (\S+?)(?:\. Cron scripts |$)")
+# Monitor refusals whose whole text is fixed (no URL, body or captured output) and names the fix.
+_FIXED_DIAGNOSTIC = re.compile(
+    r"monitor_url exceeded \d+ redirects"
+    r"|monitor_url redirect without a Location header|monitor_url blocked: private/internal or unsafe "
+    r"destination \(intranet monitors need security\.allow_private_urls: true\)")
 
 
 def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:
@@ -245,7 +252,10 @@ def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str
     if not lower.startswith(_SOURCE_FAILURE_PREFIXES):
         return None
     path = _PATH_DIAGNOSTIC.match(text)
-    detail = f"{path.group(1)}: {path.group(2)}" if path and len(path.group(2)) <= 200 else ""
+    if path and len(path.group(2)) <= 200:
+        detail = f"{path.group(1)}: {path.group(2)}"
+    else:
+        detail = text if _FIXED_DIAGNOSTIC.fullmatch(text) else ""
     return script_failed_notice(job_name, job_id, detail)
 
 

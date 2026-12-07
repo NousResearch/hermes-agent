@@ -124,6 +124,13 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
     found = _summarize_cron_failure_for_delivery(
         JOB, "Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.")
     assert "Script not found: /h/.hermes/scripts/x.py." in found and "looked up" not in found, found
+    for error, shown in (  # refusals with no output, URL or body keep their cause and fix
+        ("Interpreter not found: ~/venvs/report/bin/python3", "Interpreter not found: ~/venvs/report/bin/python3."),
+        ("monitor_url blocked: private/internal or unsafe destination (intranet monitors need "
+         "security.allow_private_urls: true)", "security.allow_private_urls: true"),
+    ):
+        msg = _summarize_cron_failure_for_delivery(JOB, error)
+        assert shown in msg and "secret-token" not in msg, msg
     assert "AI model service did not respond in time" in _summarize_cron_failure_for_delivery(
         JOB, "Request timed out.")
     # A crash message that merely starts with the word is not the runner's interpreter refusal.

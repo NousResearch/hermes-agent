@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ChangeEvent, ReactNode } from 'react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
@@ -38,7 +38,7 @@ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
-import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
+import { hermesConfigCacheWriter, hermesConfigKey, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
@@ -273,6 +273,7 @@ function ConfigSettingsInner({
     refetch: refetchConfig,
     writeScope
   } = useHermesConfigRecord(requestScope)
+  const queryClient = useQueryClient()
 
   const desktopReadAloud = useStore($autoSpeakReplies)
 
@@ -421,6 +422,11 @@ function ConfigSettingsInner({
         try {
           const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
+          // A background GET that started before this PUT can resolve afterwards
+          // and paint the pre-save record over the draft (the resync effect
+          // adopts any clean loadedConfig). Drop it before caching our write.
+          await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
           hermesConfigCacheWriter(pending.writeScope)(snapshot)
@@ -461,7 +467,7 @@ function ConfigSettingsInner({
 
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
-  }, [config, draft, editsActiveAgent, onConfigSaved, owner, saveVersion])
+  }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
   const applyConfig = (next: HermesConfigRecord, removed: readonly string[][] = []) => {

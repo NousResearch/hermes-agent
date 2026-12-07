@@ -331,7 +331,8 @@ describe('settings helpers', () => {
       }
 
       expect(voiceFieldVisible('stt.openai.model', config)).toBe(true)
-      expect(voiceFieldVisible('stt.openai.streaming_model', config)).toBe(true)
+      // The managed gateway has no OpenAI Realtime WebSocket.
+      expect(voiceFieldVisible('stt.openai.streaming_model', config)).toBe(false)
       expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
     })
 

@@ -199,6 +199,13 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
   // (`tools/tts_tool.py:_get_provider` and
   // `speech/transcription/transcriber.py:_get_provider` both map ``nous`` to
   // ``openai``), so the openai.* fields are the ones that actually configure it.
+  // The managed Nous gateway proxies only the REST audio API, not the OpenAI
+  // Realtime socket (`speech/transcription/streaming.py:_openai_credentials`),
+  // so the streaming model cannot run while Nous is selected.
+  if (key === 'stt.openai.streaming_model' && selected === 'nous') {
+    return false
+  }
+
   const effective = selected === 'nous' ? 'openai' : selected || fallback
 
   return provider === effective

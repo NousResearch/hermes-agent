@@ -14,6 +14,8 @@ import { $settingsRequestProfile } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 
+import { hermesConfigKey } from '../hooks/use-config-record'
+
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 import { SettingsOwnerContext } from './profile-scope'
@@ -517,6 +519,39 @@ it('leaves unsaved voice edits alone when an external config update lands', asyn
   } finally {
     pending.resolve({ ok: true })
     await vi.advanceTimersByTimeAsync(1)
+    vi.useRealTimers()
+  }
+})
+
+it('cancels an in-flight config refetch before mirroring an autosave', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const stale = Promise.withResolvers<Record<string, unknown>>()
+  getHermesConfigRecord.mockResolvedValueOnce({ tts: { provider: 'edge' }, stt: { enabled: true } })
+  getHermesConfigRecord.mockReturnValueOnce(stale.promise)
+  const cancel = vi.spyOn(client, 'cancelQueries')
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  try {
+    renderConfigSettings('voice', undefined, '/', client)
+    const toggle = await screen.findByRole('switch', { name: 'Speech To Text' })
+    await vi.waitFor(() => expect(getHermesConfigRecord).toHaveBeenCalledTimes(1))
+
+    // A background GET started before the PUT stays in flight.
+    void client.invalidateQueries()
+    await vi.waitFor(() => expect(getHermesConfigRecord).toHaveBeenCalledTimes(2))
+
+    toggle.click()
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() =>
+      expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true })
+    )
+
+    // The stale response lands after the save; it must not undo the edit.
+    stale.resolve({ tts: { provider: 'edge' }, stt: { enabled: true } })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  } finally {
     vi.useRealTimers()
   }
 })

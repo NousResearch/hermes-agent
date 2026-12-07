@@ -789,14 +789,20 @@ def _is_skipped_root_file(abs_path: str, name: str) -> bool:
         return True
 
 
-def _walk_plugin_root(home: str, root_rel: str, entries: dict[str, dict]) -> None:
+def _walk_plugin_root(
+    home: str,
+    root_rel: str,
+    entries: dict[str, dict],
+    *,
+    exclude_in_flight: bool = True,
+) -> None:
     root = os.path.normpath(os.path.join(home, root_rel.replace("/", os.sep)))
     # The root itself is an entry: if it is a symlink its identity and
     # target are recorded; if a plain dir it anchors empty-dir coverage.
     entries[root_rel] = _entry_record(root)
     if _is_link(root):
         return  # walking through it would double-record its target
-    in_flight = _in_flight_auto_plugins(root)
+    in_flight = _in_flight_auto_plugins(root) if exclude_in_flight else set()
 
     def _on_walk_error(exc: OSError) -> None:
         raise ScanError(f"unreadable under {root}: {exc}") from exc
@@ -822,12 +828,22 @@ def _walk_plugin_root(home: str, root_rel: str, entries: dict[str, dict]) -> Non
             entries[rel] = _entry_record(abs_path, rel, root_rel, in_flight)
 
 
-def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
+def snapshot_home(
+    home: str,
+    profiles_dir: str | None = None,
+    *,
+    exclude_in_flight: bool = True,
+) -> dict:
     home = os.path.abspath(home)
     roots = plugin_roots(home, profiles_dir)
     entries: dict[str, dict] = {}
     for root_label in roots:
-        _walk_plugin_root(home, root_label[len("<home>/"):], entries)
+        _walk_plugin_root(
+            home,
+            root_label[len("<home>/"):],
+            entries,
+            exclude_in_flight=exclude_in_flight,
+        )
     return {
         "schema": SCHEMA_VERSION,
         "home": home,
@@ -873,7 +889,7 @@ def _modification_tolerated(before_rec: dict, after_rec: dict) -> bool:
 
 def verify_home(home: str, snap: dict) -> dict:
     home = os.path.abspath(home)
-    now = snapshot_home(home, snap.get("_profiles_dir"))["entries"]
+    now = snapshot_home(home, snap.get("_profiles_dir"), exclude_in_flight=False)["entries"]
     before = snap["entries"]
     deleted = sorted(set(before) - set(now))
     added = sorted(set(now) - set(before))

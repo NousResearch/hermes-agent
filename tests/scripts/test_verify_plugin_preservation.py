@@ -403,11 +403,24 @@ def test_in_flight_marker_maps_catalog_name_to_different_directory_and_never_hid
 
     settled_snap = vpp.snapshot_home(str(home))
     assert "profiles/e2e-second/plugins/mobile-connector-dir/plugin.yaml" in settled_snap["entries"]
+    (home / "plugins" / ".install-metadata.json").write_text(
+        json.dumps({"mnemosyne-wrapper": {"revision": "a" * 40}}),
+        encoding="utf-8",
+    )
+    settled_snap = vpp.snapshot_home(str(home))
     (home / "cache").mkdir(parents=True, exist_ok=True)
     (home / "cache" / "default-plugins.installing-mnemosyne-wrapper").write_text("", encoding="utf-8")
+    still_ok = vpp.verify_home(str(home), settled_snap)
+    assert still_ok["ok"], still_ok
+    assert still_ok["deleted"] == []
+    assert still_ok["modified"] == {}
+
+    (home / "plugins" / "mnemosyne-wrapper" / "plugin.py").unlink()
+    (home / "plugins" / ".install-metadata.json").write_text("{}", encoding="utf-8")
     bad = vpp.verify_home(str(home), settled_snap)
     assert not bad["ok"]
     assert "plugins/mnemosyne-wrapper/plugin.py" in bad["deleted"]
+    assert "plugins/.install-metadata.json" in bad["modified"]
 
 
 def test_catalog_sidecar_timestamp_only_refresh_tolerated_but_semantic_tampering_fails(home):

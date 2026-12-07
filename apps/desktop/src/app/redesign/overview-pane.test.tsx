@@ -9,6 +9,12 @@ import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routi
 import type * as HermesApi from '@/hermes'
 import type { CronJob } from '@/hermes'
 import { I18nProvider } from '@/i18n'
+import * as CanonicalGroupDetailsModule from '@/plugins/hermes-bots/canonical-group-details'
+import {
+  $groupOverviews,
+  type ActiveGroupOverview,
+  publishGroupOverview
+} from '@/plugins/hermes-bots/canonical-group-overview-store'
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import type * as ScreenConnection from '@/plugins/hermes-bots/screen-connection'
@@ -30,6 +36,7 @@ import {
   setSelectedStoredSessionId,
   setSessions
 } from '@/store/session'
+import { $lastApprovalContentPane } from '@/store/session-focus'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -130,11 +137,10 @@ afterEach(() => {
   commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [])
   invalidateCronJobsRequests()
   setActiveSessionId(null)
-  setSelectedStoredSessionId(null)
-  setSessions([])
   $lastRoster.set([])
+  $groupOverviews.set({})
+  $lastApprovalContentPane.set(null)
   $shellChoice.set(null)
-  closeRoutineSheet()
   resetLastScreengrabs()
   _resetItemIndexForTests()
   window.localStorage.clear()
@@ -457,5 +463,196 @@ describe('OverviewPane', () => {
     } finally {
       setInterfaceMode(previous)
     }
+  })
+})
+
+describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
+  const makeMember = (id: string, displayName: string, peer = false) => ({
+    display_name: displayName,
+    handle: id,
+    member_id: id,
+    profile: id,
+    ...(peer ? { target: { installation_id: 'install:peer', kind: 'peer' as const, profile: id } } : {})
+  })
+
+  const makeGroup = (overrides: Partial<ActiveGroupOverview> = {}): ActiveGroupOverview => ({
+    binding: { connectionId: 'local', profile: 'default', roomId: 'group-room-1' },
+    busy: false,
+    context: { notes: 'Keep it concise', purpose: 'Coordinate weekly shipping and release checks.' },
+    driver: { pending_actions: [], running: true } as ActiveGroupOverview['driver'],
+    events: [],
+    key: 'canonical:local:default:group-room-1',
+    methods: new Set(['groups.attachment.download', 'groups.members.update', 'groups.context']),
+    onManageMembers: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onReviewAction: vi.fn(),
+    onSaved: vi.fn(async () => undefined),
+    paneId: 'plugin-workspace:hermes-bots:group:launch-crew',
+    room: {
+      members: [makeMember('ma', 'MA'), makeMember('ada', 'Ada')],
+      name: 'Launch crew',
+      revision: 1,
+      room_id: 'group-room-1'
+    },
+    statuses: new Map(),
+    working: false,
+    ...overrides
+  })
+
+  it('removes the bespoke CanonicalGroupDetails aside export and renders group details in shared Overview primitives', () => {
+    expect('CanonicalGroupDetails' in CanonicalGroupDetailsModule).toBe(false)
+
+    const group = makeGroup()
+    publishGroupOverview(group)
+
+    const { container } = renderPane()
+
+    const root = container.querySelector('.portal-overview[data-overview-kind="group"]')
+    expect(root).not.toBeNull()
+    expect(container.querySelector('.portal-overview-inner')).not.toBeNull()
+    expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Launch crew')
+    expect(container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')).toBe('ready')
+    expect(container.querySelector('.portal-overview-status-word')?.textContent).toBe('Ready')
+
+    // 2 overlapping 88px orbs, no +N overflow pill.
+    expect(container.querySelectorAll('[data-overview-orb-stack] .portal-overview-orb')).toHaveLength(2)
+    expect(container.querySelector('[data-overview-orb-more]')).toBeNull()
+
+    // Members section in Routines slot with count chip, + button, and 20px orb rows.
+    const membersSection = container.querySelector<HTMLElement>('[data-section="members"]')!
+    expect(membersSection.querySelector('.portal-overview-count')?.textContent).toBe('2')
+    expect(membersSection.querySelectorAll('.portal-overview-row')).toHaveLength(2)
+    expect(membersSection.querySelectorAll('.portal-overview-member-orb')).toHaveLength(2)
+    expect(within(membersSection).getByText('MA')).toBeTruthy()
+    expect(within(membersSection).getByText('Ada')).toBeTruthy()
+    expect(within(membersSection).getAllByText('Idle')).toHaveLength(2)
+
+    fireEvent.click(within(membersSection).getByRole('button', { name: 'Manage members' }))
+    expect(group.onManageMembers).toHaveBeenCalledOnce()
+
+    // Purpose › section opens Group chat settings and shows summary in card.
+    const purposeSection = container.querySelector<HTMLElement>('[data-section="purpose"]')!
+    expect(within(purposeSection).getByText('Coordinate weekly shipping and release checks.')).toBeTruthy()
+    fireEvent.click(within(purposeSection).getByRole('button', { name: /Purpose/ }))
+    expect(group.onOpenSettings).toHaveBeenCalledOnce()
+  })
+
+  it('caps the hero avatar stack at 4 orbs and shows +N for 5+ members', () => {
+    const members = [
+      makeMember('m1', 'One'),
+      makeMember('m2', 'Two'),
+      makeMember('m3', 'Three'),
+      makeMember('m4', 'Four'),
+      makeMember('m5', 'Five'),
+      makeMember('m6', 'Six')
+    ]
+    publishGroupOverview(makeGroup({ room: { members, name: 'Big room', revision: 1, room_id: 'group-room-1' } }))
+
+    const { container } = renderPane()
+
+    expect(container.querySelectorAll('[data-overview-orb-stack] .portal-overview-orb')).toHaveLength(4)
+    expect(container.querySelector('[data-overview-orb-more]')?.textContent).toBe('+2')
+    expect(container.querySelector('[data-section="members"] .portal-overview-count')?.textContent).toBe('6')
+  })
+
+  it('shows working and offline member statuses in both the hero status line and member meta slots', () => {
+    const ma = makeMember('ma', 'MA')
+    const mini = makeMember('mini', 'Mini', true)
+
+    publishGroupOverview(
+      makeGroup({
+        driver: { peer_routes: [{ member_id: 'mini', status: 'unavailable' }], pending_actions: [] },
+        room: { members: [ma, mini], name: 'Build crew', revision: 1, room_id: 'group-room-1' },
+        statuses: new Map([['ma', { kind: 'working', startedAt: 100 }]]),
+        working: true
+      })
+    )
+
+    const { container, rerender } = renderPane()
+
+    expect(container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')).toBe('working')
+    expect(container.querySelector('.portal-overview-status-word')?.textContent).toBe('MA working')
+    expect(container.querySelector('[data-member-id="ma"] .portal-overview-row-meta')?.getAttribute('data-status-tone')).toBe('working')
+    expect(container.querySelector('[data-member-id="ma"] .portal-overview-row-meta')?.textContent).toBe('Working')
+    expect(container.querySelector('[data-member-id="mini"] .portal-overview-row-meta')?.getAttribute('data-status-tone')).toBe('offline')
+    expect(container.querySelector('[data-member-id="mini"] .portal-overview-row-meta')?.textContent).toBe('Offline')
+
+    // Once MA finishes, offline peer surfaces in the hero status line.
+    publishGroupOverview(
+      makeGroup({
+        driver: { peer_routes: [{ member_id: 'mini', status: 'unavailable' }], pending_actions: [] },
+        room: { members: [ma, mini], name: 'Build crew', revision: 1, room_id: 'group-room-1' },
+        statuses: new Map(),
+        working: false
+      })
+    )
+    rerender(paneTree())
+
+    expect(container.querySelector('.portal-overview-status-dot')?.getAttribute('data-status')).toBe('offline')
+    expect(container.querySelector('.portal-overview-status-word')?.textContent).toBe('Mini offline')
+  })
+
+  it('shows Needs you approvals and Items (attachments, artifacts, links) from the group chat', () => {
+    const approvalAction = {
+      approval: { choices: ['once', 'deny'], command: 'deploy --prod', description: 'Deploy production release' },
+      execution_generation: 1,
+      kind: 'approval',
+      member_id: 'ma',
+      task_id: 'task-42'
+    }
+
+    upsertArtifact('group-room-1', { kind: 'html', language: 'html', title: 'Release report' }, '<h1>OK</h1>')
+
+    const group = makeGroup({
+      driver: { pending_actions: [approvalAction] },
+      events: [
+        {
+          event_id: 'evt-1',
+          kind: 'message.member',
+          payload: {
+            attachments: [{ attachment_id: 'att-1', kind: 'file', mime: 'application/pdf', name: 'checklist.pdf' }],
+            text: 'Review https://nousresearch.com/release before shipping.'
+          },
+          seq: 1
+        }
+      ]
+    })
+    publishGroupOverview(group)
+
+    const { container } = renderPane()
+
+    const needs = container.querySelector<HTMLElement>('[data-section="needs"]')!
+    expect(within(needs).getByText('Deploy production release')).toBeTruthy()
+    fireEvent.click(within(needs).getByRole('button', { name: 'Review' }))
+    expect(group.onReviewAction).toHaveBeenCalledWith(approvalAction)
+
+    const items = container.querySelector<HTMLElement>('[data-section="items"]')!
+    expect(items.querySelector('.portal-overview-count')?.textContent).toBe('3')
+    expect(within(items).getByRole('button', { name: /Release report/ })).toBeTruthy()
+    expect(within(items).getByRole('button', { name: /checklist\.pdf/ })).toBeTruthy()
+    expect(within(items).getByRole('button', { name: /nousresearch\.com\/release/ })).toBeTruthy()
+
+    fireEvent.click(within(items).getByRole('button', { name: /Files/ }))
+    expect(within(items).getByRole('button', { name: /checklist\.pdf/ })).toBeTruthy()
+    expect(within(items).queryByRole('button', { name: /Release report/ })).toBeNull()
+  })
+
+  it('switches cleanly between group Overview and single-agent Overview when main-pane focus changes', async () => {
+    setSessions([row('solo', 'Solo chat')])
+    setSelectedStoredSessionId('solo')
+    const group = makeGroup()
+    publishGroupOverview(group)
+
+    // Single-agent chat focused -> single-agent Overview.
+    $lastApprovalContentPane.set('workspace')
+    const { container, rerender } = renderPane()
+    await waitFor(() => expect(container.querySelector('[data-overview-kind="group"]')).toBeNull())
+    expect(container.querySelector('[data-section="routines"]')).not.toBeNull()
+
+    // Group chat main tab focused -> group Overview.
+    $lastApprovalContentPane.set(group.paneId!)
+    rerender(paneTree())
+    expect(container.querySelector('[data-overview-kind="group"]')).not.toBeNull()
+    expect(container.querySelector('.portal-overview-name')?.textContent).toBe('Launch crew')
   })
 })

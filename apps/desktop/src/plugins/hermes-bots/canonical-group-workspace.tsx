@@ -1,18 +1,19 @@
-import { Button, host, LruCache, randomUuid } from '@hermes/plugin-sdk'
+import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
 import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
-import { CanonicalGroupDetails, CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
+import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
+import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview-store'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
-import { forgetCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
-import { CanonicalGroupRoomSettings } from './canonical-group-room-settings'
+import { canonicalGroupKey, endCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
+import { CanonicalGroupRoomSettingsDialog } from './canonical-group-room-settings'
 import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, replaceCanonicalGroupSend, retireCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
 import type { PreparedCanonicalGroupSend } from './canonical-group-send'
 import { actCanonicalGroup, canonicalGroupProfileRoute, canonicalGroupRequest, disbandCanonicalGroup } from './canonical-groups'
@@ -98,16 +99,17 @@ function confirmSend(result: unknown, eventId: string, unconfirmed: string) {
 }
 
 const NO_MEMBERS: CanonicalRoomMember[] = []
+const NO_OVERVIEW_OPEN = atom(false)
 
-export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onReplaced }: {
-  binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void; onReplaced?: (key: string) => void
+export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onReplaced, paneId }: {
+  binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   // Remount on identity changes: old polls and pending confirmations never cross rooms.
-  return <CanonicalRoomView binding={binding} key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId])} onBack={onBack} onReplaced={onReplaced} visible={visible} />
+  return <CanonicalRoomView binding={binding} key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId])} onBack={onBack} onReplaced={onReplaced} paneId={paneId} visible={visible} />
 }
 
-function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced }: {
-  binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void
+function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced, paneId }: {
+  binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
   const labels = useCanonicalGroupLabels()
@@ -143,7 +145,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
   const composerInput = useRef<HTMLTextAreaElement>(null)
-  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const overviewOpen = useValue(host.state && 'overviewOpen' in host.state && host.state.overviewOpen ? host.state.overviewOpen : NO_OVERVIEW_OPEN)
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
   const editing = useRef<string | null>(null)
@@ -626,7 +629,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     if (!await disbandCanonicalGroup(binding, labels)) {throw new Error(labels.disbandUnconfirmed)}
 
     if (alive.current) {onBack?.()}
-    forgetCanonicalGroup(binding)
+    endCanonicalGroup(binding)
     host.notify({ kind: 'success', message: labels.disbanded(state?.room.name || binding.roomName || '') })
   }
 
@@ -683,11 +686,68 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     roomBusy: [busy, roomWorking, driver?.pending_actions?.length].some(Boolean), visible
   })
 
+  const roomKey = canonicalGroupKey(binding, binding.roomId)
+  const canManageMembers = Boolean(openMembers)
+  const reviewAction = (action: CanonicalPendingAction) => {
+    const card = scroller.current?.querySelector<HTMLElement>(
+      `[data-pending-action="${action.kind}"][data-task-id="${action.task_id}"]`
+    )
+
+    card?.scrollIntoView?.({ block: 'center' })
+    card?.focus?.({ preventScroll: true })
+  }
+  const overviewActions = useRef({
+    onManageMembers: openMembers,
+    onOpenSettings: () => setSettingsOpen(true),
+    onReviewAction: reviewAction,
+    onSaved: refreshAfterChange
+  })
+  overviewActions.current = {
+    onManageMembers: openMembers,
+    onOpenSettings: () => setSettingsOpen(true),
+    onReviewAction: reviewAction,
+    onSaved: refreshAfterChange
+  }
+
+  useEffect(() => {
+    if (!visible || !state?.room) {
+      unpublishGroupOverview(roomKey)
+
+      return
+    }
+
+    publishGroupOverview({
+      binding,
+      busy,
+      context: state.context,
+      driver: state.driver_status,
+      events,
+      key: roomKey,
+      methods,
+      onManageMembers: canManageMembers ? trigger => overviewActions.current.onManageMembers?.(trigger) : undefined,
+      onOpenSettings: state.context !== undefined ? () => overviewActions.current.onOpenSettings() : undefined,
+      onReviewAction: action => overviewActions.current.onReviewAction(action),
+      onSaved: () => overviewActions.current.onSaved(),
+      paneId,
+      room: { ...state.room, members: markRoomLead(state.room.members, state.context) },
+      statuses,
+      working: roomWorking
+    })
+  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+
+  useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
+
+  const toggleOverview = () => {
+    if (typeof host.toggleOverviewPane === 'function') {
+      host.toggleOverviewPane()
+    }
+  }
+
   return <section className="flex h-full min-h-0" data-room-surface="">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <CanonicalGroupHeader binding={binding} busy={busy} canDisband={offersGroupMethod(methods, 'groups.disband')} canRename={offersGroupMethod(methods, 'groups.rename')}
-        canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
-        onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={() => setDetailsOpen(open => !open)}
+        canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={overviewOpen} driver={driver} methods={methods} onBack={onBack}
+        onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={toggleOverview}
         onDisband={end} onManageMembers={openMembers} onRename={rename} onReplaced={onReplaced} onStop={() => void stop()}
         room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
@@ -737,10 +797,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       </RoomComposer>
       </div>
     </div>
-    {detailsOpen && state?.room && <CanonicalGroupDetails avatarFor={avatarFor} labels={labels}
-      onClose={() => setDetailsOpen(false)} onManageMembers={openMembers} room={state.room} statuses={statuses}>
-      <CanonicalGroupRoomSettings autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} disabled={busy} members={state.room.members} onSaved={refreshAfterChange} />
-    </CanonicalGroupDetails>}
+    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
   </section>
 }

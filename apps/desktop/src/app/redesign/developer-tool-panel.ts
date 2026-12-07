@@ -1,5 +1,7 @@
 import { computed } from 'nanostores'
 
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import {
   allPaneIds,
   group as createGroup,
@@ -22,6 +24,7 @@ import {
   $layoutTree,
   $narrowViewport,
   $panesWithCloser,
+  $paneVisible,
   $userPlacedPanes,
   activateTreePane,
   closeTreePane,
@@ -39,7 +42,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
-import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
@@ -505,6 +508,51 @@ export function toggleDeveloperToolPanel(): boolean {
       hideTool(tool)
     }
   }
+
+  return true
+}
+
+/** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
+export const $overviewPaneVisible = computed(
+  [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $narrowOverlayPaneIds],
+  (portal, dockedVisible, narrow, overlays) =>
+    portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
+)
+
+/** Toggle the Portal Overview tab in the consolidated side panel (or narrow sheet): opens and fronts
+ *  Overview when closed or behind another tab; hides the panel when Overview is already visible. */
+export function toggleOverviewPane(): boolean {
+  if (!$portalShell.get()) {
+    return false
+  }
+
+  if ($narrowViewport.get()) {
+    const open = $narrowOverlayPaneIds.get().has(OVERVIEW_PANE_ID)
+
+    if (!open) {
+      openOverviewPane()
+      restoreTreePane(OVERVIEW_PANE_ID)
+    }
+
+    togglePaneReveal(OVERVIEW_PANE_ID, open ? 'close' : 'open')
+
+    return true
+  }
+
+  if (isPaneVisible(OVERVIEW_PANE_ID)) {
+    if (!hideDeveloperToolPanel(OVERVIEW_PANE_ID)) {
+      closeOverviewPane()
+    }
+
+    return true
+  }
+
+  openOverviewPane()
+  setTreeSideCollapsed('right', false)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
+  revealTreePane(OVERVIEW_PANE_ID)
+  restoreTreePane(OVERVIEW_PANE_ID)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
 
   return true
 }

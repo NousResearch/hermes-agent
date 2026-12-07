@@ -28,6 +28,10 @@ import { Plus } from '@/lib/icons'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import {
+  $groupOverviews,
+  resolveActiveGroupOverview
+} from '@/plugins/hermes-bots/canonical-group-overview-store'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
@@ -40,10 +44,11 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
 import { $activeSessionId, $gatewayState } from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $sessionStates } from '@/store/session-states'
 import { $toolProgress } from '@/store/tool-progress'
 
+import { GroupOverviewContent } from './group-overview-content'
 import { OVERVIEW_STATUS_LABELS, useDebouncedOverviewStatus } from './overview-status'
 
 export const OVERVIEW_PANE_ID = 'portal-overview'
@@ -285,16 +290,27 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
   return { pending, toggle }
 }
 
-/** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
- *  needs the user, its routines with live enable switches, and the files it made. */
+/** The side panel's Overview pane (Figma M0/M1/M5/M6 & 3175:11109): the current chat's agent or
+ *  group chat, anything that needs the user, its routines/members, purpose, and the files it made. */
 export function OverviewPane() {
   if (!usePaneVisible()) {
     return null
   }
 
-  return <OverviewPaneContent />
+  return <OverviewPaneHost />
 }
 
+function OverviewPaneHost() {
+  const overviews = useStore($groupOverviews)
+  const contentPane = useStore($lastApprovalContentPane)
+  const activeGroup = useMemo(() => resolveActiveGroupOverview(overviews, contentPane), [contentPane, overviews])
+
+  if (activeGroup) {
+    return <GroupOverviewContent group={activeGroup} />
+  }
+
+  return <OverviewPaneContent />
+}
 function OverviewPaneContent() {
   const { t } = useI18n()
   const advancedChrome = useStore($showsAdvancedChrome)

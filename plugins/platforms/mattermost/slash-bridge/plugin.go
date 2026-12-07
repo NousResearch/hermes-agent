@@ -84,14 +84,12 @@ type Plugin struct {
 // OnConfigurationChange parses the plugin settings (System Console -> Plugins ->
 // Hermes Slash Bridge). The environment calls it at activation and on every save.
 func (p *Plugin) OnConfigurationChange() error {
-	raw := p.API.GetPluginConfig()
+	// LoadPluginConfiguration is the canonical reader for a plugin's own settings
+	// (keyed by setting name under PluginSettings.Plugins[id]); hand-parsing the flat
+	// GetPluginConfig() map depends on a key shape this repo cannot verify.
 	var cfg Configuration
-	if inner, ok := raw["plugins."+pluginID]; ok {
-		if b, err := json.Marshal(inner); err == nil {
-			if err := json.Unmarshal(b, &cfg); err != nil {
-				p.API.LogError("hermes-bridge: unreadable plugin settings", "err", err.Error())
-			}
-		}
+	if err := p.API.LoadPluginConfiguration(&cfg); err != nil {
+		p.API.LogError("hermes-bridge: unreadable plugin settings", "err", err.Error())
 	}
 	allowed := make(map[string]bool)
 	for _, id := range strings.Split(cfg.AllowedBotUserIDs, ",") {
@@ -102,6 +100,12 @@ func (p *Plugin) OnConfigurationChange() error {
 	p.mu.Lock()
 	p.allowed = allowed
 	p.mu.Unlock()
+	if len(allowed) > 0 {
+		p.API.LogInfo("hermes-bridge: bot allowlist ACTIVE — only listed users may (de)register commands",
+			"entries", len(allowed))
+	} else {
+		p.API.LogInfo("hermes-bridge: AllowedBotUserIDs unset — (de)registration falls back to team membership")
+	}
 	return nil
 }
 
@@ -228,6 +232,17 @@ func (p *Plugin) handleRegister(w http.ResponseWriter, r *http.Request, callerUs
 			p.API.LogError("hermes-bridge: registration denied",
 				"user_id", callerUserID, "team_id", cmd.TeamID,
 				"trigger", cmd.Trigger, "reason", err.Error())
+			skipped = append(skipped, cmd.Trigger)
+			continue
+		}
+
+		// Ownership conflict: taking over a trigger another user registered would move it
+		// (and deregistration authority) to the newcomer. Refuse; an allowlisted bot may
+		// reassert a squatted trigger — that list is the admin's override.
+		if reason := p.registerConflict(cmd.TeamID, cmd.Trigger, callerUserID); reason != "" {
+			p.API.LogError("hermes-bridge: registration conflict",
+				"user_id", callerUserID, "team_id", cmd.TeamID,
+				"trigger", cmd.Trigger, "reason", reason)
 			skipped = append(skipped, cmd.Trigger)
 			continue
 		}
@@ -363,6 +378,26 @@ func (p *Plugin) ExecuteCommand(_ *plugin.Context, args *model.CommandArgs) (*mo
 
 	// Return an empty response. The post we just created IS the response.
 	return &model.CommandResponse{}, nil
+}
+
+// registerConflict returns a non-empty reason when registering `trigger` for callerID
+// would overwrite an entry owned by someone else. The same owner may always refresh
+// (idempotent re-registration and the KV restore path); a caller named in the explicit
+// AllowedBotUserIDs may always reassert — that list is how the Hermes bot reclaims a
+// trigger someone else registered first. Entries with no recorded owner (pre-ownership
+// legacy) are adoptable. "" means proceed.
+func (p *Plugin) registerConflict(teamID, trigger, callerID string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	existing, ok := p.commands[teamID][trigger]
+	switch {
+	case !ok || existing.OwnerUserID == "" || existing.OwnerUserID == callerID:
+		return ""
+	case p.allowed[callerID]:
+		return ""
+	default:
+		return "trigger is already registered by another user; ask them to deregister it, or add the bot to AllowedBotUserIDs"
+	}
 }
 
 // registerCommand registers a single command with Mattermost and persists it.

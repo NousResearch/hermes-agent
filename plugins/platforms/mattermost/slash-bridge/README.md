@@ -126,7 +126,10 @@ POST /plugins/com.hermes-agent.slash-bridge/deregister
 ## Notes
 
 - Commands persist in Mattermost's KV store and are automatically restored if the plugin restarts. Bots should still re-register at connect time to pick up any new commands.
-- Trigger words are globally unique per team. If two bots register the same trigger, the second registration overwrites the first.
+- Trigger words are unique per team. A trigger may only be re-registered by the account
+  that registered it; another user cannot overwrite or hijack it. If a bot needs to reclaim
+  a trigger that was registered first, set `AllowedBotUserIDs` to that bot — listed bots
+  may reassert ownership.
 - Triggers that conflict with Mattermost built-in commands (`help`, `status`, `msg`, etc.) are rejected and returned in `skipped`.
 - To register for multiple teams, include one entry per team in the `commands` array.
 

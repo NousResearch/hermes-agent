@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
@@ -1535,17 +1537,26 @@ export function openBrowserTab() {
   openPreview(current?.target ?? blankPage())
 }
 
-/** ⌘⇧L is a TOGGLE: show the Browser when it's away, fold it away when it's
- *  the thing on screen. "Away" includes dismissed (Close/⌘W), hidden, or
- *  parked behind a sibling tab — each re-opens through openBrowserTab's reveal
- *  path with the page it was last showing. "On screen" means the mirrored
- *  preview-tile pane the layout tree keeps is actually visible, i.e. not
- *  dismissed/hidden/minimized AND holding its zone's active slot. */
+/** Toggle the Browser with ⌘⇧L. A narrow sheet has its own active tab and
+ *  can close with Escape while its pane stays active in the docked layout. */
 export function toggleBrowserTab() {
-  const id = browserTabId($visiblePreviewTabs.get())
+  const tabs = $visiblePreviewTabs.get()
+  const paneId = `${PREVIEW_TILE_PREFIX}:${browserTabId(tabs)}`
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
-    dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
+  if ($portalShell.get() && $narrowViewport.get()) {
+    const [revealedPaneId] = $narrowOverlayPaneIds.get()
+    const revealedBrowser = tabs.find(
+      tab => tab.target.kind === 'url' && `${PREVIEW_TILE_PREFIX}:${tab.id}` === revealedPaneId
+    )
+
+    if (revealedBrowser) {
+      togglePaneReveal(revealedPaneId, 'close')
+      selectRightRailTab(revealedBrowser.id)
+
+      return
+    }
+  } else if (isPaneVisible(paneId)) {
+    dismissTreePane(paneId)
 
     return
   }

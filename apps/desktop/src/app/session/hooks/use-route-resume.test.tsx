@@ -1109,4 +1109,75 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       profile: 'research'
     })
   })
+
+  it('prefers a changed URL owner over a previously handled sessionResumeRequest for the same session id', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: 'runtime-work' }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: 'shared-id' }
+    const runtimeMap = new Map([['shared-id', 'runtime-work']])
+    const workOwner: SessionProfileRoute = { connectionId: 'local', profile: 'work' }
+    const handledRequest = { ownerRoute: workOwner, sequence: 1, sessionId: 'shared-id' }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/shared-id?profile=work')
+
+    try {
+      const { rerender } = render(
+        <RouteResumeHarness
+          activeSessionId="runtime-work"
+          activeSessionIdRef={activeSessionIdRef}
+          creatingSessionRef={creatingSessionRef}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/shared-id"
+          locationSearch="?profile=work"
+          resumeSession={resumeSession}
+          routedSessionId="shared-id"
+          runtimeIdByStoredSessionIdRef={{ current: runtimeMap }}
+          selectedStoredSessionId="shared-id"
+          selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+          sessionResumeRequest={handledRequest}
+          startFreshSessionDraft={startFreshSessionDraft}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(resumeSession).toHaveBeenLastCalledWith('shared-id', true, workOwner)
+      resumeSession.mockClear()
+
+      // Hash changes to the same stored id on another owner while the handled request stays in store.
+      window.history.replaceState(null, '', '/?profile=work#/shared-id?connection=mini&profile=research')
+      rerender(
+        <RouteResumeHarness
+          activeSessionId="runtime-work"
+          activeSessionIdRef={activeSessionIdRef}
+          creatingSessionRef={creatingSessionRef}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/shared-id"
+          locationSearch="?connection=mini&profile=research"
+          resumeSession={resumeSession}
+          routedSessionId="shared-id"
+          runtimeIdByStoredSessionIdRef={{ current: runtimeMap }}
+          selectedStoredSessionId="shared-id"
+          selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+          sessionResumeRequest={handledRequest}
+          startFreshSessionDraft={startFreshSessionDraft}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(resumeSession).toHaveBeenLastCalledWith('shared-id', true, {
+        connectionId: 'mini',
+        profile: 'research'
+      })
+      expect(window.location.search).toBe('')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
 })

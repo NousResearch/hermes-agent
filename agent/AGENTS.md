@@ -48,7 +48,7 @@ call), `turn_context_compaction`, `turn_recovery`, `turn_recovery_autorecover`
 Messages use OpenAI format `{"role": "system|user|assistant|tool", ...}`; reasoning content is stored
 in `assistant_msg["reasoning"]`.
 
-**Agent-level tools** (`todo`, `memory`, ...) are intercepted by `agent/tool_executor.py` through the
+**Agent-level tools** (`todo`, `memory`, ...) are intercepted by `agent/tool_executor/` through the
 `INLINE_TOOL_EXECUTORS` table in `agent/inline_tool_executors.py` before `handle_function_call()`.
 Adding one: register in that table (no `if name == ...` chain); `tools/todo_tool.py` is the pattern.
 

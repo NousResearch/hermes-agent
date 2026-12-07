@@ -79,7 +79,7 @@ class TestApprovalTimeoutOverflowClamp:
         # and (b) still EXTEND beyond the 360s fallback when approvals.timeout
         # is legitimately larger — clamping it down to the fallback would
         # break serialization while a real prompt is still answerable (#79719).
-        from agent.tool_executor import (
+        from agent.tool_executor.authz import (
             _AUTHORIZATION_GATE_LOCK_TIMEOUT_S,
             _authorization_gate_lock_timeout,
         )

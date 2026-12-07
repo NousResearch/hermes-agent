@@ -172,3 +172,68 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     assert.equal(fs.readFileSync(file, 'utf8'), before)
   }
 )
+
+test('lock-atomic bases rebase concurrent JSON record and list writes across native and Python writers', async () => {
+  const home = scratchHome()
+  const root = path.join(home, 'root')
+  fs.mkdirSync(root)
+  const file = uiPreferencesPath(root)
+  const GUIDANCE = 'hermes.desktop.guidance.v1'
+  const FAVORITES = 'hermes.desktop.favorite-models'
+
+  // Peer (Desktop) records both splash marks and stars B.
+  await writeUiPreferences(file, {
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'peer::B']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable', renameSplash: 'seen' })
+    }
+  })
+
+  // Stale native client writes from an older base without having seen the peer's write.
+  const nativeMerged = await writeUiPreferences(file, {
+    bases: {
+      [FAVORITES]: JSON.stringify(['host::A']),
+      [GUIDANCE]: null
+    },
+    values: {
+      [FAVORITES]: JSON.stringify(['host::A', 'native::C']),
+      [GUIDANCE]: JSON.stringify({ firstTimeSplash: 'not_applicable' })
+    }
+  })
+
+  assert.deepEqual(JSON.parse(nativeMerged.values[GUIDANCE]), {
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(nativeMerged.values[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B'])
+
+  // Stale Webapp client (Python writer) independently marks checkIn and stars D from the same stale base.
+  const pyRebase = `
+import json
+from hermes_cli.ui_preferences import write_preferences
+res = write_preferences(
+    {
+        "${GUIDANCE}": json.dumps({"firstTimeSplash": "not_applicable", "checkIn": "seen"}),
+        "${FAVORITES}": json.dumps(["host::A", "web::D"]),
+    },
+    bases={
+        "${GUIDANCE}": None,
+        "${FAVORITES}": json.dumps(["host::A"]),
+    },
+)
+print(json.dumps(res["values"]))
+`
+  const pyOut = execFileSync(python, ['-c', pyRebase], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: pythonEnv(home, root)
+  }).trim()
+  const pyValues = JSON.parse(pyOut) as Record<string, string>
+
+  assert.deepEqual(JSON.parse(pyValues[GUIDANCE]), {
+    checkIn: 'seen',
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+  assert.deepEqual(JSON.parse(pyValues[FAVORITES]).sort(), ['host::A', 'native::C', 'peer::B', 'web::D'])
+})

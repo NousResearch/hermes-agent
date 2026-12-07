@@ -162,3 +162,49 @@ def test_the_route_exists_only_on_the_webapp(monkeypatch, webapp_state, surface)
         monkeypatch.setattr(web_server.app.state, "ui_surface", surface, raising=False)
 
     assert _client(token=True).get("/api/ui-preferences").status_code == 404
+
+
+def test_patch_with_bases_rebases_concurrent_json_edits_under_the_lock(webapp_state):
+    tab = _client(token=True)
+    guidance_key = "hermes.desktop.guidance.v1"
+    favorites_key = "hermes.desktop.favorite-models"
+
+    first = tab.patch(
+        "/api/ui-preferences",
+        json={
+            "values": {
+                guidance_key: json.dumps({"firstTimeSplash": "not_applicable", "renameSplash": "seen"}),
+                favorites_key: json.dumps(["host::A", "peer::B"]),
+            }
+        },
+    )
+    assert first.status_code == 200
+
+    # A stale client writes from before `first` landed; lock-atomic 3-way rebase preserves peer fields/entries.
+    second = tab.patch(
+        "/api/ui-preferences",
+        json={
+            "bases": {
+                guidance_key: None,
+                favorites_key: json.dumps(["host::A"]),
+            },
+            "values": {
+                guidance_key: json.dumps({"firstTimeSplash": "not_applicable"}),
+                favorites_key: json.dumps(["host::A", "mine::C"]),
+            },
+        },
+    )
+    assert second.status_code == 200
+    body = second.json()
+    assert json.loads(body["values"][guidance_key]) == {
+        "firstTimeSplash": "not_applicable",
+        "renameSplash": "seen",
+    }
+    assert sorted(json.loads(body["values"][favorites_key])) == ["host::A", "mine::C", "peer::B"]
+
+    # Invalid keys in `bases` are refused with 400 just like `values`.
+    bad = tab.patch(
+        "/api/ui-preferences",
+        json={"bases": {"hermes.other": "{}"}, "values": {guidance_key: "{}"}},
+    )
+    assert bad.status_code == 400

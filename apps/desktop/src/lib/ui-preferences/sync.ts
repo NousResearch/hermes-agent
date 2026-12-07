@@ -1,8 +1,8 @@
+import { isMergeableJson, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electron/ui-preferences'
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
 import { isSharedPreferenceKey } from './keys'
-import { rebaseWrite } from './merge'
 import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
@@ -59,7 +59,7 @@ function adopt(key: string, value: null | string, prune: boolean, live: boolean)
   }
 }
 
-/** `mine`, a change made from `base`, rebased onto `current` (see merge.ts);
+/** `mine`, a change made from `base`, rebased onto `current` (see ui-preferences-merge.ts);
  *  the cache takes the result, announced, when it differs from `mine`. */
 function rebaseLocal(key: string, base: null | string, current: null | string, mine: null | string): null | string {
   const rebased = rebaseWrite(base, current, mine)
@@ -328,11 +328,30 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     }
 
     const batch = new Map(pending)
+    const bases: Record<string, null | string> = {}
+
+    for (const [key, value] of batch) {
+      if (!pendingBase.has(key)) {
+        continue
+      }
+
+      const base = pendingBase.get(key) ?? null
+
+      if (isMergeableJson(value) || isMergeableJson(base)) {
+        bases[key] = base
+      }
+    }
+
+    const payload: UiPreferencesWrite = {
+      ...(Object.keys(bases).length > 0 ? { bases } : {}),
+      values: Object.fromEntries(batch)
+    }
+
     let retryIn = FLUSH_DELAY_MS
     writing = true
 
     try {
-      const snapshot = await bridge.write({ values: Object.fromEntries(batch) })
+      const snapshot = await bridge.write(payload)
 
       settle(batch)
       writeDelay = RETRY_DELAY_MS

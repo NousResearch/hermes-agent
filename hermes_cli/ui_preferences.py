@@ -187,34 +187,122 @@ def _store_lock(path: Path) -> Iterator[Callable[[], bool]]:
             _release(lock_dir, token)
 
 
-def _merge(current: Mapping[str, str], changes: Mapping[str, Optional[str]], seed: bool) -> dict[str, str]:
+_UNMERGEABLE = object()
+
+
+def _parse_json_container(raw: Optional[str]) -> object:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return _UNMERGEABLE
+    return value if isinstance(value, (dict, list)) else _UNMERGEABLE
+
+
+def _same_json(left: object, right: object) -> bool:
+    return json.dumps(left, separators=(",", ":")) == json.dumps(right, separators=(",", ":"))
+
+
+def _rebase_list(base: list, theirs: list, mine: list) -> list:
+    def has(items: list, target: object) -> bool:
+        return any(_same_json(entry, target) for entry in items)
+
+    def reordered(items: list) -> bool:
+        return not _same_json(
+            [item for item in items if has(base, item)],
+            [item for item in base if has(items, item)],
+        )
+
+    first, second = (theirs, mine) if reordered(theirs) and not reordered(mine) else (mine, theirs)
+    removed = [item for item in base if not has(theirs, item) or not has(mine, item)]
+    merged = [item for item in first if not has(removed, item)]
+    return [*merged, *(item for item in second if not has(merged, item) and not has(base, item))]
+
+
+def _rebase_record(base: dict, theirs: dict, mine: dict) -> dict:
+    result = dict(theirs)
+    for name in dict.fromkeys((*base.keys(), *mine.keys())):
+        in_base = name in base
+        in_mine = name in mine
+        if in_base != in_mine or (in_base and not _same_json(base[name], mine[name])):
+            if in_mine:
+                result[name] = mine[name]
+            else:
+                result.pop(name, None)
+    return result
+
+
+def _rebase_write(base: Optional[str], theirs: Optional[str], mine: Optional[str]) -> Optional[str]:
+    """Mirror ``apps/shared/src/ui-preferences-merge.ts::rebaseWrite`` under the store lock."""
+    if theirs == base:
+        return mine
+    sides = (_parse_json_container(base), _parse_json_container(theirs), _parse_json_container(mine))
+    shape = next((side for side in sides if side is not None), None)
+    if shape is None or any(
+        side is _UNMERGEABLE or (side is not None and isinstance(side, list) != isinstance(shape, list))
+        for side in sides
+    ):
+        return mine
+    if isinstance(shape, list):
+        rebased: list | dict = _rebase_list(
+            sides[0] if isinstance(sides[0], list) else [],
+            sides[1] if isinstance(sides[1], list) else [],
+            sides[2] if isinstance(sides[2], list) else [],
+        )
+    else:
+        rebased = _rebase_record(
+            sides[0] if isinstance(sides[0], dict) else {},
+            sides[1] if isinstance(sides[1], dict) else {},
+            sides[2] if isinstance(sides[2], dict) else {},
+        )
+    if mine is None and len(rebased) == 0:
+        return None
+    return json.dumps(rebased, separators=(",", ":"))
+
+
+def _merge(
+    current: Mapping[str, str],
+    changes: Mapping[str, Optional[str]],
+    seed: bool,
+    bases: Optional[Mapping[str, Optional[str]]] = None,
+) -> dict[str, str]:
     values = dict(current)
     for key, value in changes.items():
         if seed:
             # A client's first contact: fill what the store lacks, never overwrite or delete.
             if value is not None:
                 values.setdefault(key, value)
-        elif value is None:
+            continue
+        next_value = _rebase_write(bases[key], values.get(key), value) if bases and key in bases else value
+        if next_value is None:
             values.pop(key, None)
         else:
-            values[key] = value
+            if len(next_value) > MAX_VALUE_CHARS:
+                raise PreferencesError(f"unsupported value for {key}")
+            values[key] = next_value
     return values
 
 
 def write_preferences(changes: Mapping[str, Optional[str]], *, seed: bool = False,
+                      bases: Optional[Mapping[str, Optional[str]]] = None,
                       path: Optional[Path] = None) -> dict:
     """Merge *changes* per key (``None`` deletes) and return the resulting snapshot.
 
     ``seed=True`` is a client's first contact with this store generation: it only adds the keys
     the store lacks (and creates no store from nothing), so a client that has data fills a store
     an empty client created and no client's values are overwritten or deleted.
+    ``bases`` carries the last value the caller knew for JSON list/record keys so concurrent
+    writes inside the poll/watcher interval 3-way rebase atomically under ``_store_lock``.
     """
     _validate(changes)
+    if bases:
+        _validate(bases)
     path = path or store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _store_lock(path) as still_ours:
         current, corrupt = _read(path)
-        values = _merge(current["values"], changes, seed)
+        values = _merge(current["values"], changes, seed, bases=bases)
         if len(values) > MAX_KEYS or sum(len(k) + len(v) for k, v in values.items()) > MAX_TOTAL_CHARS:
             raise PreferencesError("preferences store is full")
         if values == current["values"] and (current["exists"] or not values):

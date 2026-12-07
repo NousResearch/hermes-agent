@@ -517,6 +517,7 @@ export function PreviewPane({
   const usesWebview = webSurface === 'webview'
 
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
+  const { scriptsStripped: remoteHtmlScriptsStripped } = remoteHtml
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
 
@@ -1530,7 +1531,32 @@ export function PreviewPane({
             )}
             ref={hostRef}
           />
-          {isRemoteHtml && <RemoteHtmlBody html={remoteHtml} title={target.label || copy.fallbackTitle} />}
+          {isRemoteHtml && remoteHtmlScriptsStripped && (
+            <div className="absolute top-0 inset-x-0 z-20 px-2 py-1 text-[0.6875rem] leading-relaxed text-muted-foreground/70 bg-background/80 border-b border-border/60">
+              Scripts are disabled in remote previews — charts and interactive elements on this page won't run.{' '}
+              <span
+                className="pointer-events-auto underline underline-offset-4 hover:text-foreground cursor-pointer"
+                onClick={event => {
+                  event.preventDefault()
+                  void openPreviewTargetInBrowser(
+                    remoteHtml.dataUrl ? { ...target, dataUrl: remoteHtml.dataUrl } : target
+                  ).catch(error => notifyError(error, t.preview.unavailable))
+                }}
+              >
+                Open in your browser
+              </span>
+              .
+            </div>
+          )}
+          {isRemoteHtml && (
+            <PreviewDocumentFrame
+              className="absolute inset-0 size-full border-0 bg-white"
+              referrerPolicy="no-referrer"
+              sandbox=""
+              srcDoc={remoteHtml.document || ''}
+              title={target.label || copy.fallbackTitle}
+            />
+          )}
           {!isWebPreview && (
             <PreviewDocumentBody
               autoReloadKey={reloads.localAutoReloadKey}

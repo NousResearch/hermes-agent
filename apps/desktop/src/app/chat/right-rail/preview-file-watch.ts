@@ -181,7 +181,7 @@ export function useRemoteHtmlPreviewData(
 ): {
   dataUrl: string | undefined
   document: null | string
-  fullRead: boolean
+  scriptsStripped: boolean
   reload: () => void
 } {
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
@@ -229,9 +229,15 @@ export function useRemoteHtmlPreviewData(
   }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
-  const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
+  const preview = useMemo(
+    () => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null),
+    [dataUrl, isRemoteHtml]
+  )
 
-  return { dataUrl, document: full?.document ?? document, fullRead: Boolean(full), reload }
+  const document = preview?.html ?? null
+  const scriptsStripped = preview?.scriptsStripped ?? false
+
+  return { dataUrl, document, scriptsStripped, reload }
 }
 
 /** Handles watch-driven background refreshes for `LocalFilePreview`: while the

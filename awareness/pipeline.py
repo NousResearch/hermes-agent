@@ -66,11 +66,26 @@ def _record_split(kind: str, items: Sequence[QueuedChange], cost: float, ref: st
         queue.record_event(kind, account=account, items=n, cost_usd=cost * n / total, ref=ref)
 
 
-def _triage_all(store: Any, session_id: str) -> None:
+_TRIAGE_KINDS = ("triage", "triage_failed")
+
+
+def _triage_calls_today(now: datetime) -> int:
+    from awareness.settings import local_day_start
+
+    return len({e["ref"] for e in queue.events_since(local_day_start(now).isoformat()) if e["kind"] in _TRIAGE_KINDS})
+
+
+def _triage_all(store: Any, session_id: str, now: datetime) -> None:
+    """Triage up to the tick's and the day's call budget; whatever is left goes to the digest unsorted,
+    so the number of paid triage calls never depends on how much mail arrives."""
     from awareness.session import aux_cost
+    from awareness.settings import awareness_settings
     from awareness.triage import triage_batch
 
-    while batch := queue.take_for_triage(limit=_BATCH):
+    settings = awareness_settings()
+    budget = min(settings.max_triage_calls_per_tick, settings.max_triage_calls_per_day - _triage_calls_today(now))
+    while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
+        budget -= 1
         before = aux_cost(store, session_id)
         with _billed_to(store, session_id):
             result = triage_batch(batch)
@@ -85,6 +100,9 @@ def _triage_all(store: Any, session_id: str) -> None:
                                            "Triage was unavailable.", Held.triage_unavailable))
         queue.set_states(changes, triaged=True)
         _record_split("triage" if result.ok else "triage_failed", batch, cost, uuid.uuid4().hex[:12])
+    over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
+    for account, n in over.items():
+        queue.record_event("triage_limit", account=account, items=n)
 
 
 def _wakes_today(now: datetime) -> int:
@@ -149,7 +167,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
     try:
         session_id = ensure_session(store)
         broken = due_watcher_notices()
-        _triage_all(store, session_id)
+        _triage_all(store, session_id, now)
         reply = _ration_and_wake(store, session_id, now)
         target = resolve_target(store)
         notes = [notice_text(broken)] if broken else []

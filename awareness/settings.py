@@ -36,6 +36,8 @@ def _whole(value: Any, default: int, *, floor: int) -> int:
 class AwarenessSettings:
     window_minutes: int
     max_wakes_per_day: int
+    max_triage_calls_per_tick: int
+    max_triage_calls_per_day: int
     digest_at: time
     quiet_start: time
     quiet_end: time
@@ -50,6 +52,10 @@ class AwarenessSettings:
         return cls(
             window_minutes=_whole(cfg.get("window_minutes"), defaults.WINDOW_MINUTES, floor=0),
             max_wakes_per_day=_whole(cfg.get("max_wakes_per_day"), defaults.MAX_WAKES_PER_DAY, floor=0),
+            max_triage_calls_per_tick=_whole(cfg.get("max_triage_calls_per_tick"),
+                                             defaults.MAX_TRIAGE_CALLS_PER_TICK, floor=0),
+            max_triage_calls_per_day=_whole(cfg.get("max_triage_calls_per_day"),
+                                            defaults.MAX_TRIAGE_CALLS_PER_DAY, floor=0),
             digest_at=_clock(cfg.get("digest_at"), defaults.DIGEST_AT),
             quiet_start=_clock(quiet.get("start"), defaults.QUIET_START),
             quiet_end=_clock(quiet.get("end"), defaults.QUIET_END),

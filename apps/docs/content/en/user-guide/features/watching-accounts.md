@@ -75,6 +75,9 @@ drafts and events out of the queue.
 
 ## The change queue
 
+Rows that are finished (told in a wake, ignored, or sent in a digest) are deleted by the watcher after
+7 days, so the queue does not grow without end.
+
 Changes land in one queue per profile (in the profile's `cron/executions.db`), one row per item:
 account, app, item id, kind, a few short summary fields (sender, subject, title, start), when it was
 received, whether it was pushed or pulled, and its state. The same item seen twice is stored once. A
@@ -101,6 +104,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
    the agent. Pin the model with `auxiliary.awareness` like any other
    [auxiliary task](../configuration.md#auxiliary-models); a small, cheap model is enough.
+   Triage spend is capped too: at most `awareness.max_triage_calls_per_tick` calls (default 2) per
+   tick and `awareness.max_triage_calls_per_day` (default 48) per local day. Whatever arrives past
+   either limit goes to the digest as "not sorted (triage limit)", so a flood of mail costs at most
+   the limit, never more calls.
 2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10), so a burst of
    20 emails is one wake, not 20.
 3. **Quiet hours.** During `awareness.quiet_hours` (default 22:00 to 07:00, your profile's timezone)
@@ -132,6 +139,8 @@ model fails, the same facts are listed without it. Nothing to report means no me
 awareness:
   window_minutes: 10          # how long needs_now items wait, so a burst is one wake
   max_wakes_per_day: 12       # wakes per local day; past it, items go to the digest
+  max_triage_calls_per_tick: 2   # triage calls (50 changes each) per 5-minute tick
+  max_triage_calls_per_day: 48   # per local day; the rest goes to the digest unsorted
   digest_at: "08:00"          # local time of the daily digest
   quiet_hours: {start: "22:00", end: "07:00"}   # equal start and end = no quiet hours
   important_senders: []       # e.g. ["boss@example.com", "School"]: skip quiet hours
@@ -151,8 +160,8 @@ hermes awareness status        # per watched account, the last 24 hours
 hermes awareness status --json
 ```
 
-prints, per watched account: changes seen, filtered out, queued, triage calls, wakes, items the cap
-held back, broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
+prints, per watched account: changes seen, filtered out, queued, triage calls, items left unsorted by
+the triage limits, wakes, items the cap held back, broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
 and digest calls in the Awareness session's usage, a wake's turn cost from its own run. A call that
 covered several accounts is split by each account's share of its items.
 

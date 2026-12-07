@@ -27,6 +27,7 @@ class AccountStatus:
     triage_calls: set = field(default_factory=set)
     wakes: set = field(default_factory=set)
     cap_holds: int = 0
+    over_triage_limit: int = 0
     notices: int = 0
     cost_usd: float = 0.0
 
@@ -52,6 +53,10 @@ def _cap_hold(row: AccountStatus, event: dict) -> None:
     row.cap_holds += int(event["items"])
 
 
+def _triage_limit(row: AccountStatus, event: dict) -> None:
+    row.over_triage_limit += int(event["items"])
+
+
 def _notice(row: AccountStatus, event: dict) -> None:
     row.notices += 1
 
@@ -63,6 +68,7 @@ _COUNT = {
     "triage_failed": lambda row, event: row.triage_calls.add(event["ref"]),
     "wake": lambda row, event: row.wakes.add(event["ref"]),
     "cap_hold": _cap_hold,
+    "triage_limit": _triage_limit,
     "notice": _notice,
 }
 

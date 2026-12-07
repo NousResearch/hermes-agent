@@ -22,8 +22,8 @@ from hermes_time import now as _hermes_now
 
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "drain_changes", "events_since", "list_changes",
-    "list_in_states", "read_cursor", "record_event", "set_states", "take_for_triage",
+    "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "list_changes",
+    "list_in_states", "prune", "read_cursor", "record_event", "set_states", "take_for_triage",
 ]
 
 _lock = threading.RLock()
@@ -59,6 +59,7 @@ class Held(str, Enum):
 
     cap = "cap"
     triage_unavailable = "triage_unavailable"
+    triage_limit = "triage_limit"  # past awareness.max_triage_calls_per_tick / _per_day: never sorted
 
 
 @dataclass(frozen=True)
@@ -280,3 +281,31 @@ def count_changes_since(since_iso: str) -> dict[str, int]:
         rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes "
                             "WHERE julianday(received_at) >= julianday(?) GROUP BY account", (since_iso,)).fetchall()
     return {row["account"]: int(row["n"]) for row in rows}
+
+
+def hold_untriaged(held: Held, reason: str) -> dict[str, int]:
+    """Send every row still waiting for triage straight to the digest, unsorted; per-account counts."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes WHERE state IN ('new', 'drained') "
+                            "GROUP BY account").fetchall()
+        conn.execute("""UPDATE awareness_changes SET state='digest', verdict='digest', reason=?, held=?,
+                               triaged_at=?, handled_at=? WHERE state IN ('new', 'drained')""",
+                     (reason, held.value, now, now))
+    return {row["account"]: int(row["n"]) for row in rows}
+
+
+# Rows in an end state are kept this long (so a feed re-delivering an item stays deduplicated), then
+# deleted; events are kept for the digest's look-back and `hermes awareness status`.
+DONE_ROWS_KEEP_DAYS = 7
+EVENTS_KEEP_DAYS = 30
+
+
+def prune(now_iso: str) -> int:
+    """Delete finished rows older than ``DONE_ROWS_KEEP_DAYS`` and old events; how many rows went."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            """DELETE FROM awareness_changes WHERE state IN ('woken', 'ignored', 'digested')
+               AND julianday(COALESCE(handled_at, received_at)) < julianday(?) - ?""", (now_iso, DONE_ROWS_KEEP_DAYS))
+        conn.execute("DELETE FROM awareness_events WHERE julianday(at) < julianday(?) - ?", (now_iso, EVENTS_KEEP_DAYS))
+    return int(cur.rowcount or 0)

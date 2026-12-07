@@ -76,3 +76,35 @@ def test_a_burst_is_one_wake_and_the_cap_holds():
     # The day's one wake is spent: the next due batch is held for the digest, never woken.
     plan = plan_wake(_pending(4, noon), now=noon + timedelta(minutes=11), settings=settings, wakes_today=1)
     assert plan.wake == () and len(plan.held_by_cap) == 4
+
+
+def test_a_flood_costs_at_most_the_triage_call_limits(monkeypatch, wakes):
+    from awareness import pipeline
+    from awareness.queue import ChangeState, Held
+
+    calls: list[int] = []
+
+    def fake_call(task, *, messages, **kwargs):
+        count = json.loads(messages[1]["content"].split("```json\n", 1)[1].rsplit("\n```", 1)[0])
+        calls.append(len(count))
+        return _reply(["digest"] * len(count))
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", fake_call)
+    settings = AwarenessSettings.parse({"max_triage_calls_per_tick": 2, "max_triage_calls_per_day": 3})
+    monkeypatch.setattr("awareness.settings.awareness_settings", lambda: settings)
+    now = datetime.now(UTC)
+
+    def flood(start: int) -> None:
+        commit_tick("gmail", [Change(app="gmail", item_id=f"f{i}", kind="email", summary={"subject": "buy"})
+                              for i in range(start, start + 500)], str(start))
+
+    flood(0)
+    pipeline.run_awareness_tick(now=now)
+    assert len(calls) == 2  # the tick's limit: 100 sorted, 400 to the digest unsorted
+    limited = [r for r in queue.list_in_states(ChangeState.digest, limit=5000) if r.held is Held.triage_limit]
+    assert len(limited) == 400
+    for start in (500, 1000):
+        flood(start)
+        pipeline.run_awareness_tick(now=now)
+    assert len(calls) == 3  # the day's limit, however much more mail arrives
+    assert queue.list_in_states(ChangeState.new, ChangeState.drained) == []

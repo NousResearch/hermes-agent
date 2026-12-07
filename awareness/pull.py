@@ -14,7 +14,7 @@ from typing import Any, Mapping, Optional
 
 from awareness.consent import WatchAccount
 from awareness.filters import FILTERS, TickContext
-from awareness.queue import Change, commit_tick, read_cursor, record_event
+from awareness.queue import Change, commit_tick, prune, read_cursor, record_event
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from hermes_time import now as _hermes_now
 from tools.connectors.reads import ConnectorReadError, Failure, ReadRequest, connector_read
@@ -205,6 +205,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         new_cursor = _next_cursor(definition, response, items, cursor, tick_start)
     queued = commit_tick(account.key, list(changes.values()), new_cursor)
     record_event("tick", account=account.key, items=len(items), filtered=len(items) - len(changes))
+    prune(tick_start)
     logger.info("Watcher %s: %d seen, %d new, %d filtered, cursor %s", account.key, len(items), queued,
                 len(items) - len(changes), new_cursor)
     return TickResult(app=definition.app, seen=len(items), queued=queued,

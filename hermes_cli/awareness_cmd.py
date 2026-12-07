@@ -44,14 +44,17 @@ def _status(args) -> int:
         return 0
     settings = awareness_settings()
     print(f"Last 24 hours. Wakes today: {report.wakes_today} of {settings.max_wakes_per_day}; "
+          f"triage calls per tick/day {settings.max_triage_calls_per_tick}/{settings.max_triage_calls_per_day}; "
           f"window {settings.window_minutes} min; quiet hours {settings.quiet_start:%H:%M}-{settings.quiet_end:%H:%M}; "
           f"digest at {settings.digest_at:%H:%M}.")
     if not report.accounts:
         print("No accounts are watched (hermes connectors watch <account> on).")
         return 0
-    header = ("account", "seen", "filtered", "queued", "triage calls", "wakes", "cap holds", "notices", "cost")
+    header = ("account", "seen", "filtered", "queued", "triage calls", "unsorted", "wakes", "cap holds", "notices",
+              "cost")
     table = [header] + [(r.account, str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
-                         str(len(r.wakes)), str(r.cap_holds), str(r.notices), f"${r.cost_usd:.4f}")
+                         str(r.over_triage_limit), str(len(r.wakes)), str(r.cap_holds), str(r.notices),
+                         f"${r.cost_usd:.4f}")
                         for r in report.accounts]
     widths = [max(len(row[i]) for row in table) for i in range(len(header))]
     for row in table:

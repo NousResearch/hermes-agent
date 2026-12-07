@@ -438,13 +438,18 @@ def test_uninstall_exits_nonzero_when_the_scheduled_task_stays_registered(monkey
 
 def test_full_uninstall_goes_on_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
     """The full uninstaller warns about a lingering task and still reaches its PATH, env and data
-    cleanup: the gateway step must return, never raise ``SystemExit``."""
+    cleanup: the gateway step must return False (not claim success or raise ``SystemExit``)."""
     from hermes_cli import uninstall as full_uninstall
 
     _arrange_locked_scheduled_task(monkeypatch, tmp_path)
     monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
     monkeypatch.setattr(gateway_windows, "stop", lambda: None)
-    full_uninstall._remove_windows_gateway()
+    warnings, successes = [], []
+    monkeypatch.setattr(full_uninstall, "log_warn", warnings.append)
+    monkeypatch.setattr(full_uninstall, "log_success", successes.append)
+    assert full_uninstall._remove_windows_gateway() is False
+    assert any("still registered" in msg for msg in warnings)
+    assert not successes
 
 
 def test_uninstall_and_reinstall_sweep_stale_startup_staging_file(monkeypatch, tmp_path):

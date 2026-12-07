@@ -907,7 +907,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           />
         ) : null}
 
-        {embedded ? null : <GatewayPageTail envOverride={state.envOverride} keychain={keychainEncryption} mode={state.mode} standalone={standalone} />}
+        {embedded ? null : <GatewayPageTail keychain={keychainEncryption} standalone={standalone} />}
       </SettingsOverview>
 
       {/* Plain-text token opt-in: gated when secure storage is unavailable and a
@@ -955,15 +955,13 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
 }
 
 interface GatewayPageTailProps {
-  envOverride: boolean
   keychain: ReturnType<typeof useKeychainEncryption>
-  mode: GatewayMode
   /** A subpage view: only the diagnostics, never the registry editors. */
   standalone: boolean
 }
 
 /** Below the connection form: diagnostics, then the saved-connections registry and managed updates. */
-function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPageTailProps) {
+function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const webAccessAvailable = useWebAccessAvailable()
@@ -1003,8 +1001,8 @@ function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPag
     )
   ) : (
     <>
-      {/* Classic only (the redesign shows it under System); only while this window is on the local gateway. */}
-      {autostartShown && mode === 'local' && !envOverride ? (
+      {/* Classic only (the redesign shows it under System); parity with settings-manifest (local active target). */}
+      {autostartShown ? (
         <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
           <GatewayAutostartSetting />
         </div>

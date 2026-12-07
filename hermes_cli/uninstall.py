@@ -348,7 +348,10 @@ def _remove_windows_gateway() -> bool:
     except Exception as e:
         log_warn(f"Could not stop Windows gateway cleanly: {e}")
     try:
-        gw.uninstall()
+        removed = gw.uninstall()
+        if removed is False:
+            log_warn("Windows gateway Scheduled Task is still registered; remove it manually in Task Scheduler")
+            return False
         log_success("Removed Windows gateway (Scheduled Task + Startup entry)")
         return True
     except Exception as e:

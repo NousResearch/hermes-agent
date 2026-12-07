@@ -290,7 +290,7 @@ def _env_declares_host_filesystem(ctx: ResolveContext) -> bool:
     """True when the session's active environment declares ``uses_host_filesystem``
     (e.g. a host-local plugin backend). Strict ``is True`` — a backend without the
     declaration (or no env at all) is never trusted with host reads (#158000)."""
-    from tools.environments.base import env_uses_host_filesystem
+    from terminal_backends.environment import env_uses_host_filesystem
     return env_uses_host_filesystem(_get_active_env(ctx.task_id))
 
 

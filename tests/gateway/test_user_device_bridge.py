@@ -280,6 +280,22 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
 
 
 @pytest.mark.asyncio
+async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
+    """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    body = "".join(f"line {n:06d}\n" for n in range(16_000))  # ~200k chars
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        wrote = await asyncio.to_thread(_call, chat, "write_file", {"path": "big.txt", "content": body, "device": "user"})
+        assert wrote.get("error") is None, wrote
+        assert chat.client.requests("device.authorize")[-1]["params"]["detail"].endswith(body)
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
 async def test_device_requests_settle_only_from_the_declaring_connection(device_chat, tmp_path):
     """A second connection answering a device request's id does not settle it: only the transport the
     request was sent to may, and the request frame never reaches any other connection."""

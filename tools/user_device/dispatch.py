@@ -31,7 +31,7 @@ WITHDRAWN_ERROR = (
     "device=\"agent\".")
 _AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
-_DETAIL_MAX = 64_000
+_DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
 _SUMMARY_MAX = 500
 
 

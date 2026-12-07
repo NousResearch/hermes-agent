@@ -429,7 +429,7 @@ class DeviceAuthorizeRequestParams(DeviceRequestParams):
     #: One line naming the action ("Run a command", "Edit C:\\Users\\tek\\notes.txt").
     summary: Annotated[str, Field(max_length=500)]
     #: The full command / path / input the card shows in a scroll box, never truncated.
-    detail: Annotated[str, Field(max_length=64_000)] | None = None
+    detail: Annotated[str, Field(max_length=1_000_000)] | None = None
     tool_call_id: Annotated[str, Field(max_length=200)] | None = None
 
 

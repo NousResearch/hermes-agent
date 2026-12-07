@@ -676,25 +676,94 @@ class GatewayConfigLoadersMixin:
         return DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT
 
     @staticmethod
-    def _load_background_notifications_mode() -> str:
-        """Background process notification mode from env/config (default ``concise``), resolved for
-        the AMBIENT profile — callers deciding for another profile's event enter its scope first
-        (``_completion_event_scope``). The env override reads through the secret scope so a served
-        secondary sees its own ``.env`` value, not the launch profile's ``os.environ``."""
+    def _background_notification_route_key(route: Any) -> str:
+        """Return the stable ``platform:chat_id:thread_id`` key for a watcher/source route."""
+        if route is None:
+            return ""
+        def _value(name: str) -> str:
+            if isinstance(route, dict):
+                value = route.get(name, "")
+            else:
+                value = getattr(route, name, "")
+            return str(value or "").strip()
+        platform = _value("platform")
+        chat_id = _value("chat_id")
+        thread_id = _value("thread_id")
+        if not platform or not chat_id:
+            return ""
+        return f"{platform}:{chat_id}:{thread_id}" if thread_id else f"{platform}:{chat_id}"
+
+    @classmethod
+    def _background_notification_route_override(cls, route: Any, key: str) -> Any:
+        """Read a route-scoped display override from raw gateway config.
+
+        Route overrides are intentionally ordinary config, not environment variables: the owner can
+        suppress noisy process notifications for one delivery surface without changing other chats.
+        Exact ``platform:chat_id:thread_id`` entries win over the chat-wide key.
+        """
+        if not key:
+            return None
+        from gateway.run import _load_gateway_config
+        raw = cfg_get(_load_gateway_config(), "display", key, default={})
+        if not isinstance(raw, dict):
+            return None
+        route_key = cls._background_notification_route_key(route)
+        if not route_key:
+            return None
+        if route_key in raw:
+            return raw[route_key]
+        if isinstance(route, dict):
+            platform = str(route.get("platform") or "").strip()
+            chat_id = str(route.get("chat_id") or "").strip()
+        else:
+            platform = str(getattr(route, "platform", "") or "").strip()
+            chat_id = str(getattr(route, "chat_id", "") or "").strip()
+        chat_key = f"{platform}:{chat_id}" if platform and chat_id else ""
+        return raw.get(chat_key)
+
+    @classmethod
+    def _load_background_notifications_mode(cls, route: Any = None) -> str:
+        """Background process notification mode from env/config (default ``concise``).
+
+        A route-scoped ``display.background_process_notifications_routes`` mapping can override the
+        global mode for one platform/chat/topic. The env override remains global and wins over the
+        base mode, while the route map only refines the configured default.
+        """
         from gateway.run import _load_gateway_config
         from gateway.platforms._shared import platform_gate_env as _platform_gate_env
+        config = _load_gateway_config()
         mode = _platform_gate_env("HERMES_BACKGROUND_NOTIFICATIONS")
         if not mode:
-            raw = cfg_get(_load_gateway_config(), "display", "background_process_notifications")
+            raw = cfg_get(config, "display", "background_process_notifications")
             if raw is False:
                 mode = "off"
             elif raw not in {None, ""}:
                 mode = str(raw)
+            override = cls._background_notification_route_override(
+                route, "background_process_notifications_routes")
+            if override not in {None, ""}:
+                mode = str(override)
         mode = (mode or "concise").strip().lower()
         if mode not in {"concise", "all", "result", "error", "off"}:
             logger.warning("Unknown background_process_notifications '%s', defaulting to 'concise'", mode)
             return "concise"
         return mode
+
+    @classmethod
+    def _load_background_notification_agent_wake(cls, route: Any = None) -> bool:
+        """Whether an agent-notify watcher may wake the model for *route*.
+
+        The default preserves existing behavior. A route-specific false entry is the deterministic
+        escape hatch for delivery-only topics, where a completion event is
+        context for the owner rather than a new user request.
+        """
+        value = cls._background_notification_route_override(
+            route, "background_process_agent_wake_routes")
+        if value in {None, ""}:
+            return True
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() not in {"0", "false", "no", "off"}
 
     @staticmethod
     def _load_provider_routing() -> dict:

@@ -722,7 +722,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 from agent.completion_notices.rendering import should_surface_notification
                 if not should_surface_notification(evt):
                     continue
-                if self._load_background_notifications_mode() == "off":
+                if self._load_background_notifications_mode(evt) == "off":
                     continue
                 if evt.get("type") == "heartbeat":
                     from gateway.session_automation import deliver_heartbeat
@@ -1876,7 +1876,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         chat_id = watcher.get("chat_id", "")
         thread_id = watcher.get("thread_id", "")
         agent_notify = watcher.get("notify_on_complete", False)
-        notify_mode = self._load_background_notifications_mode()  # the owning profile's (scope bound above)
+        if agent_notify and not self._load_background_notification_agent_wake(watcher):
+            agent_notify = False
+        notify_mode = self._load_background_notifications_mode(watcher)
         logger.debug("Process watcher started: %s (every %ss, notify=%s, agent_notify=%s)",
                       session_id, interval, notify_mode, agent_notify)
         silent = notify_mode == "off" and not agent_notify

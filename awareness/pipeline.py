@@ -62,8 +62,16 @@ class _Cost:
 
 
 # The tick and the digest are separate jobs the scheduler may run at once; their cost is read as the
-# change in the session's recorded aux total, so the two measured calls never overlap in a process.
-_MEASURE_LOCK = threading.Lock()
+# change in the session's recorded aux total, so two measured calls on one profile's store never
+# overlap. One lock per store: profiles served by the same process never wait on each other.
+_MEASURE_LOCKS: dict[str, threading.Lock] = {}
+_MEASURE_LOCKS_GUARD = threading.Lock()
+
+
+def _measure_lock(store: Any) -> threading.Lock:
+    key = str(getattr(getattr(store, "scope", None), "hermes_home_key", "") or id(store))
+    with _MEASURE_LOCKS_GUARD:
+        return _MEASURE_LOCKS.setdefault(key, threading.Lock())
 
 
 @contextmanager
@@ -72,7 +80,7 @@ def _measured(store: Any, session_id: str) -> Iterator[_Cost]:
     from awareness.session import aux_cost
 
     cost = _Cost()
-    with _MEASURE_LOCK:
+    with _measure_lock(store):
         before = aux_cost(store, session_id)
         with _billed_to(store, session_id):
             yield cost

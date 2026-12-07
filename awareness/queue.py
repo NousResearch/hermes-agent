@@ -315,16 +315,44 @@ def hold_untriaged(held: Held, reason: str) -> dict[str, int]:
 # deleted; events are kept for the digest's look-back and `hermes awareness status`.
 DONE_ROWS_KEEP_DAYS = 7
 EVENTS_KEEP_DAYS = 30
+# Rows still waiting (for triage, a wake or the digest) are bounded too, so a flood or a paused digest
+# job cannot grow the file without end: past this many per account the oldest unsorted ones go first.
+PENDING_ROWS_PER_ACCOUNT = 5000
+PENDING_ROWS_KEEP_DAYS = 30
 
 
 def prune(now_iso: str) -> int:
-    """Delete finished rows older than ``DONE_ROWS_KEEP_DAYS`` and old events; how many rows went."""
+    """Delete finished rows older than ``DONE_ROWS_KEEP_DAYS``, pending rows older than
+    ``PENDING_ROWS_KEEP_DAYS`` or past ``PENDING_ROWS_PER_ACCOUNT``, and old events; returns how many
+    rows went. Dropped pending rows are counted in a ``dropped`` event per account."""
+    removed = 0
     with _transaction() as conn:
-        cur = conn.execute(
+        removed += int(conn.execute(
             """DELETE FROM awareness_changes WHERE state IN ('woken', 'ignored', 'digested')
-               AND julianday(COALESCE(handled_at, received_at)) < julianday(?) - ?""", (now_iso, DONE_ROWS_KEEP_DAYS))
+               AND julianday(COALESCE(handled_at, received_at)) < julianday(?) - ?""",
+            (now_iso, DONE_ROWS_KEEP_DAYS)).rowcount or 0)
+        dropped: dict[str, int] = {}
+        for row in conn.execute("""SELECT account, COUNT(*) AS n FROM awareness_changes WHERE state NOT IN ('woken', 'ignored', 'digested') GROUP BY account""").fetchall():
+            old = conn.execute(
+                """DELETE FROM awareness_changes WHERE account=? AND state IN ('new', 'drained', 'wake', 'digest')
+                   AND julianday(received_at) < julianday(?) - ?""", (row["account"], now_iso, PENDING_ROWS_KEEP_DAYS))
+            excess = int(row["n"]) - int(old.rowcount or 0) - PENDING_ROWS_PER_ACCOUNT
+            if excess > 0:
+                # Unsorted overflow first, then the oldest of the rest; a needs_now row waiting for its wake last.
+                conn.execute(
+                    """DELETE FROM awareness_changes WHERE rowid IN (
+                         SELECT rowid FROM awareness_changes WHERE account=? AND state IN ('new', 'drained', 'digest', 'wake')
+                         ORDER BY CASE WHEN held='triage_limit' THEN 0 WHEN state='wake' THEN 2 ELSE 1 END,
+                                  received_at, rowid LIMIT ?)""", (row["account"], excess))
+            gone = int(old.rowcount or 0) + max(0, excess)
+            if gone:
+                dropped[row["account"]] = gone
+        for account, n in dropped.items():
+            conn.execute("INSERT INTO awareness_events (at, kind, account, items) VALUES (?, 'dropped', ?, ?)",
+                         (now_iso, account, n))
+            removed += n
         conn.execute("DELETE FROM awareness_events WHERE julianday(at) < julianday(?) - ?", (now_iso, EVENTS_KEEP_DAYS))
-    return int(cur.rowcount or 0)
+    return removed
 
 
 def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:

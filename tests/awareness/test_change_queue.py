@@ -89,3 +89,18 @@ def test_stopping_an_account_retires_its_pending_work():
     commit_tick("slack", [_mail("s1")], "1")
     assert retire_account("gmail/work") == 2
     assert [(c.account, c.item_id) for c in list_changes()] == [("slack", "s1")]
+
+
+def test_pending_rows_stay_bounded_when_nothing_consumes_them(monkeypatch):
+    from awareness.queue import ChangeState, Held, hold_untriaged, list_in_states, prune
+    from hermes_time import now
+
+    monkeypatch.setattr(queue, "PENDING_ROWS_PER_ACCOUNT", 50)
+    commit_tick("gmail", [_mail(f"u{i}") for i in range(3)], "1")
+    take = queue.take_for_triage(limit=3)
+    queue.set_states([queue.StateChange(c.account, c.item_id, ChangeState.wake) for c in take], triaged=True)
+    commit_tick("gmail", [_mail(f"f{i}") for i in range(200)], "2")  # a flood the digest never consumes
+    hold_untriaged(Held.triage_limit, "Not sorted")
+    assert prune(now().isoformat()) == 153
+    left = list_in_states(ChangeState.wake, ChangeState.digest)
+    assert len(left) == 50 and sum(1 for c in left if c.state is ChangeState.wake) == 3  # the urgent rows stay

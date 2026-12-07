@@ -1,6 +1,6 @@
 name: hermes-kame-api-rotation
 repo: https://github.com/Kame696/kame-api-rotation-for-hermes
-sha: c269926089d819a29fdec57eef9129a5dcf424a6
+sha: e131368560f00f36f5ecd030e4c6033cebb54ac9
 subdir: hermes-kame-api-rotation
 description: "Rotates many API keys per provider so rate limits and quota errors never stop your agent: the healthiest key for every call, the next model when one is busy, and a live line in the chat showing what it did."
 title: "KAME API Rotation"
@@ -8,13 +8,13 @@ maintainer: Kame696
 tier: community
 category: models
 requires_hermes: ">=0.21.6,<0.27.0"
-version: "1.9.0.7"
-docs_url: "https://github.com/Kame696/kame-api-rotation-for-hermes/blob/c269926089d819a29fdec57eef9129a5dcf424a6/hermes-kame-api-rotation/README.md"
-image: https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/kame-banner.png
+version: "1.9.0.8"
+docs_url: "https://github.com/Kame696/kame-api-rotation-for-hermes/blob/e131368560f00f36f5ecd030e4c6033cebb54ac9/hermes-kame-api-rotation/README.md"
+image: https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/e131368560f00f36f5ecd030e4c6033cebb54ac9/assets/kame-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-overview.png
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-events.png
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-settings.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/e131368560f00f36f5ecd030e4c6033cebb54ac9/assets/panel-overview.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/e131368560f00f36f5ecd030e4c6033cebb54ac9/assets/panel-events.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/e131368560f00f36f5ecd030e4c6033cebb54ac9/assets/panel-settings.png
 readme: true
 capabilities:
   provides_tools: []

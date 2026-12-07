@@ -7,10 +7,17 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { saveBotMeta, storage } = vi.hoisted(() => ({
+const { notifyError, saveBotMeta, storage } = vi.hoisted(() => ({
+  notifyError: vi.fn(),
   saveBotMeta: vi.fn<(bot: { name: string }, patch: Record<string, unknown>) => Promise<unknown>>(),
   storage: new Map<string, unknown>()
 }))
+
+vi.mock('@hermes/plugin-sdk', async original => {
+  const sdk = await original<typeof import('@hermes/plugin-sdk')>()
+
+  return { ...sdk, host: { ...sdk.host, notifyError } }
+})
 
 vi.mock('./data', async () => {
   const { atom } = await import('nanostores')
@@ -79,6 +86,7 @@ beforeEach(() => {
   $botMeta.set({})
   $botSections.set([])
   resetBotSectionDeletes()
+  notifyError.mockClear()
   saveBotMeta.mockClear()
 })
 
@@ -98,6 +106,23 @@ describe('user sections', () => {
     $botSections.set([])
     loadBotSections()
     expect($botSections.get()).toEqual([{ id: section.id, name: 'Clients' }])
+  })
+
+  it('reports a failed move and continues moving the remaining bots', async () => {
+    const section = createBotSection('Clients')!
+    const error = new Error('Storage unavailable')
+    const save = saveBotMeta.getMockImplementation()!
+
+    saveBotMeta.mockImplementationOnce(save).mockRejectedValueOnce(error)
+
+    await moveBotsToSection([bot('nanox'), bot('scout'), bot('ghost')], section.id)
+
+    expect($botMeta.get()).toMatchObject({
+      ghost: { sectionId: section.id, sectionName: 'Clients' },
+      nanox: { sectionId: section.id, sectionName: 'Clients' }
+    })
+    expect($botMeta.get().scout).toBeUndefined()
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith(error, expect.stringContaining('scout'))
   })
 
   it('groups every row exactly once; unknown or missing sections fall to Unassigned, drawn last', () => {

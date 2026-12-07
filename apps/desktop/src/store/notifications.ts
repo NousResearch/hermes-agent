@@ -1,7 +1,8 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
-import { cloudSignInNoticeId, CloudSignInRequiredError } from '@/lib/cloud-signin-refusal'
+import { CloudSignInRequiredError } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'

@@ -2,8 +2,8 @@ import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
-import { browserApi, BrowserReauthRequiredError } from '@/lib/browser-transport'
-import { cloudSignInNoticeId, CloudSignInRequiredError } from '@/lib/cloud-signin-refusal'
+import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { dismissNotification, notify } from '@/store/notifications'
 import { startCloudNousSignIn } from '@/store/onboarding'
 
@@ -13,7 +13,7 @@ import { startCloudNousSignIn } from '@/store/onboarding'
  * never does). It is an ordinary request through the relay, so it waits as long as the machine's
  * cold start takes (bounded by CLOUD_WAKE_TIMEOUT_MS) instead of the socket's 15 s open budget, and
  * a pass the portal refuses to this Hermes's Nous login comes back typed (409
- * `cloud_signin_required`, `cloud-signin-refusal.ts`), which a socket refused before its handshake
+ * `cloud_signin_required`, `CloudSignInRequiredError`), which a socket refused before its handshake
  * cannot carry.
  */
 

@@ -37,7 +37,7 @@ const {
   setPrimaryGateway
 } = await import('./gateway')
 
-const { CloudSignInRequiredError } = await import('@/lib/cloud-signin-refusal')
+const { CloudSignInRequiredError } = await import('@/lib/browser-transport')
 
 interface Dial {
   connectionId: string
@@ -125,4 +125,26 @@ it('parks a machine whose Nous login was refused: focus and wake never redial it
   answerDial = async ({ profile }) => ({ port: 6161, profile, token: 'registry-token' })
   await expect(ensureGatewayForAgent('owl', 'default')).resolves.toBe(true)
   expect(dials.at(-1)).toMatchObject({ connectionId: 'owl', wake: true })
+})
+
+it('the user’s Reconnect during the ladder’s own redial joins it, and redoes a failed one with the wake', async () => {
+  await expect(ensureGatewayForAgent('owl', 'default')).resolves.toBe(true)
+  sockets.at(-1)!.connectionState = 'closed'
+  dials.length = 0
+  let failLadder: (error: Error) => void = () => undefined
+
+  answerDial = () =>
+    new Promise((_resolve, reject) => {
+      failLadder = reject
+    })
+  reconnectSecondaryGateways()
+  await vi.waitFor(() => expect(dials).toHaveLength(1))
+  expect(dials[0].wake).toBeUndefined()
+
+  answerDial = async ({ profile }) => ({ port: 6161, profile, token: 'registry-token' })
+  const reconnect = ensureActiveGatewayOpen({ explicit: true })
+  failLadder(new Error('WebSocket closed before the handshake'))
+  await reconnect
+
+  expect(dials.slice(1)).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
 })

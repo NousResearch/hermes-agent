@@ -2,7 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
-import { CloudSignInRequiredError } from '@/lib/cloud-signin-refusal'
+import { CloudSignInRequiredError } from '@/lib/browser-transport'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every

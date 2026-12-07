@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
@@ -195,7 +195,7 @@ describe('FreeTierReadyPanel gateway autostart', () => {
     resetGatewayAutostartOffer()
   })
 
-  it('applies the choice when Begin is clicked before the first status read settles', async () => {
+  it('installs nothing when Begin is clicked before the offer renders, even after the slow read resolves', async () => {
     $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
     let settleRead!: (status: GatewayServiceStatus) => void
     const api = {
@@ -218,10 +218,11 @@ describe('FreeTierReadyPanel gateway autostart', () => {
     await waitFor(() => expect(api.get).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))
     view.unmount()
-    expect(api.set).not.toHaveBeenCalled()
+    expect(onDismiss).toHaveBeenCalledTimes(1)
 
-    settleRead(baseStatus)
-    await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
+    await act(async () => settleRead(baseStatus))
+    await act(async () => undefined)
+    expect(api.set).not.toHaveBeenCalled()
   })
 
   it('offers the pre-checked autostart checkbox on local gateways and applies it on Begin', async () => {

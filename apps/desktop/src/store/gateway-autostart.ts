@@ -18,15 +18,17 @@ let applying = false
 let attached = 0
 let detachBridge: (() => void) | null = null
 
-// apply() is never awaited by navigation; this only bounds how long a finished onboarding waits on a read.
-const PENDING_READ_LIMIT_MS = 30_000
-
 function writeStatus(status: GatewayServiceStatus | null) {
   revision += 1
   $gatewayAutostartOffer.set({ ...$gatewayAutostartOffer.get(), status })
 }
 
 function readStatus(bridge: GatewayServiceBridge): Promise<void> {
+  // A second panel or a remount while the first read is in flight shares it instead of spawning another CLI.
+  if (pendingRead) {
+    return pendingRead
+  }
+
   const version = ++revision
 
   const read = bridge
@@ -82,26 +84,37 @@ export function resetGatewayAutostartOffer() {
   $gatewayAutostartOffer.set({ keepRunning: true, status: null })
 }
 
-/** Applies the pending choice once. A completion that beats the first status read waits (bounded) for
- *  it, then applies only if the offer stands. Best-effort: it never throws. */
-export async function applyGatewayAutostart(bridge: GatewayServiceBridge, failedCopy: string) {
-  if (applying) {
+/** What the onboarding switch showed when the user clicked: whether it was rendered at all, and its value. */
+export interface GatewayAutostartSeen {
+  keepRunning: boolean
+  offered: boolean
+}
+
+function seenNow(): GatewayAutostartSeen {
+  const { keepRunning, status } = $gatewayAutostartOffer.get()
+
+  return { keepRunning, offered: shouldOfferGatewayAutostart(status) }
+}
+
+/** Applies the choice the user could see when they clicked, once. Callers pass that click-time snapshot
+ *  (the panel may apply after an exit animation). A completion before the offer rendered (first status read
+ *  still pending, or nothing to offer) changes nothing and never waits on the read: the switch was never
+ *  shown, so there is no choice to apply; Settings stays the way back. Best-effort: never throws. */
+export async function applyGatewayAutostart(
+  bridge: GatewayServiceBridge,
+  failedCopy: string,
+  seen: GatewayAutostartSeen = seenNow()
+) {
+  const { keepRunning, offered } = seen
+
+  // A peer window may have settled the choice since the click; its answer stands.
+  if (applying || !offered || !shouldOfferGatewayAutostart($gatewayAutostartOffer.get().status)) {
     return
   }
 
   applying = true
 
   try {
-    if (pendingRead) {
-      await Promise.race([pendingRead, new Promise(resolve => setTimeout(resolve, PENDING_READ_LIMIT_MS))])
-    }
-
-    const { keepRunning, status } = $gatewayAutostartOffer.get()
-
-    if (!shouldOfferGatewayAutostart(status)) {
-      return
-    }
-
     writeStatus(await bridge.set(keepRunning))
     // The choice is settled; the next onboarding run starts from a fresh, pre-checked offer.
     setGatewayAutostartKeepRunning(true)

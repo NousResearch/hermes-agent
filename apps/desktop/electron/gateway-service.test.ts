@@ -39,6 +39,9 @@ const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceSt
   ...overrides
 })
 
+// Exactly what a Hermes CLI without `service-status` prints (exit 2) for `gateway service-status --json`.
+const OLDER_CLI_STDERR = "usage: hermes gateway [-h] ...\nhermes gateway: 'service-status' is not a `hermes gateway` command.\n"
+
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' })
 
 /** A fake CLI: records each argv and answers from the current machine state. */
@@ -92,7 +95,7 @@ test('get reads status read-only and fails closed for an older CLI or a missing 
   expect(cli.calls).toEqual([STATUS])
 
   const older = createGatewayService({
-    run: async () => ({ code: 2, stdout: '', stderr: "invalid choice: 'service-status'" }),
+    run: async () => ({ code: 2, stdout: '', stderr: OLDER_CLI_STDERR }),
     log
   })
 
@@ -106,7 +109,19 @@ test('get reads status read-only and fails closed for an older CLI or a missing 
   })
 
   await expect(missing.get()).resolves.toEqual(UNSUPPORTED_GATEWAY_SERVICE_STATUS)
-  expect(log).toHaveBeenCalledWith(expect.stringContaining('invalid choice'))
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("'service-status' is not a"))
+})
+
+test('the real older-CLI stderr reads as unsupported while other exit-2 errors still throw', async () => {
+  const read = (code: number, stderr: string) =>
+    createGatewayService({ run: async () => ({ code, stdout: '', stderr }), log: vi.fn() }).get()
+
+  await expect(read(2, OLDER_CLI_STDERR)).resolves.toEqual(UNSUPPORTED_GATEWAY_SERVICE_STATUS)
+  await expect(read(1, OLDER_CLI_STDERR)).rejects.toThrow('exit 1')
+  await expect(read(2, "hermes: 'gateway' is not a `hermes` command.\n")).rejects.toThrow('exit 2')
+  await expect(read(2, 'hermes gateway: error: the following arguments are required: --json\n')).rejects.toThrow(
+    'exit 2'
+  )
 })
 
 test('enabling installs at login without restarting the live gateway and broadcasts the new status', async () => {
@@ -317,7 +332,7 @@ test('turning startup off keeps the live gateway running, including for an insta
   expect(disabledUnit.calls.flat()).not.toContain('stop')
 })
 
-test('a change that exits 0 but leaves login startup unchanged rejects and broadcasts nothing', async () => {
+test('a change that exits 0 but leaves login startup unchanged rejects and broadcasts the actual state', async () => {
   const broadcast = vi.fn()
   const stuck = status({ installed: true, enabled: true, choice: 'install' })
   const calls: string[][] = []
@@ -332,7 +347,8 @@ test('a change that exits 0 but leaves login startup unchanged rejects and broad
     'Start at login is still on after trying to turn it off'
   )
   expect(calls).toEqual([STATUS, DISABLE, STATUS])
-  expect(broadcast).not.toHaveBeenCalled()
+  expect(broadcast).toHaveBeenCalledTimes(1)
+  expect(broadcast).toHaveBeenCalledWith(stuck)
 })
 
 test('IPC refuses a window that is not on the local gateway before any command runs', async () => {

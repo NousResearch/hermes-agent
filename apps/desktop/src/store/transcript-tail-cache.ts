@@ -270,6 +270,25 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
   }
 }
 
+/** When the entry for this scope was saved (ms), or null. Read-only, unlike
+ *  loadTranscriptTail: a freshness probe must not evict what the next paint reads. */
+export function transcriptTailSavedAt(storedSessionId: string, scope?: TranscriptTailScope): null | number {
+  const id = (storedSessionId ?? '').trim()
+  const store = storage()
+
+  if (!store || !id) {
+    return null
+  }
+
+  try {
+    const savedAt = (JSON.parse(store.getItem(PREFIX + entrySuffix(id, scope)) ?? 'null') as CacheEntry | null)?.savedAt
+
+    return typeof savedAt === 'number' ? savedAt : null
+  } catch {
+    return null
+  }
+}
+
 /** Drop one session's cached tail (session deleted / cache poisoned). With a
  *  scope, only that scope's entry is dropped — other backends' tails for the
  *  same stored id stay intact. */

@@ -5249,7 +5249,7 @@ export const deOverrides = {
         },
         free_tier_rate_limited: {
           title: 'Kostenloses Kontingent aufgebraucht',
-          body: 'Es wird bald wieder aufgefüllt. Melden Sie sich mit einem Nous-Konto an, um ein größeres Kontingent zu erhalten – es ist kostenlos.'
+          body: 'Melden Sie sich bei Nous Portal an oder registrieren Sie sich, um weiterzumachen, oder verbinden Sie einen anderen Anbieter.'
         },
         free_tier_at_capacity: {
           title: 'Kostenloser Zugang ist ausgelastet',
@@ -5313,6 +5313,7 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',
       errorCompressFailed: 'Das Gespräch konnte nicht komprimiert werden',
@@ -5320,7 +5321,7 @@ export const deOverrides = {
       errorOpenHermesFolderFailed: 'Der Hermes-Ordner konnte nicht geöffnet werden',
       errorUpdateApiKey: 'API-Key aktualisieren',
       errorSignInAgain: provider => `Erneut bei ${provider} anmelden`,
-      errorSignInFreeTier: 'Mit einem Nous-Konto anmelden',
+      errorSignInFreeTier: 'Bei Nous Portal anmelden oder registrieren',
       errorOauthExpired: provider =>
         `Ihre Anmeldung bei ${provider} ist abgelaufen oder wurde widerrufen. Melden Sie sich erneut an, um weiterzuchatten.`,
       errorOpenLogs: 'Logs öffnen',

@@ -213,7 +213,8 @@ describe('free-tier refusals', () => {
     expect(errorCardText(en.assistant.thread, bare).body).toBe(
       en.assistant.thread.errorCodes.free_tier_rate_limited.body
     )
-    expect(errorCardOffers(bare, 'retry')).toBe(true)
+    // No refresh is promised, so the card offers the two ways on instead of Retry.
+    expect(errorCardActions(bare)).toEqual({ primary: 'sign_in_free_tier', secondary: 'connect_provider' })
   })
 })
 

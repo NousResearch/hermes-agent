@@ -424,13 +424,13 @@ async def test_cached_inventory_refreshes_volatile_branch_project_and_update_fie
 
 @pytest.mark.asyncio
 async def test_fresh_info_rebuilds_after_fresh_ttl_while_live_reconnect_reuses_longer(tmp_path, monkeypatch):
-    """Fresh session.info expires after _FRESH_INVENTORY_TTL_S (30 s) so TTL-driven tool availability
+    """Fresh session.info expires after session_local_inventory._FRESH_INVENTORY_TTL_S (30 s) so TTL-driven tool availability
     changes surface, while live same-epoch reconnects still reuse inside _RECONNECT_INVENTORY_TTL_S."""
-    from gateway import session_controls, session_local_inventory
+    from gateway import session_local_inventory
     from gateway.session_controls import AuthorityConnection
 
     now = [1000.0]
-    monkeypatch.setattr(session_controls.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(session_local_inventory.time, "monotonic", lambda: now[0])
     inventory_calls = []
     real_inventory = session_local_inventory.session_inventory
 
@@ -475,4 +475,42 @@ async def test_fresh_info_rebuilds_after_fresh_ttl_while_live_reconnect_reuses_l
     finally:
         await conn1.close()
         await conn2.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_session_info_deleted_during_off_loop_read_refuses_not_found(tmp_path, monkeypatch):
+    """A session deleted/pruned after ``session.info`` authorized it but before (or while) the off-loop
+    ``local_session_info`` read runs answers ``not_found``, never a ``KeyError``."""
+    from gateway import session_local
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_mutations import retire_live_sessions
+
+    _home, store, _runner, authority = await _make_authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(authority, object(), {"user_id": "human"})
+    try:
+        created = await _rpc(conn, "session.create", request_id="del1", source="gui", cwd=str(tmp_path))
+        sid = created["session_id"]
+
+        entered = threading.Event()
+        release = threading.Event()
+        real_local_info = session_local.local_session_info
+
+        def held_local_info(*args, **kwargs):
+            entered.set()
+            assert release.wait(5.0), "timed out waiting for release gate"
+            return real_local_info(*args, **kwargs)
+
+        monkeypatch.setattr(session_local, "local_session_info", held_local_info)
+        pending = asyncio.create_task(conn.dispatch({"id": 2, "method": "session.info", "params": {"session_id": sid}}))
+        assert await asyncio.to_thread(entered.wait, 5.0)
+        # Another connection's delete/prune retires the live entry while the worker is held.
+        retire_live_sessions(authority, [sid])
+        assert sid not in authority.sessions
+        release.set()
+        reply = await pending
+        assert "error" in reply, reply
+        assert reply["error"].get("data", {}).get("reason") == "not_found", reply
+    finally:
+        await conn.close()
         store.close_all_db_handles()

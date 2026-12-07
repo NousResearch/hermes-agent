@@ -158,11 +158,7 @@ export function groupPortalBranches(
     } else {
       const parentPos = positionById.get(found.parent.id)
       const orderIndex =
-        parentPos !== undefined
-          ? options.preserveOrder
-            ? parentPos
-            : Math.min(parentPos, index)
-          : index
+        parentPos !== undefined ? (options.preserveOrder ? parentPos : Math.min(parentPos, index)) : index
 
       clustersByParentId.set(parentKey, {
         cluster: {
@@ -193,9 +189,7 @@ export function groupPortalBranches(
     }
   }
 
-  return [...clustersByParentId.values()]
-    .sort((a, b) => a.orderIndex - b.orderIndex)
-    .map(entry => entry.cluster)
+  return [...clustersByParentId.values()].sort((a, b) => a.orderIndex - b.orderIndex).map(entry => entry.cluster)
 }
 
 /** Count top-level parent clusters for agent-list row budgeting. */
@@ -263,7 +257,9 @@ function isMessageAfterFork(
 ): { after: boolean; inherited: boolean } {
   if (bounds.forkAfterRowId !== null) {
     if (typeof message.rowId === 'number' && Number.isFinite(message.rowId)) {
-      return message.rowId > bounds.forkAfterRowId ? { after: true, inherited: false } : { after: false, inherited: true }
+      return message.rowId > bounds.forkAfterRowId
+        ? { after: true, inherited: false }
+        : { after: false, inherited: true }
     }
 
     return { after: bounds.sawInheritedRow || bounds.forkAfterRowId === 0, inherited: false }
@@ -350,7 +346,10 @@ export function branchDisplayTitle(
   const firstNewMessage =
     branch.first_branch_message?.trim() || firstNewUserMessageText(branch, liveMessages) || distinctPreview
 
-  if (firstNewMessage && (!rawTitle || branch.title_source === 'derived' || isAutoDerivedBranchTitle(rawTitle, parent))) {
+  if (
+    firstNewMessage &&
+    (!rawTitle || branch.title_source === 'derived' || isAutoDerivedBranchTitle(rawTitle, parent))
+  ) {
     return firstNewMessage
   }
 

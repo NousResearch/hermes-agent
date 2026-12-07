@@ -67,7 +67,9 @@ describe('useCyclingPlaceholder', () => {
       sessionId: 'session-1'
     })
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Hermes anything')
 
@@ -81,7 +83,9 @@ describe('useCyclingPlaceholder', () => {
   it('starts settled on the first phrase and only animates a real cycle', () => {
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
 
@@ -131,7 +135,9 @@ describe('useCyclingPlaceholder', () => {
     mockMotion(true)
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     act(() => void vi.advanceTimersByTime(20_000))
 
@@ -142,7 +148,9 @@ describe('useCyclingPlaceholder', () => {
     window.document.documentElement.setAttribute('data-renderer-animations-paused', '')
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     act(() => void vi.advanceTimersByTime(20_000))
 
@@ -154,10 +162,9 @@ describe('the chat agent’s name in the rotating placeholder', () => {
   it('names the agent in every starter line, leaving the rest of the wording alone', () => {
     vi.useFakeTimers()
 
-    const { result } = renderHook(
-      () => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }),
-      { wrapper }
-    )
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Research anything')
 
@@ -169,10 +176,9 @@ describe('the chat agent’s name in the rotating placeholder', () => {
   })
 
   it('still reads “Hermes” for the default agent', () => {
-    const { result } = renderHook(
-      () => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }),
-      { wrapper }
-    )
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Hermes anything')
   })
@@ -209,10 +215,9 @@ describe('the chat agent’s name in the rotating placeholder', () => {
   })
 
   it('uses “Hermes” when the chat reports no agent name', () => {
-    const { result } = renderHook(
-      () => useCyclingPlaceholder({ agent: '   ', scopeKey: 'a', stopped: false }),
-      { wrapper }
-    )
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: '   ', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Hermes anything')
   })
@@ -231,10 +236,9 @@ describe('placeholder copy from a language pack', () => {
       'plugin:test'
     )
 
-    const { result } = renderHook(
-      () => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }),
-      { wrapper }
-    )
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Research from the pack')
 
@@ -249,10 +253,9 @@ describe('placeholder copy from a language pack', () => {
       'plugin:test'
     )
 
-    const { result } = renderHook(
-      () => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }),
-      { wrapper }
-    )
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current.phrase).toBe('Ask Research anything')
   })

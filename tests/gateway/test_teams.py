@@ -484,7 +484,7 @@ class TestTeamsMessageHandling:
         assert "Current sender AAD object UUID: aad-456" not in event.text
 
     @pytest.mark.anyio
-    async def test_trusted_sender_context_exposes_valid_aad_uuid_and_display_name(self):
+    async def test_trusted_sender_context_keeps_display_name_without_persisting_aad_uuid(self):
         adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
         adapter._app = MagicMock()
         adapter._app.id = "bot-id"
@@ -495,7 +495,7 @@ class TestTeamsMessageHandling:
         await adapter._on_message(self._make_ctx(activity))
 
         text = adapter.handle_message.call_args.args[0].text
-        assert f"Current sender AAD object UUID: {aad_id}" in text
+        assert aad_id not in text
         assert "Current sender display name: Jane Doe" in text
 
     @pytest.mark.anyio
@@ -514,21 +514,33 @@ class TestTeamsMessageHandling:
         assert event.source.chat_type == "group"
 
     @pytest.mark.anyio
-    async def test_only_configured_group_is_retained_as_lookup_observation(self):
+    async def test_only_authorized_sender_marks_configured_group_lookup_observation(self):
         target = "19:target@thread.v2"
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-            mention_lookup_chat_id=target))
+        adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret",
+            tenant_id="tenant", mention_lookup_chat_id=target))
         adapter._app = MagicMock()
         adapter._app.id = "bot-id"
         adapter.handle_message = AsyncMock()
+        activity = self._make_activity(conversation_id=target, conversation_type="groupChat")
+        adapter.set_authorization_check(lambda *_a, **_k: False)
+        await adapter._on_message(self._make_ctx(activity))
+        assert target not in adapter._observed_group_chats
+        lookup = AsyncMock()
+        adapter._app.api = SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup))
+        await adapter.send(target, "[[teams-mention-name:Jane Doe]]")
+        lookup.assert_not_awaited()
 
-        for index, chat_id in enumerate(("19:other@thread.v2", target)):
-            await adapter._on_message(self._make_ctx(self._make_activity(
-                conversation_id=chat_id, conversation_type="groupChat", activity_id=f"group-{index}")))
-        await adapter._on_message(self._make_ctx(self._make_activity(
-            conversation_id=target, conversation_type="personal", activity_id="personal")))
+        adapter.set_authorization_check(lambda *_a, **_k: True)
+        activity.id = "authorized"
+        await adapter._on_message(self._make_ctx(activity))
+        unconfigured = self._make_activity(
+            conversation_id="19:unconfigured@thread.v2", conversation_type="groupChat")
+        await adapter._on_message(self._make_ctx(unconfigured))
+        personal = self._make_activity(
+            conversation_id="19:personal@thread.v2", conversation_type="personal")
+        await adapter._on_message(self._make_ctx(personal))
         assert adapter._observed_group_chats == {target}
+
 
     @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):
@@ -1170,6 +1182,90 @@ class TestTeamsStandaloneSend:
         result = await adapter.send(target, "prefix " + content * 1000)
         assert result.success is False and result.retryable is False
         assert app.send.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_name_lookup_is_limited_to_observed_configured_group_and_name_tokens(self):
+        target = "19:authorized@thread.v2"
+        lookup = AsyncMock(return_value=SimpleNamespace(members=[], continuation_token=None))
+        app = SimpleNamespace(
+            api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)),
+            send=AsyncMock(return_value=SimpleNamespace(id="sent")),
+        )
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats.add(target)
+
+        for chat_id in ("19:other@thread.v2", "19:dm@thread.v2", "19:another-group@thread.v2"):
+            await adapter.send(chat_id, "[[teams-mention-name:Jane Doe]]")
+        await adapter.send(target, "[[teams-mention:11111111-2222-3333-4444-555555555555|Jane Doe]]")
+        await adapter.send(target, "hello @Jane Doe")
+
+        lookup.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unresolved_name_in_multi_token_message_fails_without_sending(self):
+        target = "19:authorized@thread.v2"
+        first_id = "11111111-2222-3333-4444-555555555555"
+        roster = [SimpleNamespace(name="Jane Doe", aad_object_id=first_id, user_role="user")]
+        lookup = AsyncMock(return_value=SimpleNamespace(members=roster, continuation_token=None))
+        app = SimpleNamespace(
+            api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)),
+            send=AsyncMock(return_value=SimpleNamespace(id="sent")),
+        )
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats.add(target)
+
+        result = await adapter.send(
+            target,
+            "[[teams-mention-name:Jane Doe]] and [[teams-mention-name:Missing Person]]",
+        )
+
+        assert result.success is False
+        app.send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_lookup_response_is_not_cached_or_logged(self, monkeypatch):
+        target = "19:authorized@thread.v2"
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        roster = [SimpleNamespace(name="Jane Doe", aad_object_id=aad_id, user_role="user")]
+        lookup = AsyncMock(return_value=SimpleNamespace(members=roster, continuation_token=None))
+        app = SimpleNamespace(
+            api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)),
+            send=AsyncMock(return_value=SimpleNamespace(id="sent")),
+        )
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats.add(target)
+        log_calls = []
+        monkeypatch.setattr(_teams_mod.logger, "debug", lambda *args, **kwargs: log_calls.append((args, kwargs)))
+        monkeypatch.setattr(_teams_mod.logger, "info", lambda *args, **kwargs: log_calls.append((args, kwargs)))
+        monkeypatch.setattr(_teams_mod.logger, "warning", lambda *args, **kwargs: log_calls.append((args, kwargs)))
+        monkeypatch.setattr(_teams_mod.logger, "error", lambda *args, **kwargs: log_calls.append((args, kwargs)))
+
+        result = await adapter.send(target, "[[teams-mention-name:Jane Doe]]")
+
+        assert result.success is True
+        assert app.send.await_count == 1
+        sent_activity = app.send.call_args.args[1]
+        assert sent_activity.entities[0]["mentioned"]["id"] == aad_id
+        sent_payload = json.dumps(sent_activity.entities)
+        retained_state = {key: value for key, value in vars(adapter).items() if key != "_app"}
+        state_text = json.dumps(retained_state, default=str)
+        assert "Jane Doe" not in state_text
+        assert aad_id not in state_text
+        log_text = json.dumps(log_calls, default=str)
+        assert "Jane Doe" not in log_text
+        assert aad_id not in log_text
+        assert "Jane Doe" in sent_payload and aad_id in sent_payload
+
+    def test_card_admin_wildcard_is_denied_but_exact_id_is_allowed(self, monkeypatch):
+        aad = "11111111-2222-3333-4444-555555555555"
+        monkeypatch.setenv("TEAMS_ADMIN_USERS", "*")
+        account = SimpleNamespace(aad_object_id=aad, id="wire-id")
+        assert TeamsAdapter._card_action_denied(account) is not None
+        monkeypatch.setenv("TEAMS_ADMIN_USERS", aad)
+        assert TeamsAdapter._card_action_denied(account) is None
 
     def test_explicit_mention_syntax_builds_native_entity_and_plain_at_name_does_not(self):
         aad_id = "11111111-2222-3333-4444-555555555555"

@@ -738,8 +738,6 @@ def label_shared_sender(
     name = tag_safe_display_name(source.user_name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"
-    elif getattr(source.platform, "value", source.platform) == "teams" and source.user_id:
-        name = f"{name} | Teams AAD ID <{source.user_id}>"
     return f"[{name}] {text}"
 
 

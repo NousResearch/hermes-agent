@@ -1514,7 +1514,8 @@ class GatewayInboundMixin(
 
     def _prefix_inbound_sender_context(self, event: MessageEvent, source: SessionSource, message_text: str) -> str:
         """Attribute the sender in shared multi-user sessions and prepend history-backfill channel context."""
-        group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(source, self.config)
+        group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(
+            source, getattr(self, "config", None))
         message_text = label_shared_sender(
             source, message_text, group_sessions_per_user=group_sessions_per_user,
             thread_sessions_per_user=thread_sessions_per_user)

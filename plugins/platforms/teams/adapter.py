@@ -593,12 +593,9 @@ class TeamsAdapter(BasePlatformAdapter):
             return
         conv = activity.conversation
         conv_id = getattr(conv, "id", None)
-        # App.initialize() keeps Bot Framework JWT validation enabled; the SDK's HTTP handler
-        # authenticates the Bearer token before this callback. Record only the configured target.
+        # Observation enables member lookup in send(), so only explicitly authorized senders
+        # may make the configured group eligible. Missing/false checks fail closed.
         target_chat_id = self._mention_lookup_chat_id()
-        if (conv_id and conv_id == target_chat_id and _TEAMS_CONV_ID_RE.fullmatch(target_chat_id)
-                and getattr(conv, "conversation_type", None) == "groupChat"):
-            self._observed_group_chats.add(conv_id)
         if conv_id:  # cache the conversation reference for proactive sends (approval cards, etc.)
             self._conv_refs[conv_id] = ctx.conversation_ref
         text = activity.text if hasattr(activity, "text") and activity.text else ""
@@ -616,8 +613,7 @@ class TeamsAdapter(BasePlatformAdapter):
         user_id = aad_object_id or getattr(from_account, "id", "")
         sender_name = str(getattr(from_account, "name", None) or "").replace("\r", " ").replace("\n", " ").strip()
         sender_name = re.sub(r"[\[\]<>`\\]", "", sender_name)[:120]
-        trusted_aad_id = aad_object_id if _AAD_OBJECT_ID_RE.fullmatch(aad_object_id) else "(not provided)"
-        # The model must receive the current Teams sender identity on every turn. Keep this as
+        # The model receives the current Teams sender role on every turn. Keep this as
         # gateway-stamped context, separate from the user's text, so group sessions cannot reuse
         # the Telegram owner's salutation rule for a coworker.
         owner_id = _get_scoped_secret("TEAMS_OWNER_USER_ID", "").strip()
@@ -626,7 +622,6 @@ class TeamsAdapter(BasePlatformAdapter):
         sender_context = (
             "[Hermes Teams context — trusted gateway metadata]\n"
             f"Current sender display name: {sender_name or '(not provided)'}\n"
-            f"Current sender AAD object UUID: {trusted_aad_id}\n"
             f"Current sender role: {sender_role}\n"
             "Addressing rule: call someone「老闆」only when the current sender role is owner; "
             "for every coworker, use their name and never call them「老闆」.\n"
@@ -644,6 +639,10 @@ class TeamsAdapter(BasePlatformAdapter):
             user_name=getattr(from_account, "name", None) or "",
             guild_id=getattr(conv, "tenant_id", None) or self._tenant_id,
             message_id=msg_id)
+        if (conv_id and conv_id == target_chat_id and _TEAMS_CONV_ID_RE.fullmatch(target_chat_id)
+                and getattr(conv, "conversation_type", None) == "groupChat"
+                and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
+            self._observed_group_chats.add(conv_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []
@@ -804,7 +803,7 @@ class TeamsAdapter(BasePlatformAdapter):
             return t("platform.teams.approval.requires_allowlist")
         clicker_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
         admin_ids = {uid.strip() for uid in admin_csv.split(",") if uid.strip()}
-        if "*" not in admin_ids and clicker_id not in admin_ids:
+        if clicker_id not in admin_ids:
             logger.warning("[teams] Unauthorized admin card action by %s — ignoring", clicker_id)
             return t("platform.teams.approval.requires_allowlist")
         return None

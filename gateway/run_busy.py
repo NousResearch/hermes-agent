@@ -588,7 +588,8 @@ class GatewayBusySessionMixin:
         from gateway.session import label_shared_sender, session_isolation_policy
 
         source = event.source
-        group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(source, self.config)
+        group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(
+            source, getattr(self, "config", None))
         text = label_shared_sender(
             source, text, group_sessions_per_user=group_sessions_per_user,
             thread_sessions_per_user=thread_sessions_per_user)

@@ -1,3 +1,5 @@
+import pytest
+
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.session import (
     SessionSource,
@@ -62,7 +64,38 @@ def test_teams_group_chat_shares_but_dm_stays_per_person():
     group, thread = session_isolation_policy(alice, config)
     assert label_shared_sender(
         alice, "hello", group_sessions_per_user=group, thread_sessions_per_user=thread
-    ) == "[User alice | Teams AAD ID <alice>] hello"
+    ) == "[User alice] hello"
+
+
+@pytest.mark.asyncio
+async def test_shared_group_key_does_not_bypass_per_sender_admission(monkeypatch):
+    from gateway.run_inbound import GatewayInboundMixin
+    from gateway.platforms.event import MessageEvent, MessageType
+
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(sys.modules, "gateway.run", SimpleNamespace(_is_slack_ignored_channel=lambda *args: False))
+    config = _config()
+    alice, bob = _source(user_id="alice"), _source(user_id="bob")
+    assert build_session_key(alice, *session_isolation_policy(alice, config)) == build_session_key(
+        bob, *session_isolation_policy(bob, config))
+    runner = object.__new__(type("AdmissionRunner", (GatewayInboundMixin,), {}))
+    runner.config = config
+    runner._hm_pre_gateway_dispatch_hook = lambda event, source: _async_identity(event)
+    runner._authorization_home_for_source = lambda source: None
+    runner._is_user_authorized_for_source = lambda source: source.user_id == "alice"
+    runner._admit_bot_message_for_source = lambda source: True
+    runner._admit_bot_chain = lambda event: True
+    runner._scale_to_zero_note_real_inbound = lambda: None
+    admitted = await runner._hm_admit_event(MessageEvent(source=alice, text="hi", message_type=MessageType.TEXT))
+    rejected = await runner._hm_admit_event(MessageEvent(source=bob, text="hi", message_type=MessageType.TEXT))
+    assert admitted is not None and admitted[1].user_id == "alice"
+    assert rejected is None
+
+
+async def _async_identity(event):
+    return event
 
 
 def test_teams_channel_threads_share_by_default_and_can_be_isolated():
@@ -89,3 +122,21 @@ def test_telegram_still_uses_global_group_policy():
     assert build_session_key(alice, *session_isolation_policy(alice, config)) != build_session_key(
         bob, *session_isolation_policy(bob, config)
     )
+
+
+def test_teams_aad_identity_stays_out_of_persisted_sender_text():
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.run_inbound import GatewayInboundMixin
+
+    aad = "11111111-2222-3333-4444-555555555555"
+    source = _source(user_id=aad)
+    source.user_name = "Jane Doe"
+    event = MessageEvent(source=source, text="hello", message_type=MessageType.TEXT)
+    runner = object.__new__(type("InboundRunner", (GatewayInboundMixin,), {}))
+    runner.config = _config()
+
+    persisted_text = runner._prefix_inbound_sender_context(event, source, event.text)
+
+    assert source.user_id == aad  # retained for authorization/routing
+    assert aad not in persisted_text
+    assert "Jane Doe" in persisted_text

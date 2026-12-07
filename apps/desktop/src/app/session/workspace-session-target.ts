@@ -1,11 +1,14 @@
 import type { MutableRefObject } from 'react'
 
-import { activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
+  $activeGatewayProfile,
+  $gatewaySwapTarget,
   type AgentProfileRoute,
   currentNewChatIntent,
   ensureGatewayAgent,
+  normalizeProfileKey,
   pinNewChatProfile,
   pinNewChatRoute
 } from '@/store/profile'
@@ -14,6 +17,8 @@ import {
   $freshDraftKey,
   $newChatWorkspaceTargetGeneration,
   $selectedStoredSessionId,
+  composerScopeForOwner,
+  getComposerSelectionScope,
   type NewChatWorkspaceTarget,
   setCurrentBranch,
   setCurrentCwd,
@@ -113,9 +118,19 @@ export function startWorkspaceSession({
 // Match the ordinary agent-new-chat flow: the composer loads its defaults
 // from the foreground gateway, so pinning a future session.create is not enough.
 function activateWorkspaceDraftOwner(route: AgentProfileRoute): void {
-  const active = activeGatewayRoute()
+  const targetScope = composerScopeForOwner(route.connectionId, route.profile)
+  const activeScope = getComposerSelectionScope()
 
-  if (active.connectionId === route.connectionId && active.profile === route.profile) {
+  // Compare against the foreground profile atom (not activeGatewayRoute().profile,
+  // which stays on the primary profile while multiplexed secondary profiles ride
+  // the shared socket) and do not skip while an in-flight swap is targeting another agent.
+  const alreadyActive =
+    activeGatewayConnectionId() === route.connectionId &&
+    normalizeProfileKey($activeGatewayProfile.get()) === route.profile &&
+    $gatewaySwapTarget.get() === null &&
+    (activeScope === '' || activeScope === targetScope)
+
+  if (alreadyActive) {
     return
   }
 

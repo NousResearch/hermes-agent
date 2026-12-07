@@ -1,10 +1,19 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $newChatProfile, $newChatRoute, resolveNewChatOwnerRoute } from '@/store/profile'
+import { setPrimaryGatewayConnection } from '@/store/gateway'
+import {
+  $activeGatewayProfile,
+  $gatewaySwapTarget,
+  $newChatProfile,
+  $newChatRoute,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
 import {
   $currentBranch,
   $newChatWorkspaceTarget,
+  clearComposerSelectionOwner,
   rotateFreshDraftKey,
+  setComposerSelectionOwner,
   setCurrentBranch,
   setNewChatWorkspaceTarget
 } from '@/store/session'
@@ -27,11 +36,23 @@ vi.mock('@/store/gateway', async importOriginal => ({
 }))
 
 describe('startWorkspaceSession for a project another gateway owns', () => {
+  beforeEach(() => {
+    setPrimaryGatewayConnection(null)
+    $activeGatewayProfile.set('default')
+    $gatewaySwapTarget.set(null)
+    clearComposerSelectionOwner()
+    vi.clearAllMocks()
+  })
+
   afterEach(() => {
+    setPrimaryGatewayConnection(null)
     setCurrentBranch('')
     setNewChatWorkspaceTarget(undefined)
     $newChatRoute.set(null)
     $newChatProfile.set(null)
+    $activeGatewayProfile.set('default')
+    $gatewaySwapTarget.set(null)
+    clearComposerSelectionOwner()
     vi.clearAllMocks()
   })
 
@@ -94,5 +115,58 @@ describe('startWorkspaceSession for a project another gateway owns', () => {
     rotateFreshDraftKey()
     expect(signal?.aborted).toBe(true)
     finish()
+  })
+
+  it('activates default when a multiplexed secondary profile is foreground and skips redundant activation when already foreground', () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('work')
+    setComposerSelectionOwner('local', 'work')
+    requestGatewayForAgent.mockResolvedValue({})
+
+    // Same foreground owner and no in-flight swap: skip redundant activation.
+    startWorkspaceSession({
+      activeSessionIdRef: { current: null },
+      owner: { connectionId: 'local', profile: 'work' },
+      path: '/code/work',
+      requestGateway: vi.fn(),
+      startFreshSessionDraft: options => setNewChatWorkspaceTarget(options?.workspaceTarget)
+    })
+    expect(ensureGatewayAgent).not.toHaveBeenCalled()
+
+    // Foreground is 'work' riding the primary socket: default's project must still activate default.
+    startWorkspaceSession({
+      activeSessionIdRef: { current: null },
+      owner: { connectionId: 'local', profile: 'default' },
+      path: '/code/default',
+      requestGateway: vi.fn(),
+      startFreshSessionDraft: options => setNewChatWorkspaceTarget(options?.workspaceTarget)
+    })
+    expect(ensureGatewayAgent).toHaveBeenCalledWith(
+      'local',
+      'default',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  })
+
+  it('still queues activation when an in-flight swap is targeting another profile', () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('default')
+    setComposerSelectionOwner('local', 'default')
+    $gatewaySwapTarget.set('work')
+    requestGatewayForAgent.mockResolvedValue({})
+
+    startWorkspaceSession({
+      activeSessionIdRef: { current: null },
+      owner: { connectionId: 'local', profile: 'default' },
+      path: '/code/default',
+      requestGateway: vi.fn(),
+      startFreshSessionDraft: options => setNewChatWorkspaceTarget(options?.workspaceTarget)
+    })
+
+    expect(ensureGatewayAgent).toHaveBeenCalledWith(
+      'local',
+      'default',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
   })
 })

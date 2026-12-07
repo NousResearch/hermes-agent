@@ -928,7 +928,7 @@ The `view=signal` surface (`GET`/`HEAD /api/plugins/kanban/read-model/signal`, W
 
 The epoch lives in `<kanban home>/kanban/lifecycle/<slug>.json`, outside the board directory that archive/delete move and outside every database. Each lifecycle operation takes a per-slug lock (`<slug>.lock`, `flock` on POSIX and `msvcrt` byte-range locking on Windows) and fails, without changing the board, if another operation holds it past the deadline. The record is only replaced atomically. Backups neither capture nor restore it, and restoring a board advances its epoch, so an epoch never goes back. Appending tasks and events does not change the epoch.
 
-If a lifecycle operation is interrupted (crash, kill, power loss) after it published the new epoch, the slug stays unavailable to signal clients until the next lifecycle operation on that slug: re-run the interrupted operation (for example `hermes kanban boards create <slug>` for a board that should exist). A malformed record is treated the same way.
+If a lifecycle operation is interrupted (crash, kill, power loss) or fails (for example a validation error, a full disk, or a database that stays busy) after it published the new epoch, the slug stays unavailable to signal clients until the next lifecycle operation on that slug: re-run the operation (for example `hermes kanban boards create <slug>` for a board that should exist). Hermes never re-publishes the old epoch as stable after a failure, because it cannot prove that the failed operation left the board's files untouched (a failed import or restore may already have replaced part of them). A malformed record is treated the same way.
 
 #### Threat model
 
@@ -939,6 +939,8 @@ These guarantees cover Hermes' own lifecycle operations and any replacement of t
 - **Non-cooperative replacement by the storage principal.** Swapping database files outside Hermes is outside the threat model above. The pathname/inode check detects a replacement made after admission, but not a swap that restores the original file during admission.
 - **Writers that do not take part in the fence.** Scripts or tools that delete, move, or replace board files directly do not publish an epoch; against them the signal surface has only the pathname/inode detection.
 - **Mixed upgrades.** An older Hermes process (a gateway, dispatcher, or CLI started before the upgrade) archives, deletes, creates, or imports boards without publishing an epoch. Upgrade and restart every long-running Hermes process before relying on the lifecycle contract.
+
+- **Windows is not proven on a real host.** The Windows paths of the lifecycle fence (the `msvcrt` byte-range lock, retrying `os.replace` on a sharing violation, no directory `fsync`) rest on their construction and on unit tests that simulate a sharing violation on POSIX. The contract has not been exercised on a real Windows host.
 
 **Mixed versions.** Only writers from this release rotate the generation. An older Hermes binary still writing to a board (a gateway, dispatcher, or CLI started before the upgrade) can garbage-collect, delete, renumber, or import event history without rotating it, so a reconnecting client may resume across that change without `reset`. Boards that binary creates stay `503` until a current binary opens them. After upgrading, restart the gateway and other long-running Hermes processes so only current writers touch the boards.
 

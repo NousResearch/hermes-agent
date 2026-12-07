@@ -20,6 +20,8 @@ from pm import Lockfile, get_package, paths
 from pm.install import _prepare_artifacts
 from pm.store import ALL_TARGETS
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 def _tarball(path: Path, members: dict[str, bytes]) -> Path:
     with tarfile.open(path, "w:gz") as tar:

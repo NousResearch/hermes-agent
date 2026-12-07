@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -28,6 +29,7 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
 from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -359,6 +361,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     ``derived`` marks rows surfaced by a discovery query rather than an explicit
     ``session_id`` read: those resurface across sessions, so they get the same
     strict redaction as compaction summaries (#113165)."""
+    # Every row a shape returns passes here: a recalled connector row's requirement joins the calling turn's.
+    stored = (m.display_metadata or {}).get(DATA_USE)
+    record_data_use([r for r in stored if isinstance(r, str)] if isinstance(stored, list) else ())
     content = m.content
     if isinstance(content, str) and "\x1b" in content:  # archived terminal output carries ANSI
         from utils.text import strip_ansi

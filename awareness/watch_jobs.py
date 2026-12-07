@@ -45,6 +45,9 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
     """The account's watcher job, created when missing (an existing one keeps its pause state)."""
     from cron.jobs import create_job
 
+    from awareness.pipeline import ensure_pipeline_jobs
+
+    ensure_pipeline_jobs()
     existing = watcher_job(account)
     if existing is not None:
         return existing
@@ -55,8 +58,13 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
 def remove_watcher_job(account: WatchAccount) -> bool:
     from cron.jobs import remove_job
 
+    from awareness.pipeline import remove_pipeline_jobs
+
     job = watcher_job(account)
-    return bool(job) and remove_job(job["id"])
+    removed = bool(job) and remove_job(job["id"])
+    if not watched_accounts():
+        remove_pipeline_jobs()
+    return removed
 
 
 def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:

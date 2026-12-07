@@ -1,0 +1,120 @@
+"""The profile's one long-lived awareness session, and where what it says reaches the user.
+
+Every wake resumes the same conversation (root id ``awareness``, titled ``Awareness``; compression
+moves it onto a continuation, so the live tip is read each time). Its own history is its memory of
+what it already told the user and what they declined.
+
+Where it speaks: the profile's Inbox when the profile has an Inbox client (a Desktop/Web session, or
+an Inbox item already filed), else the first platform with a home channel, else the Inbox anyway
+(Desktop and the Web app list it whenever they connect). Filing marks the awareness session itself as
+the unread Inbox item, so the user opens one thread, not one item per wake.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Optional
+
+__all__ = ["AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
+           "ensure_session", "file_to_inbox", "open_store", "resolve_target", "session_tip"]
+
+logger = logging.getLogger(__name__)
+
+AWARENESS_SESSION_ID = "awareness"
+AWARENESS_TITLE = "Awareness"
+SOURCE = "awareness"
+AUX_TASK = "awareness"
+
+
+@dataclass(frozen=True)
+class Target:
+    """``inbox`` (``platform`` None) or a platform's home channel."""
+
+    platform: Optional[str] = None
+
+    @property
+    def inbox(self) -> bool:
+        return self.platform is None
+
+    @property
+    def label(self) -> str:
+        return "Inbox" if self.inbox else f"{self.platform} home channel"
+
+
+def open_store() -> Any:
+    from persistence_assembly import open_persistence, profile_scope
+
+    return open_persistence(profile_scope(), eager=True)
+
+
+def session_tip(store: Any) -> str:
+    try:
+        return str(store.lineage.tip(AWARENESS_SESSION_ID) or AWARENESS_SESSION_ID)
+    except Exception:  # health: allow BLE001 -- an unreadable lineage keeps the root id
+        logger.debug("awareness: lineage tip lookup failed", exc_info=True)
+        return AWARENESS_SESSION_ID
+
+
+def ensure_session(store: Any) -> str:
+    """The awareness session's live tip, creating the root row on first use."""
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    if store.sessions.get(AWARENESS_SESSION_ID) is None:
+        store.sessions.create(NewSession(session_id=SessionId(AWARENESS_SESSION_ID), source=SOURCE))
+        store.sessions.set_title(AWARENESS_SESSION_ID, AWARENESS_TITLE)
+    return session_tip(store)
+
+
+def aux_cost(store: Any, session_id: str) -> float:
+    """Total recorded cost of this session lineage's ``awareness`` aux calls (triage + digest)."""
+    usage = store.usage.auxiliary_usage_by_task(session_id).get(AUX_TASK)
+    return float(getattr(usage, "estimated_cost_usd", 0.0) or 0.0) if usage is not None else 0.0
+
+
+def append_note(store: Any, session_id: str, text: str) -> None:
+    """Add a message Hermes composed without the main model (a notice, the digest) to the session, so
+    the next wake sees it was said."""
+    from persistence.conversation.messages import NewMessage
+
+    store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": text}))
+
+
+def file_to_inbox(store: Any, session_id: str, text: str) -> None:
+    from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
+
+    preview = " ".join(str(text or "").split())[:PREVIEW_CHARS]
+    tip = store.sessions.patch_model_config_at_tip(session_id, {INBOX_MARKER: {
+        "job_id": AWARENESS_SESSION_ID, "job_name": AWARENESS_TITLE, "delivered_at": time.time(),
+        "preview": preview}})
+    store.sessions.set_read(tip or session_id, False)
+
+
+def _has_inbox_client(store: Any) -> bool:
+    from cron.inbox import INBOX_DEFAULT_SOURCES, INBOX_MARKER
+    from persistence.conversation.sessions import SessionCountQuery
+
+    if store.sessions.recent_model_config_key_ids(INBOX_MARKER, 1):
+        return True
+    return store.sessions.count_sessions(SessionCountQuery(sources=tuple(INBOX_DEFAULT_SOURCES))) > 0
+
+
+def _home_platform() -> Optional[str]:
+    try:
+        from gateway.config import load_gateway_config
+        config = load_gateway_config()
+        for platform in config.platforms:
+            if config.get_home_channel(platform) is not None:
+                return str(platform.value)
+        return None
+    except Exception:  # health: allow BLE001 -- no readable gateway config means no home channel
+        logger.debug("awareness: home channel lookup failed", exc_info=True)
+        return None
+
+
+def resolve_target(store: Any) -> Target:
+    if _has_inbox_client(store):
+        return Target()
+    return Target(platform=_home_platform())

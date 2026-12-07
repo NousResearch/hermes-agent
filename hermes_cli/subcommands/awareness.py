@@ -18,5 +18,8 @@ def build_awareness_parser(subparsers) -> None:
     queue.add_argument("--drain", action="store_true",
                        help="Hand the listed new changes on (marks them drained), as triage will")
     queue.add_argument("--json", action="store_true", help="Print JSON")
+    status = actions.add_parser("status", help="Per watched account, the last 24 hours: changes, triage "
+                                                "calls, wakes, cap holds and model cost")
+    status.add_argument("--json", action="store_true", help="Print JSON")
     # Bare ``hermes awareness`` is ``queue`` with its defaults.
     parser.set_defaults(func=cmd_awareness, all=False, limit=50, drain=False, json=False)

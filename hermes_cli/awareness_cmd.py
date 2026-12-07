@@ -32,9 +32,43 @@ def _queue(args) -> int:
     return 0
 
 
+def _status(args) -> int:
+    from awareness.settings import awareness_settings
+    from awareness.status import status_report
+
+    report = status_report()
+    if args.json:
+        print(json.dumps({**asdict(report), "accounts": [
+            {**asdict(row), "triage_calls": len(row.triage_calls), "wakes": len(row.wakes)} for row in report.accounts]},
+            default=str))
+        return 0
+    settings = awareness_settings()
+    print(f"Last 24 hours. Wakes today: {report.wakes_today} of {settings.max_wakes_per_day}; "
+          f"window {settings.window_minutes} min; quiet hours {settings.quiet_start:%H:%M}-{settings.quiet_end:%H:%M}; "
+          f"digest at {settings.digest_at:%H:%M}.")
+    if not report.accounts:
+        print("No accounts are watched (hermes connectors watch <account> on).")
+        return 0
+    header = ("account", "seen", "filtered", "queued", "triage calls", "wakes", "cap holds", "notices", "cost")
+    table = [header] + [(r.account, str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
+                         str(len(r.wakes)), str(r.cap_holds), str(r.notices), f"${r.cost_usd:.4f}")
+                        for r in report.accounts]
+    widths = [max(len(row[i]) for row in table) for i in range(len(header))]
+    for row in table:
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+    print(f"Triage calls: {report.triage_calls}. Wakes: {report.wakes}. Digest cost: ${report.digest_cost_usd:.4f}. "
+          f"Total model cost: ${report.total_cost_usd:.4f}.")
+    print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
+    return 0
+
+
+_ACTIONS = {"queue": _queue, "status": _status}
+
+
 def cmd_awareness(args) -> int:
     action = getattr(args, "awareness_action", None) or "queue"
-    if action != "queue":
+    handler = _ACTIONS.get(action)
+    if handler is None:
         print(f"Unknown awareness action: {action}", file=sys.stderr)
         return 2
-    return _queue(args)
+    return handler(args)

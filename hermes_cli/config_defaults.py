@@ -1,11 +1,11 @@
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
-Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
-docs of config.yaml.
+Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing docs of config.yaml.
 """
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_awareness import AWARENESS_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -754,7 +754,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
         # chat_completions | anthropic_messages | codex_responses.
         "review": {"provider": "auto", "model": "", "base_url": "", "api_key": "", "api_mode": ""},
-        "mcp": _aux(30),
+        "mcp": _aux(30), "awareness": _aux(60),  # awareness: batched change triage + the daily digest
         # prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
         "title_generation": {
             "enabled": True,
@@ -1192,7 +1192,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # optional "base_url" key overrides DEEPINFRA_BASE_URL for STT only
         },
     },
-
+    "awareness": AWARENESS_DEFAULTS,  # wake window / daily cap / digest / quiet hours (watching-accounts.md)
     "voice": VOICE_DEFAULTS,
     # Native images (vision_analyze, browser screenshots, replayed user images) are re-sent on every later call.
     "vision": {

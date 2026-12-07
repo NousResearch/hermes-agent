@@ -19,6 +19,8 @@ BUILTIN_PREFIX = "hermes-builtin:"
 # runner name -> "module:function" taking (job, argument) and returning (ok, output).
 _RUNNERS: dict[str, str] = {
     "awareness-watch": "awareness.watch_jobs:run_watch_job",
+    "awareness-tick": "awareness.pipeline:run_tick_job",
+    "awareness-digest": "awareness.pipeline:run_digest_job",
 }
 
 

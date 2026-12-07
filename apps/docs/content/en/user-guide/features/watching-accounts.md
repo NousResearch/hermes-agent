@@ -1,15 +1,16 @@
 ---
 sidebar_position: 40
 title: "Watching accounts"
-description: "Let Hermes notice new mail, calendar changes and Slack messages in the accounts you choose, at zero model tokens"
+description: "Let Hermes notice new mail, calendar changes and Slack messages in the accounts you choose, and tell you only what needs you, within a daily budget"
 ---
 
 # Watching accounts
 
 Hermes can keep an eye on the apps you connect and note what changed: new mail, calendar events that
-moved, Slack messages sent to you. Nothing is watched until you say so, one account at a time, and
-watching never runs the model. This page covers the part that collects changes; deciding what is worth
-telling you, and when, builds on it.
+moved, Slack messages sent to you. Nothing is watched until you say so, one account at a time.
+Collecting changes never runs a model; sorting them takes one small auxiliary-model call per batch, and
+the agent itself wakes only for what needs you now, a limited number of times a day. Everything else
+waits for one daily digest. No single change ever starts an agent turn by itself.
 
 ## Turning it on
 
@@ -84,15 +85,84 @@ failed tick re-reads the same changes next time instead of skipping them.
 hermes awareness queue           # new changes, oldest first, and each account's cursor
 hermes awareness queue --all     # include changes already handed on
 hermes awareness queue --json
-hermes awareness queue --drain   # hand the new changes on (what the triage step does)
+hermes awareness queue --drain   # hand the new changes on to triage by hand
 ```
+
+## From change to message
+
+Watching an account also creates two built-in jobs for the profile, removed again with the last
+watched account: **Awareness** (every 5 minutes) and **Awareness digest** (daily). Both are
+script-only jobs that run inside the scheduler; only the steps below call a model.
+
+1. **Triage, batched.** Each Awareness tick hands everything queued since the last tick to the
+   auxiliary model in ONE call (never one per item), which answers `needs_now`, `digest` or
+   `ignore` with a one-line reason per item. The call has no tools, and the items are passed as
+   untrusted data (anyone can write a mail subject). If the auxiliary model is unavailable or its
+   answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
+   the agent. Pin the model with `auxiliary.awareness` like any other
+   [auxiliary task](../configuration.md#auxiliary-models); a small, cheap model is enough.
+2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10), so a burst of
+   20 emails is one wake, not 20.
+3. **Quiet hours.** During `awareness.quiet_hours` (default 22:00 to 07:00, your profile's timezone)
+   `needs_now` items keep waiting until the hours end, unless the sender matches an entry in
+   `awareness.important_senders`.
+4. **A daily cap.** At most `awareness.max_wakes_per_day` wakes (default 12) per local day. Past it,
+   due items go to the digest, which says how many the cap held back.
+5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
+   session, resumed every time, so its own history is its memory of what it already told you and what
+   you declined. It runs your main model with read-only tools (`session_search`, plus your memory as
+   in every session); it cannot send, post, reply, write files or create jobs. It either tells you in
+   a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
+   in the digest for you to create yourself; it is never saved for you.
+
+The session speaks in your **Inbox** (Desktop and the Web app; the Awareness session is filed there
+as one unread item) when the profile has used an Inbox client, otherwise on the first platform with a
+home channel, otherwise in the Inbox for whenever you open it.
+
+## The daily digest
+
+At `awareness.digest_at` (default 08:00) the Awareness digest job writes one message with one
+auxiliary-model call: **Needs you** (items the daily cap held back), **Can wait**, and **Could not
+check** (broken watchers, and items triage could not sort), plus suggested jobs. If the auxiliary
+model fails, the same facts are listed without it. Nothing to report means no message.
+
+## Configuration
+
+```yaml
+awareness:
+  window_minutes: 10          # how long needs_now items wait, so a burst is one wake
+  max_wakes_per_day: 12       # wakes per local day; past it, items go to the digest
+  digest_at: "08:00"          # local time of the daily digest
+  quiet_hours: {start: "22:00", end: "07:00"}   # equal start and end = no quiet hours
+  important_senders: []       # e.g. ["boss@example.com", "School"]: skip quiet hours
+auxiliary:
+  awareness:                  # the triage + digest model (provider "auto" = your main model)
+    provider: auto
+    model: ""
+```
+
+A missing or malformed value uses its default, so a typo never lifts the cap. These defaults only
+matter once you have turned watching on for an account; nothing is watched until you do.
+
+## What it costs
+
+```bash
+hermes awareness status        # per watched account, the last 24 hours
+hermes awareness status --json
+```
+
+prints, per watched account: changes seen, filtered out, queued, triage calls, wakes, items the cap
+held back, broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
+and digest calls in the Awareness session's usage, a wake's turn cost from its own run. A call that
+covered several accounts is split by each account's share of its items.
 
 ## When a watcher breaks
 
 If a tick cannot read the account (signed out, account removed, sign-in expired) the run fails with
 `Watcher for <account> is broken: ...`. The scheduler's [failure incidents](cron.md#failure-incidents-alert-once-remind-on-a-cooldown-acknowledge)
 group every tick with the same cause into one incident, so a broken watcher is one entry in
-`hermes cron incidents`, not one per tick, and it never wakes the model. Watcher jobs deliver
-locally, so the incident and the job's status in `hermes cron list` and Scheduled Jobs are where it
-shows. Fix the cause (for example `hermes connectors connect gmail --reconnect`) and the next good
+`hermes cron incidents`, not one per tick, and it never wakes the model. The next Awareness tick tells
+you once, where the Awareness session speaks, and marks the incident alerted; you are reminded only
+after `cron.failure_repeat_alert_hours`, and the digest lists it under "Could not check" while it
+lasts. Fix the cause (for example `hermes connectors connect gmail --reconnect`) and the next good
 tick resolves it.

@@ -149,8 +149,8 @@ def _set_watch(account, on: bool) -> None:
     changed = set_watching(account, on)
     if on:
         job = ensure_watcher_job(account)
-        print(f"Watching {account.key}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, "
-              f"and uses no model tokens. Stop: hermes connectors watch {account.key} off")
+        print(f"Watching {account.key}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
+              f"wakes the agent only for what needs you (hermes awareness status). Stop: hermes connectors watch {account.key} off")
         return
     removed = remove_watcher_job(account)
     print(f"Stopped watching {account.key}." if changed or removed else f"{account.key} was not watched.")
@@ -192,7 +192,7 @@ def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
         if not sys.stdin.isatty():
             return
         answer = input("Let Hermes watch this account? It checks for new changes every 5 minutes, reads only, "
-                       "and uses no model tokens. [y/N] ").strip().lower()
+                       "and wakes the agent only for what needs you. [y/N] ").strip().lower()
         if answer not in ("y", "yes"):
             print(f"Not watching. Turn it on anytime: hermes connectors watch {app}{'/' + alias if alias else ''} on")
             return

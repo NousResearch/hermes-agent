@@ -1,0 +1,101 @@
+"""``hermes awareness status``: what watching cost in the last 24 hours, per watched account.
+
+Counts come from ``awareness_events`` (one row per tick, triage batch, wake, cap hold and digest, per
+account) and the queue; cost is the usage each model call recorded for itself: triage and digest aux
+calls in state.db under the awareness session, a wake's turn cost from its own run result. A call
+shared by several accounts is split by each account's share of its items.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Optional
+
+from awareness import queue
+
+__all__ = ["AccountStatus", "StatusReport", "status_report"]
+
+
+@dataclass
+class AccountStatus:
+    account: str
+    seen: int = 0
+    filtered: int = 0
+    queued: int = 0
+    triage_calls: set = field(default_factory=set)
+    wakes: set = field(default_factory=set)
+    cap_holds: int = 0
+    notices: int = 0
+    cost_usd: float = 0.0
+
+
+@dataclass(frozen=True)
+class StatusReport:
+    accounts: tuple[AccountStatus, ...]
+    triage_calls: int
+    wakes: int
+    wakes_today: int
+    digest_cost_usd: float
+    total_cost_usd: float
+    waiting: int
+    in_digest: int
+
+
+def _tick(row: AccountStatus, event: dict) -> None:
+    row.seen += int(event["items"])
+    row.filtered += int(event["filtered"])
+
+
+def _cap_hold(row: AccountStatus, event: dict) -> None:
+    row.cap_holds += int(event["items"])
+
+
+def _notice(row: AccountStatus, event: dict) -> None:
+    row.notices += 1
+
+
+# event kind -> how it counts on its account's row (cost is summed for every kind).
+_COUNT = {
+    "tick": _tick,
+    "triage": lambda row, event: row.triage_calls.add(event["ref"]),
+    "triage_failed": lambda row, event: row.triage_calls.add(event["ref"]),
+    "wake": lambda row, event: row.wakes.add(event["ref"]),
+    "cap_hold": _cap_hold,
+    "notice": _notice,
+}
+
+
+def status_report(*, now: Optional[datetime] = None) -> StatusReport:
+    from awareness.consent import watched_accounts
+    from awareness.settings import local_day_start
+    from hermes_time import now as _hermes_now
+
+    now = now or _hermes_now()
+    since = (now - timedelta(hours=24)).isoformat()
+    rows: dict[str, AccountStatus] = {a.key: AccountStatus(a.key) for a in watched_accounts()}
+    events = queue.events_since(since)
+    digest_cost = 0.0
+    for event in events:
+        kind, account = event["kind"], event["account"]
+        if not account:
+            digest_cost += float(event["cost_usd"] or 0.0) if kind == "digest" else 0.0
+            continue
+        row = rows.setdefault(account, AccountStatus(account))
+        row.cost_usd += float(event["cost_usd"] or 0.0)
+        count = _COUNT.get(kind)
+        if count is not None:
+            count(row, event)
+    for account, n in queue.count_changes_since(since).items():
+        rows.setdefault(account, AccountStatus(account)).queued = n
+    day = local_day_start(now).isoformat()
+    wakes_today = len({e["ref"] for e in queue.events_since(day) if e["kind"] == "wake"})
+    accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
+    calls = set().union(*(r.triage_calls for r in accounts))
+    wakes = set().union(*(r.wakes for r in accounts))
+    return StatusReport(
+        accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
+        digest_cost_usd=digest_cost, total_cost_usd=digest_cost + sum(r.cost_usd for r in accounts),
+        waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
+        in_digest=len(queue.list_in_states(queue.ChangeState.digest)))

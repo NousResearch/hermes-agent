@@ -21,8 +21,9 @@ from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 __all__ = [
-    "Change", "ChangeSource", "ChangeState", "QueuedChange",
-    "commit_tick", "drain_changes", "list_changes", "read_cursor",
+    "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
+    "commit_tick", "count_changes_since", "drain_changes", "events_since", "list_changes",
+    "list_in_states", "read_cursor", "record_event", "set_states", "take_for_triage",
 ]
 
 _lock = threading.RLock()
@@ -34,8 +35,30 @@ class ChangeSource(str, Enum):
 
 
 class ChangeState(str, Enum):
+    """``new`` (queued) -> ``drained`` (taken by triage) -> ``wake`` (needs you now, waiting for its
+    window) | ``digest`` | ``ignored``; a ``wake`` row ends ``woken`` (a wake told the user) or moves
+    to ``digest`` (held by the daily cap); a ``digest`` row ends ``digested``."""
+
     new = "new"
     drained = "drained"
+    wake = "wake"
+    digest = "digest"
+    ignored = "ignored"
+    woken = "woken"
+    digested = "digested"
+
+
+class Verdict(str, Enum):
+    needs_now = "needs_now"
+    digest = "digest"
+    ignore = "ignore"
+
+
+class Held(str, Enum):
+    """Why a needs_now item went to the digest instead of a wake."""
+
+    cap = "cap"
+    triage_unavailable = "triage_unavailable"
 
 
 @dataclass(frozen=True)
@@ -58,12 +81,26 @@ class QueuedChange:
     received_at: str
     source: ChangeSource
     state: ChangeState
+    verdict: Optional[Verdict] = None
+    reason: str = ""
+    held: Optional[Held] = None
+    triaged_at: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> QueuedChange:
         return cls(account=row["account"], app=row["app"], item_id=row["item_id"], kind=row["kind"],
                    summary=json.loads(row["summary"] or "{}"), received_at=row["received_at"],
-                   source=ChangeSource(row["source"]), state=ChangeState(row["state"]))
+                   source=ChangeSource(row["source"]), state=ChangeState(row["state"]),
+                   verdict=Verdict(row["verdict"]) if row["verdict"] else None, reason=row["reason"] or "",
+                   held=Held(row["held"]) if row["held"] else None, triaged_at=row["triaged_at"])
+
+    @property
+    def sender(self) -> str:
+        return self.summary.get("from") or self.summary.get("organizer") or self.summary.get("user") or ""
+
+    @property
+    def title(self) -> str:
+        return self.summary.get("subject") or self.summary.get("title") or self.summary.get("text") or ""
 
 
 def _db_path() -> Path:
@@ -74,6 +111,8 @@ def _db_path() -> Path:
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
+    from hermes_cli.sqlite_util import add_column_if_missing
+
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_changes (
              account     TEXT NOT NULL,
@@ -86,7 +125,21 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              state       TEXT NOT NULL DEFAULT 'new',
              PRIMARY KEY (account, item_id)
            )""")
+    for column in ("verdict", "reason", "held", "triaged_at", "handled_at"):
+        add_column_if_missing(conn, "awareness_changes", column, f"{column} TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_changes_state ON awareness_changes(state)")
+    # What the awareness pipeline did, for `hermes awareness status` (one row per event and account).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_events (
+             at       TEXT NOT NULL,
+             kind     TEXT NOT NULL,
+             account  TEXT NOT NULL DEFAULT '',
+             items    INTEGER NOT NULL DEFAULT 0,
+             filtered INTEGER NOT NULL DEFAULT 0,
+             cost_usd REAL NOT NULL DEFAULT 0,
+             ref      TEXT NOT NULL DEFAULT ''
+           )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_awareness_events_at ON awareness_events(at)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_cursors (
              account    TEXT PRIMARY KEY,
@@ -159,3 +212,71 @@ def drain_changes(*, limit: int = 100) -> list[QueuedChange]:
                          [(row["account"], row["item_id"]) for row in rows])
     return [replace(QueuedChange.from_row(row), state=ChangeState.drained) for row in rows]
 
+
+
+def take_for_triage(*, limit: int = 50) -> list[QueuedChange]:
+    """The next triage batch: rows a crashed earlier tick left ``drained``, then ``new`` ones (marked
+    ``drained`` in the same transaction, so two ticks never triage the same row)."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            """SELECT * FROM awareness_changes WHERE state IN ('drained', 'new')
+               ORDER BY CASE state WHEN 'drained' THEN 0 ELSE 1 END, received_at, rowid LIMIT ?""",
+            (int(limit),)).fetchall()
+        conn.executemany("UPDATE awareness_changes SET state='drained' WHERE account=? AND item_id=?",
+                         [(row["account"], row["item_id"]) for row in rows])
+    return [replace(QueuedChange.from_row(row), state=ChangeState.drained) for row in rows]
+
+
+@dataclass(frozen=True)
+class StateChange:
+    account: str
+    item_id: str
+    state: ChangeState
+    verdict: Optional[Verdict] = None
+    reason: Optional[str] = None
+    held: Optional[Held] = None
+
+
+def set_states(changes: Sequence[StateChange], *, triaged: bool = False) -> None:
+    """Move rows to their next state in one transaction; ``verdict``/``reason``/``held`` left None keep
+    the stored value. ``triaged`` stamps ``triaged_at`` (the start of a needs_now item's window)."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        conn.executemany(
+            """UPDATE awareness_changes SET state=?, verdict=COALESCE(?, verdict), reason=COALESCE(?, reason),
+                      held=COALESCE(?, held), triaged_at=CASE WHEN ? THEN ? ELSE triaged_at END, handled_at=?
+               WHERE account=? AND item_id=?""",
+            [(c.state.value, c.verdict.value if c.verdict else None, c.reason,
+              c.held.value if c.held else None, int(triaged), now, now, c.account, c.item_id) for c in changes])
+
+
+def list_in_states(*states: ChangeState, limit: int = 500) -> list[QueuedChange]:
+    marks = ",".join("?" for _ in states)
+    with _transaction() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM awareness_changes WHERE state IN ({marks}) ORDER BY received_at, rowid LIMIT ?",
+            (*(s.value for s in states), int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int = 0, cost_usd: float = 0.0,
+                 ref: str = "") -> None:
+    with _transaction() as conn:
+        conn.execute("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref))
+
+
+def events_since(since_iso: str) -> list[dict]:
+    """Events at or after ``since_iso`` (compared as instants: stored stamps carry their offset)."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_events WHERE julianday(at) >= julianday(?) ORDER BY at",
+                            (since_iso,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def count_changes_since(since_iso: str) -> dict[str, int]:
+    with _transaction() as conn:
+        rows = conn.execute("SELECT account, COUNT(*) AS n FROM awareness_changes "
+                            "WHERE julianday(received_at) >= julianday(?) GROUP BY account", (since_iso,)).fetchall()
+    return {row["account"]: int(row["n"]) for row in rows}

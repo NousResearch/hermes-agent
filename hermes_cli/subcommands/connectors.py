@@ -35,7 +35,7 @@ def build_connectors_parser(subparsers) -> None:
     watch = actions.add_parser(
         "watch", help="Let Hermes watch an account for changes, or stop",
         description="Turn change watching on or off for one account. A watched account is checked every "
-                    "5 minutes by a built-in scheduled job that reads only and uses no model tokens. "
+                    "5 minutes by a built-in scheduled job that reads only; the auxiliary model sorts what changed. "
                     "ACCOUNT is <app>, <app>/<account name>, or mcp:<server>.")
     watch.add_argument("account", help="For example gmail, gmail/work or mcp:mail")
     watch.add_argument("state", choices=("on", "off"), help="on to watch, off to stop")

@@ -1,6 +1,7 @@
 """Awareness: Hermes noticing what changes in the accounts the user lets it watch.
 
-This package is the transport half: nothing here calls a model.
+The transport half calls no model; the budget half calls the auxiliary model once per triage batch
+and once per digest, and wakes the main model only through ``rationing``.
 
 - ``consent``: which accounts this profile agreed to have watched (``tools.connectors.watch``).
 - ``queue``: the per-profile change queue and watcher cursors, in ``cron/executions.db``;
@@ -9,6 +10,15 @@ This package is the transport half: nothing here calls a model.
 - ``filters``: the free per-app rule table applied before anything is queued.
 - ``pull``: one watcher tick (read, filter, queue, then advance the cursor).
 - ``watch_jobs``: one built-in ``no_agent`` cron job per watched account, and its runner.
+- ``settings``: the ``awareness:`` config section (window, daily cap, digest time, quiet hours).
+- ``triage``: one aux call per batch sorting items into needs_now / digest / ignore.
+- ``rationing``: the coalescing window, the daily wake cap and quiet hours, as a pure decision.
+- ``session``: the profile's one long-lived awareness session and where it speaks (Inbox / home).
+- ``wake``: one read-only turn of that session on a batch the rationing let through.
+- ``notices``: broken watchers told to the user once, through the cron incidents throttle.
+- ``digest``: the daily message from everything that waited (one aux call).
+- ``pipeline``: the built-in ``Awareness`` and ``Awareness digest`` jobs that run the above.
+- ``status``: the last 24 hours per account for ``hermes awareness status``.
 """
 
 from __future__ import annotations

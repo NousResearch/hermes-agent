@@ -96,7 +96,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
 | `hermes connectors` | List, connect, rename and disconnect hosted connector accounts; `call` runs one read-only app tool for scripts; `watch` turns an account's change watcher on or off. |
-| `hermes awareness` | Inspect the change queue the account watchers fill. |
+| `hermes awareness` | Inspect the change queue the account watchers fill, and what watching cost. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
@@ -1790,12 +1790,15 @@ script of profile `work` uses `work`'s accounts and MCP servers.
 
 ```bash
 hermes awareness queue [--all] [--limit N] [--drain] [--json]
+hermes awareness status [--json]
 ```
 
 Shows the change queue the [account watchers](../user-guide/features/watching-accounts.md) fill: new
 mail, calendar changes and Slack messages from the accounts you watch, oldest first, then each
 account's cursor. `--all` includes changes already handed on; `--drain` hands the listed new changes
-on (marks them drained), the step triage performs.
+on (marks them drained) to the next triage. `status` prints, per watched account, the last 24 hours:
+changes seen, filtered, queued, triage calls, wakes, items the daily cap held back, broken-watcher
+notices and model cost, plus wakes used today against `awareness.max_wakes_per_day`.
 
 ## `hermes plugins`
 

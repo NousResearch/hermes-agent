@@ -2526,6 +2526,17 @@ export type VaultKind = 'login' | 'payment' | 'address'
 export interface VaultAddResult {
   id: string
 }
+/** A field left out keeps its stored value; ``secret`` is partial (a blank password keeps the saved one). ``kind`` is fixed at creation. The result carries only the id. */
+export interface VaultUpdateParams {
+  profile?: string | null
+  id?: string | null
+  label?: string | null
+  origin?: string | null
+  secret?: Record<string, unknown> | null
+}
+export interface VaultUpdateResult {
+  id: string
+}
 export interface VaultRemoveParams {
   profile?: string | null
   id?: string | null
@@ -7152,6 +7163,8 @@ export interface RpcMethods {
   'vault.sources': { params: ProfileParams; result: VaultSourcesResult }
   /** Unlock a password manager for this session with its master password. */
   'vault.unlock': { params: VaultUnlockParams; result: VaultUnlockResult }
+  /** Edit a local vault item in place (fields left out keep their stored values). */
+  'vault.update': { params: VaultUpdateParams; result: VaultUpdateResult }
   /** Best known verification evidence for a cwd/session; read-only, never runs checks. */
   'verification.status': { params: VerificationStatusParams; result: VerificationStatusResult }
   /** VAD-bounded push-to-talk; the transcript arrives as a voice.transcript event. */
@@ -7432,6 +7445,7 @@ export const RPC_METHODS = [
   'vault.source.set',
   'vault.sources',
   'vault.unlock',
+  'vault.update',
   'verification.status',
   'voice.record',
   'voice.toggle',

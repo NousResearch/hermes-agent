@@ -4633,6 +4633,24 @@
       }
     },
     {
+      "name": "vault.update",
+      "summary": "Edit a local vault item in place (fields left out keep their stored values).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VaultUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VaultUpdateResult"
+        }
+      }
+    },
+    {
       "name": "verification.status",
       "summary": "Best known verification evidence for a cwd/session; read-only, never runs checks.",
       "params": [
@@ -50899,6 +50917,89 @@
           "name"
         ],
         "title": "VaultUnlockResult",
+        "type": "object"
+      },
+      "VaultUpdateParams": {
+        "additionalProperties": false,
+        "description": "A field left out keeps its stored value; ``secret`` is partial (a blank password keeps the\nsaved one). ``kind`` is fixed at creation. The result carries only the id.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secret"
+          }
+        },
+        "title": "VaultUpdateParams",
+        "type": "object"
+      },
+      "VaultUpdateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VaultUpdateResult",
         "type": "object"
       },
       "VerificationEvidenceRow": {

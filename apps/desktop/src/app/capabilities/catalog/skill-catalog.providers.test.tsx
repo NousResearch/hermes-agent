@@ -299,6 +299,78 @@ it('renders the provider load-more under the Team skills shelf, not above the pa
   expect(screen.getAllByRole('button', { name: 'Load more Team skills' })).toHaveLength(1)
 })
 
+// The provider "Load more" follows its rows into every view: the filtered card views (a search, the
+// Team source facet), the list column, and only for the provider sources the source facet keeps.
+const providerMore = () => screen.queryAllByRole('button', { name: 'Load more Team skills' }) as HTMLButtonElement[]
+
+const afterLastArticle = (button: HTMLElement) => {
+  const articles = screen.getAllByRole('article')
+
+  return Boolean(articles[articles.length - 1].compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING)
+}
+
+it('searched cards end with one provider load-more below the rows', async () => {
+  render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} query="example" renderInstalledDetail={() => null} skills={[]} /></QueryClientProvider>)
+  await teamCard()
+  await waitFor(() => expect(providerMore()).toHaveLength(1))
+  expect(providerMore()[0].closest('[data-catalog-section]')).toBeNull()
+  expect(providerMore()[0].closest('[data-catalog-cards]')).not.toBeNull()
+  expect(afterLastArticle(providerMore()[0])).toBe(true)
+})
+
+it('the Team source facet ends with one provider load-more that leaves with the last page', async () => {
+  const { container } = setup()
+  await teamCard()
+  const shelf = container.querySelector(`[data-catalog-section="${source.id}"]`)!
+  fireEvent.click(within(shelf as HTMLElement).getByRole('button', { name: source.label }))
+  await waitFor(() => expect(container.querySelector('[data-catalog-section]')).toBeNull())
+  await waitFor(() => expect(providerMore()).toHaveLength(1))
+  expect(afterLastArticle(providerMore()[0])).toBe(true)
+  fireEvent.click(providerMore()[0])
+  await screen.findByRole('button', { name: pageTwo.results[0].name })
+  await waitFor(() => expect(providerMore()).toHaveLength(0))
+})
+
+it('the list view ends its list column with one provider load-more', async () => {
+  $catalogCardView.set(false)
+  setup()
+  await waitFor(() => expect(providerMore()).toHaveLength(1))
+  expect(providerMore()[0].closest('[data-catalog-list]')).not.toBeNull()
+})
+
+it('a held next page disables the shelf load-more and a second click sends no second cursor request', async () => {
+  const original = api.getMockImplementation()!
+  let release: (value: unknown) => void = () => undefined
+  api.mockImplementation((request: { path: string }) => request.path.startsWith('/api/skills/hub/search') && request.path.includes('cursor=')
+    ? new Promise(resolve => { release = resolve }) : original(request))
+  setup()
+  await teamCard()
+  await waitFor(() => expect(providerMore()).toHaveLength(1))
+  fireEvent.click(providerMore()[0])
+  const cursorRequests = () => api.mock.calls.filter(([request]) => request.path.includes('cursor=')).length
+  await waitFor(() => expect(cursorRequests()).toBe(1))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  const held = providerMore()
+  expect(held).toHaveLength(1)
+  expect(held[0].disabled).toBe(true)
+  held.forEach(button => fireEvent.click(button))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(cursorRequests()).toBe(1)
+  await act(async () => { release(pageTwo) })
+  await screen.findByRole('button', { name: pageTwo.results[0].name })
+})
+
+it('a public-only source facet shows no provider load-more', async () => {
+  setup()
+  await teamCard()
+  await waitFor(() => expect(providerMore()).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Github' }))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(screen.getAllByRole('article').length).toBeGreaterThan(0)
+  expect(providerMore()).toHaveLength(0)
+})
+
 it('browses subsequent provider pages without hiding the later rows', async () => {
   setup()
   await teamCard()

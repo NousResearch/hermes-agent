@@ -1,0 +1,288 @@
+"""``client.hello`` — the post-upgrade handshake folded into ONE round trip (``gateway/session_hello``).
+
+The authority serves it because the replay it batches is owner state: every window comes from the
+connection's own ``session.events.since``, so ``truncated`` / ``snapshot_required`` / epoch rules and
+the reconnect bookkeeping behind them are unchanged. These tests pin the FOLD: one answer carrying the
+capabilities result (the same seam ``client.capabilities`` uses), the skin etag the ready frame
+carried, one window per watermark and the deduped open requests — and a per-session refusal that
+costs only that session's window.
+"""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from persistence.core.errors import AuthorityRefusal
+
+
+class _Transport:
+    """What the fold reads and advertises on: the skin etag the ready frame carried."""
+
+    def __init__(self, skin_etag="etag-1"):
+        self.skin_etag = skin_etag
+
+
+class _Connection:
+    """An authority connection with a canned ``events_since``: the only replay the fold may use."""
+
+    def __init__(self, windows):
+        self.transport = _Transport()
+        self.actor = SimpleNamespace(profile_id="owned")
+        self.calls = []
+        self._windows = windows
+
+    async def events_since(self, ref, params):
+        self.calls.append((ref.session_id, dict(params)))
+        window = self._windows.get(ref.session_id)
+        if window is None:
+            raise AuthorityRefusal("not_found")
+        return window
+
+
+def _window(events=(), latest=0, truncated=False, open_requests=()):
+    return {"events": list(events), "latest_seq": latest, "last_sequence": latest, "epoch": "proc-1",
+            "replay_epoch": "proc-1", "truncated": truncated, "snapshot_required": truncated,
+            "count": len(events), "open_requests": list(open_requests)}
+
+
+def _contract():
+    from tui_gateway.contracts.registry import CANONICAL_METHODS
+    return CANONICAL_METHODS["client.hello"]
+
+
+@pytest.mark.asyncio
+async def test_the_fold_answers_every_watermark_capabilities_and_the_skin_etag_in_one_result():
+    from gateway import session_hello
+
+    frame = {"type": "message.complete", "session_id": "s1", "seq": 6, "payload": {}, "replay_epoch": "proc-1"}
+    connection = _Connection({
+        "s1": _window([frame], latest=6,
+                      open_requests=[{"id": "srq-1", "method": "approval", "params": {"session_id": "s1"}}]),
+        "s2": _window(latest=7, open_requests=[{"id": "srq-1", "method": "approval", "params": {"session_id": "s2"}},
+                                               {"id": "srq-2", "method": "clarify", "params": {"session_id": "s2"}}]),
+    })
+    result = await session_hello.hello(connection, None, {
+        "capabilities": {"server_requests": True},
+        "replay_epoch": "proc-1",
+        "watermarks": {"s1": 4, "s2": 7},
+        "session_epochs": {"s2": "sid-epoch"},
+    })
+
+    # One cursor per session, with that session's own epoch as the qualifier (never the process one).
+    assert connection.calls == [("s1", {"last_seen": 4}), ("s2", {"last_seen": 7, "replay_epoch": "sid-epoch"})]
+    assert [window["session_id"] for window in result["per_session_replay"]] == ["s1", "s2"]
+    assert result["per_session_replay"][0]["events"] == [frame]
+    assert result["per_session_replay"][0]["open_requests"] is None  # the union is the answer's own field
+    assert result["skin_etag"] == "etag-1"
+    assert result["capabilities_result"]["declines_not_shown"] is True
+    assert result["capabilities_result"]["canonical_clarify_batch"] is True
+    assert result["capabilities_result"]["project_sessions_paging"] is True
+    # Every open request, once, across the replayed sessions.
+    assert [request["id"] for request in result["open_requests"]] == ["srq-1", "srq-2"]
+    _contract().result.model_validate(result)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_session_costs_only_its_own_window():
+    from gateway import session_hello
+
+    connection = _Connection({"s2": _window(latest=7)})
+    result = await session_hello.hello(connection, None, {"watermarks": {"s1": 4, "s2": 7}})
+
+    refused, answered = (result["per_session_replay"][0], result["per_session_replay"][1])
+    assert (refused["session_id"], refused["error"]) == ("s1", "not_found")
+    assert refused["events"] == [] and refused["truncated"] is False
+    assert (answered["session_id"], answered["error"]) == ("s2", None)
+    assert answered["latest_seq"] == 7
+    _contract().result.model_validate(result)
+
+
+@pytest.mark.asyncio
+async def test_a_bad_cursor_is_refused_per_session_without_asking_the_owner():
+    from gateway import session_hello
+
+    connection = _Connection({})
+    result = await session_hello.hello(connection, None, {"watermarks": {"s1": -1}})
+
+    assert connection.calls == []
+    assert (result["per_session_replay"][0]["session_id"], result["per_session_replay"][0]["error"]) == \
+        ("s1", "invalid_params")
+    _contract().result.model_validate(result)
+
+
+@pytest.mark.asyncio
+async def test_a_cold_watermarkless_hello_still_answers():
+    """No watermarks (a first connect): the fold is still the connection's ONE handshake round trip."""
+    from gateway import session_hello
+
+    connection = _Connection({})
+    result = await session_hello.hello(connection, None, {})
+
+    assert result["per_session_replay"] == [] and result["open_requests"] == []
+    assert result["capabilities_result"]["server_requests"]  # the answer clients gate on
+    _contract().result.model_validate(result)
+
+
+def test_a_restart_wait_still_admits_the_folded_handshake():
+    """An interactive socket reconnecting during a restart's after-turn wait may read replay and
+    apply capabilities with ``session.events.since``; the fold of those two must be admitted too."""
+    from gateway.drain_control import RESTART_WAIT_WS_METHODS
+
+    assert {"client.hello", "session.events.since"} <= RESTART_WAIT_WS_METHODS
+
+
+# ── Through the native socket's real dispatch: the shared capabilities seam ──────────────────────
+
+
+async def _request(connection, transport, rid, method, params):
+    from tests.waiting import async_wait_until
+    from tui_gateway.ws import _dispatch_request
+
+    request = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+    reply = await _dispatch_request(connection, request, method, transport)
+    if reply is None:
+        def written():
+            return next((f for f in transport.frames if isinstance(f, dict) and f.get("id") == rid), None)
+        await async_wait_until(written, timeout=20)
+        reply = written()
+    return reply
+
+
+@pytest.mark.asyncio
+async def test_hello_and_client_capabilities_answer_and_apply_the_same_declaration(tmp_path, monkeypatch):
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection
+    from tui_gateway import server_requests
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    try:
+        declaration = {"server_requests": True, "client": {"name": "hermes-webapp", "kind": "webapp"}}
+        hello = await _request(connection, peer, 1, "client.hello", {"capabilities": declaration})
+        assert "result" in hello, hello
+        assert peer.client_identity == {"name": "hermes-webapp", "kind": "webapp"}
+        assert peer in server_requests._answering_clients
+        capabilities = await _request(connection, peer, 2, "client.capabilities", declaration)
+        assert "result" in capabilities, capabilities
+        assert hello["result"]["capabilities_result"] == capabilities["result"]
+        assert capabilities["result"]["client_activity"] is True
+        assert capabilities["result"]["project_sessions_paging"] is True
+    finally:
+        server_requests.forget(peer)
+        await connection.close()
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [{"name": "Hermes"}, {"name": "x", "version": "v 1"}])
+async def test_a_malformed_client_in_the_hello_is_refused_before_anything_applies(tmp_path, monkeypatch, bad):
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection
+    from tui_gateway import server_requests
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    try:
+        await _request(connection, peer, 1, "client.capabilities", {"client": {"name": "hermes-desktop"}})
+        refused = await _request(connection, peer, 2, "client.hello",
+                                 {"capabilities": {"server_requests": True, "client": bad}})
+        assert refused["error"]["code"] == 4001, refused
+        assert peer.client_identity == {"name": "hermes-desktop"}
+        assert peer not in server_requests._answering_clients
+    finally:
+        server_requests.forget(peer)
+        await connection.close()
+        await conn.connection.close()
+
+
+# ── The ready frame and gateway.capabilities: advertised per connection ───────────────────────────
+
+
+def _ready_payload(monkeypatch, scope):
+    """``gateway.ready`` and the transport ``handle_ws`` built, for a socket with *scope*."""
+    from gateway import session_controls
+    from tui_gateway import server, ws as ws_mod
+
+    class FakeConnection:
+        def __init__(self, authority, transport, identity, operator=False):
+            self.actor = type("Actor", (), {"capabilities": frozenset(), "profile_id": "p"})()
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(session_controls, "AuthorityConnection", FakeConnection)
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "resolve_skin", lambda: {"name": "slate", "colors": {"a": "#fff"}})
+    transports = []
+    real = ws_mod.WSTransport
+
+    def capture(*args, **kwargs):
+        transports.append(real(*args, **kwargs))
+        return transports[-1]
+
+    monkeypatch.setattr(ws_mod, "WSTransport", capture)
+    sent = []
+
+    class FakeWS:
+        async def accept(self, **_kw):
+            pass
+
+        async def send_text(self, line):
+            sent.extend(json.loads(part) for part in line.splitlines() if part.strip())
+
+        async def receive_text(self):
+            raise ws_mod._WebSocketDisconnect()
+
+        async def close(self, **_kw):
+            pass
+
+    FakeWS.scope = scope
+    asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u"}))
+    return sent[0]["params"]["payload"], transports[0]
+
+
+def test_the_ready_frame_advertises_the_fold_and_the_skin_etag_per_connection(monkeypatch):
+    from tui_gateway import server
+    from tui_gateway.change_watcher import skin_etag
+
+    expected = skin_etag({"name": "slate", "colors": {"a": "#fff"}})
+    assert expected
+    owned, owned_transport = _ready_payload(monkeypatch, {"hermes.session_authority": object()})
+    assert (owned["resumed_handshake"], owned["skin_etag"]) == (True, expected)
+    assert (owned_transport.has_session_authority, owned_transport.skin_etag) == (True, expected)
+    plain, plain_transport = _ready_payload(monkeypatch, {})
+    assert (plain["resumed_handshake"], plain["skin_etag"]) == (False, expected)
+    assert plain_transport.has_session_authority is False
+
+    def capabilities(transport):
+        reply = server.dispatch({"jsonrpc": "2.0", "id": 1, "method": "gateway.capabilities", "params": {}}, transport)
+        return reply["result"]["resumed_handshake"]
+
+    assert (capabilities(owned_transport), capabilities(plain_transport)) == (True, False)
+
+
+# ── The skin's content etag: resolved once per skin state ─────────────────────────────────────────
+
+
+def test_the_skin_is_resolved_once_per_skin_state_and_its_etag_follows_the_content(tmp_path, monkeypatch):
+    from tui_gateway import server
+
+    (tmp_path / "config.yaml").write_text("display: {skin: slate}\n")
+    monkeypatch.setattr(server, "_hermes_home", str(tmp_path))
+    monkeypatch.setattr(server, "_cfg_cache", None)
+    calls = []
+    palette = {"a": "#fff"}
+
+    def resolve():
+        calls.append(1)
+        return {"name": "slate", "colors": dict(palette)}
+
+    monkeypatch.setattr(server, "resolve_skin", resolve)
+    first = server.resolve_skin_with_etag()
+    assert server.resolve_skin_with_etag() == first and len(calls) == 1  # a reconnect reuses it
+    assert first[1] and first[1] == server.skin_etag(first[0])
+
+    # A live colour edit of the active skin's file moves its signature: resolved again, new etag.
+    (tmp_path / "skins").mkdir()
+    (tmp_path / "skins" / "slate.yaml").write_text("name: slate\n")
+    palette["a"] = "#000"
+    edited = server.resolve_skin_with_etag()
+    assert len(calls) == 2 and edited[1] != first[1]
+    assert server.skin_etag({}) == ""

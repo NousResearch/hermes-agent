@@ -25,7 +25,7 @@ import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, isLocalSystemNotice } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, isLocalSystemNotice } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
 function receiptPromptIndex(window: ChatMessage[], receipt: PersistedTurn, before: number): number {
@@ -291,4 +291,86 @@ export function dropPageFoldsCutByTheBoundary(window: ChatMessage[], page: ChatM
   }
 
   return page.some(cut) ? page.filter(message => !cut(message)) : page
+}
+
+const toolCallIds = (message: ChatMessage): string[] =>
+  message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
+
+const flatText = (message: ChatMessage) => chatMessageText(message).trim()
+
+/** The window and the page after {@link keepLiveTurnsCutByTheBoundary}. */
+export interface CutLiveTurns {
+  window: ChatMessage[]
+  page: ChatMessage[]
+}
+
+/**
+ * The live-stream counterpart of {@link dropPageFoldsCutByTheBoundary}. A turn the window
+ * watched live is one settled bubble holding every tool card of the turn and its reply.
+ * When the newest page starts inside that turn, the page's fold carries only the rows from
+ * the boundary on. The bubble addresses at most its final row (a receipt without
+ * `final_assistant_row_id` leaves it none), so the stored-id merge could not pair it with
+ * the page's copy: the old answer drew again at the bottom of the transcript, or the
+ * page's partial copy replaced the bubble and the cards before the boundary were lost
+ * (#162028). The page's copies of the turn (rows inside the receipt, every tool card and
+ * any reply text also on the bubble) go, and the bubble takes its receipt's last row as
+ * its stored slot so it keeps its place in front of the next turn.
+ */
+export function keepLiveTurnsCutByTheBoundary(window: ChatMessage[], page: ChatMessage[]): CutLiveTurns {
+  const pageRows = page.flatMap(transcriptRowIds)
+
+  if (!pageRows.length) {
+    return { window, page }
+  }
+
+  const pageFirst = Math.min(...pageRows)
+  const dropped = new Set<ChatMessage>()
+  const slots = new Map<number, number>()
+
+  window.forEach((message, index) => {
+    const bounds = message.role === 'assistant' && !message.pending ? receiptBounds(message) : null
+
+    // Only a turn that began before the page, on a bubble addressing nothing but its final row.
+    if (!bounds || bounds.first >= pageFirst || transcriptRowIds(message).some(id => id !== bounds.last)) {
+      return
+    }
+
+    const cards = new Set(toolCallIds(message))
+
+    const copies = page.filter(candidate => {
+      if (candidate.role !== 'assistant') {
+        return false
+      }
+
+      const rows = transcriptRowIds(candidate)
+
+      // Stored rows inside the receipt are the turn's own rows, whatever the page renders.
+      if (rows.length) {
+        return rows.every(id => id >= bounds.first && id <= bounds.last)
+      }
+
+      // A fold of tool rounds with no reply carries no stored id: its cards are its identity.
+      const candidateCards = toolCallIds(candidate)
+
+      return candidateCards.length > 0 && !flatText(candidate) && candidateCards.every(id => cards.has(id))
+    })
+
+    if (copies.length) {
+      copies.forEach(copy => dropped.add(copy))
+      slots.set(index, bounds.last)
+    }
+  })
+
+  if (!dropped.size) {
+    return { window, page }
+  }
+
+  return {
+    window: window.map((message, index) => {
+      const slot = slots.get(index)
+
+      return slot === undefined || message.rowId === slot ? message : { ...message, rowId: slot }
+    }),
+    page: page.filter(message => !dropped.has(message))
+  }
 }

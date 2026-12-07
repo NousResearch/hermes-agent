@@ -1453,7 +1453,8 @@ class LocalEnvironment(BaseEnvironment):
         from hermes_cli.plugins_session_env import session_env_names
         # Strip keys match in any case (``_filter_secret_env``), so exclude the env's own spellings too.
         folded = {k.upper() for k in _plugin_terminal_env_strip_keys()}
-        live = {n for n in (os.environ | self.env) if isinstance(n, str) and n.upper() in folded}
+        env = os.environ | (getattr(self, "env", None) or {})  # absent on bare test doubles (__new__)
+        live = {n for n in env if isinstance(n, str) and n.upper() in folded}
         declared = (n for n in _home_declared_key_env() | folded | live
                     if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))

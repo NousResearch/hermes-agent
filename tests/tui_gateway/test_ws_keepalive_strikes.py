@@ -336,7 +336,6 @@ def test_a_transport_without_sansio_keepalive_keeps_its_own_ping_verdict(caplog)
     fallback must SAY SO: one WARNING naming the uvicorn version, not a silent downgrade.
     """
     import uvicorn.protocols.websockets.auto as auto_mod
-    import uvicorn.protocols.websockets.websockets_sansio_impl as sansio_mod
     from hermes_cli import web_server_keepalive as keepalive
     from uvicorn.protocols.websockets.websockets_impl import WebSocketProtocol as _Legacy
 
@@ -349,8 +348,7 @@ def test_a_transport_without_sansio_keepalive_keeps_its_own_ping_verdict(caplog)
         with _swapped(auto_mod, "AutoWebSocketsProtocol", _Legacy):
             assert strike_keepalive_protocol((20.0, 20.0)) == "auto"
         # Arm 2: auto IS sansio, but that sansio has no keepalive hooks to override (the floor).
-        with _swapped(sansio_mod, "WebSocketsSansIOProtocol", _SansioPreKeepalive), \
-                _swapped(auto_mod, "AutoWebSocketsProtocol", _SansioPreKeepalive):
+        with _swapped(auto_mod, "AutoWebSocketsProtocol", _SansioPreKeepalive):
             assert strike_keepalive_protocol((20.0, 20.0)) == "auto"
         # Warn-once: one static verdict per uvicorn install, not one per listener build.
         warnings = [r for r in caplog.records

@@ -48,6 +48,7 @@ class AccountListing:
     error: Optional[str] = None
     error_code: Optional[str] = None
     loading: bool = False
+    seq: int = 0
 
 
 _listings: dict[str, AccountListing] = {}
@@ -152,7 +153,7 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     if accounts.is_held(account):
         no_scope.pop(account.id, None)
         _store_if_newest(account.id, seq, AccountListing(machines=machines, org=body.get("org") or account.org,
-                                                         listed_at=time.time()))
+                                                         listed_at=time.time(), seq=seq))
     return account
 
 
@@ -302,10 +303,22 @@ def reconnect(account: Account, session: Session, machine_id: str, is_self: Self
     owner_id = accounts.listed_id(account)
     sync.clear_disconnected((account.id, owner_id), machine_id)
     entry = listing(owner_id)
-    if entry.listed_at is not None and any(m.get("id") == machine_id for m in entry.machines):
+    target = next((m for m in entry.machines if m.get("id") == machine_id), None)
+    if entry.listed_at is not None and target is not None:
         team = ((entry.org or account.org or {}).get("name")) or ""
-        sync.reconcile(sync.Listing(owner_id, team, entry.machines), is_self.matches,
-                       lambda: accounts.is_held(account))
+        applied = False
+
+        def _still_fresh() -> bool:
+            nonlocal applied
+            applied = accounts.is_held(account) and _land(owner_id, entry.seq)
+            return applied
+
+        reg = sync.reconcile(sync.Listing(owner_id, team, (target,)), is_self.matches, _still_fresh)
+        if not applied and accounts.is_held(account) and not any(
+            c.get("cloudAccountId") == owner_id and c.get("cloudMachineId") == machine_id
+            for c in reg["connections"]
+        ):
+            relist_now(account, session, is_self)
     else:
         relist_now(account, session, is_self)
     return build(is_self)

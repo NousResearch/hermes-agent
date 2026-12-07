@@ -1548,7 +1548,7 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     bare ``_check_gateway_running`` reports "running" for every home we serve — standing us down
     from all of them and stopping cron host-wide.
     """
-    from gateway.run_sessions_only import running_gateway_is_sessions_only as sessions_only  # it runs no ticker
+    from gateway.run_sessions_only import owner_is_sessions_only as sessions_only  # it runs no ticker
     from gateway.status import get_running_pid, resolve_gateway_liveness
     try:
         liveness = resolve_gateway_liveness(

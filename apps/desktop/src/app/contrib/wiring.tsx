@@ -15,7 +15,6 @@ import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { StartupOverlay } from '@/components/boot-failure-overlay'
-import { ConfirmHost } from '@/components/confirm-host'
 import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dialog'
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
@@ -25,6 +24,7 @@ import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
 import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
+import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
@@ -106,7 +106,13 @@ import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
 import { ModelPickerOverlay } from '../model-picker-overlay'
 import { ModelVisibilityOverlay } from '../model-visibility-overlay'
-import { mainChatOccupied, openSession, openSessionFromPicker } from '../open-session'
+import {
+  mainChatOccupied,
+  openSession,
+  openSessionFromPicker,
+  type OpenSessionNavigate,
+  promoteSessionToMain
+} from '../open-session'
 import { AgentsFrameFallback, PageFrameFallback, SettingsFrameFallback } from '../overlays/page-frame-fallback'
 import {
   AgentsView,
@@ -379,6 +385,64 @@ function CommandCenterOverlay({
     <Suspense fallback={<PageFrameFallback frame="page" onClose={props.onClose} />}>
       <CommandCenterView {...props} />
     </Suspense>
+  )
+}
+
+// One owner-aware door for "open a stored session from a list row" — the
+// sessions sidebar, the Cron page's run history and the command center all
+// funnel here. The clicked ROW is the identity, not its bare id: two
+// profiles can hold twins with the same stored id (#92454), and an id-only
+// resume resolves against whichever cached row is found first — the user
+// clicks a row previewing profile A (or a cron run served by an SSH backend)
+// and the resume dials the ambient backend instead, so the transcript never
+// loads (#82527). Pin the row's own (connection, profile) as the resume owner
+// before navigating; untagged rows (single-profile installs and the legacy
+// primary-SSH path) keep the ambient/id-only path. Clear any stale explicit
+// hint first: older builds incorrectly persisted those rows as `local`,
+// which made a remote session click switch to the Mac backend and fail with
+// "session not found".
+function openStoredSessionFromWiring(
+  sessionId: string,
+  session: SessionInfo | undefined,
+  navigate: OpenSessionNavigate,
+  runtimeIdByStoredSessionId: Map<string, string>
+): void {
+  // An omitted row still has durable metadata in the unified list; resolve it
+  // before deciding the owner and whether a speculative read is safe.
+  const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
+  const ownerRoute = sessionOwnerRouteFromRow(listedRow)
+  const hasExplicitOwner = Boolean(ownerRoute)
+  const alreadyWarm = runtimeIdByStoredSessionId.has(sessionId)
+  const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+
+  // Dispatch the newest-page read at click time, before React commits the
+  // route transition (HADESK-427), but only for a row whose owner is proven
+  // and whose transcript is not already in hand. A speculative untagged read
+  // could poison another backend's tail.
+  if (sessionId && hasExplicitOwner && !alreadyWarm && !alreadyOpen && sessionOwnerOpenable(sessionId, ownerRoute)) {
+    void Promise.resolve()
+      .then(() =>
+        getLatestSessionMessages(
+          sessionId,
+          transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
+          { handoff: 'seed' }
+        )
+      )
+      .catch(() => undefined)
+  }
+
+  if (ownerRoute) {
+    requestSessionResume(sessionId, ownerRoute)
+  } else {
+    forgetSessionOwnerHintsForSession(sessionId)
+    requestSessionResume(sessionId)
+  }
+
+  openSession(
+    sessionId,
+    navigate,
+    'in-place',
+    ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
   )
 }
 
@@ -855,6 +919,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     freshDraftReady,
     gatewayState,
     locationPathname: location.pathname,
+    locationSearch: location.search,
     resumeSession,
     resumeFailedSessionId,
     resumeExhaustedSessionId,
@@ -1080,64 +1145,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // close GESTURE (⌘-click / middle-click) — the strip reads the closer, not
   // the `uncloseable` flag, so the pane stays undismissable either way.
   useEffect(() => {
-    registerPaneCloser('workspace', () => void closeWorkspaceTab(id => navigate(sessionRoute(id))))
+    registerPaneCloser('workspace', () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner)))
 
     return () => registerPaneCloser('workspace')
   }, [navigate])
 
-  // One owner-aware door for "open a stored session from a list row" — the
-  // sessions sidebar, the Cron page's run history and the command center all
-  // funnel here. The clicked ROW is the identity, not its bare id: two
-  // profiles can hold twins with the same stored id (#92454), and an id-only
-  // resume resolves against whichever cached row is found first — the user
-  // clicks a row previewing profile A (or a cron run served by an SSH backend)
-  // and the resume dials the ambient backend instead, so the transcript never
-  // loads (#82527). Pin the row's own (connection, profile) as the resume owner
-  // before navigating; untagged rows (single-profile installs and the legacy
-  // primary-SSH path) keep the ambient/id-only path. Clear any stale explicit
-  // hint first: older builds incorrectly persisted those rows as `local`,
-  // which made a remote session click switch to the Mac backend and fail with
-  // "session not found".
-  const openStoredSession = (sessionId: string, session?: SessionInfo) => {
-    // An omitted row still has durable metadata in the unified list; resolve it
-    // before deciding the owner and whether a speculative read is safe.
-    const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
-    const ownerRoute = sessionOwnerRouteFromRow(listedRow)
-    const hasExplicitOwner = Boolean(ownerRoute)
-    const alreadyWarm = runtimeIdByStoredSessionIdRef.current.has(sessionId)
-    const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
-
-    // Dispatch the newest-page read at click time, before React commits the
-    // route transition (HADESK-427), but only for a row whose owner is proven
-    // and whose transcript is not already in hand. A speculative untagged read
-    // could poison another backend's tail.
-    if (
-      sessionId &&
-      hasExplicitOwner &&
-      !alreadyWarm &&
-      !alreadyOpen &&
-      sessionOwnerOpenable(sessionId, ownerRoute)
-    ) {
-      void Promise.resolve()
-        .then(() =>
-          getLatestSessionMessages(
-            sessionId,
-            transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-            { handoff: 'seed' }
-          )
-        )
-        .catch(() => undefined)
-    }
-
-    if (ownerRoute) {
-      requestSessionResume(sessionId, ownerRoute)
-    } else {
-      forgetSessionOwnerHintsForSession(sessionId)
-      requestSessionResume(sessionId)
-    }
-
-    openSession(sessionId, navigate)
-  }
+  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
+    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
 
   // The controller's entire callback surface, gathered into the stable
   // `actions` bag. `nextActions` is TS-checked against WiringActions each
@@ -1461,8 +1475,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {/* Toasts above everything. */}
         <NotificationStack />
 
-        {/* Backs confirm() from @/store/confirm — renders only while one is open. */}
-        <ConfirmHost />
+        {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
+        <ShellModalHosts />
         <PreviewSigninsBoot />
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics

@@ -192,7 +192,7 @@ export const zhHantAssistant = {
         },
         free_tier_rate_limited: {
           title: '免費額度已用完',
-          body: '額度很快就會恢復。使用 Nous 帳戶登入可獲得更多額度，完全免費。'
+          body: '登入或註冊 Nous Portal 以繼續，或連接其他服務商。'
         },
         free_tier_at_capacity: {
           title: '免費方案忙碌中',
@@ -263,6 +263,7 @@ export const zhHantAssistant = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '開始新工作階段',
       errorSwitchProvider: '切換服務商',
+      errorConnectProvider: '使用其他服務商',
       errorSignInAgain: provider => `重新登入 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登入已過期或被撤銷。請重新登入以繼續聊天。`,
       errorOpenLogs: '開啟日誌',

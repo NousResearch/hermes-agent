@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
+import { warnIfConfigIssues } from '@/store/config-issues-warning'
 import {
   $freshSessionRequest,
   $freshSessionRequestOptions,
@@ -103,6 +104,8 @@ export function useGatewayScopeRefresh(
     void refreshCurrentModel(true)
     void refreshHermesConfig(true)
     void refreshActiveProfile()
+    // Boot checks only the first agent; each pick has its own config.yaml.
+    void warnIfConfigIssues()
     resetProjectTreeState()
   }, [gatewayScope, refreshCurrentModel, refreshHermesConfig])
 }

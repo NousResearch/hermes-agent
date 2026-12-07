@@ -559,6 +559,65 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(mintCalls).toBe(2)
   })
 
+  // A Cloud machine as the primary whose pass this Nous login is refused (Desktop main's structured
+  // IPC rejection): one prompt, and no automatic redial at all (backoff, focus, tab wake) until the
+  // user's own open, which tries exactly once.
+  it("parks a Cloud primary's refused Nous login until the user's own open", async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    const { $notifications } = await import('@/store/notifications')
+    const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
+    const stopListening = listenForCloudSignIn()
+
+    const refusal = () => {
+      try {
+        unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' }))
+      } catch (error) {
+        return error
+      }
+    }
+
+    const desktop = fakeDesktop()
+    let mintCalls = 0
+
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
+    desktop.getGatewayWsUrl.mockImplementation(() => {
+      mintCalls += 1
+
+      return mintCalls === 1 ? Promise.resolve(primaryConn.wsUrl) : Promise.reject(refusal())
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(mintCalls).toBe(2)
+
+    for (let round = 0; round < 3; round += 1) {
+      act(() => dispatchPairedTabWake())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+    }
+
+    expect(mintCalls).toBe(2)
+    expect($notifications.get().filter(n => n.id === 'cloud-signin:primary-vps')).toHaveLength(1)
+
+    await act(async () => {
+      void reconnectGateway().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+    expect(mintCalls).toBe(3)
+    stopListening()
+  })
+
   it('runs post-reconnect refreshHermesConfig and refreshSessions in parallel with independent error isolation', async () => {
     const heldConfigRefresh = deferred<void>()
     let configCalls = 0

@@ -1403,6 +1403,7 @@ export const host = {
 
     return hermesApi<PaginatedSessions>({
       ...(route ? { connectionId: route.connectionId } : {}),
+      ...(route?.mode === 'remote' ? { passive: true } : {}),
       path: `/api/profiles/sessions?${query.toString()}`,
       timeoutMs: 60_000
     })

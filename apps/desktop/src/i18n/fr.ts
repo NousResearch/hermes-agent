@@ -475,6 +475,10 @@ export const frOverrides = {
       disabledMessage: name => `${name} MCP a été désactivé. Vous pouvez le réactiver depuis Capacités → MCP.`,
       disableFailed: name => `Impossible de désactiver ${name} MCP.`
     },
+    configIssues: {
+      title: 'Problèmes dans config.yaml',
+      message: (count: number) => `Hermes a trouvé ${count} ${count === 1 ? 'problème' : 'problèmes'} dans config.yaml. Ces réglages peuvent être ignorés tant qu’ils ne sont pas corrigés.`
+    },
     errors: {
       elevenLabsNeedsKey: 'STT ElevenLabs nécessite ELEVENLABS_API_KEY.',
       elevenLabsRejectedKey: 'ElevenLabs a rejeté la clé API (401).',
@@ -820,6 +824,7 @@ export const frOverrides = {
       keybinds: 'Raccourcis clavier',
       keysTools: 'Outils',
       keysSettings: 'Paramètres',
+      keysCustom: 'Personnalisées',
       mcp: 'MCP',
       archivedChats: 'Conversations archivées',
       sessions: 'Sessions',
@@ -972,6 +977,16 @@ export const frOverrides = {
       optional: '(facultatif)',
       createdOn: date => `Ajouté ${date}`,
       deleteAction: "Supprimer l'élément enregistré",
+      editAction: "Modifier l'élément enregistré",
+      editTitle: "Modifier l'élément enregistré",
+      editDescription:
+        'Les secrets enregistrés ne sont plus jamais affichés. Laissez un champ secret vide pour conserver sa valeur enregistrée.',
+      editConfirm: 'Enregistrer les modifications',
+      saving: 'Enregistrement…',
+      updated: 'Élément enregistré mis à jour',
+      keepSecretPlaceholder: 'Laisser vide pour conserver',
+      editUnsupported:
+        'Cette version de Hermes ne peut pas encore modifier les éléments enregistrés. Mettez Hermes à jour, ou supprimez cet élément et ajoutez-le de nouveau.',
       otpField: "Clé d'authentificateur",
       otpPlaceholder: 'Secret Base32 ou lien otpauth://',
       otpHint:
@@ -1910,7 +1925,16 @@ export const frOverrides = {
     keys: {
       loading: 'Chargement des clés API et des identifiants...',
       failedLoad: 'Échec du chargement des clés API',
-      empty: 'Rien configuré dans cette catégorie pour le moment.'
+      empty: 'Rien configuré dans cette catégorie pour le moment.',
+      customTitle: 'Clés personnalisées',
+      customHint:
+        'Variables d\'environnement du .env que Hermes ne définit pas lui-même. Utilisez-les pour des skills, des scripts, des serveurs MCP ou vos propres outils.',
+      addCustomKey: 'Ajouter une clé personnalisée',
+      customKeyName: 'Nom de la variable',
+      customKeyNamePlaceholder: 'ex. MY_SERVICE_API_KEY',
+      customKeyExists: 'Une variable portant ce nom existe déjà.',
+      invalidKeyName: 'Utilisez uniquement des lettres, des chiffres et des tirets bas (doit commencer par une lettre ou un tiret bas).',
+      add: 'Ajouter'
     },
     search: {
       placeholder: 'Rechercher dans tous les paramètres…',
@@ -3850,6 +3874,7 @@ export const frOverrides = {
       copyId: "Copier l'ID",
       export: 'Exporter',
       branchFrom: 'Branche',
+      branchTag: branch => `branche ${branch}`,
       rename: 'Renommer',
       archive: 'Archiver',
       unarchive: 'Restaurer',
@@ -5256,7 +5281,7 @@ export const frOverrides = {
         },
         free_tier_rate_limited: {
           title: 'Quota gratuit épuisé',
-          body: 'Il sera bientôt renouvelé. Connectez-vous avec un compte Nous gratuit pour obtenir un quota plus élevé.'
+          body: 'Connectez-vous ou inscrivez-vous sur Nous Portal pour continuer, ou connectez un autre fournisseur.'
         },
         free_tier_at_capacity: {
           title: 'Offre gratuite très sollicitée',
@@ -5320,6 +5345,7 @@ export const frOverrides = {
       errorRetryScheduledCancel: 'Annuler',
       errorStartNewSession: 'Démarrer une nouvelle session',
       errorSwitchProvider: 'Changer de fournisseur',
+      errorConnectProvider: 'Utiliser un autre fournisseur',
       errorChooseModel: 'Choisir un modèle',
       errorCompressConversation: 'Compresser la conversation',
       errorCompressFailed: 'Impossible de compresser la conversation',
@@ -5327,7 +5353,7 @@ export const frOverrides = {
       errorOpenHermesFolderFailed: "Impossible d'ouvrir le dossier Hermes",
       errorUpdateApiKey: 'Mettre à jour la clé API',
       errorSignInAgain: provider => `Se reconnecter à ${provider}`,
-      errorSignInFreeTier: 'Se connecter avec un compte Nous',
+      errorSignInFreeTier: 'Se connecter ou s’inscrire sur Nous Portal',
       errorOauthExpired: provider =>
         `Votre connexion à ${provider} a expiré ou a été révoquée. Reconnectez-vous pour continuer la conversation.`,
       errorOpenLogs: 'Ouvrir les journaux',
@@ -5729,6 +5755,8 @@ export const frOverrides = {
     openImage: "Ouvrir l'image",
     downloadImage: "Télécharger l'image",
     savingImage: "Enregistrement de l'image en cours",
+    previousImage: 'Image précédente',
+    nextImage: 'Image suivante',
     imagePreviewFailed: "Échec de l'aperçu de l'image",
     imageAttach: 'Image jointe',
     imageWriteFailed: "Échec de l'écriture de l'image sur le disque.",

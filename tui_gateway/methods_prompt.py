@@ -1349,9 +1349,14 @@ def _(rid, params: dict) -> dict:
 
 @method("approval.pending")
 def _(rid, params: dict) -> dict:
-    session, err = _sess(params, rid)
+    session, err = _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if err:
         return err
+    # No built agent yet means nothing can be awaiting approval; never park the WS serial lane
+    # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
+    if (session.get("agent") is None and session.get("agent_ready") is not None
+            and not session.get("_compute_host_active")):
+        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 

@@ -429,10 +429,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(
-      () => void refreshProjectTree().finally(() => void scanAndRecordRepos()),
-      1_200
-    )
+    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -809,8 +806,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       projectLoading={projectLoading}
                       projectLoadingMore={projectLoadingMore}
                       projects={agentProjects.projects}
-                      renderChats={projectChats => (
-                        <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
+                      renderChats={(projectChats, worktreeTags) => (
+                        <SimplifiedSessionList
+                          {...shared}
+                          branchTags={worktreeTags}
+                          searching={searching}
+                          sessions={projectChats}
+                        />
                       )}
                       searching={searching || filtering}
                       sessionsByProject={sessionsByProject}

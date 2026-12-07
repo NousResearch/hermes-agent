@@ -922,6 +922,10 @@ Returns a bounded page of message history, including tool calls and timestamps. 
 
 Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets.
 
+### GET /api/profiles/sessions
+
+The paged session list across profiles (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
+
 ### DELETE /api/sessions/\{session_id\}
 
 Deletes a session and its message history. The request must carry the mutation identity
@@ -931,7 +935,9 @@ mutation_identity_required`, and a request with none of it (Desktop 0.22.2 and o
 client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the profile's gateway, so a
 session with a running or queued turn is refused with `409 session_busy` and one whose
 last turn was lost across a gateway restart with `409 unknown_execution` — nothing is
-removed in either case. Deleting a session that has executed turns leaves small
+removed in either case. With `keep_pinned=true` (Desktop's History clean-up sends it) the delete
+is also refused with `409 session_pinned` when any session it would remove is pinned, checked in
+the delete's own transaction. Deleting a session that has executed turns leaves small
 terminal-receipt tombstones in the `state_meta` table (admission and worker identities
 with the user text and history stripped); they let an exact retry of the same delete —
 or of an API run that targeted the deleted session — return the same answer instead of
@@ -939,6 +945,10 @@ recreating the session, and stop the deleted ID from being re-imported. They are
 indefinitely (a few hundred bytes per executed turn).
 
 ### Bulk maintenance while a gateway owns the store
+
+A pinned session is kept by every sweep: **Delete empty** and prune skip it (and the
+continuations of a pinned chat), as the idle auto-archive does; bulk delete removes exactly the
+ids it names.
 
 `POST /api/sessions/bulk-delete`, `DELETE /api/sessions/empty`, `POST /api/sessions/prune`
 (non-dry-run) and `POST /api/sessions/owner-backfill` rewrite many rows at once and

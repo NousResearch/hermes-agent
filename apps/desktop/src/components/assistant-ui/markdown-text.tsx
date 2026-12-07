@@ -44,10 +44,12 @@ import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
+  isBlockedRemoteFileMediaPath,
   isFileMediaPath,
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
+  mediaImagePathFromMarkdownHref,
   mediaKind,
   mediaName,
   mediaPathFromMarkdownHref,
@@ -55,6 +57,7 @@ import {
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
+import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
 import { remarkTranscriptDirectives } from '@/lib/transcript-directives'
@@ -119,7 +122,12 @@ function useCodePlugin(): CodePlugin | null {
   return plugin
 }
 
-const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkTranscriptDirectives, remarkSoftBreaks]
+const REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkTranscriptDirectives,
+  remarkSoftBreaks,
+  remarkWrittenListNumbers
+]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -146,7 +154,9 @@ function useOpenMediaFile(path: string) {
         setOpenFailed(true)
       )
     } else {
-      openExternalLink(mediaExternalUrl(path))
+      // Bare UNC paths (`\\server\share\...`) must reach Electron's local-path
+      // opener verbatim; prepending `file://` produces an invalid empty-host URL.
+      openExternalLink(path.startsWith('\\\\') ? path : mediaExternalUrl(path))
     }
   }
 
@@ -178,7 +188,34 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
+function OpenMediaAttachmentLink({ path }: { path: string }) {
+  const { open, openFailed } = useOpenMediaFile(path)
+  const name = mediaName(path)
+
+  return (
+    <span className="wrap-anywhere">
+      <a
+        className="ref wrap-anywhere"
+        href="#"
+        onClick={event => {
+          event.preventDefault()
+          open()
+        }}
+      >
+        Open {name}
+      </a>
+      {openFailed && <OpenMediaFailedNote name={name} />}
+    </span>
+  )
+}
+
 function MediaAttachment({ path }: { path: string }) {
+  // Never auto-read UNC or remote-host file:// media on render (triggers
+  // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
+  if (isBlockedRemoteFileMediaPath(path)) {
+    return <OpenMediaAttachmentLink path={path} />
+  }
+
   return mediaKind(path) === 'image' ? (
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
@@ -345,7 +382,13 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
-function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const mediaImagePath = mediaImagePathFromMarkdownHref(href)
+
+  if (mediaImagePath) {
+    return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+  }
+
   const mediaPath = mediaPathFromMarkdownHref(href)
 
   if (mediaPath) {
@@ -379,8 +422,14 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  if (sessionRef) {
-    return <SessionRefLink value={sessionRef} />
+  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+  const internalLink = renderInternalMarkdownLink(href, children)
+
+  if (internalLink) {
+    return internalLink
   }
 
   const target = href ? normalizeExternalUrl(href) : href
@@ -467,6 +516,13 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 // would still fire an image resolve for media we never render as an image.
 export function MarkdownImage(props: ComponentProps<'img'>) {
   const rawSrc = typeof props.src === 'string' ? props.src : ''
+
+  // Never auto-fetch UNC or remote-host file:// targets from markdown: on
+  // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
+  if (isBlockedRemoteFileMediaPath(rawSrc)) {
+    return null
+  }
+
   const kind = rawSrc ? mediaKind(rawSrc) : 'file'
 
   if (kind === 'video' || kind === 'audio') {

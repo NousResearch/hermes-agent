@@ -72,6 +72,7 @@ import {
   $sessionsLoadError,
   $sessionsLoading
 } from '@/store/session'
+import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { $settingsScopeProfile } from '@/store/settings-scope'
@@ -202,6 +203,8 @@ describe('Portal sidebar', () => {
     setTimeout(resolve, 0)
     await promise
     $simplifiedPinnedRows.set(new Map())
+    // A sidebar pin write records module-global pin-sync state (guards, the local pin set).
+    resetSessionPinMirror()
     $pluginRecords.set({})
     $botMeta.set({})
     $groupChats.set({})

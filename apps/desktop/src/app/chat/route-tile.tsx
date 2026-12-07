@@ -13,6 +13,7 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { LinkPaneContext } from '@/lib/external-link'
 import { $routeTiles, closeRouteTile, type RouteTile } from '@/store/route-tiles'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
@@ -113,6 +114,20 @@ function BuiltinPageTitle({ page }: { page: BuiltinPage }) {
   return <>{portal ? page.label(t) : page.title}</>
 }
 
+// A page docked beside the chat is still a page: its links (dialogs included)
+// open where a page's links open, whatever route the window shows.
+function RouteTileFrame({ children }: { children: ReactNode }) {
+  return (
+    <RouteTileContext.Provider value={true}>
+      <LinkPaneContext.Provider value="page">
+        <div className="h-full min-h-0 w-full" data-route-tile="">
+          {children}
+        </div>
+      </LinkPaneContext.Provider>
+    </RouteTileContext.Provider>
+  )
+}
+
 export function RouteTilePane({ path }: { path: string }) {
   const builtin = BUILTIN_PAGES[path]
 
@@ -124,27 +139,23 @@ export function RouteTilePane({ path }: { path: string }) {
 
   if (builtin) {
     return (
-      <RouteTileContext.Provider value={true}>
-        <div className="h-full min-h-0 w-full" data-route-tile="">
-          <ContribBoundary id={path}>
-            <Suspense fallback={null}>
-              <ContribRender render={builtin.render} />
-            </Suspense>
-          </ContribBoundary>
-        </div>
-      </RouteTileContext.Provider>
+      <RouteTileFrame>
+        <ContribBoundary id={path}>
+          <Suspense fallback={null}>
+            <ContribRender render={builtin.render} />
+          </Suspense>
+        </ContribBoundary>
+      </RouteTileFrame>
     )
   }
 
   if (contrib) {
     return (
-      <RouteTileContext.Provider value={true}>
-        <div className="h-full min-h-0 w-full" data-route-tile="">
-          <ContribBoundary id={path}>
-            <ContribRender render={contrib.render} />
-          </ContribBoundary>
-        </div>
-      </RouteTileContext.Provider>
+      <RouteTileFrame>
+        <ContribBoundary id={path}>
+          <ContribRender render={contrib.render} />
+        </ContribBoundary>
+      </RouteTileFrame>
     )
   }
 

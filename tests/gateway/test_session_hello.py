@@ -361,3 +361,35 @@ async def test_client_hello_routes_sibling_profile_watermarks_without_leaking_la
     assert entered == ["work", "work"]
     assert seen_scopes == [("work", "work", "work-only"), ("work", "work", "shared-id")]
     _ = async_owner_scope
+
+
+@pytest.mark.asyncio
+async def test_client_hello_rejects_oversized_watermarks_before_running_events_since(tmp_path, monkeypatch):
+    """More than MAX_HELLO_SESSIONS watermarks must refuse with 4001 invalid_params before
+    applying capabilities or running a single events_since call."""
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection
+    from tui_gateway import server_requests
+    from tui_gateway.contracts.canonical_hello import MAX_HELLO_SESSIONS
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    calls = []
+    orig = connection.events_since
+
+    async def _counting(ref, params):
+        calls.append(ref.session_id)
+        return await orig(ref, params)
+
+    monkeypatch.setattr(connection, "events_since", _counting)
+    try:
+        oversized = {f"s{i}": 0 for i in range(MAX_HELLO_SESSIONS + 1)}
+        refused = await _request(connection, peer, 1, "client.hello", {
+            "capabilities": {"server_requests": True},
+            "watermarks": oversized,
+        })
+        assert refused["error"]["code"] == 4001, refused
+        assert calls == []
+        assert peer not in server_requests._answering_clients
+    finally:
+        server_requests.forget(peer)
+        await connection.close()
+        await conn.connection.close()

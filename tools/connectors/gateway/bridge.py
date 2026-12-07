@@ -40,6 +40,8 @@ class ConnectorLeg:
 
 
 _TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED"})
+# The entry code of an execute that failed on the sign-in itself, so a caller can tell it from an outage.
+_AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP"}
 
 
 def _leg_failure(exc: Exception) -> Optional[str]:
@@ -173,7 +175,8 @@ def run_remote(
             exc,
         )
         return fill_remote_failure(
-            planned, f"The connector gateway request failed: {exc}"
+            planned, f"The connector gateway request failed: {exc}",
+            code=_AUTH_ENTRY_CODES.get(_leg_failure(exc), "PROVIDER_ERROR"),
         )
     except Exception as exc:
         logger.warning(
@@ -212,7 +215,8 @@ def run_remote(
             exc,
         )
         fallback_entries = fill_remote_failure(
-            fallback_planned, f"The connector gateway request failed: {exc}"
+            fallback_planned, f"The connector gateway request failed: {exc}",
+            code=_AUTH_ENTRY_CODES.get(_leg_failure(exc), "PROVIDER_ERROR"),
         )
     except Exception as exc:
         logger.warning(

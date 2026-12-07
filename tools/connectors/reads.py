@@ -48,9 +48,10 @@ def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identit
 # ---- hosted (Nous Portal) connectors --------------------------------------------------------
 
 # Codes the user fixes by signing in or connecting the account; a watcher reports them as broken.
-_SIGN_IN_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "ALIAS_UNKNOWN"})
+_SIGN_IN_CODES = frozenset({"CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "ALIAS_UNKNOWN",
+                            "SIGN_IN_EXPIRED", "NOT_SET_UP"})
 # Codes no retry fixes: the call itself is wrong.
-_REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED"})
+_REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED", "INVALID_ARGUMENTS", "TOOL_NOT_ALLOWED"})
 
 
 def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[str, Any]:
@@ -114,16 +115,17 @@ def _hosted_read_slug(app: str, tool: str) -> str:
 # ---- MCP servers configured in this profile -------------------------------------------------
 
 def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
-
     server = _mcp_status(request.app)
     if server.get("disabled"):
         raise_failure(Failure.refused, f"MCP server {request.app!r} is disabled. Enable it: hermes mcp enable {request.app}")
     if connect and server.get("status") not in ("connected", "lazy"):
         mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
+    # Live before the read-only check: a lazy server's hints come from the schema cache and a recycled
+    # one has no session; connecting refreshes the hints the check reads.
+    if not mcp_manager.connect_server_for_call(request.app):
         server = _mcp_status(request.app)
-    if server.get("needs_auth"):
-        raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
-    if server.get("status") not in ("connected", "lazy"):
+        if server.get("needs_auth"):
+            raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
         reason = server.get("error") or server.get("status") or "not connected"
         raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
     name = request.grant_key
@@ -131,10 +133,11 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
         raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
     if classify_retry_safety(request.app, request.tool) is not RetrySafety.SAFE_READ_ONLY:
         raise_failure(Failure.refused, f"{request.app} {request.tool} is not marked read-only (no readOnlyHint: true, or "
-                                "the server is trust: untrusted); only read-only tools run here.")
+                                       "the server is trust: untrusted); only read-only tools run here.")
     value = _dispatch(name, request.arguments, identity)
     if "error" in value:
-        raise_failure(Failure.failed, str(value["error"]))
+        failure = Failure.not_signed_in if value.get("needs_reauth") else Failure.failed
+        raise_failure(failure, str(value["error"]))
     return {"response": _mcp_response(value)}
 
 

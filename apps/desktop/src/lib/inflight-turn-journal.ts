@@ -1087,9 +1087,10 @@ function earliestPartTimestamp(parts: ChatMessagePart[], fallback?: number): num
 function isNewerUncoveredTool(
   part: Extract<ChatMessagePart, { type: 'tool-call' }>,
   newestCommittedTimestamp: number | undefined,
-  committedToolCallIds: ReadonlySet<string>
+  committedToolCallIds: ReadonlySet<string>,
+  messageTime?: number
 ): boolean {
-  const ownTime = partOwnTimestamp(part)
+  const ownTime = partOwnTimestamp(part) ?? messageTime
   const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
 
   return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
@@ -1098,10 +1099,11 @@ function isNewerUncoveredTool(
 function isPartStale(
   part: ChatMessagePart,
   newestCommittedTimestamp: number | undefined,
-  committedToolCallIds: ReadonlySet<string>
+  committedToolCallIds: ReadonlySet<string>,
+  messageTime?: number
 ): boolean {
   if (part.type === 'tool-call') {
-    return !isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds)
+    return !isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
   }
 
   const ownTime = partOwnTimestamp(part)
@@ -1115,16 +1117,16 @@ function uncoveredPartsOnStalePrompt(
   committedToolCallIds: ReadonlySet<string>,
   allowUntimedContent: boolean
 ): ChatMessagePart[] {
-  const firstToolIndex = message.parts.findIndex(part => part.type === 'tool-call')
-  const lastStalePartIndex = message.parts.findLastIndex(part =>
-    isPartStale(part, newestCommittedTimestamp, committedToolCallIds)
-  )
   const messageTime =
     typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+  const firstToolIndex = message.parts.findIndex(part => part.type === 'tool-call')
+  const lastStalePartIndex = message.parts.findLastIndex(part =>
+    isPartStale(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
+  )
 
   return message.parts.filter((part, index) => {
     if (part.type === 'tool-call') {
-      return isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds)
+      return isNewerUncoveredTool(part, newestCommittedTimestamp, committedToolCallIds, messageTime)
     }
 
     const ownTime = partOwnTimestamp(part)
@@ -1159,11 +1161,14 @@ function messageMarksStaleBoundary(
     return false
   }
 
-  if (typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) && message.timestamp < newestCommittedTimestamp) {
+  const messageTime =
+    typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+
+  if (messageTime !== undefined && messageTime < newestCommittedTimestamp) {
     return true
   }
 
-  return message.parts.some(part => isPartStale(part, newestCommittedTimestamp, committedToolCallIds))
+  return message.parts.some(part => isPartStale(part, newestCommittedTimestamp, committedToolCallIds, messageTime))
 }
 
 function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistants: ChatMessage[]): ChatMessage[] {
@@ -1177,11 +1182,12 @@ function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistant
   )
 
   // The journaled prompt predates the loaded page and had no overlapping tool
-  // anchor on REST. Retain any uncovered suffix: tool calls whose own timing
-  // places them at/after the page's latest row (even when parallel tools finish
-  // out of part order), newer or post-tool text/reasoning, and newer error-only
-  // assistant rows, while carrying stale boundaries across rows for untimed
-  // content and dropping older pre-page or untimestamped tool calls.
+  // anchor on REST. Retain any uncovered suffix: tool calls whose timing (own
+  // part timing, or bubble timestamp for legacy untimed parts) places them
+  // at/after the page's latest row (even when parallel tools finish out of part
+  // order), newer or post-tool text/reasoning, and newer error-only assistant
+  // rows, while carrying stale boundaries across rows for untimed content and
+  // dropping older pre-page or untimed-bubble tool calls.
   const trailing: ChatMessage[] = []
   let seenStaleBoundary = false
 

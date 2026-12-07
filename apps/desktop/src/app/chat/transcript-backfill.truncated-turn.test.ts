@@ -553,8 +553,10 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
       it('handles legacy untimed tools, untimed post-tool text, out-of-order parallel tool completion, and error-only assistant rows', async () => {
         const base = toChatMessages(newestPageRows)
 
-        // A1: Legacy snapshot with a newer bubble timestamp but untimestamped
-        // tool calls drops those untimed tools instead of replaying them.
+        // A1: Legacy snapshot saved by the shipped build (untimed tool part
+        // inside a bubble whose message.timestamp is newer than the REST page)
+        // retains its uncovered tool and keeps the idle journal intact; older
+        // bubbles, untimed bubbles, and already-committed IDs still drop.
         persistInFlightTurnState({
           awaitingResponse: false,
           busy: false,
@@ -576,8 +578,48 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
 
         const legacyUntimed = recoverInFlightTurnJournal('stored-legacy-untimed', base)
 
-        expect(legacyUntimed.applied).toBe(false)
-        expect(legacyUntimed.caughtUp).toBe(true)
+        expect(legacyUntimed.applied).toBe(true)
+        expect(legacyUntimed.caughtUp).toBe(false)
+        expect(
+          legacyUntimed.messages.at(-1)?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+        ).toEqual(['call-legacy-1'])
+        expect(readInFlightTurnJournal('stored-legacy-untimed')).not.toBeNull()
+
+        const legacyOlderBubble = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-legacy-old', role: 'assistant', pending: false, timestamp: at(2), parts: [liveTool('call-legacy-old')] }
+          ],
+          { keepPending: false }
+        )
+
+        expect(legacyOlderBubble.applied).toBe(false)
+        expect(legacyOlderBubble.caughtUp).toBe(true)
+
+        const legacyNoBubbleTs = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-legacy-nots', role: 'assistant', pending: false, parts: [liveTool('call-legacy-nots')] }
+          ],
+          { keepPending: false }
+        )
+
+        expect(legacyNoBubbleTs.applied).toBe(false)
+        expect(legacyNoBubbleTs.caughtUp).toBe(true)
+
+        const legacyAlreadyCommitted = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-legacy-dup', role: 'assistant', pending: false, timestamp: at(150), parts: [liveTool('call-40')] }
+          ],
+          { keepPending: false }
+        )
+
+        expect(legacyAlreadyCommitted.applied).toBe(false)
+        expect(legacyAlreadyCommitted.caughtUp).toBe(true)
 
         // A2: Mixed bubble started at t=2 with a newer tool at t=155 and an
         // untimestamped final text part retains both the newer tool and text.

@@ -66,13 +66,17 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
   const { t } = useI18n()
   const copy = t.settings.keys
   const [newKey, setNewKey] = useState('')
-  const trimmed = newKey.trim().toUpperCase()
+  // Spelled exactly as typed: env names are case-sensitive on POSIX, so a tool
+  // reading `serviceToken` gets nothing from `SERVICETOKEN`.
+  const trimmed = newKey.trim()
   const nameValid = ENV_VAR_NAME_RE.test(trimmed)
   const showInvalid = trimmed.length > 0 && !nameValid
-  // A name that already exists (in this or any other category) can't be added.
+  // A name that already exists (in this or any other category) can't be added,
+  // nor one differing only in case: Windows folds env names to one variable.
   // Without a reason on screen the disabled Add button is a dead end, so this
   // state gets its own message. Mutually exclusive with `showInvalid`.
-  const showConflict = nameValid && existing.has(trimmed)
+  const folded = trimmed.toUpperCase()
+  const showConflict = nameValid && [...existing].some(key => key.toUpperCase() === folded)
   const feedback = showInvalid ? copy.invalidKeyName : showConflict ? copy.customKeyExists : null
   const canAdd = nameValid && !showConflict
 
@@ -99,7 +103,7 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
             <Input
               aria-describedby={feedback ? customKeyFeedbackId : undefined}
               aria-invalid={feedback ? true : undefined}
-              autoCapitalize="characters"
+              autoCapitalize="off"
               autoComplete="off"
               className={CREDENTIAL_CONTROL_CLASS}
               id={customKeyInputId}

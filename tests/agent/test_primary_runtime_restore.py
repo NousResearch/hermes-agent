@@ -672,13 +672,14 @@ class TestTryRecoverPrimaryTransport:
         import httpx
 
         agent = _make_agent_with_pending_fallback()
-        primary = (agent.provider, agent.model, agent.base_url)
+        agent.api_key = agent._client_kwargs["api_key"] = "rotated-pool-key-9876"  # a pool rotation since startup
+        primary = (agent.provider, agent.model, agent.base_url, agent.api_key)
         with patch("agent.auxiliary_client.resolve_provider_client",
                    return_value=(_mock_resolve(base_url="http://127.0.0.1:9/v1"), None)), \
                 patch("agent.client_lifecycle._swap_fallback_clients", side_effect=RuntimeError("install failed")):
             assert agent._try_activate_fallback() is False
         assert agent._fallback_activated is False
-        assert (agent.provider, agent.model, agent.base_url) == primary
+        assert (agent.provider, agent.model, agent.base_url, agent.api_key) == primary
         with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), patch("time.sleep"):
             assert agent._try_recover_primary_transport(
                 _make_wrapped_transport_error(httpx.ConnectError), retry_count=3, max_retries=3) is True

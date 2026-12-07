@@ -6,6 +6,8 @@ import base64
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 
 from agent.image_routing import (
     _coerce_capability_bool,
@@ -671,3 +673,58 @@ class TestCodexContextVariantVisionLookup:
         # against its base too (fake_caps knows only gpt-5.6-sol, so gpt-5.5 reports nothing).
         assert image_routing._probe_models_dev("openai-codex", "gpt-5.5-900k", {}) is None
         assert seen[-1] == "gpt-5.5"
+
+
+class TestClaudeOpusImageRoutingVariants:
+    """HADESK-6 / #128928: Opus & Claude 3+ models must route natively across provider aliases,
+    Bedrock, Vertex, CommandCode-Anthropic, OpenRouter/Nous variants, and cold models.dev caches,
+    while still honoring auxiliary.vision and explicit supports_vision: false overrides."""
+
+    @pytest.mark.parametrize(
+        "provider,model",
+        [
+            ("anthropic", "claude-opus-4-8"),
+            ("anthropic", "claude-opus-4-8-fast"),
+            ("anthropic", "claude-opus-4.8"),
+            ("anthropic", "claude-opus-4-20250514"),
+            ("claude", "claude-opus-4-8"),
+            ("claude-oauth", "claude-opus-4-8"),
+            ("claude-code", "claude-opus-4-8"),
+            ("Anthropic", "claude-opus-4-8"),
+            ("bedrock", "us.anthropic.claude-opus-4-8"),
+            ("aws-bedrock", "us.anthropic.claude-opus-4-6-v1"),
+            ("vertex", "claude-opus-4-8@default"),
+            ("google-vertex", "claude-opus-4-8@default"),
+            ("commandcode-anthropic", "claude-opus-4-7"),
+            ("commandcode-claude", "claude-opus-4-7"),
+            ("openrouter", "anthropic/claude-opus-4.8-fast"),
+            ("openrouter", "anthropic/claude-opus-4.8:thinking"),
+        ],
+    )
+    def test_opus_routes_natively_even_with_cold_models_dev(self, provider, model):
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode(provider, model, {}) == "native"
+
+    @pytest.mark.parametrize("alias", ["nous", "nous-portal", "nousresearch"])
+    def test_nous_aliases_consult_portal_catalog(self, alias):
+        with patch("agent.models_dev.fetch_models_dev", return_value={}), patch(
+            "hermes_cli.models_reasoning_caps.nous_model_supports_vision", return_value=True
+        ):
+            assert decide_image_input_mode(alias, "anthropic/claude-opus-4.8", {}) == "native"
+        # Off-Portal custom base_url still stays unknown per aff0a779261.
+        with patch("agent.models_dev.fetch_models_dev", return_value={}), patch(
+            "hermes_cli.models_reasoning_caps.nous_model_supports_vision", return_value=True
+        ):
+            assert decide_image_input_mode(
+                alias, "anthropic/claude-opus-4.8", {"model": {"base_url": "https://elsewhere.example.test/v1"}}
+            ) == "text"
+
+    def test_explicit_auxiliary_vision_still_forces_text_for_opus(self):
+        cfg = {"auxiliary": {"vision": {"provider": "openrouter", "model": "google/gemini-2.5-flash"}}}
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("anthropic", "claude-opus-4-8", cfg) == "text"
+
+    def test_explicit_supports_vision_false_still_forces_text_for_opus(self):
+        cfg = {"model": {"supports_vision": False}}
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert decide_image_input_mode("claude-oauth", "claude-opus-4-8", cfg) == "text"

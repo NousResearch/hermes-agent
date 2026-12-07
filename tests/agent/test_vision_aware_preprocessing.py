@@ -179,3 +179,24 @@ class TestModelSupportsVision:
              patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert agent._model_supports_vision() is True
 
+    def test_explicit_image_input_mode_native_prevents_stripping(self):
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.model = "my-vlm"
+        with patch("hermes_cli.config.load_config", return_value={"agent": {"image_input_mode": "native"}}), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is True
+
+    def test_requested_provider_is_forwarded_for_custom_provider_override(self):
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.requested_provider = "my-vllm"
+        agent.model = "my-llava"
+        cfg = {
+            "model": {"provider": "openrouter", "default": "something-else"},
+            "providers": {"my-vllm": {"models": {"my-llava": {"supports_vision": True}}}},
+        }
+        with patch("hermes_cli.config.load_config", return_value=cfg), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is True
+

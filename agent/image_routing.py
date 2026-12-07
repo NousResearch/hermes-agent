@@ -356,6 +356,36 @@ _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
 )
 
 
+_NOUS_PROVIDER_ALIASES = frozenset({"nous", "nous-portal", "nousresearch"})
+
+
+def _canonical_provider(provider: str) -> str:
+    """Resolve config/CLI provider aliases (``claude-oauth``, ``aws-bedrock``, ``google-vertex``,
+    ``commandcode-claude``, ``nous-portal``, mixed case) to the canonical Hermes provider id so
+    downstream capability probes do not silently return unknown."""
+    clean = _clean_str(provider)
+    if not clean:
+        return ""
+    low = clean.lower()
+    if low in _NOUS_PROVIDER_ALIASES:
+        return "nous"
+    with suppress(Exception):
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(clean)
+        # Never collapse local/runtime aliases (ollama, llamacpp, vllm) onto "custom":
+        # downstream probes (_probe_managed_runtime, _probe_ollama) dispatch on those names.
+        if profile is not None and profile.name and profile.name.lower() != "custom":
+            return profile.name.lower()
+    with suppress(Exception):
+        from hermes_cli.providers import normalize_provider
+
+        normalized = normalize_provider(clean)
+        if normalized and normalized.lower() != "custom":
+            return normalized.lower()
+    return low
+
+
 def _lookup_supports_vision(
     provider: str,
     model: str,
@@ -387,18 +417,28 @@ def _lookup_supports_vision(
     override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
     if override is not None:
         return override
-    if not provider or not model:
+    canonical = _canonical_provider(provider)
+    if canonical and canonical != _clean_str(provider).lower():
+        override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
+        if override is not None:
+            return override
+    if not canonical or not model:
         return None
 
     for label, probe in _VISION_PROBES:
         try:
-            verdict = probe(provider, model, cfg)
+            verdict = probe(canonical, model, cfg)
         except Exception as exc:  # pragma: no cover - defensive
-            logger.debug("image_routing: %s failed for %s:%s — %s", label, provider, model, exc)
+            logger.debug("image_routing: %s failed for %s:%s — %s", label, canonical, model, exc)
             continue
         if verdict is not None:
             return verdict
     return None
+
+
+def _configured_image_input_mode(cfg: Optional[dict[str, Any]]) -> str:
+    """Return the normalized ``agent.image_input_mode`` setting (``auto``/``native``/``text``)."""
+    return _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
 
 
 def decide_image_input_mode(
@@ -410,7 +450,7 @@ def decide_image_input_mode(
 ) -> str:
     """Return ``"native"`` or ``"text"`` for the given turn (``cfg`` None behaves as
     auto; ``requested_provider`` is the identity before runtime canonicalization)."""
-    mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
+    mode_cfg = _configured_image_input_mode(cfg)
     if mode_cfg != "auto":
         return mode_cfg
     if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins

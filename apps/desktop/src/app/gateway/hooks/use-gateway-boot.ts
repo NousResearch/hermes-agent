@@ -120,11 +120,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import {
-  isPeerInstanceWindow,
-  relayedWindowOwnerRoute,
-  windowProfileOverride
-} from '@/store/windows'
+import { isPeerInstanceWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -522,6 +518,9 @@ export function useGatewayBoot({
         return
       }
 
+      // The Cloud row THIS attempt dials (the socket's own route), fixed now: a foreground secondary
+      // or a later route must never receive its answer.
+      const dialedRow = cloudPrimary.cloudPrimaryRow()?.id ?? null
       let refreshRevision: number | null = null
 
       try {
@@ -629,15 +628,18 @@ export function useGatewayBoot({
           refreshRevision = dialRevision
         }
 
-        cloudPrimary.notePrimaryDialOutcome(null, wakeRecovery.isRouteCurrent(attempt))
+        cloudPrimary.notePrimaryDialOutcome(null, wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
-        cloudPrimary.notePrimaryDialOutcome(err, wakeRecovery.isRouteCurrent(attempt))
+        cloudPrimary.notePrimaryDialOutcome(err, wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
-        const retryAction = cloudPrimary.retryUnlessWaitingOnUser(wakeRecovery.finishReconnectAttempt(attempt))
+        const retryAction = cloudPrimary.retryUnlessWaitingOnUser(
+          wakeRecovery.finishReconnectAttempt(attempt),
+          dialedRow
+        )
 
         if (retryAction !== 'none') {
           if (reconnectFailingSince === null) {

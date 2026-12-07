@@ -1,7 +1,6 @@
 import { atom } from 'nanostores'
 
-import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { isCloudColdStart } from '@/lib/cloud-cold-start'
+import { cloudRealFailureReason } from '@/lib/cloud-cold-start'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 /**
@@ -36,11 +35,12 @@ export function cloudDialFailure(connectionId: null | string | undefined): null 
   return connectionId ? ($cloudDialFailures.get()[connectionId] ?? null) : null
 }
 
-/** One dial of saved row *connectionId* settled (*err* null = it opened). For a Hermes Cloud row,
- *  a real failure (not its cold start, not a refused login, which has its own prompt) is recorded
- *  and a good dial clears it. Returns whether a real failure now stands: that dial waits on the
- *  user, so nothing redials it in the background. Every Cloud dial (the window's own, a secondary
- *  socket) records through here, so every surface reads the same failure. */
+/** One dial of saved row *connectionId* settled (*err* null = it opened). For a Hermes Cloud row, a
+ *  REAL failure (`cloudRealFailureReason`: stopped, access lost) is recorded with its reason; any
+ *  other outcome (opened, asleep, waking, refused, unserved) clears it, since the machine answered
+ *  as available. Returns whether a real failure now stands: that machine waits on the user, so
+ *  nothing redials it in the background. Every Cloud dial (the window's own, a secondary socket)
+ *  records through here, so every surface reads the same failure. */
 export function noteCloudRowDialOutcome(connectionId: null | string | undefined, err: unknown): boolean {
   const cloud = $connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
 
@@ -48,8 +48,8 @@ export function noteCloudRowDialOutcome(connectionId: null | string | undefined,
     return false
   }
 
-  const real = Boolean(err) && !cloudSignInRefusalOf(err) && !isCloudColdStart(err)
-  noteCloudDialFailure(connectionId, real ? err : null)
+  const reason = err ? cloudRealFailureReason(err) : null
+  noteCloudDialFailure(connectionId, reason)
 
-  return real
+  return reason !== null
 }

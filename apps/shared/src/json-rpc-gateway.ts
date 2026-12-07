@@ -11,6 +11,7 @@ import {
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
+import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 export type ConnectionState = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
@@ -170,15 +171,22 @@ interface ReplayFrame {
 export const REPLAY_CURSOR_MAX = 256
 
 /**
- * The backend a dial URL names, without its per-dial credential: a Webapp or Desktop dial carries a
- * fresh one-use `ticket` (or a `token`) every time, and the fold a backend advertised on the previous
- * dial says nothing about the credential, only about the backend.
+ * The backend a dial URL names, without its per-dial credentials or nonces: a Webapp or Desktop
+ * dial carries a fresh one-use `ticket` (or a `token`) and native Desktop dials also mint a fresh
+ * `native_dial` UUID per connection. Normalizing non-browser `native_dial` values keeps browser vs
+ * native dials distinct while letting native reconnects match the same backend.
  */
 const backendKey = (url: string): string => {
   try {
     const parsed = new URL(url)
     parsed.searchParams.delete('ticket')
     parsed.searchParams.delete('token')
+
+    const nativeDial = parsed.searchParams.get('native_dial')
+
+    if (nativeDial !== null && nativeDial !== BROWSER_NATIVE_DIAL) {
+      parsed.searchParams.set('native_dial', 'native')
+    }
 
     return parsed.toString()
   } catch {

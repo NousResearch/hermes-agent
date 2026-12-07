@@ -197,12 +197,14 @@ test.each(['native', 'public'] as const)(
     const client = new HermesGateway()
     const seen: Array<{ seq?: number; type: string; profile?: string }> = []
     client.onAny(event => { if (event.session_id === sid) { seen.push({ profile: event.profile, seq: event.seq, type: event.type }) } })
-    const baseQuery = mode === 'native' ? 'native_dial=fixture' : 'scope=public'
-    const url = (ticket: string) =>
-      `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?${baseQuery}&ticket=${ticket}`
+    const url = (ticket: string, nonce: string) => {
+      const baseQuery = mode === 'native' ? `native_dial=${nonce}` : 'scope=public'
+
+      return `ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?${baseQuery}&ticket=${ticket}`
+    }
 
     try {
-      await client.connect(url('one'))
+      await client.connect(url('one', '11111111-1111-4111-8111-111111111111'))
       await vi.waitFor(() => expect(calls.some(call => call.method === 'client.hello')).toBe(true))
       await client.request('session.resume', { profile: 'alpha', session_id: sid })
       push(peers[0], ring[0])
@@ -213,7 +215,7 @@ test.each(['native', 'public'] as const)(
       peers[0].terminate()
       await closed
 
-      await client.connect(url('two'))
+      await client.connect(url('two', '22222222-2222-4222-8222-222222222222'))
       await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5]))
       push(peers[1], ring[5])
       await vi.waitFor(() => expect(seen.map(event => event.seq)).toEqual([1, 2, 3, 4, 5, 6]))

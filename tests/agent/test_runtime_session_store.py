@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerOwnerUnavailable
 
 
 def test_outbox_freezes_failed_payload_and_reopens_exclusively(tmp_path):
@@ -75,6 +75,28 @@ def test_worker_turn_wait_callbacks_remain_local(tmp_path):
         assert notices and len(attempts) == 2
         assert all(set(row['payload']) == {'holder', 'ttl_seconds'} for row in attempts)
         assert not store.acquire_session_turn_lease('s', 'holder', should_abort=lambda: True)
+    finally:
+        store.close()
+
+
+def test_first_attempt_owner_unavailable_is_retried(tmp_path):
+    """A WorkerOwnerUnavailable on the very FIRST send attempt (discovery never confirmed the
+    owner ready, so nothing was sent yet) must be retried, same as a redial after a receipt
+    timeout -- it is strictly safer, since no bytes are in flight to double-apply. Before this
+    fix, ``_send_entry`` only entered its retry window once ``slowest`` was already set by a
+    prior WorkerReceiptTimeout, so a bare first-attempt WorkerOwnerUnavailable raised immediately
+    with zero retries (the owner_unavailable crash class a receipt-timeout-only fix didn't cover)."""
+    attempts = []
+    def flaky(method, **params):
+        attempts.append(params)
+        if len(attempts) == 1:
+            raise WorkerOwnerUnavailable('owner_unavailable')
+        return {'count': 1, 'annotations': []}
+    store = RuntimeSessionStore(flaky, {'session_id': 's'}, tmp_path / 'private')
+    try:
+        store.queue_token_counts('s', input_tokens=1)
+        assert len(attempts) == 2
+        assert store.failure is None
     finally:
         store.close()
 

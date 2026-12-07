@@ -36,6 +36,12 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  catalog: {
+    searchCategories: 'Rechercher des catégories',
+    noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
+    clearSearch: 'Effacer la recherche',
+    showAllCategories: (count: number) => `Afficher les ${count}`
+  },
   githubPrLink: {
     stateMerged: 'Fusionnée',
     stateOpen: 'Ouverte',

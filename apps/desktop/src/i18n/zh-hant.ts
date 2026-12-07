@@ -54,6 +54,10 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    searchCategories: '搜尋分類',
+    noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
+    clearSearch: '清除搜尋',
+    showAllCategories: (count: number) => `顯示全部 ${count}`,
     add: '新增',
     added: '已新增',
     discover: '探索',

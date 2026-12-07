@@ -36,6 +36,12 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  catalog: {
+    searchCategories: 'Kategorien suchen',
+    noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
+    clearSearch: 'Suche löschen',
+    showAllCategories: (count: number) => `Alle ${count} anzeigen`
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

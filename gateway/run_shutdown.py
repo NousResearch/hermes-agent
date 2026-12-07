@@ -1117,9 +1117,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 ):
                     notified.add(dedup_key)
                     delivered.add(dedup_key)
-            from gateway.warning_notifications import present_notification
+            from gateway.warning_notifications import present_notification, show_shutdown_notifications
             async with scope:
-                presented = await present_notification(_send_active, platform=platform, diagnostic=restart_key != dedup_key)
+                presented = await present_notification(
+                    _send_active, platform=platform,
+                    diagnostic=restart_key != dedup_key and not show_shutdown_notifications(platform),
+                )
             if not presented:
                 notified.add(dedup_key)  # suppressed: latch so the home-channel pass does not re-target it
         await self._notify_home_channels_of_shutdown(

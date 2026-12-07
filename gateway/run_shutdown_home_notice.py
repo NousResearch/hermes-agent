@@ -106,7 +106,7 @@ class GatewayHomeShutdownNoticeMixin:
         """
         from gateway.run import _async_profile_runtime_scope
         from gateway.run_shutdown import _delivery_target_key
-        from gateway.warning_notifications import present_notification
+        from gateway.warning_notifications import present_notification, show_shutdown_notifications
 
         if self._home_got_active_session_notice(delivered):
             self._home_shutdown_notice = HOME_NOTICE_SENT
@@ -143,4 +143,6 @@ class GatewayHomeShutdownNoticeMixin:
             # present_notification reads the ACTIVE profile's display settings: bind the served one's.
             profile_home = (getattr(self, "_served_profile_homes", None) or {}).get(profile) if profile else None
             async with _async_profile_runtime_scope(profile_home) if profile_home else nullcontext():
-                await present_notification(_send_home, platform=platform)
+                await present_notification(
+                    _send_home, platform=platform, diagnostic=not show_shutdown_notifications(platform)
+                )

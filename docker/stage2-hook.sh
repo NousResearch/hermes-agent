@@ -107,33 +107,12 @@ HERMES_GID="${HERMES_GID:-${PGID:-}}"
 # Remap the hermes UID without letting usermod walk the data volume. `usermod -u`
 # re-owns every file under the user's passwd home, and that home is /opt/data:
 # a big volume costs a full walk on EVERY boot with a non-default PUID (the
-# image's passwd always starts at 10000), ~35 min on a TrueNAS ixVolume, and a
-# FUSE mount inside it can hang the walk forever (#77072, #35025). Point the
-# passwd home at an empty private dir for the UID change instead, and re-own
-# the old UID's files ourselves, staying on that filesystem, until a walk has
-# completed for this UID.
-#
-# The volume records that walk explicitly: UID_REMAP_MARKER in the home holds
-# the UID its files were last re-owned to, written only after the walk
-# finished. No other evidence counts — the home's own owner proves nothing (a
-# host-owned root can already be the new UID with restored old-UID files below
-# it, and a walk stopped part-way leaves the same picture). A boot under any
-# other UID drops the record, since its files were never re-owned.
-UID_REMAP_MARKER=".hermes-uid-remap"
-
-uid_remap_marker() { printf '%s/%s' "$(getent passwd hermes | cut -d: -f6)" "$UID_REMAP_MARKER"; }
-
-# Drop a record naming another UID than the one this boot runs hermes as.
-forget_other_uid_remap() {
-    marker=$(uid_remap_marker)
-    if [ -L "$marker" ] || { [ -e "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" != "$(id -u hermes)" ]; }; then
-        rm -f "$marker" 2>/dev/null || true
-    fi
-}
-
+# image's passwd always starts at its build UID), ~35 min on a TrueNAS ixVolume,
+# and a FUSE mount inside it can hang the walk forever (#77072, #35025). Point the
+# passwd home at an empty private dir for the UID change instead; the build UID's
+# files are re-owned by reown_build_uid_files below.
 remap_hermes_uid() {
     new_uid="$1"
-    old_uid=$(id -u hermes)
     original_home=$(getent passwd hermes | cut -d: -f6)
     [ -n "$original_home" ] || original_home="${HERMES_HOME:-/opt/data}"
     # Private, unpredictable scratch. Do not fall back to a fixed
@@ -150,21 +129,49 @@ remap_hermes_uid() {
     # Always restore home even if the UID change failed mid-flight.
     usermod -d "$original_home" hermes
     rm -rf "$staging"
-    [ "$usermod_rc" -eq 0 ] || return "$usermod_rc"
-    [ -d "$original_home" ] && [ ! -L "$original_home" ] || return 0
-    marker="$original_home/$UID_REMAP_MARKER"
-    if [ ! -L "$marker" ] && [ "$(cat "$marker" 2>/dev/null)" = "$new_uid" ]; then
+    return "$usermod_rc"
+}
+
+# Re-own the files the image's build UID left in the passwd home to the UID hermes
+# runs as, on every boot, until a walk to that UID has completed — whether this
+# boot remapped hermes or an earlier boot of the same container did (`docker
+# restart` keeps the remapped /etc/passwd, so the remap step above is skipped).
+#
+# The volume records the completed walk explicitly: UID_REMAP_MARKER in the home
+# holds the UID its files were last re-owned to, written only after the walk
+# finished. No other evidence counts. The home's own owner proves nothing (a
+# host-owned root can already be the new UID with restored build-UID files below
+# it, and a walk stopped part-way leaves the same picture). A boot under the build
+# UID drops the record, since what it writes was never re-owned. Only a regular
+# file is read: anything else at that path (a planted FIFO would block the read
+# and the boot forever) is removed and the walk runs.
+UID_REMAP_MARKER=".hermes-uid-remap"
+BUILD_UID=$(cat /etc/hermes/build-uid 2>/dev/null) || BUILD_UID=""
+validate_uid_gid "$BUILD_UID" || BUILD_UID=$(id -u hermes)  # read before any remap below
+
+reown_build_uid_files() {
+    home=$(getent passwd hermes | cut -d: -f6)
+    uid=$(id -u hermes)
+    [ -n "$home" ] && [ -d "$home" ] && [ ! -L "$home" ] || return 0
+    marker="$home/$UID_REMAP_MARKER"
+    recorded=""
+    if [ ! -L "$marker" ] && [ -f "$marker" ]; then
+        recorded=$(head -c 16 "$marker" 2>/dev/null | tr -d '[:space:]') || recorded=""
+    fi
+    if [ "$uid" = "$BUILD_UID" ] || [ "$recorded" != "$uid" ]; then
+        if [ -e "$marker" ] || [ -L "$marker" ]; then
+            rm -f "$marker" 2>/dev/null || true
+        fi
+    fi
+    [ "$uid" != "$BUILD_UID" ] && [ "$recorded" != "$uid" ] || return 0
+    echo "[stage2] Re-owning $home files from UID $BUILD_UID to $uid (no completed re-own to this UID recorded)"
+    if ! find "$home" -xdev -user "$BUILD_UID" -exec chown -h "$uid" {} + 2>/dev/null; then
+        echo "[stage2] Warning: re-owning files under $home failed (rootless container?) — continuing"
         return 0
     fi
-    rm -f "$marker" 2>/dev/null || true
-    echo "[stage2] Re-owning $original_home files from UID $old_uid to $new_uid (no completed re-own to this UID recorded)"
-    if ! find "$original_home" -xdev -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null; then
-        echo "[stage2] Warning: re-owning files under $original_home failed (rootless container?) — continuing"
-        return 0
-    fi
-    # noclobber: a marker planted since the rm is refused, never followed.
-    if (set -C && printf '%s\n' "$new_uid" > "$marker") 2>/dev/null; then
-        chown -h "$new_uid" "$marker" 2>/dev/null || true
+    # noclobber: anything planted at the path since the rm is refused, never followed.
+    if (set -C && printf '%s\n' "$uid" > "$marker") 2>/dev/null; then
+        chown -h "$uid" "$marker" 2>/dev/null || true
     else
         echo "[stage2] Warning: could not record the re-own in $marker — the next boot walks again"
     fi
@@ -173,9 +180,8 @@ remap_hermes_uid() {
 if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID" != "$(id -u hermes)" ]; then
     echo "[stage2] Changing hermes UID to $HERMES_UID"
     remap_hermes_uid "$HERMES_UID"
-else
-    forget_other_uid_remap
 fi
+reown_build_uid_files
 if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID" && [ "$HERMES_GID" != "$(id -g hermes)" ]; then
     echo "[stage2] Changing hermes GID to $HERMES_GID"
     # -o allows non-unique GID (e.g. macOS GID 20 "staff" may already

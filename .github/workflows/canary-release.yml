@@ -43,7 +43,7 @@ jobs:
       contents: write # tag push + release create
       actions: write # release.py dispatches the Stable Release pipeline on the canary tag
     # A dispatch from a feature branch would tag unmerged code as the canary.
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref_name == github.event.repository.default_branch
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
@@ -74,7 +74,7 @@ jobs:
     # Prune even when this run had nothing new to tag. The release pipeline
     # runs in its own workflow run, so this does not wait on it — the
     # window is 14 days, far wider than any build.
-    if: always() && needs.tag.result != 'cancelled' && needs.tag.result != 'skipped'
+    if: github.repository == 'NousResearch/hermes-agent' && always() && needs.tag.result != 'cancelled' && needs.tag.result != 'skipped'
     # Job-level so the R2 prune step can gate on `env` (a step `if` cannot
     # read `secrets`): an unprovisioned release-signing environment skips
     # the R2 prune instead of failing the canary run.

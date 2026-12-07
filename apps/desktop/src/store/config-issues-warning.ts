@@ -1,19 +1,25 @@
 import { getConfigIssues } from '@/hermes'
 import { translateNow } from '@/i18n'
-import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
+import { dismissNotification, notify, RECOVERY_ACTIONS } from '@/store/notifications'
 
 /**
  * Proactive warning when config.yaml has structure problems (a custom provider
  * missing its URL, a bad timezone, a section at the wrong indentation). The
  * gateway prints these to its own stderr at launch, which no Desktop user
- * sees, so the setting is silently ignored. One toast per boot, listing every
- * issue with its hint, and silent when the request fails (an older backend
- * without the route).
+ * sees, so the setting is silently ignored. One toast per boot or agent switch,
+ * listing every issue with its hint, and silent when the request fails (an
+ * older backend without the route).
  */
 
 const TOAST_ID = 'config-issues'
 
+// Each check targets the gateway/profile that is current when it starts. A newer
+// check (the user picked another agent) owns the toast, so an older answer that
+// lands late is dropped instead of painting the previous agent's problems.
+let latestCheck = 0
+
 export async function warnIfConfigIssues(): Promise<boolean> {
+  const check = ++latestCheck
   let issues
 
   try {
@@ -22,7 +28,14 @@ export async function warnIfConfigIssues(): Promise<boolean> {
     return false
   }
 
+  if (check !== latestCheck) {
+    return false
+  }
+
   if (!issues?.length) {
+    // A healthy agent clears the warning a broken one raised before the switch.
+    dismissNotification(TOAST_ID)
+
     return false
   }
 

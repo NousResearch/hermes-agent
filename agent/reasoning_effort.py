@@ -55,8 +55,8 @@ ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
 
 #: Moonshot/Kimi K3 (server default high) vs K2-era models. K3 quirks: ``high`` is K3's
 #: positional middle AND server default; ``xhigh`` rounds up to ``max`` (K3's top tier).
-#: ``medium`` is served directly on the Kimi Code endpoints (verified 2026-10-21, #142365) —
-#: it must not be silently upgraded to ``high`` (more reasoning tokens, latency, cost).
+#: ``medium`` is served directly on the Kimi Code endpoints (endpoint probes, #142365) — it
+#: must not be silently upgraded to ``high``, a level the user did not ask for.
 KIMI_K3_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "max")
 KIMI_K2_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
 KIMI_K3_OVERRIDES: dict[str, str] = {"xhigh": "max"}

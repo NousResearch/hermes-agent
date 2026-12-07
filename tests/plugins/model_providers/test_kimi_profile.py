@@ -86,6 +86,37 @@ class TestKimiReasoningWireShape:
         assert extra_body == {"thinking": {"type": "disabled"}}
         assert top_level == {}
 
+    @pytest.mark.parametrize("reasoning_config", [{"enabled": True, "effort": "none"}, {"enabled": False}])
+    def test_k3_off_request_off_the_platform_is_the_bare_effort(self, kimi_profile, reasoning_config):
+        """An off request for a K3 id off the Moonshot platform is ``reasoning_effort="none"``,
+        whichever way it is asked for: K3.1 Pro answers 400 to the
+        ``thinking: {"type": "disabled"}`` the shared helper emits."""
+        extra_body, top_level = kimi_profile.build_api_kwargs_extras(
+            reasoning_config=reasoning_config, model="k3.1-pro", base_url="https://api.kimi.ai/coding/v1"
+        )
+        assert extra_body == {}
+        assert top_level == {"reasoning_effort": "none"}
+
+    @pytest.mark.parametrize(
+        "model,base_url",
+        [
+            ("k3.1-pro", "https://api.moonshot.ai/v1"),
+            ("k3.1-pro", None),
+            ("kimi-k3", "https://api.moonshot.cn/v1"),
+            ("kimi-k2.6", "https://api.kimi.ai/coding/v1"),
+            (None, "https://api.kimi.ai/coding/v1"),
+        ],
+    )
+    def test_platform_and_other_ids_keep_the_disabled_toggle(self, kimi_profile, model, base_url):
+        """The bare ``none`` is evidenced for a K3 id off the Moonshot platform only: a platform host
+        (also the profile's default when no URL is given), a K2-era id, or no id in context keeps the
+        explicit disabled toggle."""
+        extra_body, top_level = kimi_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": "none"}, model=model, base_url=base_url
+        )
+        assert extra_body == {"thinking": {"type": "disabled"}}
+        assert top_level == {}
+
     @pytest.mark.parametrize(
         "reasoning_config",
         [

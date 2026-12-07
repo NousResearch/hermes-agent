@@ -100,8 +100,8 @@ class TestRequestOverridesParity:
 
     def test_kimi_k3_medium_is_served_directly_not_upgraded(self, transport):
         # Endpoint evidence 2026-10-21 (#142365): the Kimi Code endpoints accept
-        # ``medium`` — silently upgrading it to ``high`` spends more reasoning
-        # tokens/latency than the user asked for.
+        # ``medium`` — silently upgrading it to ``high`` sends a level the user
+        # did not ask for.
         kw = transport.build_kwargs(
             model="k3", messages=_msgs(), tools=None,
             provider_profile=get_provider_profile("kimi-coding"),
@@ -109,13 +109,15 @@ class TestRequestOverridesParity:
         )
         assert kw["reasoning_effort"] == "medium"
 
-    def test_kimi_k3_none_disables_thinking(self, transport):
-        # ``reasoning_effort="none"`` is a real off switch on the Kimi Code
-        # endpoints (#142365) — it must disable thinking, not enable it.
+    @pytest.mark.parametrize("model", ["k3", "k3-256k", "k3.1-pro"])
+    def test_kimi_k3_none_is_the_bare_effort_never_the_toggle(self, transport, model):
+        # An off request for a K3 id off the Moonshot platform is ``reasoning_effort="none"``:
+        # every K3 id answers 200 without reasoning tokens for it, while K3.1 Pro rejects
+        # ``thinking: {"type": "disabled"}`` with 400 (endpoint evidence 2026-12-06, #142377).
         kw = transport.build_kwargs(
-            model="k3", messages=_msgs(), tools=None,
-            provider_profile=get_provider_profile("kimi-coding"),
+            model=model, messages=_msgs(), tools=None,
+            provider_profile=get_provider_profile("kimi-coding"), base_url="https://api.kimi.ai/coding/v1",
             reasoning_config={"enabled": True, "effort": "none"},
         )
-        assert kw["extra_body"]["thinking"] == {"type": "disabled"}
-        assert "reasoning_effort" not in kw
+        assert kw["reasoning_effort"] == "none"
+        assert "thinking" not in kw.get("extra_body", {})

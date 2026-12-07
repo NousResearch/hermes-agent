@@ -7,7 +7,9 @@ import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
-  olderPageReader
+  olderPageReader,
+  paintRecoveredTranscript,
+  recoverFallbackInFlightTurn
 } from '@/app/chat/transcript-backfill'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
@@ -2164,8 +2166,7 @@ export function useSessionActions({
         // is already inside `preferredWithRuntimeChanges`, so this merge only adds the structure its text-only
         // snapshot cannot carry, and nothing once the owner's pending list shows the journaled turn finished.
         const inFlightRecovery = recoverInFlightTurnJournal(storedSessionId, preferredWithRuntimeChanges, {
-          keepPending: resumedRunning,
-          owner: reread.owner
+          keepPending: resumedRunning, owner: reread.owner, turnStartedAt: resumed.turn_started_at
         })
 
         recoveredInFlightTail = inFlightRecovery.applied
@@ -2353,16 +2354,12 @@ export function useSessionActions({
             ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
             : viewMessagesForReconcile()
 
-          // Resume failed, so there is no live projection — the journal is the
-          // only carrier of a crashed turn's progress on this path.
-          const fallbackRecovery = recoverInFlightTurnJournal(
-            storedSessionId,
-            reconcileAuthoritativeMessages(fallback.messages, previousMessages)
+          const fallbackRecovery = await recoverFallbackInFlightTurn(
+            storedSessionId, sessionRestScope, fallback,
+            reconcileAuthoritativeMessages(fallback.messages, previousMessages), isCurrentResume, () => $messages.get()
           )
-
-          // The eager prefetch paint above may already show this transcript.
-          if (!chatMessageArraysEquivalent($messages.get(), fallbackRecovery.messages)) {
-            setMessages(fallbackRecovery.messages)
+          if (!paintRecoveredTranscript(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages, chatMessageArraysEquivalent)) {
+            return
           }
         } catch (e) {
           // Fallback also failed: nothing to paint. Leave whatever messages are

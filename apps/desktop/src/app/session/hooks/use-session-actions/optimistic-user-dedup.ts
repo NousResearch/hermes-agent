@@ -220,13 +220,23 @@ export function isInflightUserAlreadyPersisted(params: {
     return true
   }
 
-  if (latestUserIndex >= 0 || typeof turnStartedAt !== 'number') {
+  if (typeof turnStartedAt !== 'number') {
     return false
   }
 
-  const lastCommittedAssistant = messages.findLast(
-    message => message.role === 'assistant' && !isLiveTailRow(message)
-  )
+  if (latestUserIndex < 0) {
+    const lastCommittedAssistant = messages.findLast(
+      message => message.role === 'assistant' && !isLiveTailRow(message)
+    )
 
-  return typeof lastCommittedAssistant?.timestamp === 'number' && lastCommittedAssistant.timestamp >= turnStartedAt
+    return typeof lastCommittedAssistant?.timestamp === 'number' && lastCommittedAssistant.timestamp >= turnStartedAt
+  }
+
+  // A committed mid-turn correction persisted at or after turnStartedAt proves
+  // the active turn's original prompt predates it (whether aged off this page
+  // or still visible earlier on the page); never append a duplicate inflight row.
+  return latestUserRun.some(
+    message =>
+      !isLiveTailRow(message) && typeof message.timestamp === 'number' && message.timestamp >= turnStartedAt
+  )
 }

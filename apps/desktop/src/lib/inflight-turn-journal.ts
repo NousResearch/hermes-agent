@@ -99,6 +99,10 @@ export interface InFlightRecoveryResult {
 export interface OwnerPendingTurns {
   admissionIds: ReadonlySet<string>
   submissionIds: ReadonlySet<string>
+  /** The owner's currently executing non-steering admission (`status === 'started' && !steering`), if any. */
+  runningAdmissionId?: null | string
+  /** The input/submission id of the owner's currently executing non-steering admission, if any. */
+  runningSubmissionId?: null | string
   /** The owner listed any admission at all. */
   listed: boolean
   /** The page beside this list could not be read after the owner answered, so it may lack a finished turn's reply:
@@ -116,7 +120,15 @@ export function ownerPendingTurns(pendingSubmissions: unknown): OwnerPendingTurn
   const ids = (field: 'admission_id' | 'input_id') =>
     new Set(pendingSubmissions.flatMap(raw => (typeof raw?.[field] === 'string' ? [raw[field] as string] : [])))
 
-  return { admissionIds: ids('admission_id'), submissionIds: ids('input_id'), listed: pendingSubmissions.length > 0 }
+  const running = pendingSubmissions.find(raw => raw?.status === 'started' && raw?.steering !== true)
+
+  return {
+    admissionIds: ids('admission_id'),
+    submissionIds: ids('input_id'),
+    runningAdmissionId: typeof running?.admission_id === 'string' ? running.admission_id : null,
+    runningSubmissionId: typeof running?.input_id === 'string' ? running.input_id : null,
+    listed: pendingSubmissions.length > 0
+  }
 }
 
 /** The admission the owner executes now: its pending list's `started` row (a queued row in transfer to that
@@ -149,6 +161,30 @@ function ownerFinishedJournaledTurn(snapshot: InFlightTurnSnapshot, owner: Owner
   )
 
   return submissions.length > 0 ? !submissions.some(id => owner.submissionIds.has(id)) : !owner.listed
+}
+
+function snapshotMatchesRunningTurn(snapshot: InFlightTurnSnapshot, owner: OwnerPendingTurns | undefined): boolean {
+  if (!owner) {
+    return false
+  }
+
+  if (typeof snapshot.admissionId === 'string') {
+    return owner.runningAdmissionId !== undefined
+      ? owner.runningAdmissionId === snapshot.admissionId
+      : owner.admissionIds.has(snapshot.admissionId)
+  }
+
+  const submissions = snapshot.messages.flatMap(message =>
+    message.role === 'user' ? (SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []) : []
+  )
+
+  if (submissions.length === 0) {
+    return false
+  }
+
+  return owner.runningSubmissionId !== undefined
+    ? Boolean(owner.runningSubmissionId && submissions.includes(owner.runningSubmissionId))
+    : submissions.some(id => owner.submissionIds.has(id))
 }
 
 /** Whether the session's journal holds a turn its owner has finished (see `ownerFinishedJournaledTurn`). */
@@ -225,6 +261,8 @@ function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
             typeof part.type === 'string' &&
             (part.sourceRowId === undefined ||
               (typeof part.sourceRowId === 'number' && Number.isFinite(part.sourceRowId))) &&
+            (part.timestamp === undefined ||
+              (typeof part.timestamp === 'number' && Number.isFinite(part.timestamp))) &&
             (part.type !== 'text' && part.type !== 'reasoning'
               ? part.type !== 'tool-call' ||
                 (typeof part.toolName === 'string' &&
@@ -353,10 +391,16 @@ function boundedString(value: string, maxChars: number): string {
 }
 
 function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
+  const timestamp =
+    'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
+      ? { timestamp: part.timestamp }
+      : {}
+
   if (part.type === 'text') {
     return {
       type: 'text',
       text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      ...timestamp,
       ...(part.sourceRowId === undefined ? {} : { sourceRowId: part.sourceRowId }),
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
@@ -366,6 +410,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
     return {
       type: 'reasoning',
       text: boundedString(part.text, MAX_TEXT_PART_CHARS),
+      ...timestamp,
       ...(part.parentId === undefined ? {} : { parentId: boundedString(part.parentId, MAX_METADATA_CHARS) })
     }
   }
@@ -829,15 +874,18 @@ function journalTailAlreadyCommitted(tailAssistants: ChatMessage[], baseMessages
   )
 }
 
-function hasCommittedPromptRow(messages: ChatMessage[]): boolean {
-  return messages.some(
-    message =>
-      message.role === 'user' &&
-      !message.recovered &&
-      !message.id.startsWith('user-inflight-') &&
-      !message.id.startsWith('user-queued-') &&
-      !chatMessageText(message).trimStart().startsWith('[System:')
+function isCommittedPromptRow(message: ChatMessage): boolean {
+  return (
+    message.role === 'user' &&
+    !message.recovered &&
+    !message.id.startsWith('user-inflight-') &&
+    !message.id.startsWith('user-queued-') &&
+    !chatMessageText(message).trimStart().startsWith('[System:')
   )
+}
+
+function hasCommittedPromptRow(messages: ChatMessage[]): boolean {
+  return messages.some(isCommittedPromptRow)
 }
 
 function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
@@ -916,34 +964,149 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   }
 }
 
+interface UnmatchedTailOptions {
+  keepPending: boolean
+  promptPredatesPage?: boolean
+  sameActiveTurn?: boolean
+  turnStartedAt?: null | number
+}
+
+function isStalePageTruncatedPrefix(
+  baseMessages: ChatMessage[],
+  tail: ChatMessage[],
+  options: UnmatchedTailOptions
+): boolean {
+  const committed = baseMessages.filter(isCommittedRow)
+
+  if (committed.length === 0) {
+    return false
+  }
+
+  if (options.promptPredatesPage) {
+    return true
+  }
+
+  const tailUser = tail.findLast(message => message.role === 'user')
+  const storedRowIds = committed.flatMap(message => (message.rowId !== undefined ? [message.rowId] : []))
+
+  if (tailUser?.rowId !== undefined && storedRowIds.length > 0 && tailUser.rowId < Math.min(...storedRowIds)) {
+    return true
+  }
+
+  if (options.sameActiveTurn && typeof options.turnStartedAt === 'number') {
+    const turnStartedAt = options.turnStartedAt
+
+    return committed.some(message => typeof message.timestamp === 'number' && message.timestamp >= turnStartedAt)
+  }
+
+  return false
+}
+
+function trailingPartTimestamp(parts: ChatMessagePart[], fallback?: number): number | undefined {
+  const partTimestamps = parts.flatMap(part =>
+    'timestamp' in part && typeof part.timestamp === 'number' ? [part.timestamp] : []
+  )
+
+  return partTimestamps.length > 0 ? Math.max(...partTimestamps) : fallback
+}
+
+function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistants: ChatMessage[]): ChatMessage[] {
+  const committedTimestamps = baseMessages
+    .filter(isCommittedRow)
+    .flatMap(message => (typeof message.timestamp === 'number' ? [message.timestamp] : []))
+  const newestCommittedTimestamp = committedTimestamps.length > 0 ? Math.max(...committedTimestamps) : undefined
+
+  // Tool calls that do not overlap the page belong to older pre-page rounds;
+  // retain only trailing post-tool text/content (e.g., an unpersisted final
+  // chunk lost to a crash) that is not older than the page and not committed.
+  const trailingText: ChatMessage[] = []
+
+  for (let index = tailAssistants.length - 1; index >= 0; index -= 1) {
+    const message = tailAssistants[index]
+
+    if (!assistantHasRecoverableContent(message)) {
+      continue
+    }
+
+    const lastToolIndex = message.parts.findLastIndex(part => part.type === 'tool-call')
+    const parts = lastToolIndex < 0 ? message.parts : message.parts.slice(lastToolIndex + 1)
+    const timestamp = trailingPartTimestamp(parts, lastToolIndex < 0 ? message.timestamp : undefined)
+    const candidate: ChatMessage = lastToolIndex < 0 ? message : { ...message, parts, timestamp }
+
+    if (
+      assistantHasRecoverableContent(candidate) &&
+      (newestCommittedTimestamp === undefined || timestamp === undefined || timestamp >= newestCommittedTimestamp) &&
+      !journalTailAlreadyCommitted([candidate], baseMessages)
+    ) {
+      trailingText.unshift(candidate)
+    }
+
+    if (
+      lastToolIndex >= 0 ||
+      (newestCommittedTimestamp !== undefined && timestamp !== undefined && timestamp < newestCommittedTimestamp)
+    ) {
+      break
+    }
+  }
+
+  return trailingText
+}
+
 function mergePageTruncatedTurn(
   baseMessages: ChatMessage[],
+  tail: ChatMessage[],
   tailAssistants: ChatMessage[],
-  keepPending: boolean,
+  options: UnmatchedTailOptions,
   noop: InFlightRecoveryResult
 ): InFlightRecoveryResult | null {
-  if (hasCommittedPromptRow(baseMessages)) {
-    return null
-  }
-
   const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
-  const remainder = withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants)
 
-  if (remainder === null) {
+  if (!hasCommittedPromptRow(baseMessages)) {
+    const remainder = withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants)
+
+    if (remainder !== null) {
+      if (hasCompletedCommittedReply(committedAssistants)) {
+        return { ...noop, caughtUp: true }
+      }
+
+      return mergeTailIntoSlice({
+        baseMessages,
+        remainder,
+        start: 0,
+        end: baseMessages.length,
+        keepPending: options.keepPending,
+        emptyResult: options.keepPending ? noop : { ...noop, caughtUp: true }
+      })
+    }
+  }
+
+  if (!isStalePageTruncatedPrefix(baseMessages, tail, options)) {
     return null
   }
 
-  if (hasCompletedCommittedReply(committedAssistants)) {
+  const lastPromptIndex = baseMessages.findLastIndex(isCommittedPromptRow)
+  const turnAssistants =
+    lastPromptIndex < 0
+      ? committedAssistants
+      : baseMessages.slice(lastPromptIndex + 1).filter(message => message.role === 'assistant' && isCommittedRow(message))
+
+  if (hasCompletedCommittedReply(turnAssistants)) {
     return { ...noop, caughtUp: true }
+  }
+
+  const uncoveredSuffix = uncoveredSuffixOnStalePrompt(baseMessages, tailAssistants)
+
+  if (uncoveredSuffix.length === 0) {
+    return options.keepPending ? noop : { ...noop, caughtUp: true }
   }
 
   return mergeTailIntoSlice({
     baseMessages,
-    remainder,
-    start: 0,
+    remainder: uncoveredSuffix,
+    start: lastPromptIndex + 1,
     end: baseMessages.length,
-    keepPending,
-    emptyResult: keepPending ? noop : { ...noop, caughtUp: true }
+    keepPending: options.keepPending,
+    emptyResult: options.keepPending ? noop : { ...noop, caughtUp: true }
   })
 }
 
@@ -952,10 +1115,10 @@ function mergeUnmatchedTail(
   tail: ChatMessage[],
   tailAssistants: ChatMessage[],
   lastJournalRow: ChatMessage | null,
-  keepPending: boolean,
+  options: UnmatchedTailOptions,
   noop: InFlightRecoveryResult
 ): InFlightRecoveryResult {
-  const truncated = mergePageTruncatedTurn(baseMessages, tailAssistants, keepPending, noop)
+  const truncated = mergePageTruncatedTurn(baseMessages, tail, tailAssistants, options, noop)
 
   if (truncated) {
     return truncated
@@ -972,7 +1135,7 @@ function mergeUnmatchedTail(
     caughtUp: false,
     messages: [...baseMessages, ...withoutBaseIds(tail, baseMessages)],
     // Recovered output stays journaled without pretending the backend is busy.
-    streamId: keepPending ? streamId : null,
+    streamId: options.keepPending ? streamId : null,
     turnStartedAt: null
   }
 }
@@ -980,7 +1143,7 @@ function mergeUnmatchedTail(
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
-  options: { keepPending?: boolean } = {}
+  options: { keepPending?: boolean; promptPredatesPage?: boolean; sameActiveTurn?: boolean; turnStartedAt?: null | number } = {}
 ): InFlightRecoveryResult {
   const noop: InFlightRecoveryResult = {
     applied: false,
@@ -1023,7 +1186,19 @@ export function mergeInFlightMessages(
   const lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
 
   if (matchingUserIndex < 0) {
-    return mergeUnmatchedTail(baseMessages, tail, tailAssistants, lastJournalRow, Boolean(options.keepPending), noop)
+    return mergeUnmatchedTail(
+      baseMessages,
+      tail,
+      tailAssistants,
+      lastJournalRow,
+      {
+        keepPending: Boolean(options.keepPending),
+        promptPredatesPage: options.promptPredatesPage,
+        sameActiveTurn: options.sameActiveTurn,
+        turnStartedAt: options.turnStartedAt
+      },
+      noop
+    )
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')
@@ -1191,12 +1366,87 @@ export function readInFlightTurnJournal(storedSessionId: null | string): InFligh
   return readSnapshot(storedSessionId)
 }
 
+export interface JournalFallbackAnchors {
+  submissionIds: ReadonlySet<string>
+  /** Populated only when no submissionId is available; maps toolCallId -> toolName. */
+  toolCalls: ReadonlyMap<string, string>
+}
+
+/** Submission (or tool-call fallback) identifiers from an unmatched journal
+ *  snapshot that need older-page verification during a resume-failed REST
+ *  fallback. Empty when no journal exists or the newest page already resolves
+ *  the prompt directly. */
+export function journalFallbackAnchors(
+  storedSessionId: null | string,
+  baseMessages: ChatMessage[]
+): JournalFallbackAnchors {
+  const empty: JournalFallbackAnchors = { submissionIds: new Set<string>(), toolCalls: new Map<string, string>() }
+  const snapshot = readInFlightTurnJournal(storedSessionId)
+
+  if (!snapshot) {
+    return empty
+  }
+
+  const tail = normalizeRecoveredTail(snapshot.messages, false)
+
+  if (!tail.some(assistantHasRecoverableContent)) {
+    return empty
+  }
+
+  const tailUsers = tail.filter(message => message.role === 'user')
+
+  if (tailUsers.some(tailUser => baseMessages.some(message => userMessagesMatch(message, tailUser)))) {
+    return empty
+  }
+
+  if (isStalePageTruncatedPrefix(baseMessages, tail, { keepPending: false })) {
+    return empty
+  }
+
+  const tailUserIndex = tail.findLastIndex(message => message.role === 'user')
+  const tailAssistants = tail.slice(tailUserIndex + 1)
+  const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
+
+  if (!hasCommittedPromptRow(baseMessages) && withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null) {
+    return empty
+  }
+
+  const submissionIds = new Set(
+    tailUsers.flatMap(message => {
+      if (message.submissionId) {
+        return [message.submissionId]
+      }
+
+      return SUBMITTED_PROMPT_ID.exec(message.id)?.slice(1, 2) ?? []
+    })
+  )
+
+  const toolCalls = new Map<string, string>()
+
+  if (submissionIds.size === 0) {
+    for (const message of tailAssistants) {
+      for (const part of message.parts) {
+        if (part.type === 'tool-call' && part.toolCallId) {
+          toolCalls.set(part.toolCallId, part.toolName ?? '')
+        }
+      }
+    }
+  }
+
+  return { submissionIds, toolCalls }
+}
+
 /** Fold a journaled in-flight tail back onto a restored transcript. A no-op
  *  returns `baseMessages` by reference so callers keep their fast-path ref. */
 export function recoverInFlightTurnJournal(
   storedSessionId: null | string,
   baseMessages: ChatMessage[],
-  options: { keepPending?: boolean; owner?: OwnerPendingTurns } = {}
+  options: {
+    keepPending?: boolean
+    owner?: OwnerPendingTurns
+    promptPredatesPage?: boolean
+    turnStartedAt?: null | number
+  } = {}
 ): InFlightRecoveryResult {
   const snapshot = readInFlightTurnJournal(storedSessionId)
 
@@ -1230,7 +1480,14 @@ export function recoverInFlightTurnJournal(
 
   // A finished turn is never the one running now, so it folds without a stream target or turn clock.
   const keepPending = Boolean(options.keepPending) && !finished
-  const recovered = mergeInFlightMessages(baseMessages, snapshot.messages, { keepPending })
+  const sameActiveTurn = keepPending && snapshotMatchesRunningTurn(snapshot, options.owner)
+
+  const recovered = mergeInFlightMessages(baseMessages, snapshot.messages, {
+    keepPending,
+    promptPredatesPage: options.promptPredatesPage,
+    sameActiveTurn,
+    turnStartedAt: options.turnStartedAt
+  })
 
   if (recovered.caughtUp) {
     clearInFlightTurnJournal(storedSessionId)

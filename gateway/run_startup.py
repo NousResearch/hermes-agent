@@ -1587,6 +1587,9 @@ class GatewayStartupMixin:
         await self._send_session_db_warning_notifications()
         from gateway.cron_store_notices import install_cron_store_notices
         install_cron_store_notices(self, asyncio.get_running_loop())
+        # A post-reply review starts and ends outside any turn boundary: republish the persisted count then.
+        from gateway.review_work_sync import install_review_count_publisher
+        install_review_count_publisher(self, asyncio.get_running_loop())
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):

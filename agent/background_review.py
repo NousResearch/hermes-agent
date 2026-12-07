@@ -63,6 +63,33 @@ def turn_waits_for_background_work(ends_wait: Callable[[], bool] = _never) -> It
         _TURN_WAITS_FOR_BACKGROUND_WORK.reset(token)
 
 
+# Reviews run on their own thread after the reply is delivered, so no turn bookkeeping covers them.
+# A run is registered from prepare_background_review_run until finish_background_review_run, which lets
+# the gateway count it as in-flight work (status, drain, restart wait) instead of treating it as idle.
+_live_reviews_lock = threading.Lock()
+_live_reviews: set["_BackgroundReviewRun"] = set()
+_live_reviews_listener: Optional[Callable[[], None]] = None
+
+
+def active_background_review_count() -> int:
+    """Reviews that have been admitted and whose provider-capable phase has not finished."""
+    with _live_reviews_lock:
+        return len(_live_reviews)
+
+
+def set_background_review_listener(listener: Optional[Callable[[], None]]) -> None:
+    """Call ``listener()`` (on the review's own thread) whenever the live-review count changes."""
+    global _live_reviews_listener
+    _live_reviews_listener = listener
+
+
+def _notify_review_count_changed() -> None:
+    listener = _live_reviews_listener
+    if listener is not None:
+        with suppress(Exception):
+            listener()
+
+
 class _BackgroundReviewRun:
     """Per-review cancellation and request-completion handshake."""
 
@@ -122,8 +149,11 @@ def prepare_background_review_run(agent: Any) -> Optional[_BackgroundReviewRun]:
             if current is not None and not current.request_done.is_set():
                 return None
             agent._background_review_run = run
+            with _live_reviews_lock:
+                _live_reviews.add(run)
     except (AttributeError, TypeError):
         return None
+    _notify_review_count_changed()
     return run
 
 
@@ -135,6 +165,11 @@ def finish_background_review_run(agent: Any, run: Optional[_BackgroundReviewRun]
         if getattr(agent, "_background_review_run", None) is run:
             agent._background_review_run = None
     run.request_done.set()
+    with _live_reviews_lock:
+        was_live = run in _live_reviews
+        _live_reviews.discard(run)
+    if was_live:
+        _notify_review_count_changed()
 
 
 def _interrupt_background_review(

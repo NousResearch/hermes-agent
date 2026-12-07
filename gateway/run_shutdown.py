@@ -186,6 +186,16 @@ def _active_async_delegation_count() -> int:
         return 0
 
 
+def _active_review_count() -> int:
+    """Post-reply memory/skill reviews still running. They outlive their turn and write memory and
+    skills, so a stop or restart that ignores them can cut a write short."""
+    try:
+        from agent.background_review import active_background_review_count
+        return active_background_review_count()
+    except Exception:  # health: allow BLE001 -- a count probe on the stop path must never raise
+        return 0
+
+
 class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixin):
     """Stop/drain/restart, scale-to-zero and active-work accounting methods for GatewayRunner."""
 
@@ -215,6 +225,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             + self._active_api_run_count()
             + self._active_deferred_agent_worker_count()
             + _active_async_delegation_count()
+            + _active_review_count()
         )
 
     @staticmethod
@@ -818,7 +829,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
 
     # Drain / interrupt
     def _drain_work_counts(self) -> tuple:
-        """``(agents, cron, api, deferred, delegations)`` the drain waits on; a managed-worker turn is a chat turn."""
+        """``(agents, cron, api, deferred, delegations)`` the drain waits on; a managed-worker turn is a chat turn.
+        Post-reply reviews ride the delegations slot: like a delegation, a review cut short loses its result."""
         cron = self._active_cron_job_count()
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
@@ -827,7 +839,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
-            _active_async_delegation_count(),
+            _active_async_delegation_count() + _active_review_count(),
         )
 
     async def _drain_active_agents(
@@ -1552,6 +1564,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return (
             max(0, non_cron - self._wedged_chat_agent_count())
             + _active_async_delegation_count()
+            + _active_review_count()
             + self._restart_wait_cron_counts()["awaitable"]
         )
 
@@ -1560,8 +1573,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         (``hermes update``, ``hermes gateway status``) can name it instead of printing a bare count.
 
         ``kind`` ∈ ``chat`` (session turn), ``cron`` (job id + external worker pid when the run was handed to a
-        restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred``
-        (count only). Best-effort: a source that can't be read is omitted, never raises."""
+        restart-safe scope), ``managed`` (session + worker pid when a worker holds it), ``api`` / ``deferred`` /
+        ``review`` (count only; a review is a post-reply memory/skill review). Best-effort: a source that can't
+        be read is omitted, never raises."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         now = time.time()
         units: list = []
@@ -1592,6 +1606,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
+        units.extend({"kind": "review", "pid": os.getpid()} for _ in range(_active_review_count()))
         with suppress(Exception):
             from gateway.restart_when_idle import background_units
             units.extend(background_units(self))
@@ -1765,7 +1780,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _cron_at_start = self._active_cron_job_count()
         _api_at_start = self._active_api_run_count()
         _deferred_at_start = ctx.deferred_count()
-        _deleg_at_start = _active_async_delegation_count()
+        _deleg_at_start = _active_async_delegation_count() + _active_review_count()
         # Cron floor clamped to the watchdog leash; getattr-guard for bare shutdown-path doubles.
         _cron_drain_cfg = getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT)
         # Under launchd the real leash is launchd's own exit timeout, not our watchdog
@@ -1779,7 +1794,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
         if (_cron_at_start or _api_at_start or _deleg_at_start) and _cron_timeout > timeout:
             logger.info(
-                "Shutdown drain: %d in-flight cron job(s), %d api_server run(s), %d background delegation(s) "
+                "Shutdown drain: %d in-flight cron job(s), %d api_server run(s), %d background delegation/review(s) "
                 "— waiting up to %.0fs for them (cron_drain_timeout=%.0fs, restart_drain_timeout=%.0fs)",
                 _cron_at_start, _api_at_start, _deleg_at_start, _cron_timeout, _cron_drain_cfg, timeout,
             )
@@ -1792,7 +1807,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "deferred_at_start=%d, deferred_now=%d, deleg_at_start=%d, deleg_now=%d)", ctx.elapsed(),
             ctx.drain_elapsed, ctx.timed_out, len(ctx.active_agents), self._running_agent_count(),
             _cron_at_start, self._active_cron_job_count(), _api_at_start, self._active_api_run_count(),
-            _deferred_at_start, ctx.deferred_count(), _deleg_at_start, _active_async_delegation_count(),
+            _deferred_at_start, ctx.deferred_count(), _deleg_at_start,
+            _active_async_delegation_count() + _active_review_count(),
         )
         if ctx.timed_out:
             return

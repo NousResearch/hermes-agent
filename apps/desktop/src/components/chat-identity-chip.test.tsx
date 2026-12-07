@@ -13,7 +13,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
-import { $botChatScopes } from '@/store/session-states'
+import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
 import { ChatIdentityChip } from './chat-identity-chip'
@@ -44,8 +44,24 @@ function renderChip(props: { enabled?: boolean; sessionId: string; title?: strin
   )
 }
 
+const botIdentityContribution: ChatHeaderIdentityContribution = {
+  resolve: ({ sessionId }) =>
+    sessionId === 'hidden-bot-chat'
+      ? {
+          badge: <span data-testid="bot-badge" />,
+          connectionId: 'beta',
+          profile: 'ada',
+          title: 'Ada Lovelace'
+        }
+      : null
+}
+
 describe('ChatIdentityChip', () => {
   let dispose: (() => void) | undefined
+
+  const registerIdentity = (contribution: ChatHeaderIdentityContribution) => {
+    dispose = registry.register({ area: CHAT_HEADER_IDENTITY_AREA, data: contribution, id: 'test:chip-identity' })
+  }
 
   beforeEach(() => {
     setPortalPreferred(true)
@@ -217,11 +233,10 @@ describe('ChatIdentityChip', () => {
     expect((await screen.findByRole('menuitem')).textContent).toBe('Hide agent name')
   })
 
-  it('shows a populated canonical Bot Chat on a single-agent gateway through the contribution', () => {
+  it('keeps the floating chip when the chat is not a bot-mode canonical tab', () => {
     $profiles.set([DEFAULT])
     // Canonical Bot Chats are hidden and never listed.
     $sessions.set([])
-    $botChatScopes.set({ 'hidden-bot-chat': { workspaceMode: 'bots', workspaceTabTitle: 'Bot Chat' } as never })
 
     const contribution: ChatHeaderIdentityContribution = {
       resolve: ({ sessionId }) =>
@@ -235,7 +250,7 @@ describe('ChatIdentityChip', () => {
           : null
     }
 
-    dispose = registry.register({ area: CHAT_HEADER_IDENTITY_AREA, data: contribution, id: 'test:chip-identity' })
+    registerIdentity(contribution)
 
     renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
 
@@ -245,6 +260,68 @@ describe('ChatIdentityChip', () => {
     fireEvent.click(screen.getByTestId('chat-agent-chip'))
 
     expect(screen.getByTestId('route').textContent).toBe('/settings?agentProfile=ada&connection=beta')
+  })
+
+  it('drops the floating chip for a bot-mode agent chat in Advanced mode', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    } finally {
+      previewInterfaceMode(null)
+    }
+  })
+
+  it('drops the chip for a restored bot chat whose scope lives only on the tile', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $sessionTiles.set([
+      { storedSessionId: 'hidden-bot-chat', workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    ])
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.queryByTestId('chat-agent-chip')).toBeNull()
+    } finally {
+      previewInterfaceMode(null)
+      $sessionTiles.set([])
+    }
+  })
+
+  it('keeps the Simple-mode band chip for a bot-mode agent chat', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+    window.document.body.append(host)
+    previewInterfaceMode('simple')
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
+      expect(within(host).getByText('Ada Lovelace')).toBeTruthy()
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
   })
 
   it('names a remote agent from the fleet roster', () => {

@@ -231,6 +231,9 @@ interface SessionActions {
   /** The MAIN tab's escape hatch: hide the zone's tab bar (it sticky-shows
    *  once a tab is ever gained; this is the explicit off switch). */
   onHideTabBar?: () => void
+  /** Extra domain rows (a bot-mode agent chat tab's Hide/Show agent name) that
+   *  ride along with the session verbs. Renders nothing when absent. */
+  extraItems?: (kit: MenuKit) => React.ReactNode
 }
 
 // The color picker inside the session menu's Appearance submenu. Its own
@@ -523,6 +526,7 @@ function useSessionActions({
   onDelete,
   onClose,
   onHideTabBar,
+  extraItems,
   renameable = true,
   surface = 'row',
   tabPaneId
@@ -859,6 +863,7 @@ function useSessionActions({
           {tabItems.map(item => renderActionItem(kit, item))}
         </>
       )}
+      {extraItems?.(kit)}
       <kit.Separator />
       {dangerItems.map(item => renderActionItem(kit, item))}
       {onHideTabBar && (

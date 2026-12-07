@@ -104,6 +104,49 @@
   white-space: nowrap;
 }
 
+/* Bot-mode agent chat tab (HADESK-500): the chip's face moves into the tab so
+   Advanced mode names the agent once. It is a button — clicking opens the
+   agent page — and keeps the 32px tab's vertical rhythm at an 18px orb. */
+:root[data-shell='portal'] .chat-agent-tab-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background-color: transparent;
+  color: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+:root[data-shell='portal'] .chat-agent-tab-avatar:hover {
+  background-color: var(--portal-surface-chrome-hover);
+}
+
+:root[data-shell='portal'] .chat-agent-tab-avatar:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+/* Every contributed face carries its own inline size (the header's 16px badge
+   among them); the tab draws them all at one legible 18px size. */
+:root[data-shell='portal'] .chat-agent-tab-avatar > * {
+  inline-size: 1.125rem !important;
+  block-size: 1.125rem !important;
+}
+
+/* Hide agent name leaves the tab's face and drops the label, the merged form
+   of the chip's compact state. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  [data-slot='pane-tab-label'] {
+  display: none;
+}
+
 :root[data-shell='portal'] .chat-agent-chip-menu {
   padding: var(--portal-space-tight);
 }

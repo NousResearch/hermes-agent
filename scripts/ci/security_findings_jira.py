@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""File a Jira issue for every new Dependabot alert and privately reported security advisory.
+"""File a Jira issue for every new Dependabot alert, CodeQL alert and privately reported advisory.
 
 The daily ``security-findings-jira.yml`` workflow runs this. "New" means created since the
 start of the newest successful run titled ``--run-title`` (the workflow gives dry runs and
 ``--since`` runs another title, so neither moves the window; with no such run the window is the
-last ``--lookback-hours``). Each finding carries a stable Jira
-label (``<repo>-dependabot-<number>`` or its GHSA id), and labels already present in the Jira
-project are skipped, so overlapping windows and reruns after a partial failure never duplicate.
+last ``--lookback-hours``). Each finding carries a stable Jira label (``<repo>-dependabot-<number>``,
+``<repo>-codeql-<number>`` or its GHSA id), and labels already present in the Jira project are
+skipped, so overlapping windows and reruns after a partial failure never duplicate.
 
-Dependabot alerts are taken while still open (an alert fixed or auto-dismissed within the window
-needs no ticket). Repository advisories are taken only when they came in as a private
-vulnerability report (``submission`` set), in any state.
+Dependabot and CodeQL alerts (default branch, CodeQL tool only) are taken while open, by when they
+were last updated: a new alert, and one reopened or reappearing after a fix, both count (an alert
+fixed or dismissed within the window needs no ticket). OSV-Scanner's code-scanning alerts are left
+out: they almost always repeat a Dependabot alert. Repository advisories are taken only when they
+came in as a private vulnerability report (``submission`` set), in any state, by creation time.
+
+More than ``--max-new`` issues to file (a first scan after a long gap, a new query pack) files
+nothing and fails with the count: dismiss the false positives in GitHub, then rerun, or dispatch
+with a higher cap. A source that cannot be read (a permission not yet granted) stops no other.
 
 The repository is public, so its workflow logs are too: nothing from a finding (package, summary,
-GHSA id, or even which kind of finding it was) is ever printed, only counts and Jira keys.
+GHSA id, rule, file, or even which kind of finding it was) is ever printed, only counts and Jira
+keys.
 
 Dedup relies on the Jira account seeing the issues it files: with ``JIRA_SECURITY_LEVEL_ID`` set,
 that account must belong to the level.
@@ -21,7 +28,7 @@ that account must belong to the level.
     security_findings_jira.py --repo o/r --workflow file.yml --run-title TITLE
                               [--since ISO8601] [--lookback-hours 24] [--dry-run]
 
-Reads ``GH_TOKEN`` (Dependabot alerts: read, Repository security advisories: read),
+Reads ``GH_TOKEN`` (Dependabot alerts, Code scanning alerts, Repository security advisories: read),
 ``ACTIONS_TOKEN`` (actions: read), ``JIRA_BASE_URL``, ``JIRA_USER_EMAIL``, ``JIRA_API_TOKEN``,
 ``JIRA_PROJECT_KEY``, ``JIRA_ISSUE_TYPE`` and optionally ``JIRA_SECURITY_LEVEL_ID``.
 Exit 0 = done, 1 = failed (some issues may have been created; the next run picks up the rest),
@@ -67,7 +74,7 @@ Fetch = Callable[[str, str, "dict | None"], "tuple[Any, str | None]"]
 @dataclass(frozen=True)
 class Finding:
     label: str
-    created_at: datetime
+    seen_at: datetime  # when it entered the window: updated (alerts) or created (advisories)
     summary: str
     description: dict
 
@@ -184,11 +191,11 @@ def _ids(identifiers: list[dict]) -> str:
 
 
 def dependabot_findings(fetch: Fetch, repo: str, since: datetime) -> list[Finding]:
-    url = f"{GITHUB_API}/repos/{repo}/dependabot/alerts?state=open&sort=created&direction=desc&per_page=100"
+    url = f"{GITHUB_API}/repos/{repo}/dependabot/alerts?state=open&sort=updated&direction=desc&per_page=100"
     out = []
     for alert in paginate(fetch, url):
-        created = parse_time(alert["created_at"])
-        if created < since:
+        updated = parse_time(alert["updated_at"])
+        if updated < since:
             break
         adv = alert.get("security_advisory") or {}
         vuln = alert.get("security_vulnerability") or {}
@@ -208,7 +215,40 @@ def dependabot_findings(fetch: Fetch, repo: str, since: datetime) -> list[Findin
             [(adv.get("summary", ""), None)],
             *_text(adv.get("description")),
         ])
-        out.append(Finding(f"{repo.split('/')[1]}-dependabot-{alert['number']}", created, summary[:SUMMARY_MAX], description))
+        out.append(Finding(f"{repo.split('/')[1]}-dependabot-{alert['number']}", updated,
+                           summary[:SUMMARY_MAX], description))
+    return out
+
+
+def codeql_findings(fetch: Fetch, repo: str, since: datetime) -> list[Finding]:
+    """Open CodeQL alerts on the default branch (other code-scanning tools are not taken)."""
+    url = (f"{GITHUB_API}/repos/{repo}/code-scanning/alerts?tool_name=CodeQL&state=open"
+           "&sort=updated&direction=desc&per_page=100")
+    out = []
+    for alert in paginate(fetch, url):
+        updated = parse_time(alert["updated_at"])
+        if updated < since:
+            break
+        if (alert.get("tool") or {}).get("name") != "CodeQL":
+            continue
+        rule = alert.get("rule") or {}
+        instance = alert.get("most_recent_instance") or {}
+        location = instance.get("location") or {}
+        where = f"{location.get('path', '?')}:{location.get('start_line', '?')}"
+        severity = rule.get("security_severity_level") or rule.get("severity") or "unknown"
+        summary = _clean(f"[CodeQL][{severity}] {rule.get('description') or rule.get('id', '')} in {where}")
+        description = _adf([
+            [("CodeQL alert: ", None), (f"#{alert['number']}", alert.get("html_url"))],
+            [(f"Rule: {rule.get('id', '?')}. Security severity: "
+              f"{rule.get('security_severity_level') or 'none'}. Severity: {rule.get('severity') or '?'}.",
+              None)],
+            [(f"Location: {where}", None)],
+            [(f"Tags: {', '.join(rule.get('tags') or []) or 'none'}", None)],
+            *_text((instance.get("message") or {}).get("text")),
+            *_text(rule.get("full_description")),
+        ])
+        out.append(Finding(f"{repo.split('/')[1]}-codeql-{alert['number']}", updated,
+                           summary[:SUMMARY_MAX], description))
     return out
 
 
@@ -273,23 +313,39 @@ def create_issue(jira: Fetch, base: str, target: JiraTarget, finding: Finding) -
     return created["key"]
 
 
+SOURCES = (dependabot_findings, codeql_findings, advisory_findings)
+
+
 def sync(github: Fetch, jira: Fetch, *, repo: str, since: datetime, jira_base: str,
-         target: JiraTarget, dry_run: bool) -> list[str]:
-    findings = dependabot_findings(github, repo, since) + advisory_findings(github, repo, since)
-    print(f"{len(findings)} finding(s) created since {since.isoformat()}")
+         target: JiraTarget, dry_run: bool, max_new: int) -> tuple[list[str], int]:
+    """(created keys, number of problems: unreadable sources, or the cap exceeded)."""
+    findings: list[Finding] = []
+    problems = 0
+    for source in SOURCES:
+        try:
+            findings += source(github, repo, since)
+        except RequestFailed as e:
+            print(f"error: {e}", file=sys.stderr)
+            problems += 1
+    print(f"{len(findings)} new or reopened finding(s) since {since.isoformat()}")
     if not findings:
-        return []
+        return [], problems
     known = existing_labels(jira, jira_base, target.project, [f.label for f in findings])
-    new = sorted((f for f in findings if f.label.lower() not in known), key=lambda f: f.created_at)
+    new = sorted((f for f in findings if f.label.lower() not in known), key=lambda f: f.seen_at)
     print(f"{len(findings) - len(new)} already in Jira, {len(new)} to create")
+    if max_new and len(new) > max_new:
+        print(f"error: {len(new)} issues to file exceed the cap of {max_new}; filing none. Dismiss "
+              "false positives in GitHub and rerun, or dispatch with a higher max_new.",
+              file=sys.stderr)
+        return [], problems + 1
     if dry_run:
-        return []
+        return [], problems
     keys = []
     for finding in new:
         key = create_issue(jira, jira_base, target, finding)
         print(f"created {key}")
         keys.append(key)
-    return keys
+    return keys, problems
 
 
 def _env(name: str) -> str:
@@ -308,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--since", default="", help="ISO 8601 start of the window; overrides the previous run")
     ap.add_argument("--lookback-hours", type=float, default=24.0, help="window when there is no previous run")
     ap.add_argument("--dry-run", action="store_true", help="count findings, create nothing")
+    ap.add_argument("--max-new", type=int, default=50, help="file nothing above this many (0 = no cap)")
     args = ap.parse_args(argv)
 
     jira_base = _env("JIRA_BASE_URL").rstrip("/")
@@ -326,11 +383,12 @@ def main(argv: list[str] | None = None) -> int:
         if since is None:
             since = (last_successful_run(actions, args.repo, args.workflow, args.run_title)
                      or datetime.now(UTC) - timedelta(hours=args.lookback_hours))
-        sync(github, jira, repo=args.repo, since=since, jira_base=jira_base, target=target, dry_run=args.dry_run)
+        _, problems = sync(github, jira, repo=args.repo, since=since, jira_base=jira_base,
+                           target=target, dry_run=args.dry_run, max_new=args.max_new)
     except RequestFailed as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    return 0
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

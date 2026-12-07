@@ -1,16 +1,20 @@
 name: Security findings to Jira
 
-# Daily: file one Jira issue per Dependabot alert and per privately reported security advisory
-# created since the previous successful run (scripts/ci/security_findings_jira.py). Each issue
-# carries a per-finding label, and findings already labelled in the Jira project are skipped, so a
-# rerun or an overlapping window never files twice.
+# Daily: file one Jira issue per Dependabot alert, per CodeQL alert on the default branch and per
+# privately reported security advisory created since the previous successful run
+# (scripts/ci/security_findings_jira.py). Each issue carries a per-finding label, and findings
+# already labelled in the Jira project are skipped, so a rerun or an overlapping window never files
+# twice. OSV-Scanner's code-scanning alerts are left out: they almost always repeat Dependabot's.
+#
+# More than max_new issues to file (default 50, e.g. a first CodeQL scan after a long gap) files
+# nothing and fails with the count: dismiss false positives in GitHub, then rerun or raise max_new.
 #
 # The repo is public and so are these logs: the script prints counts and Jira keys only.
 #
 # Setup (in the `trusted-automation` environment):
 #   vars.SECURITY_APP_CLIENT_ID, secrets.SECURITY_APP_PRIVATE_KEY: a GitHub App installed on this
-#     repo with "Dependabot alerts: read" and "Repository security advisories: read". GITHUB_TOKEN
-#     cannot read either.
+#     repo with "Dependabot alerts: read", "Code scanning alerts: read" and "Repository security
+#     advisories: read". GITHUB_TOKEN cannot read Dependabot alerts or unpublished advisories.
 #   vars.JIRA_BASE_URL (https://<site>.atlassian.net), vars.JIRA_PROJECT_KEY,
 #   vars.JIRA_ISSUE_TYPE (default Bug), vars.JIRA_SECURITY_LEVEL_ID (optional),
 #   secrets.JIRA_USER_EMAIL, secrets.JIRA_API_TOKEN: a Jira account that can browse and create
@@ -37,6 +41,10 @@ on:
         description: 'Count findings without creating issues.'
         type: boolean
         default: false
+      max_new:
+        description: 'File nothing if more issues than this would be created (0 = no cap).'
+        required: false
+        default: '50'
 
 permissions: {}
 
@@ -92,6 +100,7 @@ jobs:
           JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
           SINCE: ${{ inputs.since }}
           DRY_RUN: ${{ inputs.dry_run }}
+          MAX_NEW: ${{ inputs.max_new || '50' }}
         run: |
           set -euo pipefail
           args=()
@@ -101,4 +110,5 @@ jobs:
             --workflow security-findings-jira.yml \
             --run-title 'Security findings to Jira' \
             --since "$SINCE" \
+            --max-new "$MAX_NEW" \
             "${args[@]}"

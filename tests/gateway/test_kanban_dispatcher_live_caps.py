@@ -109,7 +109,7 @@ def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path,
         def ready_nonempty(self):
             return False
 
-        def tick_once(self):
+        def tick_once(self, hold_spawns=False):
             seen["caps"].append(self.settings.max_in_progress)
             if len(seen["caps"]) == 1:
                 _write(cfg_path, "kanban:\n  max_in_progress: 9\n")

@@ -1,12 +1,13 @@
 import { isGatewayReauthRequired, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
+import type { DesktopConnectionsRegistry } from '@/global'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
 import { windowProfileOverride } from '@/store/windows'
 
 import type { ReconnectAttemptSource } from './wake-recovery'
@@ -18,19 +19,20 @@ import type { ReconnectAttemptSource } from './wake-recovery'
  * cold start inside the one budget both shells share (CLOUD_WAKE_TIMEOUT_MS), saying so.
  */
 export function cloudPrimaryRow() {
-  const registry = $connectionsRegistry.get()
-  const id = $primaryGatewayRoute.get().connectionId ?? registry?.primary
+  return cloudPrimaryRowOf($connectionsRegistry.get(), $primaryGatewayRoute.get())
+}
+
+function cloudPrimaryRowOf(registry: DesktopConnectionsRegistry | null, route: PrimaryGatewayRoute) {
+  const id = route.connectionId ?? registry?.primary
 
   return registry?.connections.find(row => row.id === id && row.cloudMachineId)
 }
 
 /** Whether the window's primary is a Cloud machine, for the app start's connecting screen: it never
- *  covers the shell for one (the machine is available; the user's open is its wake). */
+ *  covers the shell for one (the machine is available; the user's open is its wake). The answer is
+ *  derived from the subscribed values, so the React Compiler cannot memoize the first (empty) one. */
 export function useIsCloudPrimary(): boolean {
-  useStore($connectionsRegistry)
-  useStore($primaryGatewayRoute)
-
-  return Boolean(cloudPrimaryRow())
+  return Boolean(cloudPrimaryRowOf(useStore($connectionsRegistry), useStore($primaryGatewayRoute)))
 }
 
 /** The budget of one primary attempt: the user's own reconnect of a Cloud primary waits out its

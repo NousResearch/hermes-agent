@@ -1,7 +1,6 @@
 import type {
   CanonicalClientIdentity,
-  ClientCapabilitiesResult,
-  UserDeviceDescriptor
+  ClientCapabilitiesResult
 } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
 import {
@@ -9,7 +8,7 @@ import {
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
-import { DEVICE_NOT_THIS } from './user-device.js'
+import { DEVICE_NOT_THIS, type UserDeviceDeclaration } from './user-device.js'
 
 export type GatewayRequestId = number | string
 
@@ -195,10 +194,10 @@ export interface JsonRpcRequestChannelOptions {
   /**
    * Read after each generation's capabilities answer, and again on `redeclareDevice()`: the user's
    * own computer this client lets a backend on ANOTHER machine act on (`client.capabilities`
-   * `device`), or null. Sent only to a backend that answered `device_bridge`; null is sent only to
-   * withdraw a device this generation declared. A host that names none (the default) sends nothing.
+   * `device`; mode `off` when the setting is Off), or null to stop declaring. Sent only to a backend
+   * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
-  userDevice?: () => UserDeviceDescriptor | null | Promise<UserDeviceDescriptor | null>
+  userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to

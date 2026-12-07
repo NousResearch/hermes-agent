@@ -25,8 +25,15 @@ export type {
   UserDeviceDescriptor
 }
 
-/** The setting. `off` is the default: nothing is declared and every request is refused. */
+/** The setting. `off` is the default: every request is refused. */
 export type UserDeviceMode = 'always' | 'ask' | 'off'
+
+/**
+ * What a connection to another machine is told: the descriptor with the setting, `off` included,
+ * so a backend that reconnects while the setting is Off learns it is turned off rather than gone.
+ * Widens the generated `UserDeviceDescriptor.mode` until the backend's contract carries `off`.
+ */
+export type UserDeviceDeclaration = Omit<UserDeviceDescriptor, 'mode'> & { mode: UserDeviceMode }
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
 

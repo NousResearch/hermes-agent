@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import { $userDevice } from '@/store/user-device'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 
@@ -101,6 +102,20 @@ describe('HermesGateway offers this computer only to another machine', () => {
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
     expect(declared(socket)[0].params.device).toEqual({ ...descriptor, mode: 'ask' })
+  })
+
+  it('declares mode off while the setting is Off, instead of going silent', async () => {
+    const socket = await dialWith({ mode: 'remote' })
+
+    await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
+
+    $userDevice.set({ descriptor, mode: 'off' })
+    FakeWebSocket.instances = []
+
+    const reconnected = await dialWith({ mode: 'remote' })
+
+    await vi.waitFor(() => expect(declared(reconnected)).toHaveLength(1))
+    expect(declared(reconnected)[0].params.device).toEqual({ ...descriptor, mode: 'off' })
   })
 
   it("never declares to This device's own gateway or a plugin-launched local backend", async () => {

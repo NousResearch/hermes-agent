@@ -31,6 +31,13 @@ def test_text_masks_bare_numeric_credential_fields_in_json_and_repr():
     assert json.loads(redact_sensitive_text(json.dumps(fields), force=True))["max_tokens"] == 4096
 
 
+def test_key_with_literal_backslash_before_escaped_quote_is_masked():
+    # Opening escape run longer than the closing one: a literal backslash, then the escaped key quote.
+    for text in (f'\\\\\\"api_key\\": {SECRET}', f'x\\\\"api_key\\": {SECRET}', f'{{\\"api_key\\": {SECRET}}}'):
+        out = redact_sensitive_text(text, force=True)
+        assert str(SECRET) not in out and out.endswith(('\\"***\\"', '\\"***\\"}')), out
+
+
 def test_long_backslash_run_redacts_in_linear_time():
     # Untrusted tool output: a match starting inside a backslash run rescanned the run (quadratic).
     start = time.perf_counter()

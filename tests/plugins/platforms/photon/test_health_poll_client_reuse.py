@@ -89,13 +89,20 @@ async def test_health_poll_skips_when_shared_client_absent(
 
     monkeypatch.setattr(photon_adapter.httpx, "AsyncClient", _forbidden)
 
-    async def _stop() -> None:
-        await asyncio.sleep(0.05)
-        adapter._inbound_running = False
+    rounds = 0
+    real_sleep = asyncio.sleep
 
-    stopper = asyncio.create_task(_stop())
+    async def _tick(_delay: float) -> None:
+        nonlocal rounds
+        rounds += 1
+        if rounds >= 3:
+            adapter._inbound_running = False
+        await real_sleep(0)  # yield to the loop instead of a wall-clock delay (HX013)
+
+    monkeypatch.setattr(photon_adapter.asyncio, "sleep", _tick)
+
     await asyncio.wait_for(adapter._monitor_sidecar_health(), timeout=2.0)
-    await stopper
+    assert rounds >= 3
 
 
 @pytest.mark.asyncio

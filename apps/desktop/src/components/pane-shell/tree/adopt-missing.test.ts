@@ -5,7 +5,7 @@ import { DEFAULT_TREE } from '@/app/contrib/layout-presets'
 import { registry } from '@/contrib/registry'
 
 import { allPaneIds, findGroupOfPane, group, split } from './model'
-import { $dismissedPanes, $layoutTree, applyTree, declareDefaultTree } from './store'
+import { $dismissedPanes, $layoutTree, adoptContributedPanes, applyTree, declareDefaultTree } from './store'
 
 const QUAD_LIKE_TREE = split('column', [
   split('row', [group(['sessions', 'files'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' })]),
@@ -120,5 +120,32 @@ describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
     applyTree(DEFAULT_TREE, 'default')
 
     expect(findGroupOfPane($layoutTree.get()!, 'bots')?.id).toBe(findGroupOfPane($layoutTree.get()!, 'sessions')?.id)
+  })
+
+  it('keeps non-left panes out of sessions during live adoptContributedPanes (center dock and placement match)', () => {
+    disposers.push(
+      registry.register({
+        area: 'panes',
+        data: { dock: { pane: 'files', pos: 'center' }, placement: 'right' },
+        id: 'plugin-workspace:hermes-bots:screen:docked-to-files',
+        render: () => null,
+        title: 'Docked to files'
+      })
+    )
+    $layoutTree.set(
+      split('row', [
+        group(['sessions', 'files'], { id: 'grp-sessions' }),
+        group(['workspace'], { id: 'grp-main' })
+      ])
+    )
+
+    adoptContributedPanes()
+
+    const tree = $layoutTree.get()!
+    const sessionsId = findGroupOfPane(tree, 'sessions')?.id
+    expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions', 'files', 'bots'])
+    expect(findGroupOfPane(tree, 'plugin-workspace:hermes-bots:screen:docked-to-files')?.id).not.toBe(sessionsId)
+    expect(findGroupOfPane(tree, 'review')?.id).not.toBe(sessionsId)
+    expect(findGroupOfPane(tree, 'portal-overview')?.id).not.toBe(sessionsId)
   })
 })

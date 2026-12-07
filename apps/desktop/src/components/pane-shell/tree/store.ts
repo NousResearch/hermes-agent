@@ -21,7 +21,7 @@ import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
-import { adoptMissingPanesFromSource, type AdoptPaneHint } from './adopt-missing'
+import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import {
   allPaneIds,
   anchorsFirst,
@@ -1343,13 +1343,10 @@ export const $sessionTileEdgeHover = computed(
 
 function adoptMissingPanes(target: LayoutNode, source: LayoutNode, skip?: ReadonlySet<string>): LayoutNode {
   const panes = registry.getArea('panes')
+  const hintOf = (paneId: string) => panes.find(c => c.id === paneId)?.data as AdoptPaneHint | undefined
+  const mainId = panes.find(c => hintOf(c.id)?.placement === 'main')?.id ?? 'workspace'
 
-  return adoptMissingPanesFromSource(
-    target,
-    source,
-    paneId => panes.find(c => c.id === paneId)?.data as AdoptPaneHint | undefined,
-    skip
-  )
+  return adoptMissingPanesFromSource(target, source, hintOf, skip, mainId)
 }
 
 /**
@@ -1546,19 +1543,16 @@ export function adoptContributedPanes(): void {
   }
 
   let next = healed
+  const have = new Set(allPaneIds(next))
 
   for (const pane of anchorsFirst(missing, id => dataOf(id)?.dock?.pane)) {
-    const dock = dataOf(pane.id)?.dock
-    const placement = placementOf(pane.id) ?? 'right'
+    const landing = resolveAdoptTarget(next, pane.id, dataOf, {
+      defaultPlacement: 'right',
+      have,
+      mainPaneId: mainId
+    })
 
-    const anchor =
-      (dock && allPaneIds(next).includes(dock.pane) ? dock.pane : undefined) ??
-      allPaneIds(next).find(id => id !== pane.id && placementOf(id) === placement) ??
-      mainId
-
-    const target = findGroupOfPane(next, anchor ?? '')?.id
-
-    if (target) {
+    if (landing) {
       // Silent adoption: don't front over the zone's active tab — a reveal
       // does. An edge dock re-takes the share the pane held when it closed —
       // but only against the seam partner it was recorded with (#108679).
@@ -1571,13 +1565,14 @@ export function adoptContributedPanes(): void {
       next =
         insertAtGroup(
           next,
-          target,
+          landing.groupId,
           pane.id,
-          dock?.pos ?? 'center',
-          dock?.before,
+          landing.pos,
+          landing.before,
           false,
-          recalledEdgeWeights(pane.id, anchor)
+          recalledEdgeWeights(pane.id, landing.anchorPaneId)
         ) ?? next
+      have.add(pane.id)
     }
   }
 

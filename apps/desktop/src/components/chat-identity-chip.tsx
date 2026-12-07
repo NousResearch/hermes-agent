@@ -142,7 +142,7 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
           >
             <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
               {identity.badge ?? (
-                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={16} />
+                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />
               )}
             </span>
             {!compact && (

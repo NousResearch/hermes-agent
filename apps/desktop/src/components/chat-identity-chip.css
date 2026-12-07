@@ -44,16 +44,16 @@
   display: inline-flex;
   align-items: center;
   gap: var(--portal-space-tight);
-  block-size: 1.75rem;
+  block-size: 2rem;
   max-inline-size: 12.5rem;
-  padding-inline: 0.375rem 0.625rem;
+  padding-inline: 0.4375rem 0.75rem;
   border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-round);
+  border-radius: var(--portal-radius-floating);
   background-color: var(--portal-surface-elevated);
   box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-ui-size);
+  font-size: var(--portal-type-composer-size);
   font-weight: var(--portal-weight-semibold);
   line-height: 1;
   cursor: pointer;
@@ -76,16 +76,25 @@
 }
 
 :root[data-shell='portal'] .chat-agent-chip[data-compact] {
-  inline-size: 1.75rem;
+  inline-size: 2rem;
   padding-inline: 0;
   justify-content: center;
 }
 
 :root[data-shell='portal'] .chat-agent-chip-avatar {
   display: inline-flex;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+}
+
+/* A contributed bot badge carries the header's 16px size inline; the floating
+   chip gives every face the same 20px orb. Both axes together, so no stretch. */
+:root[data-shell='portal'] .chat-agent-chip-avatar > * {
+  inline-size: 1.25rem !important;
+  block-size: 1.25rem !important;
 }
 
 :root[data-shell='portal'] .chat-agent-chip-name {

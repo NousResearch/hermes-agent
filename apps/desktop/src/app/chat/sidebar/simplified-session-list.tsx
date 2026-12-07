@@ -796,10 +796,7 @@ export function SimplifiedSessionList({
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
     props.showAgent
       ? [clusters]
-      : [
-          clusters.filter(cluster => isPinned(cluster.parent)),
-          clusters.filter(cluster => !isPinned(cluster.parent))
-        ]
+      : [clusters.filter(cluster => isPinned(cluster.parent)), clusters.filter(cluster => !isPinned(cluster.parent))]
 
   const orderedClusters = partitionClusters(allClusters).flat()
 

@@ -254,6 +254,15 @@ def reset_ladder_for_fallback(agent: Any, reason: Any) -> None:
     agent._empty_response_retry_hint = None
 
 
+def reset_ladder_for_new_request(agent: Any) -> None:
+    """A user correction replaces the request the thinking-only ladder was working on: it gets
+    the full ladder, and no reminder queued for the replaced request."""
+    agent._thinking_prefill_retries = 0
+    agent._empty_content_retries = 0
+    agent._empty_response_retry_hint = None
+    agent._tool_error_ladder_reset = False
+
+
 def streak_cost_usd(agent: Any) -> Optional[Decimal]:
     """Accumulated estimated cost of the current empty streak, if known."""
     cost = getattr(agent, _STREAK_COST_ATTR, None)

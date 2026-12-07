@@ -298,9 +298,9 @@ def recover_empty_response(
 ) -> EmptyResponseVerdict:
     """Recover without storing failed reasoning or synthetic conversation turns."""
     from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE, _THINKING_ONLY_FINAL_NUDGE,
-        _sync_failover_system_message,
+        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE, _sync_failover_system_message,
     )
+    from session_rules.turns import _THINKING_ONLY_FINAL_NUDGE
 
     _turn_exit_reason = turn_exit_reason
     _preflight_compression_blocked = preflight_compression_blocked

@@ -74,7 +74,6 @@ from session_rules.turns import (
     _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     _LENGTH_CONTINUATION_NETWORK_STUB,
     _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-    _THINKING_ONLY_FINAL_NUDGE,
 )
 
 logger = logging.getLogger(__name__)
@@ -365,12 +364,8 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
         append_message(messages, {"role": "assistant", "content": visible} if visible else hidden_interrupt_placeholder_row())
     # Transcript shows the user's own words; the provider replays the scaffolded form.
     append_message(messages, {"role": "user", "content": text, "api_content": correction})
-    # The correction replaces the request the thinking-only ladder was working on: it gets the
-    # full ladder, and no reminder queued for the replaced request.
-    agent._thinking_prefill_retries = 0
-    agent._empty_content_retries = 0
-    agent._empty_response_retry_hint = None
-    agent._tool_error_ladder_reset = False
+    from agent.empty_response_guard import reset_ladder_for_new_request
+    reset_ladder_for_new_request(agent)  # the correction replaces the request the ladder was on
 
     # Stateful scrubber for <memory-context> spans split across stream deltas (#5719).  sanitize_context()
     # alone can't survive chunk boundaries because the block regex needs both tags in one string.

@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from agent import empty_response_guard
-from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _THINKING_ONLY_FINAL_NUDGE
+from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE
+from session_rules.turns import _THINKING_ONLY_FINAL_NUDGE
 from agent.turn_empty_response import _retry_empty, recover_empty_response
 
 

@@ -158,27 +158,35 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     # ------------------------------------------------------------------ gating
     @staticmethod
-    def _matches_whatsapp_allowlist(candidate: str, allow_from) -> bool:
+    def _register_lid_mapping_dir(profile_home, session_dir) -> None:
+        """LID aliases (authorization, session keys) resolve against this bridge's session dir,
+        custom ``session_path`` included, never a union with other profiles' stores."""
+        from gateway.whatsapp_identity import register_bridge_session_dir
+        register_bridge_session_dir(profile_home, session_dir)
+
+    @staticmethod
+    def _matches_whatsapp_allowlist(candidate: str, allow_from, bridge_home=None) -> bool:
         """Match a WhatsApp identifier against an allowlist across phone/LID forms. Inbound senders
         arrive as ``<id>@lid`` while allowlists hold phone numbers (or vice versa), so resolve both
-        sides through the bridge's lid-mapping files via ``gateway.whatsapp_identity``."""
+        sides through the lid-mapping files of *bridge_home*'s bridge via ``gateway.whatsapp_identity``."""
         if not allow_from:
             return False
         if candidate in allow_from:
             return True
         from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-        candidate_aliases = expand_whatsapp_aliases(candidate)
+        candidate_aliases = expand_whatsapp_aliases(candidate, bridge_home)
         if not candidate_aliases:
             return False
         return any(
             entry == "*"
             or normalize_whatsapp_identifier(entry) in candidate_aliases
-            or expand_whatsapp_aliases(entry) & candidate_aliases
+            or expand_whatsapp_aliases(entry, bridge_home) & candidate_aliases
             for entry in allow_from
         )
 
     def _entry_matches(self, entries, target: str) -> bool:
-        return self._matches_whatsapp_allowlist(target, entries)
+        # This adapter received the event, so its own bridge's mappings decide (#135139).
+        return self._matches_whatsapp_allowlist(target, entries, getattr(self, "_profile_home", None))
 
     def _compile_mention_patterns(self):
         patterns = self.config.extra.get("mention_patterns")
@@ -304,6 +312,58 @@ def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     if os.access(install_bridge, os.W_OK) or not hermes_home_bridge.exists():
         return install_bridge
     return hermes_home_bridge
+
+
+# config.yaml ``whatsapp.web_version``: an operator pin for the WhatsApp Web build the Baileys bridge
+# presents, for when automatic resolution keeps getting 405. bridge.js reads it from this env var.
+WEB_VERSION_ENV = "WHATSAPP_WEB_VERSION"
+_WEB_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_WEB_VERSION_PART_MAX = 2**32 - 1  # the login encoder writes each part as uint32 (larger wraps on the wire)
+
+
+def whatsapp_web_version(value: Any) -> str:
+    """Normalized ``whatsapp.web_version`` (``"2.3000.1023456789"``; ``""`` = unset, automatic resolution).
+
+    Accepts the dotted string or Baileys' ``[major, minor, revision]`` list of integers, each part
+    ASCII digits within uint32: the same rule bridge.js enforces, so nothing Python accepts is refused
+    there after pairing already cleared a session. Anything else raises a ``ValueError`` that names the
+    fix: connecting with a guessed build would only loop on 405.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        ints = all(isinstance(part, int) and not isinstance(part, bool) for part in value)
+        text = ".".join(str(part) for part in value) if ints else repr(value)
+    else:
+        text = str(value).strip()
+    if text and (not _WEB_VERSION_RE.fullmatch(text)
+                 or any(int(part) > _WEB_VERSION_PART_MAX for part in text.split("."))):
+        raise ValueError(
+            f"whatsapp.web_version must be three dot-separated numbers such as 2.3000.1023456789; got {text!r}. "
+            "Fix it in config.yaml, or remove it to use automatic version resolution.")
+    return text
+
+
+def web_version_from_config(home: Path) -> Any:
+    """The raw pin for the profile at *home*, from the saved WhatsApp block exactly as the gateway
+    builds the adapter's config (``platform_blocks``: gateway.json, every config.yaml layout, managed
+    overlay, case-blind names), so pairing and the gateway bridge agree."""
+    from gateway.config import PlatformConfig
+    from gateway.config_loader import platform_blocks
+
+    block = platform_blocks(home).get("whatsapp")
+    return PlatformConfig.from_dict(block).extra.get("web_version") if block else None
+
+
+def apply_web_version_env(env: dict, value: Any) -> dict:
+    """Set (or clear) ``WEB_VERSION_ENV`` in a bridge spawn env from a raw pin; ``ValueError`` when malformed.
+    Cleared when unset so a value in the launching process's env never pins another profile's bridge."""
+    pin = whatsapp_web_version(value)
+    if pin:
+        env[WEB_VERSION_ENV] = pin
+    else:
+        env.pop(WEB_VERSION_ENV, None)
+    return env
 
 
 class WhatsAppBridgeUnavailable(RuntimeError):

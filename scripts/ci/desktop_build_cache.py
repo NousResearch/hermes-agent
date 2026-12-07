@@ -32,6 +32,7 @@ _INPUT_FILES = (
     "scripts/build/node-deps-lock.mjs", "scripts/build/node-deps-heartbeat.mjs",
     "scripts/build/node-deps-watcher.mjs", "scripts/build/node-deps-relay.mjs",
     "scripts/build/frontend-common.mjs", "scripts/build/python.mjs",
+    "scripts/build/transient-failures.mjs", "scripts/build/transient-failures.json",
     "scripts/build/windows-deps.ps1", "scripts/windows-build-deps.ps1",
     "apps/desktop/scripts/stage-native-deps.mjs", "apps/desktop/scripts/prepare-packaging-tools.mjs",
     "apps/desktop/scripts/utils.mjs", "apps/desktop/scripts/macos-sysroot.mjs",

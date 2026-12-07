@@ -254,6 +254,12 @@ def is_custom_runtime(provider: Optional[str], requested_provider: Optional[str]
     return _custom_identity(provider, requested_provider, base_url)[0]
 
 
+def custom_runtime_name(provider: Optional[str], requested_provider: Optional[str], base_url: Optional[str]) -> Optional[str]:
+    """The configured entry identity a custom runtime is named for (see ``_custom_identity``); None for
+    a built-in or a bare ``custom`` route, which only its URL identifies."""
+    return _custom_identity(provider, requested_provider, base_url)[1]
+
+
 def runtime_entry_owner(provider: Optional[str], requested_provider: Optional[str], base_url: Optional[str]) -> Optional[dict[str, Any]]:
     """Credential provenance of the entry that owns a custom runtime, for its ``_primary_runtime``
     snapshot: matched in the config the route runs on (the frozen scope, else the profile's), the way

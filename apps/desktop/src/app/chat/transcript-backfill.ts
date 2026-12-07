@@ -92,6 +92,25 @@ export function transcriptBackfillAvailable(
  * Preserves reference identity when nothing changes: handing React a fresh
  * array of the same messages re-renders the runtime for nothing.
  */
+function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
+  const storedSubmissions = new Set(
+    olderPage.flatMap(message => (message.role === 'user' && message.submissionId ? [`user-${message.submissionId}`] : []))
+  )
+  const retired = new Set<number>()
+
+  if (storedSubmissions.size === 0) {
+    return retired
+  }
+
+  existing.forEach((message, index) => {
+    if (message.role === 'user' && message.rowId === undefined && storedSubmissions.has(message.id)) {
+      retired.add(index)
+    }
+  })
+
+  return retired
+}
+
 export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
   // Backfill only makes sense under an already-hydrated tail. An empty store
   // here means the session was swapped or wiped mid-fetch; prepending would
@@ -99,6 +118,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   if (existing.length === 0 || olderPage.length === 0) {
     return existing
   }
+
+  const retired = retiredOptimisticUserIndices(existing, olderPage)
 
   const existingRowIndices = new Map<number, number>()
   const existingIdIndices = new Map<string, number>()
@@ -176,7 +197,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     insertions.set(position, [...(insertions.get(position) ?? []), ...pending])
   }
 
-  if (insertions.size === 0) {
+  if (insertions.size === 0 && retired.size === 0) {
     return existing
   }
 
@@ -189,12 +210,149 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
       merged.push(...additions)
     }
 
-    if (index < existing.length) {
+    if (index < existing.length && !retired.has(index)) {
       merged.push(existing[index])
     }
   }
 
   return merged
+}
+
+type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
+
+/** The held turn's tool calls still waiting for a result, by call id. */
+function openToolCalls(existing: ChatMessage[]): Map<string, [number, number]> {
+  const open = new Map<string, [number, number]>()
+
+  for (let index = existing.length - 1; index >= 0 && existing[index].role !== 'user'; index--) {
+    existing[index].parts.forEach((part, partIndex) => {
+      if (
+        part.type === 'tool-call' &&
+        part.toolCallId &&
+        !Object.hasOwn(part, 'result') &&
+        !open.has(part.toolCallId)
+      ) {
+        open.set(part.toolCallId, [index, partIndex])
+      }
+    })
+  }
+
+  return open
+}
+
+/**
+ * A page limit can fall between a tool call and its result. Each page is
+ * hydrated on its own, so the newer page opens with that result as an unpaired
+ * stored part, and the render-time tool fold drops it as a repeat of the call's
+ * id. Hand each such result to the call in the held turn that still waits for
+ * it, the way hydrating both rows on one page would.
+ */
+function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage[]) {
+  const open = openToolCalls(existing)
+  const firstPrompt = newerPage.findIndex(message => message.role === 'user')
+  const joined = [...existing]
+  const page = [...newerPage]
+  let changed = false
+
+  for (let index = 0; open.size && index < (firstPrompt < 0 ? page.length : firstPrompt); index++) {
+    const parts = page[index].parts.filter(part => {
+      const id = part.type === 'tool-call' && part.unpairedStoredToolResult ? part.toolCallId : undefined
+      const target = id === undefined ? undefined : open.get(id)
+
+      if (!target || id === undefined || part.type !== 'tool-call') {
+        return true
+      }
+
+      const [messageIndex, partIndex] = target
+      const message = joined[messageIndex]
+
+      const answered: ToolCallPart = {
+        ...(message.parts[partIndex] as ToolCallPart),
+        completedAt: part.completedAt,
+        isError: part.isError,
+        result: part.result,
+        storedResultToolName: part.toolName,
+        toolResultMetadata: part.toolResultMetadata,
+        ...(part.resultTruncated
+          ? {
+              resultRowId: part.resultRowId,
+              resultTruncated: true,
+              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
+              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
+            }
+          : {})
+      }
+
+      joined[messageIndex] = {
+        ...message,
+        parts: message.parts.map((each, at) => (at === partIndex ? answered : each))
+      }
+      open.delete(id)
+
+      return false
+    })
+
+    if (parts.length !== page[index].parts.length) {
+      page[index] = { ...page[index], parts }
+      changed = true
+    }
+  }
+
+  return changed
+    ? { existing: joined, newerPage: page.filter(message => message.parts.length > 0) }
+    : { existing, newerPage }
+}
+
+/**
+ * Append a newer historical page to an open display window, skipping any
+ * message already covered by durable row id, renderer id, or folded part rows.
+ * Preserves reference identity when nothing new is appended.
+ */
+export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessage[]): ChatMessage[] {
+  if (held.length === 0 || fetched.length === 0) {
+    return held
+  }
+
+  const { existing, newerPage } = joinBoundaryToolResults(held, fetched)
+  const existingRowIds = new Set<number>()
+  const existingIds = new Set<string>()
+  const existingPartRowIds = new Set<number>()
+
+  for (const message of existing) {
+    if (message.rowId !== undefined) {
+      existingRowIds.add(message.rowId)
+    }
+
+    for (const part of message.parts) {
+      if (part.sourceRowId !== undefined) {
+        existingPartRowIds.add(part.sourceRowId)
+      }
+    }
+
+    existingIds.add(message.id)
+  }
+
+  const additions: ChatMessage[] = []
+
+  for (const message of newerPage) {
+    if (message.rowId !== undefined && existingRowIds.has(message.rowId)) {
+      continue
+    }
+
+    if (existingIds.has(message.id)) {
+      continue
+    }
+
+    const sourceRows = transcriptRowIds(message)
+
+    if (sourceRows.length > 0 && sourceRows.every(row => existingRowIds.has(row) || existingPartRowIds.has(row))) {
+      continue
+    }
+
+    additions.push(message)
+  }
+
+  return additions.length ? [...existing, ...additions] : existing
 }
 
 /**
@@ -403,12 +561,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return pending
   }
 
-  const previousTrailing = withoutLiveTurnsThePageStores(
-    place(
-      receiptDrop.window.filter(message => !anchorNotice(message)),
-      false
-    ),
-    refreshedTail
+  const rawPreviousTrailing = place(
+    receiptDrop.window.filter(message => !anchorNotice(message)),
+    false
   )
 
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
@@ -417,6 +572,8 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const stored = [...byRowId.entries()]
     .sort((left, right) => left[0] - right[0])
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
+
+  const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
 
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)
@@ -502,8 +659,11 @@ export function olderPageReader(
       return []
     }
 
-    const older = await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
-    state = tailStateFromPage(older)
+    const usedCursor = Boolean(state.nextCursor)
+    const older = state.nextCursor
+      ? await getOlderSessionMessages(storedSessionId, scope, state.nextOffset, undefined, state.nextCursor)
+      : await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
+    state = tailStateFromPage(older, undefined, usedCursor ? state.nextOffset : undefined)
 
     return toChatMessages(older.messages)
   }
@@ -622,10 +782,13 @@ async function walkToOlderRows(
   let previousPage = ''
 
   while (tail?.possiblyTruncated) {
+    const usedCursor = Boolean(tail.nextCursor)
     let page
 
     try {
-      page = await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
+      page = tail.nextCursor
+        ? await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset, undefined, tail.nextCursor)
+        : await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
     } catch {
       // Non-fatal: the action stays available and the next click retries.
       return undefined
@@ -659,7 +822,7 @@ async function walkToOlderRows(
     // the paging query and returned the FULL transcript one-shot. The merge
     // prepends whatever prefix the store is missing, and the recorded state
     // marks the session fully loaded so the REST action retires.
-    recordTranscriptBackfillPage(storedSessionId, page, profile)
+    recordTranscriptBackfillPage(storedSessionId, page, profile, { usedCursor })
     const olderRows = unhideOpeningUserRows(page.messages)
     const added = request.applyOlderPage(toChatMessages(olderRows)) !== false
     // The same rows as the page before is a backend repeating itself.

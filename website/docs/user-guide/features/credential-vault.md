@@ -212,6 +212,11 @@ tab through its REST evaluate endpoint, only when `CAMOFOX_URL` is loopback or
 HTTPS. In the Hermes Desktop in-app Browser the fill goes to that exact tab
 through the Desktop's authenticated preview request channel, with the same
 origin checks; saved authenticator codes are bound to the login's origins too.
+A browser with no CDP endpoint Hermes can attach to (a direct Browser Use Cloud
+session started without one) and the Lightpanda engine cannot be filled: the
+vault refuses with `supervisor_required` or `engine_unsupported` instead of
+asking you to open a page that is already open. Use the local browser,
+`/browser connect`, or `browser.engine: auto` for saved logins.
 
 **Does not:** protect against the page itself. Once a password is typed into a
 site, that site (and any script it runs) has it, exactly as when you type it

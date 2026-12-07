@@ -138,6 +138,16 @@ def _row_cwd(policy: Mapping[str, Any]) -> Any:
     return policy["cwd"] if not isinstance(value, str) else (value or None)
 
 
+def _row_project_id(policy: Mapping[str, Any]) -> Any:
+    """The create request's ``project_id`` (row metadata only; absent -> None)."""
+    try:
+        request = json.loads(policy.get("request_json") or "{}")
+    except (TypeError, ValueError):
+        request = {}
+    value = request.get("project_id") if isinstance(request, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def legacy_account_label(row: Mapping[str, Any]) -> bool:
     """Whether the row's user is the Desktop Nous-account stamp, a label and not an owner."""
     user_id = row.get("user_id")
@@ -209,7 +219,8 @@ def _reserved_row(handle: Any, binding: NewSessionBinding, receipt: dict[str, An
     row.update(source=policy["source"], created_source=binding.created_source or None, user_id=receipt["principal_id"],
                session_key=receipt["route"], chat_id=chat_id, chat_type="dm", model=policy["model"], cwd=_row_cwd(policy),
                profile_name=handle.owner_profile, origin=copy.deepcopy(entry["origin"]),
-               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC))
+               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC),
+               project_id=_row_project_id(policy))
     return row
 
 

@@ -16,6 +16,7 @@ cli.py-internal symbols are imported lazily (import cycle).
 """
 
 from __future__ import annotations
+from typing import Any, Optional
 
 from agent.i18n import t
 
@@ -39,7 +40,7 @@ class BacktrackResend(str):
 
 class CLIBacktrackMixin:
     # browse: {"entries": [(ordinal, text)] newest first, "selected", "turns", "_scroll_offset", "_reveal"}
-    _backtrack_state = None
+    _backtrack_state: Optional[dict[str, Any]] = None
     _backtrack_edit = None  # pending edit & resend: {"ordinal", "expected", "session_id", "number"}
     _backtrack_primed = None  # None | "hint" | "silent": the first Esc on an idle, empty composer
     _backtrack_widget = None

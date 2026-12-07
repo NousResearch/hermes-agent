@@ -64,7 +64,7 @@ class TestRunBackgroundTask:
     @pytest.mark.asyncio
     async def test_delegated_result_is_delivered_before_background_task_ends(self, monkeypatch):
         """A /bg session has no consumer for a detached completion (#140569)."""
-        import tools.delegate_tool as dt
+        import agent.subagents.spawn as dt
         from gateway.session_context import async_delivery_supported, clear_session_vars, set_session_vars
 
         runner = _make_runner()
@@ -75,7 +75,7 @@ class TestRunBackgroundTask:
         runner.adapters[Platform.TELEGRAM] = adapter
         parent = SimpleNamespace(_delegate_depth=0, _subagent_id=None)
         monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: SimpleNamespace(_subagent_id="child"))
-        monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **kw: {
+        monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **kw: {
             "model": "test", "provider": None, "base_url": None, "api_key": None,
             "api_mode": None, "command": None, "args": None,
         })
@@ -84,7 +84,7 @@ class TestRunBackgroundTask:
             "api_calls": 1, "duration_seconds": 0, "model": "test", "exit_reason": "completed",
         })
         detached = MagicMock(return_value={"delegation_id": "detached"})
-        monkeypatch.setattr("tools.async_delegation.dispatch_async_delegation_batch", detached)
+        monkeypatch.setattr("agent.subagents.background.dispatch_async_delegation_batch", detached)
         agent = MagicMock()
         agent.run_conversation.side_effect = lambda **kw: {
             "final_response": dt.delegate_task(goal="inspect workspace", background=True, parent_agent=parent),

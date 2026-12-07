@@ -138,7 +138,7 @@ def test_real_cli_startup_and_commands_run_no_plugin_code_in_the_cli(tmp_path, m
         fired = _wait_hooks(log, 9)
         config = (home / 'config.yaml').read_text()
     assert result['calls'] == [], result['calls']
-    assert result['plugin_modules'] == [] and result['model_tools'] is False
+    assert result['plugin_modules'] == [] and result['tools_loaded'] is False
     assert result['errors'] == [], result['errors']
     assert result['agent'] is True, result['output']
     first = fired[0]['session_key']

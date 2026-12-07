@@ -113,7 +113,7 @@ def test_dns_failure_stays_retryable(transport, monkeypatch):
     """Unresolvable is transient, not a refusal: the GitHub GET retries it like any transport error."""
     import socket
 
-    from tools import url_safety
+    from utils import url_safety
 
     _routes, seen = transport
 
@@ -140,7 +140,7 @@ def test_unresolvable_metadata_hostname_stays_a_refusal(transport, monkeypatch, 
     """A host refused by name is not a transient DNS failure, even when it does not resolve."""
     import socket
 
-    from tools import url_safety
+    from utils import url_safety
 
     def no_dns(host, port=None):
         raise socket.gaierror("nxdomain")

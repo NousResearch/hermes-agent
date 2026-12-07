@@ -281,17 +281,7 @@ _NATIVE, _NATIVE_WORK, _CUSTOM, _CUSTOM_WORK, _LOOSE = (
     ".hermes", ".hermes/profiles/work", "custom", "custom/profiles/work", ".hermes/loose-home")
 
 
-@pytest.mark.parametrize(("inspected", "launch", "shell", "sticky"), [
-    (_NATIVE, _NATIVE_WORK, _NATIVE_WORK, None),  # a named launch inspecting default
-    (_NATIVE, _NATIVE, None, "work"),  # default home under a sticky secondary
-    (_NATIVE_WORK, _NATIVE, None, None),
-    (_CUSTOM, _CUSTOM, None, None),  # a custom root's notice run from a shell with HERMES_HOME unset
-    (_CUSTOM_WORK, _CUSTOM, _NATIVE, "work"),
-    (_LOOSE, _NATIVE, _NATIVE, "work"),  # a home that is no profile
-])
-def test_the_enable_command_run_from_another_shell_enables_only_the_inspected_home(
-        tmp_path, monkeypatch, inspected, launch, shell, sticky):
-    import os
+def run_enable_command_case(tmp_path, monkeypatch, inspected, launch, shell, sticky):
     import re
     import subprocess
     import sys

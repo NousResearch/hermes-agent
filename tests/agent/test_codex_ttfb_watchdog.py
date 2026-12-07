@@ -27,9 +27,6 @@ from types import SimpleNamespace
 import pytest
 
 # Stub optional heavy imports so run_agent imports cleanly in isolation.
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 
 def _make_codex_agent(
@@ -160,7 +157,9 @@ def test_ttfb_includes_silent_hang_hint_for_gpt_5_5(tmp_path, monkeypatch):
 
     def fake_hang(api_kwargs, client=None, on_first_delta=None):
         deadline = time.time() + 30
-        while time.time() < deadline and not stop["flag"] and not agent._interrupt_requested:
+        # A real stream errors out once the watchdog closes its client; without that the kill
+        # path waits out its whole 2 s worker join.
+        while time.time() < deadline and not stop["flag"] and not agent._interrupt_requested and not closes:
             time.sleep(0.02)
         raise RuntimeError("connection closed")
 
@@ -628,6 +627,8 @@ def test_large_codex_request_hard_ceiling_reclaims_silent_stall(tmp_path, monkey
     def fake_hang(api_kwargs, client=None, on_first_delta=None):
         # No event marker AND no event ever: the exact issue-64507 stall.
         deadline = time.time() + 120
+        # Deliberately ignores `closes`: a thread blocked in a socket read is not always woken by a
+        # close from another thread, and the kill must stay bounded (its 2 s worker join) anyway.
         while time.time() < deadline and not stop["flag"] and not agent._interrupt_requested:
             time.sleep(0.02)
         raise RuntimeError("connection closed")

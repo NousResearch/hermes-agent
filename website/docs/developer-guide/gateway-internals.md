@@ -377,16 +377,23 @@ including top-level one-shot launches. It does not become a process-wide option.
 A running gateway and an installed OS service are different things. `hermes gateway run`
 works without a service, including with no messaging platforms configured.
 
-`hermes setup`, quick setup, and `hermes gateway setup` ask interactive users once:
+`hermes setup`, quick setup, and `hermes gateway setup` ask interactive users once, with
+**Yes** as the default (`[Y/n]`), whether or not a messaging platform is connected yet:
 
-> Install the gateway service so Hermes starts automatically at login and keeps scheduled jobs and messaging available?
+> Run Hermes in the background at login? Routines and phone connections work without opening Hermes.
+
+Hermes-Setup and Desktop onboarding show the same choice as a switch that is on by default:
+**Run Hermes in the background at login**, with an info tooltip: "Routines and phone connections
+work without opening the app. If this is off, open Hermes after you log in to use them. You can
+change this anytime in Settings → System → Startup."
 
 The profile's `gateway.service_install_choice` stores `null`, `install`, or `decline`.
-An unset value is not permission to install. Declining records `decline` without creating,
-enabling, or removing a service. In the gateway wizard, choosing **Start now** but declining
-service installation launches an unmanaged gateway; it does not create a disabled service.
-Without service persistence, messaging and scheduled work stop at logout/reboot. Jobs cannot
-run while the host is off.
+Whichever surface asks first (CLI setup, the installers, Hermes-Setup, Desktop onboarding)
+records the answer, and later surfaces respect it, or an already installed service, without
+asking again. Declining records `decline` without creating, enabling, or removing a service.
+In the gateway wizard, choosing **Start now** but declining service installation launches an
+unmanaged gateway; it does not create a disabled service. Without service persistence, mobile,
+messaging, and routines stop at logout/reboot. Routines cannot run while the host is off.
 
 Noninteractive setup and imports do not install a missing service, even when the imported
 config says `install`. Existing installed services remain authoritative and can be started
@@ -395,6 +402,31 @@ the choice is recorded only after successful installation. The installers' step 
 `hermes gateway install --if-missing`, is not a second opt-in: it installs nothing after a
 recorded decline and asks the same question when setup never did. To be asked again during setup,
 reset the choice with `hermes config set gateway.service_install_choice null`.
+
+The installers carry an explicit choice that needs no terminal:
+
+| Flag | Effect |
+|---|---|
+| `install.sh --install-gateway-service` / `install.ps1 -InstallGatewayService` | Runs `hermes gateway install --if-missing --start-on-login --no-start-now`, also under `--non-interactive`. Best effort: a container, managed (Nix) install, Termux, or a host without a service manager prints guidance and the install still succeeds. |
+| `install.sh --no-gateway-service` / `install.ps1 -NoGatewayService` | Runs `hermes gateway install --decline`; nothing is installed. |
+| neither, with `--non-interactive` / `-NonInteractive` | Skips the gateway stage. CI, Docker, and scripted installs stay non-installing. |
+
+Hermes-Setup passes the first or second flag from its checkbox.
+
+Machine interface for Desktop and installers (the `--profile` flag selects the profile):
+
+- `hermes gateway service-status --json` prints one JSON line,
+  `{"available", "backend", "installed", "choice", "managed", "reason"}`, and never starts or
+  installs anything. `reason` is `container`, `managed`, `termux`, `unsupported`, or
+  `alias_unavailable` (a Microsoft Store install whose app execution alias is off) when
+  `available` is false.
+- `hermes gateway install --start-on-login --no-start-now` installs and enables the login
+  service without restarting a running gateway and records `install`. On Windows, a non-admin
+  account with no console to answer, and setup's default-on offer, use the per-user Startup
+  folder instead of asking for UAC.
+- `hermes gateway install --decline` records `decline` and installs nothing.
+- `hermes gateway uninstall --decline` uninstalls the service, then records `decline`. Plain
+  `uninstall` leaves the choice as it was.
 
 Setup orchestration lives in `hermes_cli/gateway_setup_service.py`. Its
 `ensure_gateway_service` helper is not a general runtime discovery or auto-start API:
@@ -543,8 +575,11 @@ canonicalized like Python's `Path.resolve`:
 
 - **POSIX (Linux, macOS):** the candidate must be a directory you own that others cannot write
   (a group-writable home needs the group-privacy check Python does: use the CLI). Use
-  `<candidate>/gateway.sock` when it exists; it must be a socket you own with no group or other
-  access. Otherwise read `<candidate>/gateway.sock.path` (opened without following links: a
+  `<candidate>/gateway.sock` when it exists and is a socket you own with no group or other access.
+  An owned socket that still has group or other access (a shared mount such as a Docker Desktop
+  bind mount that ignores chmod and cannot remove the node) is replaced by the pointer: when the
+  pointer below passes every check, use its target; otherwise refuse with the direct socket's
+  permission error. Without a direct socket, read `<candidate>/gateway.sock.path` (opened without following links: a
   regular file you own, mode 0600, at most 4096 bytes). Its target must be absolute and end in
   `hermes-gw-<sha256 of the canonical home, 16 hex>/control.sock`, inside a 0700 directory you own,
   and be a 0600 socket you own. Do not compare the target's temp root with your own `TMPDIR`: a
@@ -770,7 +805,7 @@ The gateway reads configuration from multiple sources:
 | `~/.hermes/config.yaml` | Model settings, tool configuration, display options |
 | Environment variables | Override any of the above |
 
-Unlike the CLI (which uses `load_cli_config()` with hardcoded defaults), the gateway reads `config.yaml` directly via YAML loader. This means config keys that exist in the CLI's defaults dict but not in the user's config file may behave differently between CLI and gateway.
+Unlike the CLI (whose `load_cli_config()` is `load_config()`, with the shared `DEFAULT_CONFIG` merged in, plus a few CLI-only defaults), the gateway reads `config.yaml` and the managed overlay without defaults (`load_user_config_effective()`). A key neither sets is absent there, so a gateway reader supplies its own fallback.
 
 ## Platform Adapters
 
@@ -980,7 +1015,7 @@ With `gateway.multiplex_profiles: true` one process serves the default profile p
 | Shutdown | `gateway/run_shutdown.py::_finalize_session` |
 | Post-turn media delivery | `gateway/platforms/base.py::_media_delivery_scope` |
 | Cron tick | `cron/scheduler_provider.py::_profile_cron_scope(home)` (one ticker, profiles in sequence) |
-| Child processes (`hermes -p X` workers, relay turns, browser drivers) | `tools/environments/local.py::served_profile_child_env` |
+| Child processes (`hermes -p X` workers, relay turns, browser drivers) | `terminal_backends/local.py::served_profile_child_env` |
 | Background threads | `agent/memory_provider.py::spawn_context_thread` |
 
 Secret reads fail closed (`agent.secret_scope.get_secret` raises `UnscopedSecretError`) only after `set_multiplex_active(True)`, which the gateway, cron, `gateway migrate` and the Desktop/dashboard `serve` backend set. Adapter YAML never reaches `os.environ` under multiplex: `gateway/platforms/_shared.py::apply_yaml_bridge` seeds `PlatformConfig.extra` and skips the environ write under a secondary's scope; gates read through `platform_gate_env`. Shared-ingress platforms (WhatsApp bridge, Relay) run on the default profile only; a secondary that enables one is logged once and stamped into runtime status (`run_adapters.py::_note_unserved_secondary_platform`). Per-profile isolation as the user sees it: [Multi-profile gateways § What is isolated per profile](../user-guide/multi-profile-gateways.md#what-is-isolated-per-profile).

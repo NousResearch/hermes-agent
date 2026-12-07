@@ -558,22 +558,30 @@ def _uvicorn_console_logging() -> None:
     from uvicorn.logging import AccessFormatter, DefaultFormatter
 
     formats = LOGGING_CONFIG["formatters"]
-    for name, stream, formatter in (
-        ("uvicorn", sys.stderr, DefaultFormatter(formats["default"]["fmt"])),
-        ("uvicorn.access", sys.stdout, AccessFormatter(formats["access"]["fmt"])),
+    for name, stream, formatter_cls, fmt in (
+        ("uvicorn", sys.stderr, DefaultFormatter, formats["default"]["fmt"]),
+        ("uvicorn.access", sys.stdout, AccessFormatter, formats["access"]["fmt"]),
     ):
         logger = logging.getLogger(name)
         logger.propagate = False
+        # No console on this stream (Windows pythonw / a detached service: CPython sets the missing
+        # stdio to None). uvicorn's ColourizedFormatter reads sys.stdout.isatty() when use_colors is
+        # unset, and StreamHandler(None) adopts the same None stream and raises on the first emit --
+        # both crashed the gateway before any adapter started (#144932).
+        if stream is None:
+            continue
         if not logger.handlers:  # a second listener in this process keeps the first one's
             handler = logging.StreamHandler(stream)
-            handler.setFormatter(formatter)
+            # Passed explicitly: the formatter must judge the stream it actually writes to, and the
+            # default would read sys.stdout even for the stderr handler.
+            handler.setFormatter(formatter_cls(fmt, use_colors=getattr(stream, "isatty", lambda: False)()))
             logger.addHandler(handler)
     # LOGGING_CONFIG's level for the parent; uvicorn.Config sets only the child loggers' levels.
     logging.getLogger("uvicorn").setLevel(logging.INFO)
 
 
 def build_listener_server(served_app, host: str, port: int, *, auth_required: bool,
-                          ws_ping: Optional[tuple[float, float]] = None,
+                          ws_ping: Optional[tuple[Optional[float], Optional[float]]] = None,
                           timeout_graceful_shutdown: Optional[float] = 3, lifespan: str = "auto"):
     """uvicorn ``Config`` + ``Server`` for a dashboard or gateway-session listener (FastAPI-free, so
     the gateway can build its session listener without importing the dashboard app).
@@ -583,23 +591,22 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     The ping only detects half-open connections (proxy 524, dropped tunnels), impossible on
     loopback where a dead client sends a real FIN/RST -> WebSocketDisconnect. So: no ping on
     loopback; non-loopback sits behind a Cloudflare Tunnel (~100s idle) and keeps a config-driven
-    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20. *ws_ping* overrides
-    both (SSH-isolated Desktop backends).
+    cadence (dashboard.ws_ping_interval/_timeout, #79635) defaulting to 20/20, failed only after
+    two consecutive missed pongs while the detection budget stays under that idle cap (#165247: one
+    miss is a suspended client, not a gone peer). An explicit ``null``/``0`` turns the ping off for
+    a local-only ``0.0.0.0`` bind (#88617). Both rules live in ``web_server_keepalive``, shared
+    with ``web_server._build_uvicorn_server``. *ws_ping* overrides the cadence (SSH-isolated
+    Desktop backends).
     """
     import uvicorn
     from hermes_cli.config import load_config
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES, _LOOPBACK_HOST_VALUES
+    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
 
     try:
         dash_cfg = load_config().get("dashboard") or {}
     except Exception:  # health: allow BLE001 -- same fail-open read as web_server._build_uvicorn_server: a broken config.yaml must not stop the listener
         dash_cfg = {}
-
-    def _ws_ping_setting(key: str, default: float = 20.0) -> float:
-        try:
-            return float(dash_cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
 
     # permessage-deflate runs zlib on the event loop for every outbound frame, and the gateway sends
     # one frame per streamed token of every running session: under load it was the largest single
@@ -607,8 +614,7 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
     # bind, or a loopback bind behind a public URL / tunnel, which engages the auth gate) compresses.
     per_message_deflate = auth_required or host not in _LOOPBACK_HOST_VALUES
     if ws_ping is None:
-        ws_ping = (None, None) if host in _LOOPBACK_HOST_VALUES else (
-            _ws_ping_setting("ws_ping_interval"), _ws_ping_setting("ws_ping_timeout"))
+        ws_ping = listener_ws_ping(host, dash_cfg)
     _uvicorn_console_logging()
     config = uvicorn.Config(
         served_app, host=host, port=port, log_level="warning", log_config=None,
@@ -619,6 +625,10 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         # Loopback-only unless the operator trusts a bounded upstream proxy, so
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(dash_cfg),
+        # Two-strike policy (web_server_keepalive): extends the transport's own failure path when
+        # the cadence fits the tunnel idle cap; otherwise "auto" (pings off / one cycle already
+        # owns the budget / no sansio keepalive) and the auto-resolved transport stays untouched.
+        ws=strike_keepalive_protocol(ws_ping),
         ws_ping_interval=ws_ping[0],
         ws_ping_timeout=ws_ping[1],
         ws_per_message_deflate=per_message_deflate,

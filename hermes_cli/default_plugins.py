@@ -26,6 +26,7 @@ one off (an hour, doubling to a week).
 from __future__ import annotations
 
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -623,20 +624,10 @@ def _popen_detached(argv: list[str]) -> subprocess.Popen:
     """Start *argv* in its own session (Windows: own process group, out of the parent's job), with no
     stdio shared with this process, so neither killing this process nor its parent (Desktop kills only
     its direct child) stops it, and no pipe of the caller is held open past this process."""
-    from hermes_cli._subprocess_compat import (
-        IS_WINDOWS,
-        windows_detach_flags_without_breakaway,
-        windows_detach_popen_kwargs,
-    )
-    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    try:
-        # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
-        return subprocess.Popen(argv, **kwargs, **windows_detach_popen_kwargs())
-    except OSError:
-        if not IS_WINDOWS:
-            raise
-        # A job object without BREAKAWAY_OK refuses CREATE_BREAKAWAY_FROM_JOB; retry without it.
-        return subprocess.Popen(argv, **kwargs, creationflags=windows_detach_flags_without_breakaway())
+    from hermes_cli._subprocess_compat import popen_detached
+    # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
+    return popen_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          close_fds=True)
 
 
 def spawn_install(home: Optional[Path] = None) -> bool:
@@ -646,6 +637,8 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     scans again when it finishes cleanly. Never waits."""
     from hermes_cli.memory_provider_migration import _failed_recently
     from pm.environments import dependency_home_root
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     root = Path(dependency_home_root())
     if home is not None and fetch_policy(home) == "denied":
         return False
@@ -658,7 +651,9 @@ def spawn_install(home: Optional[Path] = None) -> bool:
         rerun.touch()
     if _pass_in_flight(root):
         return False
-    _popen_detached(_child_argv())
+    proc = _popen_detached(_child_argv())
+    if reap is not None:
+        reap(proc)
     return True
 
 

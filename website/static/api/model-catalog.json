@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-03T09:08:46Z",
+  "updated_at": "2026-12-07T06:06:26Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -121,11 +121,23 @@
           "description": ""
         },
         {
+          "id": "moonshotai/kimi-k3.1-pro",
+          "description": ""
+        },
+        {
           "id": "moonshotai/kimi-k3",
           "description": "recommended"
         },
         {
+          "id": "minimax/minimax-m3.1-flash",
+          "description": ""
+        },
+        {
           "id": "minimax/minimax-m3",
+          "description": ""
+        },
+        {
+          "id": "z-ai/glm-5.4",
           "description": ""
         },
         {
@@ -154,6 +166,10 @@
           "description": ""
         },
         {
+          "id": "tencent/hy4-flash",
+          "description": ""
+        },
+        {
           "id": "tencent/hy4-preview",
           "description": ""
         },
@@ -175,6 +191,10 @@
         },
         {
           "id": "sakana/fugu-ultra",
+          "description": ""
+        },
+        {
+          "id": "thinkingmachines/inkling-2-small",
           "description": ""
         },
         {
@@ -287,10 +307,19 @@
           "id": "qwen/qwen3.8-flash"
         },
         {
+          "id": "moonshotai/kimi-k3.1-pro"
+        },
+        {
           "id": "moonshotai/kimi-k3"
         },
         {
+          "id": "minimax/minimax-m3.1-flash"
+        },
+        {
           "id": "minimax/minimax-m3"
+        },
+        {
+          "id": "z-ai/glm-5.4"
         },
         {
           "id": "z-ai/glm-5.3",
@@ -312,7 +341,7 @@
           "id": "xiaomi/mimo-v2.6-pro-ultraspeed"
         },
         {
-          "id": "tencent/hy4-preview"
+          "id": "tencent/hy4-flash"
         },
         {
           "id": "stepfun/step-3.7-flash"
@@ -325,6 +354,9 @@
         },
         {
           "id": "sakana/fugu-ultra"
+        },
+        {
+          "id": "thinkingmachines/inkling-2-small"
         },
         {
           "id": "upstage/solar-pro4"

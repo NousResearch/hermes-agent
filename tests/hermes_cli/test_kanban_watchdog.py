@@ -86,6 +86,38 @@ def test_watchdog_realerts_only_after_condition_clears_then_recurs(kanban_home):
         assert [row["kind"] for row in _events(conn, task_id)].count("watchdog_alert") == 2
 
 
+def _absent_pid() -> int:
+    """A pid that provably does not exist on this host, so the fixture never hits a process."""
+    import psutil
+
+    pid = 3_500_000
+    while psutil.pid_exists(pid):
+        pid += 1
+    return pid
+
+
+def test_watchdog_routes_a_running_task_whose_worker_is_gone(kanban_home):
+    """A running card with an expired host-local claim, stale heartbeat and dead pid is routed."""
+    now = 1_000_000
+    dead_pid = _absent_pid()
+    with kbc.connect_closing() as conn:
+        task_id = kb.create_task(conn, title="stalled card", assignee="worker")
+        conn.execute(
+            "UPDATE tasks SET status = 'running', claim_lock = ?, claim_expires = ?, "
+            "last_heartbeat_at = ?, worker_pid = ?, worker_started_at = NULL, started_at = ? "
+            "WHERE id = ?",
+            (f"{kb._host_prefix()}{dead_pid}", now - 15 * 3600, now - 2 * 3600, dead_pid, now - 15 * 3600, task_id),
+        )
+        conn.commit()
+
+        result = kw.run_watchdog(conn, now=now)
+
+        assert [(a.task_id, a.kind) for a in result.new_alerts] == [(task_id, "stale_running")]
+        alerts = [row for row in _events(conn, task_id) if row["kind"] == "watchdog_alert"]
+        assert len(alerts) == 1
+        assert "stale_running" in alerts[0]["payload"]
+
+
 def test_watchdog_alerts_completed_deployment_required_task_without_activation_evidence(kanban_home):
     now = 1_000_000
     with kbc.connect_closing() as conn:

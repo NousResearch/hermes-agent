@@ -365,6 +365,8 @@ class TestAtomicRoundtripYamlSave:
                 atomic_roundtrip_yaml_save(config_path, {"model": {"default": "replacement"}})
 
         assert config_path.read_text(encoding="utf-8") == original
+
+
 class TestSequenceEntriesKeepTheirOwnFormatting:
     """An entry that survives a list edit keeps its own quoting and comment (#147594)."""
 

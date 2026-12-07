@@ -559,7 +559,7 @@ interface ZoneMenuHit {
  *  Presses inside the zone's PORTALED menu bubble through React as well and
  *  must not retarget it (a tap on Close would close the active tab): null. */
 function zoneMenuHit(target: EventTarget, zone: HTMLElement | null): ZoneMenuHit | null {
-  if (!(target instanceof HTMLElement) || !zone?.contains(target)) {
+  if (!(target instanceof Element) || !zone?.contains(target)) {
     return null
   }
 

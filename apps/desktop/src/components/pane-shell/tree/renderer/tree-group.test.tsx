@@ -592,7 +592,7 @@ describe('TreeGroup', () => {
     const disposers = ['tool-a', 'tool-b'].map(id =>
       registry.register({
         area: 'panes',
-        data: { placement: 'main', tabMenuPrefix: () => <div role="menuitem">Pin {id}</div> },
+        data: { placement: 'main', tabLead: () => <svg data-icon={id} />, tabMenuPrefix: () => <div role="menuitem">Pin {id}</div> },
         id,
         render: () => <div>{id}</div>,
         title: id
@@ -614,8 +614,8 @@ describe('TreeGroup', () => {
     expect(rows().filter(row => /^close/i.test(row ?? ''))).toEqual(['Close all'])
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
-    // A tab still answers with its own menu.
-    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"]')!, { button: 2 })
+    // A tab still answers with its own menu, from its icon (an SVG) too.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"] svg[data-icon="tool-b"]')!, { button: 2 })
     expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload', 'Close', 'Close others']))
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, ContextManager, Iterator, Optional
 
 from hermes_cli.auth_constants import httpx
+from hermes_constants import profile_cli_selector
 
 
 UPGRADE_START = "Sign in with a Nous account to unlock more models and tools."
@@ -39,7 +40,16 @@ LOGIN_NOT_ALLOWED = "Only an operator of this Hermes can sign it in."
 FREE_TIER_RATE_LIMIT_CARD = (
     "You've used up the free allowance for chatting without an account. "
     "Sign in or sign up for Nous Portal to keep going, or connect a different provider.")
-FREE_TIER_RATE_LIMIT_CHAT = FREE_TIER_RATE_LIMIT_CARD + " To use a different provider: run `hermes model`. To sign in: /login."
+
+
+def free_tier_provider_door() -> str:
+    """`/model` only switches between providers already connected; `hermes model` connects a new
+    one, pinned to the failing profile so setup in another terminal unblocks THIS chat."""
+    return f"To use a different provider: run `hermes {profile_cli_selector()}model`."
+
+
+def free_tier_rate_limit_chat() -> str:
+    return f"{FREE_TIER_RATE_LIMIT_CARD} {free_tier_provider_door()} To sign in: /login."
 
 
 def format_wait_line(expires_in: int) -> str:

@@ -263,7 +263,7 @@ def nous_rate_limit_guard(
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
                 if _anonymous:
-                    _nous_msg = anon_auth.FREE_TIER_RATE_LIMIT_CHAT
+                    _nous_msg = anon_auth.free_tier_rate_limit_chat()
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
                 agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")

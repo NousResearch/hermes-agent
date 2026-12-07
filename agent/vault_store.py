@@ -692,6 +692,13 @@ class VaultStore:
                     return self._meta(rec)
         return None
 
+    def snapshot(self) -> dict[str, tuple[VaultItemMeta, dict[str, Any]]]:
+        """Every item's metadata and secret payload from ONE locked read, by id (server-side only, like
+        ``resolve_secret``): a fill checks the origin and resolves the secret from the same edit."""
+        with self._locked():
+            return {str(rec.get("id")): (self._meta(rec), dict(rec.get("secret") or {}))
+                    for rec in self._read_all()}
+
     def resolve_secret(self, item_id: str) -> dict[str, Any]:
         """Resolve the decrypted secret payload for server-side use ONLY.
 

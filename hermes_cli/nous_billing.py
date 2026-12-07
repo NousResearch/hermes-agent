@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from enum import Enum
 from typing import Any, Optional
 
 DEFAULT_PORTAL_BASE_URL = "https://portal.nousresearch.com"
@@ -92,6 +93,38 @@ class BillingUpgradeCapExceeded(BillingTransient):
     """``429 upgrade_cap_exceeded`` — the org hit its 5-upgrades/day cap. Same status as the hourly
     ``rate_limited`` cap but no useful short backoff; a sibling (not subclass) of BillingRateLimited.
     """
+
+
+class BillingLookupFailure(str, Enum):
+    """Why a read-only billing/account lookup failed, decided once where the failure is caught."""
+
+    AUTH_REJECTED = "auth_rejected"  # the credential was refused or is missing → sign in again
+    RETRYABLE = "retryable"  # outage, timeout, transport, or a refresh the server asked to retry
+
+
+def classify_billing_lookup_failure(exc: BaseException) -> BillingLookupFailure:
+    """Classify a lookup failure from its type and status, never its text.
+
+    Walks the ``__cause__`` chain so a :class:`BillingAuthError` raised over a retryable refresh
+    ``AuthError`` (portal 5xx during token refresh) still classifies as RETRYABLE.
+    """
+    from hermes_cli.auth_constants import AuthError
+
+    link: Optional[BaseException] = exc
+    while link is not None:
+        if isinstance(link, AuthError):
+            return BillingLookupFailure.RETRYABLE if link.retryable else BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, BillingAuthError):
+            if isinstance(link.__cause__, AuthError):
+                link = link.__cause__
+                continue
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, urllib.error.HTTPError) and link.code in (401, 403):
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, (BillingError, urllib.error.HTTPError)):
+            return BillingLookupFailure.RETRYABLE
+        link = link.__cause__
+    return BillingLookupFailure.RETRYABLE
 
 
 # --- Base-URL + auth resolution ---

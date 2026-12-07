@@ -61,6 +61,9 @@ class GoalGate:
     attempts: int = 0
     last_exit_code: Optional[int] = None
     last_output_tail: str = ""
+    # Add-time digests of ``/goal gate add --freeze`` paths; compression must carry them or the
+    # child session's gate would silently stop guarding its tests.
+    frozen: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,7 +72,9 @@ class GoalGate:
     def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
         if not isinstance(data, dict):
             return cls(command="")
+        frozen = data.get("frozen")
         return cls(
+            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
             command=str(data.get("command") or ""),
             timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
             max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),
@@ -95,7 +100,7 @@ class GoalState:
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
     # auto-pause instead of burning the budget on an unreachable judge.
     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
-    # User-added criteria (/subgoal). Both the judge and continuation prompts include them.
+    # User-added criteria (/goal add). Both the judge and continuation prompts include them.
     subgoals: list[str] = field(default_factory=list)
     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
     # agent into busy-work. pid → until exit; session → until that process_registry session's OWN
@@ -200,6 +205,12 @@ class LoopState:
     # Gateway routing (platform / chat_id / chat_type / thread_id) captured at creation so the
     # idle watcher can inject ticks into the right chat. Empty for CLI/TUI (own schedulers).
     route: dict[str, str] = field(default_factory=dict)
+    # The tick claim token, written with ``awaiting_response`` in one store write; the gateway admits the tick
+    # as the turn ``["loop-tick", route, <token>]``. Only that turn completes the tick, and only while the row
+    # still holds this claim; a stop or replace drops it, which also drops the tick's unstarted turn.
+    queued_turn: str = ""
+    # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
+    quiet: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

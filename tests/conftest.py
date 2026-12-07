@@ -25,6 +25,7 @@ import ipaddress
 import os
 import shutil
 import socket
+import socketserver
 import sqlite3
 import sys
 import tempfile
@@ -50,8 +51,9 @@ sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 # CI checkout resolves to; tests of version resolution call _reset_version_info_cache().
 from hermes_cli import version_info as _version_info
 
-_version_info._cached_version_info = _version_info.VersionInfo(
+_SEEDED_VERSION_INFO = _version_info.VersionInfo(
     "unknown", "git.0000000", None, "0" * 40, "main", "git")
+_version_info._cached_version_info = _SEEDED_VERSION_INFO
 
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
@@ -131,9 +133,11 @@ from hermes_constants import SCRATCH_DIR_MARKER_ENV, SCRATCH_TMP_ENV_VARS
 import hermes_constants
 
 # The hourly scratch prune runs in a detached child process. An import-time boot hook during
-# collection must not start one: mark this process's once-per-process prune done. Tests that
-# reload hermes_constants reset that flag, so the per-test fixture below stubs the spawn itself.
-hermes_constants._scratch_pruned_once = True
+# collection must not start one: mark every scratch root as pruned by this process. Tests that
+# reload hermes_constants reset that gate, so the per-test fixture below stubs the spawn itself.
+from tests._fixtures.pooled_state_reset import EVERY_SCRATCH_ROOT_PRUNED
+
+hermes_constants._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
 
 _HERMES_EXPORTED_TMP = os.environ.get(SCRATCH_DIR_MARKER_ENV, "")
 if _HERMES_EXPORTED_TMP:
@@ -200,6 +204,16 @@ os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 # ran a real `uv pip install boto3` into the shared venv while other files raced
 # on whether botocore was importable yet.
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+# ...and it reaches children whose env is rebuilt without it (see the module docstring).
+from tests._fixtures.child_lazy_install_fence import install as _install_child_lazy_install_fence
+
+_install_child_lazy_install_fence()
+
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
 
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
@@ -265,8 +279,45 @@ from tests._fixtures.live_system_guard import (
     _LIVE_SYSTEM_GUARD_BYPASS_MARK,
     _live_system_guard,
 )
+from tests._fixtures.fake_clock import fake_clock  # fixture registers here
+from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture registers here
+from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
+from tests._fixtures.pooled_hooks import (
+    flush_pooled_report,
+    maybe_shuffle_items,
+    record_collected_items,
+    record_collectreport,
+    record_logreport,
+)
+from tests._fixtures.pooled_state_reset import (
+    capture_initial_singletons_before_test,
+    install_importorskip_stub_guard,
+    register_seeded_version_info,
+    reset_test_state_after_teardown,
+)
+
+register_seeded_version_info(_SEEDED_VERSION_INFO)
+install_importorskip_stub_guard()
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_teardown(item, nextitem):
+    yield
+    reset_test_state_after_teardown(item, nextitem)
+
+
+def pytest_runtest_logreport(report):
+    record_logreport(report)
+
+
+def pytest_collectreport(report):
+    record_collectreport(report)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    flush_pooled_report()
 
 
 @pytest.fixture(autouse=True)
@@ -385,9 +436,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     if tui_server_mod is not None and hasattr(tui_server_mod, "_served_profile_homes"):
         monkeypatch.setattr(tui_server_mod, "_served_profile_homes", set())
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
-    tools_config_mod = sys.modules.get("hermes_cli.tools_config")
-    if tools_config_mod is not None and hasattr(tools_config_mod, "_gateway_plugin_toolsets"):
-        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolsets", None)
+    toolsets_mod = sys.modules.get("tools.toolsets")
+    if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolsets", None)
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolset_platforms", None)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.
@@ -435,6 +487,19 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
+    """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
+    TestClient(web_server.app)``) would start the session relay's keeper, which ensures (spawns) a real
+    gateway for the test home. Unit tests keep ``legacy``; tests of the switch itself use the
+    ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
+    if request.node.get_closest_marker("real_sessions_mode"):
+        return
+    from hermes_cli import web_server_session_relay
+
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
+
+
 # Backward-compat alias — old tests reference this fixture name. Keep it
 # as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
@@ -447,8 +512,8 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("tools.environments.base")) is not None:
-        base._exit_fenced = False
+    if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
+        fg._exit_fenced = False
 
 
 @pytest.fixture(autouse=True)
@@ -609,6 +674,8 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
         lambda *_args, **_kwargs: None,
         raising=False,
     )
+    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
+    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
     return
 
 
@@ -716,7 +783,8 @@ def scratch_prune_spawns(monkeypatch):
     import hermes_constants_scratch_detach
 
     spawned: list = []
-    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune", spawned.append)
+    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                        lambda scratch, **_who_collects: spawned.append(scratch))
     return spawned
 
 
@@ -777,7 +845,7 @@ def _state_db_write_guard(request, monkeypatch):
 #
 # The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
 # this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``tools.approval._session_approved`` carried
+# 12/15 CI runs because ``approval.gate._session_approved`` carried
 # approvals from one test's session into another's.
 
 
@@ -820,7 +888,7 @@ def _teardown_tui_server_sessions(mod) -> None:
 def _reset_tui_gateway_server_state():
     mod = sys.modules.get(_TUI_SERVER_MODULE)
     snapshot = None
-    if mod is not None:
+    if mod is not None and hasattr(mod, "_methods") and hasattr(mod, "_cfg_cache"):
         snapshot = {
             "methods": dict(mod._methods),
             "cfg": (mod._cfg_cache, mod._cfg_sig, mod._cfg_path),
@@ -837,7 +905,7 @@ def _reset_tui_gateway_server_state():
     # This finalizer can run before the test's own monkeypatch undo, so a
     # global may still be replaced with a non-dict test double — skip those
     # (monkeypatch restores the real, pre-test object afterwards anyway).
-    sessions = mod._sessions
+    sessions = getattr(mod, "_sessions", None)
     if isinstance(sessions, dict):
         _teardown_tui_server_sessions(mod)
     for name in (
@@ -854,24 +922,27 @@ def _reset_tui_gateway_server_state():
     # later test's session claim a stale event, or spend the cap and refuse its
     # own park.
     park = sys.modules.get("tui_gateway.notification_park")
-    if park is not None:
+    if park is not None and callable(getattr(park, "clear", None)):
         park.clear()
 
     if snapshot is not None:
-        mod._methods.clear()
-        mod._methods.update(snapshot["methods"])
-        mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
-        mod._db, mod._db_error = snapshot["db"]
-        mod._real_stdout = snapshot["real_stdout"]
+        methods = getattr(mod, "_methods", None)
+        if isinstance(methods, dict):
+            methods.clear()
+            methods.update(snapshot["methods"])
+        if hasattr(mod, "_cfg_cache"):
+            mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
+        if hasattr(mod, "_db"):
+            mod._db, mod._db_error = snapshot["db"]
+        if hasattr(mod, "_real_stdout"):
+            mod._real_stdout = snapshot["real_stdout"]
     else:
         # First imported during this test — reset to import-time defaults
         # for the globals we could not snapshot (``_methods`` is left to
         # the importing file's fixture, see block comment above).
-        mod._cfg_cache = None
-        mod._cfg_sig = None
-        mod._cfg_path = None
-        mod._db = None
-        mod._db_error = None
+        for attr in ("_cfg_cache", "_cfg_sig", "_cfg_path", "_db", "_db_error"):
+            if hasattr(mod, attr):
+                setattr(mod, attr, None)
 
     # A leaked context-local Hermes home override redirects every later
     # ``get_hermes_home()`` call (active-session registry, config paths)
@@ -1065,9 +1136,9 @@ def _wal_is_usable() -> bool:
 #    them wherever they import it from.
 #  • ``hermes_cli.voice.play_audio_file`` — the module-level binding
 #    ``speak_text`` actually plays through. Patching the binding inside
-#    ``hermes_cli.voice`` (not ``tools.voice_mode``) keeps the real function
+#    ``hermes_cli.voice`` (not ``speech.voice.mode``) keeps the real function
 #    available to the tests that legitimately exercise it with a mocked
-#    audio backend (``tests/tools/test_voice_mode.py``).
+#    audio backend (``tests/speech/test_voice_mode.py``).
 #
 # Config cannot re-open this hole: the ``tts:`` section of ``config.yaml``
 # only selects *which* provider speaks, never *whether* to speak — that gate
@@ -1153,7 +1224,9 @@ def _processes_with_hermes_home_under(roots) -> list[int]:
             continue
         try:
             home = proc.environ().get("HERMES_HOME")
-        except (psutil.Error, OSError):
+        # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+        # its own AccessDenied ("proc_environ returned a result with an exception set").
+        except (psutil.Error, OSError, SystemError):
             continue
         if not home:
             continue
@@ -1228,10 +1301,25 @@ def pytest_unconfigure(config):
     _remove_relocated_basetemp(config)
 
 
+def _stop_in_process_servers_fast():
+    """Make ``serve_forever()`` poll every 50 ms instead of 0.5 s in the test process.
+
+    ``BaseServer.shutdown()`` blocks until ``serve_forever`` next checks its stop flag, and the
+    stdlib default checks every 0.5 s, so each fake HTTP server a test tears down idled up to
+    half a second (~440 test files, ~550-600 s summed per CI run). 50 ms keeps nearly all of
+    that saving with a fifth of the 10 ms poll's wakeups per idle server thread. Explicit
+    ``poll_interval=`` arguments still win; product servers in this process that rely on the
+    default (the a2a adapter) stop faster too. Forked children inherit 50 ms; a fresh
+    interpreter keeps 0.5 s unless it runs this hook (``python -c`` helpers don't).
+    """
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
+    _stop_in_process_servers_fast()
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "
@@ -1243,6 +1331,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "real_release_channels: keep the real R2 channel reader (no local source-branch stub)."
+    )
+    config.addinivalue_line(
+        "markers", "real_sessions_mode: keep the real dashboard.sessions reader (no legacy stub)."
     )
     config.addinivalue_line(
         "markers",
@@ -1357,6 +1448,7 @@ def pytest_runtest_call(item):
 
 
 def pytest_runtest_setup(item):
+    capture_initial_singletons_before_test()
     if item.get_closest_marker("require_symlinks"):
         if not _check_symlink_support():
             pytest.skip(
@@ -1388,6 +1480,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
 
     if _wal_is_usable():
+        maybe_shuffle_items(items)
+        record_collected_items(items)
         return
 
     reason = (
@@ -1398,6 +1492,8 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker(_REQUIRES_WAL_MARK) is not None:
             item.add_marker(skip_marker)
+    maybe_shuffle_items(items)
+    record_collected_items(items)
 
 
 @pytest.fixture(autouse=True)
@@ -1455,7 +1551,7 @@ def _audio_playback_guard(request, monkeypatch):
 #
 # Serve what a test needs from a fixture instead: a server on 127.0.0.1, a stubbed
 # transport (tests/hermes_cli/anon_portal.py routes httpx at a fake Portal), a seeded
-# cache, or a patched resolver seam (``tools.url_safety._getaddrinfo`` for the SSRF
+# cache, or a patched resolver seam (``utils.url_safety._getaddrinfo`` for the SSRF
 # guards). Address literals resolve without a lookup and stay allowed. Live canaries opt
 # in with ``@pytest.mark.live``, the PM tests that download real toolchains and wheels on
 # purpose with ``@pytest.mark.allow_network``. Processes a test spawns are outside the fence.
@@ -1508,10 +1604,10 @@ def pytest_runtest_protocol(item, nextitem):
 
 @pytest.fixture
 def public_dns(monkeypatch):
-    """The SSRF guard (``tools.url_safety``) resolves every hostname to a public address, and an
+    """The SSRF guard (``utils.url_safety``) resolves every hostname to a public address, and an
     address literal to itself. Only the guard's lookup is served: a client that really connects
     still meets the fence, so nothing leaves the machine."""
-    from tools import url_safety
+    from utils import url_safety
 
     def resolve(hostname, port=None):
         try:

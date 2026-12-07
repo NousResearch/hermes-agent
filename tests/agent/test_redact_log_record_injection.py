@@ -35,7 +35,7 @@ def test_untrusted_text_cannot_add_records(tmp_path, separator, exception, stamp
             raise ValueError(payload)
         except ValueError:
             exc_info = sys.exc_info()
-    record = logging.LogRecord("tools.approval", logging.WARNING, __file__, 1,
+    record = logging.LogRecord("approval.gate", logging.WARNING, __file__, 1,
                                "tool failed" if exception else "command: %s",
                                () if exception else (payload,), exc_info)
     before = record.__dict__.copy()
@@ -56,7 +56,7 @@ def test_legitimate_traceback_and_other_handlers_are_preserved():
     try:
         raise ValueError("ordinary failure")
     except ValueError:
-        record = logging.LogRecord("tools.approval", logging.WARNING, __file__, 1,
+        record = logging.LogRecord("approval.gate", logging.WARNING, __file__, 1,
                                    "tool %s failed", ("example",), sys.exc_info())
     before = record.__dict__.copy()
     safe = RedactingFormatter(_FMT).format(record)
@@ -66,7 +66,7 @@ def test_legitimate_traceback_and_other_handlers_are_preserved():
 
 @pytest.mark.parametrize("stamp", _STAMPS)
 def test_message_stamps_stay_inside_the_real_record(stamp):
-    record = logging.LogRecord("tools.approval", logging.WARNING, __file__, 1, "command: %s",
+    record = logging.LogRecord("approval.gate", logging.WARNING, __file__, 1, "command: %s",
                                (f"x\n{stamp} ERROR gateway.run: forged",), None)
     formatter = RedactingFormatter(_FMT)
     lines = formatter.format(record).splitlines()

@@ -1,0 +1,361 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
+import {
+  $agentPlugins,
+  $agentPluginsOwnerKey,
+  $agentPluginsProfile,
+  $agentPluginsStatus,
+  type AgentPluginRow,
+  type GatewayRequest,
+  loadAgentPlugins
+} from '@/store/agent-plugins'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
+
+import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
+
+const { request } = vi.hoisted(() => ({
+  request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
+}))
+
+const saveFields = vi.fn(async (_writes: { key: string; value: unknown }[]) => ({}))
+
+vi.mock('./use-config-field-save', () => ({
+  useConfigFieldSave: () => ({
+    config: { data: {} },
+    get: () => true,
+    saveFields
+  })
+}))
+
+const owner = { connectionId: 'homelab', profile: 'workbot' }
+
+/** The params of the first `plugins.manage` call with this action, if any. */
+const manageCall = (action: string) =>
+  request.mock.calls.find(([method, params]) => method === 'plugins.manage' && params?.action === action)?.[1]
+const setToolsetEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'kanban', ok: true }))
+const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
+
+vi.mock('../settings/settings-owner-request', () => ({
+  useSettingsGatewayRequest: () => Object.assign(request, { ownerKey: '["homelab","workbot"]' })
+}))
+vi.mock('@/api/toolsets', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getToolsets: vi.fn(async () => []),
+  setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
+}))
+const discoverRuntimePlugins = vi.fn(async () => undefined)
+
+vi.mock('@/contrib/runtime-loader', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  discoverRuntimePlugins: () => discoverRuntimePlugins(),
+  uninstallDiskPlugin: (id: string) => uninstallDiskPlugin(id)
+}))
+
+beforeEach(() => {
+  $agentPlugins.set([])
+  $agentPluginsProfile.set('workbot')
+  $agentPluginsOwnerKey.set('["homelab","workbot"]')
+  $agentPluginsStatus.set('ready')
+  $pluginRecords.set({})
+  $pluginDecisions.set({})
+  request.mockReset()
+  request.mockImplementation(async () => ({ plugins: [] }))
+  setToolsetEnabled.mockClear()
+  uninstallDiskPlugin.mockClear()
+  discoverRuntimePlugins.mockClear()
+})
+
+afterEach(() => {
+  cleanup()
+  saveFields.mockReset()
+  saveFields.mockResolvedValue({})
+  dropPlugin('kanban')
+  dropPlugin('accent-picker')
+  $pluginRecords.set({})
+  $pluginDecisions.set({})
+  settleConfirm(false)
+})
+
+const items: CollectionItem[] = [
+  { enabled: true, id: 'a', name: 'A' },
+  { enabled: false, id: 'b', name: 'B' },
+  { enabled: false, id: 'c', name: 'Needs setup', needsSetup: 'Needs a key' }
+]
+
+describe('collection page states', () => {
+  it('shows a real loading state, never the load-failure copy', () => {
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[]}
+        loading
+        onRetry={() => {}}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    expect(screen.getByText('On')).toBeTruthy()
+    expect(window.document.querySelector('[aria-busy="true"]')).toBeTruthy()
+    expect(screen.queryByText('Couldn’t load this list.')).toBeNull()
+  })
+
+  it('shows the load failure with a working Retry', () => {
+    const retry = vi.fn()
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed
+        items={[]}
+        loading={false}
+        onRetry={retry}
+        onToggle={async () => {}}
+        onToggleAll={async () => {}}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    expect(screen.getByRole('alert').textContent).toContain('Couldn’t load this list.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
+  it('computes only the eligible delta for a bulk flip', () => {
+    expect(bulkDelta(items, false).map(item => item.id)).toEqual(['a'])
+    expect(bulkDelta(items, true).map(item => item.id)).toEqual(['b'])
+  })
+
+  it('offers Turn all off when every eligible row is on, ignoring setup rows', () => {
+    const onToggleAll = vi.fn(async () => {})
+    render(
+      <SwitchCollection
+        bulkNoun="Items"
+        failed={false}
+        items={[
+          { enabled: true, id: 'a', name: 'A' },
+          { enabled: false, id: 'c', name: 'Needs setup', needsSetup: 'Needs a key' }
+        ]}
+        loading={false}
+        onRetry={() => {}}
+        onToggle={async () => {}}
+        onToggleAll={onToggleAll}
+        searchPlaceholder="Search items"
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off' }))
+    expect(onToggleAll).toHaveBeenCalledWith(false)
+  })
+
+  it('retries the failed memory write from the banner', async () => {
+    saveFields.mockRejectedValueOnce(new Error('gateway down'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <MemoryCollection owner={{ connectionId: 'local', profile: 'default' }} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Memory: On' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(saveFields).toHaveBeenCalledTimes(2))
+    expect(saveFields.mock.calls[1]?.[0]).toEqual([{ key: 'memory.memory_enabled', value: false }])
+  })
+})
+
+describe('PluginsCollection', () => {
+  const renderPlugins = () =>
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+  it('lists bundled and user-installed desktop plugins under Runs in the app', () => {
+    $agentPlugins.set([
+      { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }
+    ])
+    $pluginRecords.set({
+      'accent-picker': {
+        file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+        id: 'accent-picker',
+        kind: 'disk',
+        name: 'Accent Picker',
+        status: 'loaded'
+      },
+      'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'disabled' },
+      kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' }
+    })
+
+    renderPlugins()
+
+    expect(screen.getByText('Runs in the app')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Bot Mode: Off' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Accent Picker: On' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
+    expect(screen.getByRole('switch', { name: 'Langfuse: On' })).toBeTruthy()
+  })
+
+  it('toggles kanban for the app and its toolset on this agent’s backend', async () => {
+    publishPlugin(
+      { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+      { activate: () => undefined, deactivate: () => undefined }
+    )
+
+    renderPlugins()
+    fireEvent.click(screen.getByRole('switch', { name: 'Kanban: Off' }))
+
+    await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
+    expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, owner)
+  })
+
+  it('uninstalls a user-installed desktop plugin after confirmation', async () => {
+    $pluginRecords.set({
+      'accent-picker': {
+        file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+        id: 'accent-picker',
+        kind: 'disk',
+        name: 'Accent Picker',
+        status: 'loaded'
+      }
+    })
+
+    renderPlugins()
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
+
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
+    expect(uninstallDiskPlugin).not.toHaveBeenCalled()
+
+    settleConfirm(true)
+
+    await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+  })
+
+  it('uninstalls and updates a user-installed agent plugin, never a bundled one', async () => {
+    $agentPlugins.set([
+      {
+        catalog_name: 'langfuse',
+        catalog_version: '2.0.0',
+        description: '',
+        key: 'langfuse',
+        name: 'Langfuse',
+        source: 'user',
+        status: 'enabled',
+        update_available: true,
+        version: '1'
+      },
+      { description: '', key: 'memory', name: 'Memory', source: 'bundled', status: 'enabled', version: '1' }
+    ])
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+
+    renderPlugins()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
+    expect(manageCall('remove')).toBeUndefined()
+
+    settleConfirm(true)
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+  })
+
+  /** Load `plugins` as `workbot`'s list through the real store, so the page's request owns it. */
+  async function loadWorkbot(plugins: AgentPluginRow[]) {
+    $agentPlugins.set(plugins)
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+    await loadAgentPlugins(Object.assign(request, { ownerKey: '["homelab","workbot"]' }) as GatewayRequest, 'workbot')
+    request.mockClear()
+  }
+
+  const user = (key: string, name: string): AgentPluginRow => ({
+    description: '',
+    key,
+    name,
+    source: 'user',
+    status: 'enabled',
+    version: '1'
+  })
+
+  async function uninstall(name: string) {
+    fireEvent.click(screen.getAllByRole('button', { name: `Uninstall: ${name}` }).at(-1)!)
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
+    settleConfirm(true)
+  }
+
+  it('uninstalls the plugin the user picked when two installs share a name, and keeps the other', async () => {
+    await loadWorkbot([user('first/demo-review', 'demo-review'), user('second/demo-review', 'demo-review')])
+    renderPlugins()
+
+    await uninstall('demo-review')
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'second/demo-review' }))
+    await waitFor(() => expect($agentPlugins.get().map(row => row.key)).toEqual(['first/demo-review']))
+  })
+
+  // The app's desktop halves are copied from this machine's plugins folder: removing a plugin from an
+  // agent here refreshes them; an agent on another machine only reloads its list.
+  it.each([
+    ['this machine', 'local', 1],
+    ['another machine', 'homelab', 0]
+  ])('after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents', async (_where, connectionId, rescans) => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    await uninstall('Langfuse')
+
+    await waitFor(() => expect(manageCall('list')).toBeDefined())
+    expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
+  })
+
+  it('still refreshes the desktop halves when the user opens another agent mid-uninstall, without repainting its list', async () => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
+    let finishRemove: (value: unknown) => void = () => undefined
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'remove' ? new Promise(resolve => (finishRemove = resolve)) : { plugins: [] }
+    )
+    const page = render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId: 'local', profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    await uninstall('Langfuse')
+    await waitFor(() => expect(manageCall('remove')).toBeDefined())
+    page.unmount()
+
+    const research = Object.assign(
+      vi.fn(async () => ({ plugins: [user('exa', 'Exa')] })),
+      { ownerKey: '["homelab","research"]' }
+    ) as unknown as GatewayRequest
+    await loadAgentPlugins(research, 'research')
+    finishRemove({ ok: true })
+
+    await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(1))
+    expect(manageCall('list')).toBeUndefined()
+    expect($agentPlugins.get().map(row => row.key)).toEqual(['exa'])
+  })
+})

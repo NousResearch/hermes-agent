@@ -51,7 +51,6 @@ def _ensure_slack_mock():
     ]:
         sys.modules.setdefault(name, mod)
 
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()

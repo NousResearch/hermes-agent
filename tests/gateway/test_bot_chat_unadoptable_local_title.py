@@ -39,7 +39,7 @@ async def _deliver(authority, key, connection=None):
     from gateway.session_authorities import served_profile_name
     from gateway.session_bot import deliver
     from persistence_assembly import store_location
-    from tools.bot_live_delivery import _bot_chat_tip
+    from bots.live_delivery import _bot_chat_tip
     home = Path(store_location(authority.persistence.scope)).parent.resolve()
     # The cron producer's door: ``bot_relay.deliver`` on a local interactive connection, no author,
     # pinned to the Bot Chat it discovered first (``find_canonical_live_owner``).

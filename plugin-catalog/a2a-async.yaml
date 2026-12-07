@@ -1,0 +1,20 @@
+name: a2a-async
+repo: https://github.com/davewilliamson/hermes-a2a-extended
+sha: d267431f400b286d8e9916848d0affd060038b06
+subdir: a2a-async
+description: "Mutually authenticated, asynchronous agent-to-agent (A2A) task admission and status for the A2A protocol v1.0: a kind=platform mTLS JSON-RPC listener that admits tasks from trusted peers, records a durable receipt, and lets callers poll for results via the a2a_extended_dispatch and a2a_extended_status tools. Disclosure — opens an inbound mTLS JSON-RPC listener (default 127.0.0.1:9443, configurable) that admits tasks only from peers whose pinned client-certificate SHA-256 and bearer token match config.yaml, and runs each admitted task as an agent turn on this Hermes with the platform's toolset; approval prompts in those sessions are always denied, and the listener refuses to start under YOLO or with approvals off. The platform skips the gateway's own sender allowlist and relies on that mTLS peer check. Reads its CA/server certificate, private key and per-peer bearer-token files from paths in config.yaml; stores a local SQLite receipt/idempotency journal (ids and timestamps only) in the profile's Hermes home; the tools send only to configured A2A peers over mTLS; ships no telemetry."
+maintainer: davewilliamson
+tier: community
+category: platform
+requires_hermes: ">=0.23.0"
+version: "0.1.0"
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - a2a_extended_dispatch
+    - a2a_extended_status
+  provides_hooks:
+    - pre_approval_request
+  provides_middleware: []
+  requires_env: []

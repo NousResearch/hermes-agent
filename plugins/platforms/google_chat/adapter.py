@@ -45,7 +45,13 @@ def _adc_would_borrow_foreign_credentials() -> bool:
 # start). ``_load_google_modules()`` rebinds these; ``HttpError = Exception`` keeps
 # ``except HttpError`` valid meanwhile.
 GOOGLE_CHAT_AVAILABLE: bool = False
-httplib2 = pubsub_v1 = gax_exceptions = service_account = AuthorizedHttp = build_service = MediaFileUpload = None  # type: ignore
+httplib2: Any = None
+pubsub_v1: Any = None
+gax_exceptions: Any = None
+service_account: Any = None
+AuthorizedHttp: Any = None
+build_service: Any = None
+MediaFileUpload: Any = None
 HttpError: Any = Exception  # type: ignore
 
 _google_modules_loaded: bool = False
@@ -345,8 +351,9 @@ class _ThreadCountStore:
 
     def _save(self) -> None:
         """Atomic write; failure is non-fatal (in-memory counts stay consistent)."""
+        from hermes_constants import mkdir_under_hermes_home
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_under_hermes_home(self._path.parent)  # a dead profile home: skipped, not recreated
             tmp = self._path.with_suffix(self._path.suffix + ".tmp")
             tmp.write_text(json.dumps(self._counts, separators=(",", ":")), encoding="utf-8")
             os.replace(tmp, self._path)
@@ -404,7 +411,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Load here (not only in connect()) so direct method calls see real
         # ``MediaFileUpload`` / ``HttpError`` classes. Idempotent.
         _load_google_modules()
-        self._subscriber = self._chat_api = self._credentials = self._streaming_pull_future = None
+        self._subscriber: Any = None
+        self._chat_api: Any = None
+        self._credentials: Any = None
+        self._streaming_pull_future: Any = None
         self._project_id = self._subscription_path = self._bot_user_id = None  # bot id is users/{id}
         self._supervisor_task: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -553,9 +563,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return None
 
     def _save_cached_bot_id(self, bot_user_id: str) -> None:
+        from hermes_constants import mkdir_under_hermes_home
         try:
             path = self._bot_id_cache_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_under_hermes_home(path.parent)  # a dead profile home: skipped, not recreated
             path.write_text(json.dumps({"bot_user_id": bot_user_id}), encoding="utf-8")
         except OSError:
             logger.debug("[GoogleChat] Could not persist bot_user_id cache", exc_info=True)

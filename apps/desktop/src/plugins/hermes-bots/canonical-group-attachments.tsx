@@ -110,7 +110,7 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
     finally { if (!signal.aborted) {setBusy(false)} }
   }
 
-  const chips = (attachments.length > 0 || error) && <div className={cn('flex flex-wrap items-center gap-1.5', !readOnly && ROOM_COMPOSER_AREAS.files, readOnly && 'mt-1')}>
+  const chips = (attachments.length > 0 || error) && <div className={cn('flex flex-wrap items-center gap-1.5', !readOnly && ROOM_COMPOSER_AREAS.files, readOnly && 'mt-1')} data-room-files={!readOnly ? '' : undefined}>
     {attachments.map(a => <span className="inline-flex min-w-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) py-0.5 pl-1.5 pr-0.5 text-[0.6875rem] text-(--ui-text-secondary)" key={a.attachment_id ?? a.name}>
       <Codicon className="shrink-0 text-(--ui-text-tertiary)" name={a.kind === 'image' ? 'file-media' : a.kind === 'pdf' ? 'file-pdf' : 'file'} />
       <span className="max-w-48 truncate">{a.name}</span>

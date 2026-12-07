@@ -208,8 +208,8 @@
 :root[data-shell='portal'] .conn-search-clear {
   display: grid;
   flex-shrink: 0;
-  width: 1.25rem;
-  height: 1.25rem;
+  width: var(--portal-target-min);
+  height: var(--portal-target-min);
   place-items: center;
   padding: 0;
   border: 0;
@@ -426,6 +426,7 @@
   display: inline-flex;
   align-items: center;
   height: auto;
+  min-height: var(--portal-target-min);
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -488,6 +489,9 @@
 }
 
 :root[data-shell='portal'] .conn-filter-clear {
+  display: inline-flex;
+  min-height: var(--portal-target-min);
+  align-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -908,6 +912,14 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+:root[data-shell='portal'] .conn-section-note {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.3;
+}
+
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1037,7 +1049,7 @@
 
 :root[data-shell='portal'] .conn-cta-btn,
 :root[data-shell='portal'] :is(button, a)[data-size][data-variant][data-variant='secondary'].conn-cta-btn {
-  height: 1.5rem;
+  height: var(--portal-target-min);
   flex-shrink: 0;
   padding-inline: 0.5625rem;
   border: 0;

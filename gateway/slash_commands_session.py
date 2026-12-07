@@ -599,6 +599,11 @@ class GatewaySessionCommandsMixin:
             handoff, _ = split_user_originated_turn(history[last_user_idx])
         except ValueError as exc:
             return t("gateway.retry.unsafe", error=exc)
+        note = "[The user sent an image"  # run_inbound._enrich_message_with_vision
+        if note in str(history[last_user_idx].get("api_content") or "") and note not in last_user_msg:
+            # A text-mode image turn keeps its vision note only in the sidecar (durable_user_text): a TEXT
+            # re-send would carry neither the image nor the description the model was given.
+            return t("gateway.retry.unsafe", error="retry does not support media content")
         # Answer the refusals the re-sent turn would hit BEFORE the transcript rewrite: /retry
         # passes the post-command gates as a canonical command, the plain-text re-send does not,
         # and a refusal after the rewrite leaves the transcript shorter and loses the user's turn.

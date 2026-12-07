@@ -181,16 +181,31 @@ export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSch
   })
 }
 
+export interface ConfigIssue {
+  severity: 'error' | 'warning'
+  message: string
+  hint: string
+}
+
+/** The config.yaml structure warnings the gateway prints to stderr at launch. */
+export function getConfigIssues(profile?: ProfileScope): Promise<{ issues: ConfigIssue[] }> {
+  return hermesApi<{ issues: ConfigIssue[] }>({
+    ...capabilityScoped(profile),
+    path: '/api/config/issues'
+  })
+}
+
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
-  { preserveLanguage = false }: { preserveLanguage?: boolean } = {}
+  { preserveLanguage = false, unset = [] }: { preserveLanguage?: boolean; unset?: readonly string[][] } = {}
 ): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: preserveLanguage ? '/api/config?preserve_language=true' : '/api/config',
     method: 'PUT',
-    body: { config }
+    // `unset` names keys to remove: the backend deep-merges `config`, which never drops one.
+    body: unset.length > 0 ? { config, unset } : { config }
   })
 }
 

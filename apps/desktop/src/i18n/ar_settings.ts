@@ -1,5 +1,6 @@
 import { arDelegationRouting } from './ar_delegation_routing'
 import { arMemoryLayers } from './ar_memory_layers'
+import { arPersonalities } from './ar_personalities'
 import { arUpdateChannel } from './ar_update_channel'
 import type { TranslationOverrides } from './define-locale'
 
@@ -20,6 +21,7 @@ export const arSettings = {
       updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
     },
     memoryLayers: arMemoryLayers,
+    personalities: arPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {
@@ -124,6 +126,7 @@ export const arSettings = {
       apiKeys: 'الأدوات والمفاتيح',
       keysTools: 'الأدوات',
       keysSettings: 'الإعدادات',
+      keysCustom: 'مخصص',
       mcp: 'MCP',
       archivedChats: 'المحادثات المؤرشفة',
       sessions: 'الجلسات',
@@ -181,6 +184,15 @@ export const arSettings = {
       optional: '(اختياري)',
       createdOn: date => `أُضيفت ${date}`,
       deleteAction: 'إزالة العنصر المحفوظ',
+      editAction: 'تعديل العنصر المحفوظ',
+      editTitle: 'تعديل العنصر المحفوظ',
+      editDescription: 'لا تُعرض الأسرار المحفوظة مرة أخرى أبداً. اترك حقل السر فارغاً للإبقاء على قيمته المحفوظة.',
+      editConfirm: 'حفظ التغييرات',
+      saving: 'جارٍ الحفظ…',
+      updated: 'تم تحديث العنصر المحفوظ',
+      keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editUnsupported:
+        'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
       otpPlaceholder: 'سر Base32 أو رابط otpauth://',
       otpHint: '«مفتاح الإعداد» الذي يعرضه الموقع عند تفعيل المصادقة الثنائية. بحفظه يولّد Hermes الرموز بنفسه.',
@@ -827,7 +839,16 @@ export const arSettings = {
     keys: {
       loading: 'جار تحميل مفاتيح API وبيانات الاعتماد...',
       failedLoad: 'فشل تحميل مفاتيح API',
-      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.'
+      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.',
+      customTitle: 'مفاتيح مخصصة',
+      customHint:
+        'متغيرات بيئة في ملف .env لا يعرّفها Hermes بنفسه. استخدمها للمهارات أو السكربتات أو خوادم MCP أو أدواتك الخاصة.',
+      addCustomKey: 'إضافة مفتاح مخصص',
+      customKeyName: 'اسم المتغير',
+      customKeyNamePlaceholder: 'مثال: MY_SERVICE_API_KEY',
+      customKeyExists: 'يوجد متغير بهذا الاسم بالفعل.',
+      invalidKeyName: 'استخدم الأحرف والأرقام والشرطات السفلية فقط (يجب أن يبدأ الاسم بحرف أو شرطة سفلية).',
+      add: 'إضافة'
     },
     search: {
       placeholder: 'ابحث في جميع الإعدادات...',

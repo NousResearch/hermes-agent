@@ -173,7 +173,7 @@ export const arAssistant = {
         },
         free_tier_rate_limited: {
           title: 'نفدت الحصة المجانية',
-          body: 'تتجدد قريبًا. سجّل الدخول بحساب Nous للحصول على حصة أكبر، فهو مجاني.'
+          body: 'سجّل الدخول أو أنشئ حسابًا في Nous Portal للمتابعة، أو اربط مزوّدًا آخر.'
         },
         free_tier_at_capacity: {
           title: 'الفئة المجانية مزدحمة',
@@ -255,6 +255,7 @@ export const arAssistant = {
       errorRetryScheduledCancel: 'إلغاء',
       errorStartNewSession: 'بدء جلسة جديدة',
       errorSwitchProvider: 'تبديل المزوّد',
+      errorConnectProvider: 'استخدام مزوّد آخر',
       errorSignInAgain: provider => `تسجيل الدخول إلى ${provider} مجدداً`,
       errorOauthExpired: provider =>
         `انتهت صلاحية تسجيل دخولك إلى ${provider} أو أُلغي. سجّل الدخول مجدداً لمتابعة المحادثة.`,

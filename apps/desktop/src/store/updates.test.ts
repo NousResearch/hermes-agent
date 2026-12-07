@@ -76,7 +76,8 @@ const getActionStatusSpy = vi.fn()
 vi.mock('@/hermes', () => ({
   checkHermesUpdate: (...args: unknown[]) => checkHermesUpdateSpy(...args),
   updateHermes: (...args: unknown[]) => updateHermesSpy(...args),
-  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args)
+  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args),
+  getUpdateActiveWork: () => Promise.resolve({ active_work: [], count: 0 })
 }))
 
 // A successful backend apply must nudge the gateway reconnect handler — the
@@ -1338,7 +1339,7 @@ describe('applyBackendUpdate recovery', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await expect(promise).resolves.toMatchObject({ ok: true })
-    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000)
+    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000, undefined, undefined, actionId)
   })
 
   it('proves a pre-action-ID backend reached its requested commit after restart', async () => {

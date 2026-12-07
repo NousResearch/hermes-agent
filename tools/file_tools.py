@@ -325,12 +325,15 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     raw_task_id = task_id or "default"
     task_id = _resolve_container_task_id(raw_task_id)
 
-    # Fast path: cached AND the environment is still alive (cleanup thread may have killed it).
+    # Fast path: cached AND built on the environment still registered for the key. The cleanup
+    # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
+    # without touching this cache, so a fresh env under the same key must not inherit the dead one.
     with _file_ops_lock:
         cached = _file_ops_cache.get(task_id)
     if cached is not None:
         with _env_lock:
-            if task_id in _active_environments:
+            live = _active_environments.get(task_id)
+            if live is not None and live is cached.env:
                 _last_activity[task_id] = time.time()
                 return cached
             # Env was cleaned up: rescue its cwd into the session record FILL-ONLY

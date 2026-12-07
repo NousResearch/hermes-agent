@@ -28,9 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
-from xml.etree import ElementTree as ET
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.releases import r2
 from scripts.releases.r2 import (
@@ -504,7 +504,7 @@ class _R2StubHandler(BaseHTTPRequestHandler):
             return
         if self.headers.get("If-None-Match") == "*" and key in server.store:
             return self._send(412, b"")
-        parts = ET.fromstring(body).findall("{*}Part")
+        parts = SafeET.fromstring(body).findall("{*}Part")
         numbers = [int(part.findtext("{*}PartNumber", "0")) for part in parts]
         assert numbers == sorted(state.parts)
         assert [part.findtext("{*}ETag") for part in parts] == [state.parts[n][1] for n in numbers]
@@ -1261,7 +1261,7 @@ def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_time
     original_get = _R2StubHandler.do_GET
     counts: dict[str, int] = {}
     lock = threading.Lock()
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     stamp_counter = [0]
 
     def fresh_stamp():
@@ -1420,7 +1420,7 @@ def test_ranged_download_rejects_nonzero_200_and_mismatched_content_range(r2_ser
     key = "releases/tag/v1.2.3/badpart.msix"
     r2_server.store[key] = (payload, '"bp"')
     original_get = _R2StubHandler.do_GET
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     target = tmp_path / "out" / "badpart.msix"
     target.parent.mkdir()
@@ -1877,7 +1877,7 @@ def test_ranged_slot_outlives_every_socket_opened_under_it(r2_server, tmp_path, 
     monkeypatch.setattr(_R2StubHandler, "do_GET", faulty_get)
     monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
     monkeypatch.setattr(r2, "_connection", connection)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     target = tmp_path / "slot.msix"
     r2.download_public_object(
         f"http://127.0.0.1:{r2_server.server_port}/hermes-releases", key, target,

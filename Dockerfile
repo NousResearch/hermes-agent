@@ -175,8 +175,11 @@ RUN set -eu; \
 # updated.
 COPY --chmod=0755 docker/tini-shim.sh /usr/bin/tini
 
-# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime
-RUN useradd -u 10000 -m -d /opt/data hermes
+# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime.
+# stage2-hook.sh reads the build UID from /etc/hermes/build-uid: a restarted
+# container keeps its remapped /etc/passwd, which no longer shows it.
+RUN useradd -u 10000 -m -d /opt/data hermes && \
+    mkdir -p /etc/hermes && id -u hermes > /etc/hermes/build-uid
 
 
 WORKDIR /opt/hermes

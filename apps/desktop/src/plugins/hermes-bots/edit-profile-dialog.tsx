@@ -24,7 +24,7 @@ import { useState } from 'react'
 import { botAppearance } from './avatar'
 import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $botMeta, botSelectionKey, ROSTER_KEY, saveBotMeta } from './data'
-import { labeled } from './dialog-parts'
+import { AGENT_DIALOG_CLASS, agentDialogStyle, labeled } from './dialog-parts'
 import { editedLook, type EditProfileLook } from './edit-profile-look'
 import { useBots } from './i18n'
 import { displayName } from './labels'
@@ -183,21 +183,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
 
   return (
     <Dialog onOpenChange={value => !value && !busy && onClose()} open={open}>
-      <DialogContent
-        className={advanced ? 'max-w-3xl' : 'max-w-sm'} // Same resizable-window treatment as the create dialog.
-        style={
-          advanced
-            ? {
-                resize: 'both',
-                overflow: 'auto',
-                minWidth: 420,
-                minHeight: 360,
-                maxWidth: '95vw',
-                maxHeight: '90vh'
-              }
-            : undefined
-        }
-      >
+      <DialogContent className={AGENT_DIALOG_CLASS} style={agentDialogStyle(advanced)}>
         <DialogHeader>
           <DialogTitle>{b.bot.editTitle}</DialogTitle>
           <DialogDescription>{b.editor.editDescription(displayName(bot, null), bot.name)}</DialogDescription>

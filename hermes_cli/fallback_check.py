@@ -310,24 +310,47 @@ def _print_table(results: list[EntryCheck], *, live: bool) -> None:
         print()
 
 
+def print_dropped_entries(dropped: list[str], usable: int) -> None:
+    """Name declared entries the chain ignores (all of them, or a typo'd one beside usable
+    entries) instead of hiding them. Each names its location and reason, never the entry's values
+    (``describe_dropped_fallback_entries``)."""
+    declared = len(dropped) + usable
+    print(f"{'' if usable else chr(10)}  {len(dropped)} {'entry' if len(dropped) == 1 else 'entries'} in config ignored ({declared} declared, {usable} usable):")
+    for description in dropped:
+        print(f"    - {description}")
+    print("  Each entry must be a mapping with non-empty 'provider' and 'model' keys;")
+    print("  a string entry must be a {provider, model} mapping.\n")
+
+
 def cmd_fallback_check(args) -> None:
     """``hermes fallback check [--live] [--json]``; exits 1 when any entry is not ready."""
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.fallback_config import get_fallback_chain
+    from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
     from hermes_cli.profiles import get_active_profile_name
 
-    chain = get_fallback_chain(load_config_readonly())
+    config = load_config_readonly()
+    chain = get_fallback_chain(config)
+    # Declared-but-unusable entries are a distinct state from 'nothing declared': report
+    # them (location + reason, no values) rather than the generic no-chain line. Exit contract is unchanged —
+    # an empty chain was vacuously ready (exit 0) and stays so; this is a diagnostic, not
+    # a new failure mode for cron/CI gating on the per-entry verdicts below.
+    dropped = describe_dropped_fallback_entries(config)
     results = run_checks(chain, live=args.live)
     ready = all(r.ready for r in results)
     if args.json:
-        print(json.dumps({
+        payload = {
             "profile": get_active_profile_name(), "live": bool(args.live), "ready": ready,
             "checked_at": datetime.now(UTC).isoformat(),
             "results": [{**dataclasses.asdict(r), "ready": r.ready, "status": r.status} for r in results],
-        }, indent=2))
-    elif not results:
+            "dropped_entries": dropped,
+        }
+        print(json.dumps(payload, indent=2))
+    elif not results and not dropped:
         print("\n  No fallback providers configured. Add one with: hermes fallback add\n")
     else:
-        _print_table(results, live=args.live)
+        if results:
+            _print_table(results, live=args.live)
+        if dropped:
+            print_dropped_entries(dropped, len(results))
     if not ready:
         raise SystemExit(1)

@@ -304,7 +304,7 @@ def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:
     if any(c.isspace() for c in host):
         return "whitespace in host"
     try:
-        parts.port
+        _ = parts.port
     except ValueError:
         return "invalid port"
     return None

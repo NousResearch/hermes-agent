@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
 import type { HermesApiRequest, HermesReadFileTextResult } from '@/global'
+import { createBrowserPluginWsUrl } from '@/lib/browser-plugin-ws'
 
 type DesktopPreviewWatchBridge = Pick<
   Window['hermesDesktop'],
@@ -10,6 +11,7 @@ type DesktopPreviewWatchBridge = Pick<
 type DesktopPluginsBridge = Pick<
   Window['hermesDesktop'],
   | 'desktopPluginsRoot'
+  | 'getPluginWsUrl'
   | 'readDir'
   | 'readFileText'
   | 'readPluginSource'
@@ -72,6 +74,7 @@ export function createBrowserDesktopPluginsBridge({
 
       return root
     },
+    getPluginWsUrl: createBrowserPluginWsUrl({ api }),
     ...(previews
       ? {
           onPreviewFileChanged: previews.onPreviewFileChanged,

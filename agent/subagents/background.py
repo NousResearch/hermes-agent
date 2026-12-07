@@ -1292,6 +1292,8 @@ def list_async_delegations() -> list[dict[str, Any]]:
         items = []
         for r in _records.values():
             item = {k: v for k, v in r.items() if k not in {"interrupt_fn", "progress_fn"} and not k.startswith("_")}
+            if r.get("_home"):
+                item["profile_home"] = r["_home"]
             status = r.get("status")
             if status in _ACTIVE_STATES:
                 if r.get("_progress_ts"):

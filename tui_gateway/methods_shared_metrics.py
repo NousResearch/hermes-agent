@@ -208,6 +208,19 @@ def _(rid, params: dict) -> dict:
     recorded = record_desktop_long_frames(
         day=params.get("day"), frames=params.get("frames"), visible_ms=params.get("visible_ms"))
     return _ok(rid, {"recorded": recorded})
+
+
+@method("shared_metrics.desktop_connections")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """One finished Desktop day of saved machine connections (counts by type) and connect outcomes;
+    ``{recorded}`` as for ``desktop_daily``."""
+    from hermes_cli.observability.shared_metrics_desktop import record_desktop_connections
+
+    recorded = record_desktop_connections(
+        day=params.get("day"), inventory=params.get("inventory"), used_kinds=params.get("used_kinds"),
+        used_count=params.get("used_count"), switches=params.get("switches"))
+    return _ok(rid, {"recorded": recorded})  # ty: ignore[unresolved-reference]
 # ---- end v5 desktop ----
 
 

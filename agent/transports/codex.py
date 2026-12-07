@@ -464,8 +464,13 @@ def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any
     discovery.
     """
     try:
+        from agent.reasoning_effort import declared_route_efforts
         from providers import get_provider_profile
 
+        # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
+        # outranks any profile's generic vocabulary (#164122).
+        if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
+            return user_declared
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:

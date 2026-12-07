@@ -69,6 +69,34 @@ def test_feature_use_counts_each_area_once_per_day_and_collapses_unknown_areas(m
         ("other", 1), ("settings_config_voice", 1), ("settings_other", 1), ("terminal_pane", 1)]
 
 
+def test_appearance_and_interface_mode_states_count_once_per_day_and_stay_closed(marks):
+    areas = ("appearance_mode_dark", "appearance_art_custom", "interface_mode_simple")
+    for _ in range(20):
+        for area in areas:
+            assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+    _rpc("shared_metrics.desktop_feature_use", area="appearance_mode_sepia")  # not a mode: other
+    _rpc("shared_metrics.desktop_feature_use", area="interface_mode_medium")  # not a mode: other
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("appearance_art_custom", 1), ("appearance_mode_dark", 1), ("interface_mode_simple", 1), ("other", 1)]
+    assert {"appearance_mode_auto", "appearance_mode_light", "appearance_mode_dark",
+            "appearance_art_default", "appearance_art_custom", "appearance_art_none",
+            "interface_mode_simple", "interface_mode_advanced"} <= contract.DESKTOP_FEATURE_AREAS
+
+
+def test_theme_and_mode_picks_are_closed_action_ids(marks):
+    actions = ["ia.theme_pick.mode_auto", "ia.theme_pick.art_default", "ia.theme_pick.art_custom",
+               "ia.theme_pick.art_none", "ia.interface_mode.simple", "ia.interface_mode.advanced"]
+    assert _rpc("shared_metrics.desktop_daily", day="2026-09-26",
+                actions=[{"action": action, "via": "click", "count": 1} for action in actions]
+                + [{"action": "ia.theme_pick.mode_sepia", "via": "click", "count": 1}])["result"] == {"recorded": True}
+
+    assert sorted(dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)) == sorted(
+        [*actions, "other"])
+    assert set(actions) <= contract.DESKTOP_ACTION_IDS
+    _assert_valid(marks.rows)
+
+
 def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(marks):
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="oom")
     _rpc("shared_metrics.desktop_friction", kind="renderer_crash", detail="network")  # a disconnect word
@@ -124,8 +152,9 @@ def test_disabled_profile_records_nothing_and_leaves_no_latch(marks):
                  modes=[{"mode": "sessions", "active_ms": 60_000, "messages_sent": 3}])
     frames = _rpc("shared_metrics.desktop_long_frames", day="2026-09-26",
                   frames=[{"bucket": "100ms_to_250ms", "count": 300}], visible_ms=60_000)
+    connections = _rpc("shared_metrics.desktop_connections", day="2026-09-26", used_kinds=["ssh"], used_count=1)
 
-    assert daily["result"] == frames["result"] == {"recorded": False}  # never "settled" into another profile's off switch
+    assert daily["result"] == frames["result"] == connections["result"] == {"recorded": False}  # never "settled" into another profile's off switch
     assert marks.rows == []
     assert desktop._daily == {}
     assert not (marks.home / "telemetry").exists()
@@ -223,7 +252,8 @@ def test_v3_schema_accepts_exactly_the_desktop_contract_values():
     for metric in (contract.DESKTOP_FEATURE_USE_METRIC, contract.DESKTOP_FRICTION_METRIC,
                    contract.DESKTOP_ONBOARDING_METRIC, contract.DESKTOP_MODE_USE_METRIC,
                    contract.DESKTOP_ACTION_USE_METRIC, contract.DESKTOP_DISLIKE_METRIC,
-                   contract.DESKTOP_LONG_FRAMES_METRIC):
+                   contract.DESKTOP_LONG_FRAMES_METRIC, desktop.DESKTOP_CONNECTIONS_METRIC,
+                   desktop.DESKTOP_CONNECTION_SWITCH_METRIC):
         dims = by_name[metric]["properties"]["dimensions"]["properties"]
         assert {f: set(spec["enum"]) for f, spec in dims.items() if "enum" in spec} == {
             f: set(values) for f, values in contract._COUNTER_DIMENSION_VALUES[metric].items()}
@@ -374,6 +404,37 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
     _rpc("shared_metrics.desktop_long_frames", day="2026-09-26", visible_ms=10 * 60_000)
     assert _stored(contract.DESKTOP_LONG_FRAMES_METRIC) == [
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
+
+
+def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):
+    params = {
+        "day": "2026-09-26", "used_kinds": ["local", "ssh"], "used_count": 3,
+        "inventory": {"saved_ssh": 2, "saved_remote": 1, "saved_cloud": 4, "distinct_backends": 7,
+                      "primary_kind": "ssh", "launch_mode": "last_used", "token_auth": 1, "oauth_auth": 4,
+                      "cloud_synced": 3, "cloud_manual": 1, "access_headers": 1},
+        "switches": [{"kind": "ssh", "trigger": "switch", "outcome": "ok", "count": 4},
+                     {"kind": "ssh", "trigger": "launch", "outcome": "failed_dial", "count": 1}],
+    }
+    assert _rpc("shared_metrics.desktop_connections", **params)["result"] == {"recorded": True}
+    assert _rpc("shared_metrics.desktop_connections", **params)["result"] == {"recorded": True}  # replay: no rows
+
+    assert _stored(desktop.DESKTOP_CONNECTIONS_METRIC) == [("2026-09-26", {
+        "saved_total_bucket": "6_to_10", "saved_ssh_bucket": "2", "saved_remote_bucket": "1", "saved_cloud_bucket": "3_to_5",
+        "distinct_backends_bucket": "6_to_10", "used_count_bucket": "3_to_5",
+        "used_cloud": "no", "used_local": "yes", "used_remote": "no", "used_ssh": "yes",
+        "primary_kind": "ssh", "launch_mode": "last_used", "remote_auth": "mixed", "cloud_source": "mixed",
+        "access_headers": "yes"}, 1)]
+    assert sorted(dims["outcome"] + "/" + dims["count_bucket"] + "/" + dims["trigger"]
+                  for _, dims, _ in _stored(desktop.DESKTOP_CONNECTION_SWITCH_METRIC)) == [
+        "failed_dial/1/launch", "ok/3_to_5/switch"]
+    # A host name or label reaching the recorder past the wire model collapses, never recorded.
+    assert desktop.record_desktop_connections(
+        day="2026-09-25", inventory={"primary_kind": "homelab.example.com", "launch_mode": "my-box"},
+        used_kinds=["homelab.example.com"], used_count=1,
+        switches=[{"kind": "homelab.example.com", "trigger": "switch", "outcome": "ok", "count": 1}])
+    assert ("2026-09-25", "unknown", "unknown") in [
+        (day, dims["primary_kind"], dims["launch_mode"]) for day, dims, _ in _stored(desktop.DESKTOP_CONNECTIONS_METRIC)]
+    assert "example.com" not in json.dumps(SharedMetricsStore().counter_snapshot())
 
 
 def test_hadesk_378_voice_areas_actions_toggles_keep_closed_codes(marks):

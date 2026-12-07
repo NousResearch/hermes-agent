@@ -8,7 +8,8 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
+import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { recordIaAction } from '@/store/ia-metrics'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -100,18 +101,16 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
             <ListRow
               action={
                 <SegmentedControl
+                  className="appearance-text-size-control"
                   onChange={value => {
                     triggerHaptic('selection')
                     setChatTextScale(Number(value))
                   }}
-                  options={[
-                    { id: '100', label: copy.small },
-                    { id: '110', label: copy.default },
-                    { id: '125', label: copy.large }
-                  ]}
+                  options={CHAT_TEXT_SCALE_PRESETS.map(value => ({ id: String(value), label: `${value}%` }))}
                   value={String(chatTextScale)}
                 />
               }
+              className="appearance-text-size-row"
               description={copy.sizeDescription}
               id={settingElementId(ids.chatTextScale)}
               title={copy.size}
@@ -149,7 +148,10 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                 description={copy.artworkDescription}
                 id={settingElementId(ids.artwork)}
                 label={copy.artwork}
-                onChange={setArtworkShown}
+                onChange={shown => {
+                  setArtworkShown(shown)
+                  recordIaAction(shown ? 'ia.theme_pick.art_default' : 'ia.theme_pick.art_none')
+                }}
               />
             )}
           </SettingsCard>

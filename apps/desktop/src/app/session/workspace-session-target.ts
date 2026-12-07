@@ -1,10 +1,24 @@
 import type { MutableRefObject } from 'react'
 
-import { requestGatewayForAgent } from '@/store/gateway'
-import { type AgentProfileRoute, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { notifyError } from '@/store/notifications'
+import {
+  $activeGatewayProfile,
+  $gatewaySwapTarget,
+  type AgentProfileRoute,
+  currentNewChatIntent,
+  ensureGatewayAgent,
+  normalizeProfileKey,
+  pinNewChatProfile,
+  pinNewChatRoute
+} from '@/store/profile'
 import { followActiveSessionCwd, projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import {
+  $freshDraftKey,
   $newChatWorkspaceTargetGeneration,
+  $selectedStoredSessionId,
+  composerScopeForOwner,
+  getComposerSelectionScope,
   type NewChatWorkspaceTarget,
   setCurrentBranch,
   setCurrentCwd,
@@ -101,6 +115,50 @@ export function startWorkspaceSession({
     })
 }
 
+// Match the ordinary agent-new-chat flow: the composer loads its defaults
+// from the foreground gateway, so pinning a future session.create is not enough.
+function activateWorkspaceDraftOwner(route: AgentProfileRoute): void {
+  const targetScope = composerScopeForOwner(route.connectionId, route.profile)
+  const activeScope = getComposerSelectionScope()
+
+  // Compare against the foreground profile atom (not activeGatewayRoute().profile,
+  // which stays on the primary profile while multiplexed secondary profiles ride
+  // the shared socket) and do not skip while an in-flight swap is targeting another agent.
+  const alreadyActive =
+    activeGatewayConnectionId() === route.connectionId &&
+    normalizeProfileKey($activeGatewayProfile.get()) === route.profile &&
+    $gatewaySwapTarget.get() === null &&
+    (activeScope === '' || activeScope === targetScope)
+
+  if (alreadyActive) {
+    return
+  }
+
+  const intent = currentNewChatIntent()
+  const activation = new AbortController()
+  const stopDraft = $freshDraftKey.listen(() => activation.abort())
+  const stopSession = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      activation.abort()
+    }
+  })
+
+  void ensureGatewayAgent(route.connectionId, route.profile, {
+    beforeActivate: () => currentNewChatIntent() === intent,
+    rejectIfNotActivated: true,
+    signal: activation.signal
+  })
+    .catch((error: unknown) => {
+      if (!activation.signal.aborted && currentNewChatIntent() === intent) {
+        notifyError(error, `Failed to open profile "${route.profile}"`)
+      }
+    })
+    .finally(() => {
+      stopDraft()
+      stopSession()
+    })
+}
+
 /** The folder is on the owner's machine: resolve it there, and leave this window's project scope
  *  alone (the same path here can be a different project). */
 function startOwnedWorkspaceSession(
@@ -113,6 +171,7 @@ function startOwnedWorkspaceSession(
   const target = path?.trim() || null
 
   startFreshSessionDraft({ workspaceTarget: target })
+  activateWorkspaceDraftOwner(route)
 
   if (!target) {
     return

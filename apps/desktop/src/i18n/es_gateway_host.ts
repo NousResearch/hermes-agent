@@ -58,6 +58,9 @@ export const esGatewayHost: GatewayHostTranslations = {
     noLan: 'Este ordenador no tiene una dirección de red a la que puedan llegar otros dispositivos.',
     modePublic: 'Mi propia URL',
     modePublicDetail: port =>
-      `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`
+      `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
+    multiAccountDocs: 'Un solo dueño por Hermes'
   }
 }

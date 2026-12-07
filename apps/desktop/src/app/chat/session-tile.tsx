@@ -366,6 +366,10 @@ function TileChat({
   )
 
   const onPickFiles = useCallback(() => void pickContextPaths('file'), [pickContextPaths])
+  const onPickFilesOrPhotos = useCallback(
+    () => void pickContextPaths('file', { attachImages: true }),
+    [pickContextPaths]
+  )
   const onPickFolders = useCallback(() => void pickContextPaths('folder'), [pickContextPaths])
   const onPickImages = useCallback(() => void pickImages(), [pickImages])
   const onRemoveAttachment = useCallback((id: string) => void removeAttachment(id), [removeAttachment])
@@ -439,6 +443,7 @@ function TileChat({
           onEdit={actions.editMessage}
           onPasteClipboardImage={onPasteClipboardImage}
           onPickFiles={onPickFiles}
+          onPickFilesOrPhotos={onPickFilesOrPhotos}
           onPickFolders={onPickFolders}
           onPickImages={onPickImages}
           onReload={actions.reloadFromMessage}
@@ -524,7 +529,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   }, [hasMessages, ownerRoute, runtimeId, storedSessionId, storedSessionStillExists])
 
   // Gating lives in shouldResumeSessionTile (unit-tested there).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (
       !shouldResumeSessionTile({
@@ -647,7 +652,11 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
     ownerLookupSessionRows().find(match) ??
     $projectTree
       .get()
-      .flatMap(p => [...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)), ...(p.previewSessions ?? [])])
+      .flatMap(p => [
+        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
+        ...(p.previewSessions ?? []),
+        ...(p.shelfSessions ?? [])
+      ])
       .find(match)
   )
 }
@@ -1002,6 +1011,14 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
   tabPaneId: `session-tile:${storedSessionId}`
 })
 
+function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
+  if (usePortalShell()) {
+    return null
+  }
+
+  return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
+}
+
 /** Keep pane contributions mirroring `$sessionTiles` (+ titles from
  *  `$sessions`). Tiles dock against main on the chosen edge, flex width. */
 export const watchSessionTiles = paneMirror<SessionTile>({
@@ -1022,14 +1039,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   before: t => t.before,
   minWidth: '20rem',
   title: tileCaption,
-  // The tab's status dot — the SAME primitive the sidebar row renders, keyed by
-  // the stored id, so a session's status/color can never disagree between the
-  // two surfaces. Self-subscribing (live state + resolved color), so the strip
-  // needn't re-sync when it changes.
-  tabLead: storedSessionId => (
-    <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
-  ),
-  // Until the first turn lists a row there is no title to register, so the tab
+  // Classic keeps the status dot; Portal chat tabs carry no icon/dot (Figma 00 · Global).
+  tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering.
   tabTitle: storedSessionId =>
     tileStoredRow(storedSessionId) ||

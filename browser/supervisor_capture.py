@@ -35,7 +35,8 @@ class CapturedCDP:
         # Runs on the supervisor loop (see ``capture``) so ws and session id are one snapshot.
         self._supervisor = supervisor
         self._registry = registry
-        self._loop: asyncio.AbstractEventLoop = supervisor._loop  # type: ignore[assignment]
+        assert supervisor._loop is not None
+        self._loop: asyncio.AbstractEventLoop = supervisor._loop
         self._ws = supervisor._ws
         self.task_id: str = supervisor.task_id
         self.cdp_url: str = supervisor.cdp_url

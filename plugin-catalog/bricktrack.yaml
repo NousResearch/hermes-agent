@@ -1,0 +1,28 @@
+name: bricktrack
+title: BrickTrack
+repo: https://github.com/bricktrackdev/hermes-plugin-bricktrack
+sha: 8f8f4f373bc5b6a7ce31032152f190d3be6e674b
+version: "1.0.1"
+description: "LEGO set prices for Hermes through the BrickTrack API: find a set number in the catalog of official sets, read its price history on four LEGO stores, and keep a watchlist that checks prices on a schedule and emails on drops and restocks. Disclosure — sends the tool arguments to www.bricktrack.dev with your BRICKTRACK_API_KEY. Searching, price history and the watchlist are free; each price check of a tracked product uses 1 BrickTrack credit and each alert email a few (stated in each tool description). bricktrack_track_product, bricktrack_update_tracking, bricktrack_check_now and bricktrack_stop_tracking change your BrickTrack watchlist, and BrickTrack emails the account owner on price alerts; bricktrack_stop_tracking removes a tracked product and its price history from your BrickTrack watchlist without a Hermes approval prompt. Reads the key only through Hermes's secret scope. Registers 9 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
+maintainer: bricktrackdev
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/bricktrackdev/hermes-plugin-bricktrack#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - bricktrack_search_sets
+    - bricktrack_price_history
+    - bricktrack_track_product
+    - bricktrack_list_tracked
+    - bricktrack_tracked_product
+    - bricktrack_update_tracking
+    - bricktrack_check_now
+    - bricktrack_stop_tracking
+    - bricktrack_account
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BRICKTRACK_API_KEY

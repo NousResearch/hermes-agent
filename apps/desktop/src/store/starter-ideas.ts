@@ -94,7 +94,15 @@ export function noteTaskFinished(chatId: string): void {
 
   const showing = $starterIdeas.get() === 'ideas'
 
-  if (noteFinishedTaskChat(chatId) && showing && $starterIdeas.get() === 'retired') {
+  if (!noteFinishedTaskChat(chatId)) {
+    return
+  }
+
+  if ($finishedTaskChats.get() === 1) {
+    recordIaAction('ia.first_result.task_finished', 'state')
+  }
+
+  if (showing && $starterIdeas.get() === 'retired') {
     recordIaAction('ia.starter_chips.hidden_auto', 'state')
   }
 }

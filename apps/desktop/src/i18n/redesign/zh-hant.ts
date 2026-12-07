@@ -3,10 +3,12 @@ import type { RedesignOverlay } from './types'
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任務完成後，結果會出現在這裡。',
+    emptyDesc: '此收件匣顯示此智慧體的例行任務傳送到這裡的結果。可在「例行任務」中查看例行任務的傳送設定與最近執行。',
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的機器數量、它們的登入與啟動方式以及連線是否成功',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     sending:
@@ -102,7 +104,6 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     nav: {
       gateway: '機器',
-      archivedChats: '已封存對話',
       sessions: '對話'
     },
     plugins: {
@@ -675,7 +676,8 @@ export const zhHantRedesign: RedesignOverlay = {
     attachUrlDesc: '智慧體將擷取該頁面並作為此回合的脈絡。',
     queueDroppedBody: '該背景佇列項目因其對話多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     dropSession: '拖曳以連結此對話',
-    browseAllSessions: '瀏覽所有對話…'
+    browseAllSessions: '瀏覽所有對話…',
+    sessionControls: '對話控制'
   },
   statusStack: {
     agents: '智慧體',

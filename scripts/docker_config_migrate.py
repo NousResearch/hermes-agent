@@ -14,6 +14,7 @@ from hermes_cli.config import (
     migrate_config,
 )
 from hermes_cli.config_version_stamp import check_config_version, read_config_version_stamp, stamp_missing_config
+from hermes_cli.config_backend import user_config_ignored
 from hermes_cli.config_backups import backup_config, list_config_backups
 from hermes_cli.config_migrations import (
     SUPPORT_FLOOR_VERSION,
@@ -46,6 +47,9 @@ def _restore_backups(backups: dict[Path, Path]) -> list[Path]:
 def main() -> int:
     if env_var_enabled("HERMES_SKIP_CONFIG_MIGRATION"):
         print("[config-migrate] HERMES_SKIP_CONFIG_MIGRATION is set; skipping config migration")
+        return 0
+    if user_config_ignored():  # its config writes are refused: the migration waits for a normal start
+        print("[config-migrate] config.yaml is ignored (HERMES_IGNORE_USER_CONFIG=1); skipping config migration")
         return 0
 
     # Strict read: malformed YAML or a non-mapping root is left alone with a warning and the

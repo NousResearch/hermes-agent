@@ -215,14 +215,14 @@ auxiliary:
 
 ## 最大迭代次数
 
-每个子智能体都有迭代次数限制（默认：50），控制其可进行的工具调用轮次：
+子智能体**默认没有迭代次数限制**，与主 agent 的 `agent.max_turns` 相同：子智能体会一直运行到任务完成。卡住的子智能体由不活动保护（心跳停滞监视器，以及可选的 `child_timeout_seconds`）终止。
 
-```python
-delegate_task(
-    goal="Quick file check",
-    context="Check if /etc/nginx/nginx.conf exists and print its first 10 lines",
-    max_iterations=10  # Simple task, don't need many turns
-)
+如需为每个子智能体设置上限，请在 `config.yaml` 中设置 `delegation.max_iterations`。它接受与 `agent.max_turns` 相同的值：正整数即为上限，`null`、`"unlimited"`、`"none"`、`"inf"`、`0` 或 `-1` 表示不限制。它不是 `delegate_task` 的单次调用参数：
+
+```yaml
+# In ~/.hermes/config.yaml
+delegation:
+  max_iterations: 60   # 可选上限，例如为大量简单任务控制成本
 ```
 
 ## 子智能体超时
@@ -332,7 +332,7 @@ delegate_task(
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
+  # max_iterations: null                    # Max turns per child (default: null = unlimited; a positive int caps)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

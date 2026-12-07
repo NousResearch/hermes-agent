@@ -677,7 +677,7 @@ def self_repo_block(
     if not hit:
         return None
     logger.warning("Blocked self-repo git mutation (command: %s)", _safe_command_preview(command))
-    return _blocked_json(msg, "blocked")
+    return _blocked_json(msg or "Blocked self-repo git mutation.", "blocked")
 
 
 def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], session_key: str) -> Optional[str]:

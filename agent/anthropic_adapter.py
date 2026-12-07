@@ -436,7 +436,7 @@ def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
 
 def _build_anthropic_client_with_bearer_hook(
     token_provider, base_url: str | None = None, timeout: float | None = None, *,
-    drop_context_1m_beta: bool = False, provider: str | None = None,
+    drop_context_1m_beta: bool = False, provider: str | None = None, requested_provider: str | None = None,
 ):
     """Anthropic-on-Foundry Entra ID variant of :func:`build_anthropic_client`. The SDK stores
     ``api_key``/``auth_token`` as static strings, so per-request bearer refresh (Microsoft's
@@ -466,13 +466,15 @@ def _build_anthropic_client_with_bearer_hook(
         headers["x-app"] = "cli"
     else:
         headers = _beta_header(betas)
-    return _new_sdk_client(sdk, kwargs, headers, route=base_url)
+    return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 
-def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route: str | None = None):
+def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route: str | None = None,
+                    identity: tuple[str | None, str | None] = (None, None)):
     """``sdk.Anthropic(**kwargs)`` with ``headers`` attached, sending exactly ONE credential.
     ``route`` is the caller's un-normalized base_url (the ``/v1`` form ``custom_providers`` entries are
-    keyed by; ``kwargs["base_url"]`` has it stripped) for the per-provider ``extra_headers`` lookup.
+    keyed by; ``kwargs["base_url"]`` has it stripped) for the per-provider ``extra_headers`` lookup, and
+    ``identity`` the route's ``(provider, requested_provider)``, which names its entry.
 
     The SDK fills whichever of ``api_key`` / ``auth_token`` we left unset from ANTHROPIC_API_KEY /
     ANTHROPIC_AUTH_TOKEN in the environment (both loaded from ~/.hermes/.env) and then sends dual
@@ -488,20 +490,23 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     # Per-provider ``custom_providers[].extra_headers`` last: the most specific config level wins
     # over the SDK User-Agent and the attribution/beta sets above, on every builder path (init,
     # /model switch, rebuild, auxiliary) — the OpenAI-wire clients already do this (#24293, #9721).
-    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url")))
+    merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity))
     if merged:
         kwargs["default_headers"] = merged
     return sdk.Anthropic(**kwargs)
 
 
-def _custom_provider_extra_headers(base_url) -> dict[str, str]:
-    """``extra_headers`` of the ``custom_providers`` entry routed at *base_url*, else ``{}``.
+def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None) -> dict[str, str]:
+    """``extra_headers`` of the ``custom_providers`` entry routed at *base_url*, else ``{}``: a named
+    route's own entry's only (two named routes on one URL are two accounts), bare ``custom`` by URL.
     SECURITY: values routinely carry credentials (Cloudflare Access tokens) — never log them."""
     if not base_url:
         return {}
     try:
+        from agent.custom_entry_pool import custom_runtime_name
         from hermes_cli.config import get_custom_provider_extra_headers
-        return get_custom_provider_extra_headers(str(base_url))
+        return get_custom_provider_extra_headers(
+            str(base_url), provider_name=custom_runtime_name(provider, requested_provider, str(base_url)))
     except Exception:
         logger.debug("custom-provider extra_headers skipped for Anthropic client", exc_info=True)
         return {}
@@ -529,7 +534,7 @@ def _auth_style(api_key, base_url, normalized_base_url, provider=None) -> str:
 
 def build_anthropic_client(
     api_key, base_url: str | None = None, timeout: float | None = None, *,
-    drop_context_1m_beta: bool = False, provider: str | None = None,
+    drop_context_1m_beta: bool = False, provider: str | None = None, requested_provider: str | None = None,
 ):
     """Create an Anthropic client, auto-detecting setup-tokens vs API keys. ``api_key`` is a static
     ``str`` or a ``Callable[[], str]`` Entra ID bearer provider (routed through
@@ -538,11 +543,13 @@ def build_anthropic_client(
     client-level beta header — the reactive OAuth retry in run_agent uses it after a subscription
     rejects it; fresh clients keep the default so 1M-capable subscriptions keep the capability.
     ``provider`` is the route's provider id, so the wire auth style agrees with
-    :func:`anthropic_route_is_oauth` for the same route."""
+    :func:`anthropic_route_is_oauth` for the same route; with ``requested_provider`` it names the
+    custom entry whose ``extra_headers`` the client sends."""
     sdk = _require_sdk("the Anthropic provider")
     if callable(api_key) and not isinstance(api_key, str):
         return _build_anthropic_client_with_bearer_hook(
             api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta, provider=provider,
+            requested_provider=requested_provider,
         )
     normalize_proxy_env_vars()
     normalized_base_url, kwargs = _base_client_kwargs(base_url, timeout)
@@ -562,7 +569,7 @@ def build_anthropic_client(
         # get these from profile.default_headers, but this route never sees the profile.
         for k, v in _attribution_headers().items():
             headers.setdefault(k, v)
-    return _new_sdk_client(sdk, kwargs, headers, route=base_url)
+    return _new_sdk_client(sdk, kwargs, headers, route=base_url, identity=(provider, requested_provider))
 
 
 def build_anthropic_bedrock_client(region: str, timeout: float | None = None):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
-from typing import Any, ContextManager, Iterator, Mapping, Optional, Sequence
+from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
 from persistence import (
@@ -15,8 +15,8 @@ from persistence.conversation.messages import (
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
-    RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry, TranscriptRead, TranscriptRow,
-    TranscriptView,
+    RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
+    TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
@@ -49,6 +49,8 @@ from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_displa
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
+from ._store.tool_preview import get_display_message
+from ._store.transcript_paging import get_messages_page
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
@@ -56,7 +58,9 @@ from ._store import stored_reads, timeline
 __all__ = ["SQLiteMessageRepository"]
 
 # The legacy store's rewind refusal texts, by the contract reason each one is.
-_REWIND_REFUSALS = {
+_REWIND_REFUSALS: dict[
+    str, Literal["history_changed", "target_unidentified", "target_changed", "handoff_lost"]
+] = {
     "session history changed before the rewind could be persisted": "history_changed",
     "active transcript changed before the rewind could be persisted": "history_changed",
     "rewind target has no durable row identity": "target_unidentified",
@@ -68,19 +72,13 @@ _REWIND_REFUSALS = {
 _MESSAGE_OPTIONALS = (
     "tool_name", "tool_call_id", "display_kind", "api_content", "platform_message_id", "effect_disposition",
     "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-    "codex_message_items", "token_count", "message_uid",
-)
-_WIRE_FIELDS = (
-    "role", "content", "timestamp", "tool_call_id", "tool_calls", "tool_name", "effect_disposition", "token_count",
-    "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-    "codex_message_items", "platform_message_id", "api_content", "display_kind", "display_metadata", "message_uid",
-    "absorbed_message_uids", "tool_call_uids", "tool_call_uid",
+    "codex_message_items",    "token_count", "message_uid",
 )
 _SIDECARS = ("reasoning_details", "codex_reasoning_items", "codex_message_items")
 
 
 @contextmanager
-def _refusals(holder: StoreHolder, session_id: Optional[str] = None) -> Iterator[None]:
+def _refusals(holder: StoreHolder, session_id: Optional[str] = None) -> Generator[None, None, None]:
     """``refusals`` plus the transcript writes' own: a rejected session-row foreign key is ``SessionRowMissing``
     and a rewind's ``RuntimeError`` is ``RewindRefused`` with its reason."""
     try:
@@ -184,11 +182,38 @@ def _pruned_original(change: PrunedRowChange) -> dict[str, Any]:
 
 def _transcript_row(row: Mapping[str, Any]) -> TranscriptRow:
     """A stored row dict (``_row_to_message_dict``) as its record."""
-    fields = {name: row.get(name) for name in _WIRE_FIELDS}
     return TranscriptRow(
-        id=MessageId(int(row["id"])), session_id=SessionId(row["session_id"]),
-        visibility=_visibility(row.get("active"), row.get("compacted")), observed=bool(row.get("observed")),
-        compressed_summary=row.get("_compressed_summary") is True, **fields)
+        id=MessageId(int(row["id"])),
+        session_id=SessionId(row["session_id"]),
+        role=row["role"],
+        content=row.get("content"),
+        timestamp=row["timestamp"],
+        visibility=_visibility(row.get("active"), row.get("compacted")),
+        tool_call_id=row.get("tool_call_id"),
+        tool_calls=row.get("tool_calls"),
+        tool_name=row.get("tool_name"),
+        effect_disposition=row.get("effect_disposition"),
+        token_count=row.get("token_count"),
+        finish_reason=row.get("finish_reason"),
+        reasoning=row.get("reasoning"),
+        reasoning_content=row.get("reasoning_content"),
+        reasoning_details=row.get("reasoning_details"),
+        codex_reasoning_items=row.get("codex_reasoning_items"),
+        codex_message_items=row.get("codex_message_items"),
+        platform_message_id=row.get("platform_message_id"),
+        observed=bool(row.get("observed")),
+        compressed_summary=row.get("_compressed_summary") is True,
+        api_content=row.get("api_content"),
+        display_kind=row.get("display_kind"),
+        display_metadata=row.get("display_metadata"),
+        message_uid=row.get("message_uid"),
+        absorbed_message_uids=row.get("absorbed_message_uids"),
+        tool_call_uids=row.get("tool_call_uids"),
+        tool_call_uid=row.get("tool_call_uid"),
+        content_truncated=bool(row.get("content_truncated")),
+        content_bytes=row.get("content_bytes"),
+        content_chars=row.get("content_chars"),
+    )
 
 
 def _sidecar(value: Any) -> Any:
@@ -246,8 +271,9 @@ def _append_chunk(holder: StoreHolder, session_id: SessionId, messages: list[dic
         for msg in messages:
             if msg.get(RESTORED_FROM_STORE) and msg.get(_DB_PERSISTED_MARKER) and "_row_id" not in msg:
                 row = _active_logical_message_row(conn, session_id, msg["role"], message_uid_or_none(msg))
-                msg.update({"_row_id": int(row["id"]), "timestamp": row["timestamp"], DB_ROW_SNAPSHOT: transcript_row_snapshot(row)})
-                _restore_row_identity(row, msg)
+                if row is not None:
+                    msg.update({"_row_id": int(row["id"]), "timestamp": row["timestamp"], DB_ROW_SNAPSHOT: transcript_row_snapshot(row)})
+                    _restore_row_identity(row, msg)
         return inserted
     return _execute_transcript_write(holder, _do, messages, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
@@ -267,7 +293,7 @@ def _row_outcomes(rows: Sequence[Mapping[str, Any]], count: int) -> tuple[RowOut
         else:
             disposition = RowDisposition.REPAIRED
         outcomes.append(RowOutcome(id=MessageId(row_id), disposition=disposition, timestamp=float(row["timestamp"]),
-                                   db_row_snapshot=row.get(DB_ROW_SNAPSHOT), canonical_row=canonical,
+                                   db_row_snapshot=str(row.get(DB_ROW_SNAPSHOT) or ""), canonical_row=canonical,
                                    message_uid=row.get("message_uid"), tool_call_uids=row.get("_tool_call_uids"),
                                    tool_call_uid=row.get("_tool_call_uid")))
     return tuple(outcomes)
@@ -319,9 +345,13 @@ class SQLiteMessageRepository:
                         turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
                     committed.extend(_row_outcomes(chunk, inserted))
         except BaseException as exc:
-            exc.batch_progress = BatchAppendProgress(outcomes=tuple(committed), uids=tuple(
-                RowUids(message_uid=msg.get("message_uid") or None, tool_call_uids=msg.get("_tool_call_uids"),
-                        tool_call_uid=msg.get("_tool_call_uid")) for msg in dicts))
+            exc.batch_progress = BatchAppendProgress(  # ty: ignore[missing-attribute]  # dynamic attachment read by batch_progress()
+                outcomes=tuple(committed),
+                uids=tuple(
+                    RowUids(message_uid=msg.get("message_uid") or None, tool_call_uids=msg.get("_tool_call_uids"),
+                            tool_call_uid=msg.get("_tool_call_uid")) for msg in dicts
+                ),
+            )
             raise
         return BatchAppendResult(outcomes=tuple(committed))
 
@@ -479,7 +509,7 @@ class SQLiteMessageRepository:
             reactions = set_message_reaction(holder, session_id, message_id, emoji, author=author)
         if reactions is None:
             return None
-        return tuple(Reaction(emoji=r.get("emoji"), author=r.get("author"), at=float(r.get("at") or 0.0),
+        return tuple(Reaction(emoji=str(r.get("emoji") or ""), author=str(r.get("author") or ""), at=float(r.get("at") or 0.0),
                               seen=bool(r.get("seen")))
                      for r in reactions)
 
@@ -493,14 +523,29 @@ class SQLiteMessageRepository:
     # ── reads ──
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
+        return self.read_transcript_page(session_id, request).rows
+
+    def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            rows = get_messages(holder,
-                session_id, include_inactive=request.view is TranscriptView.ALL,
-                include_compacted=request.view is TranscriptView.DISPLAY, limit=request.limit, offset=request.offset,
-                latest=request.latest, after_id=None if request.after_id is None else int(request.after_id),
-                include_ancestors=request.include_lineage)
-        return tuple(_transcript_row(row) for row in rows)
+            rows, has_more, next_cursor = get_messages_page(
+                holder,
+                session_id,
+                view=request.view,
+                limit=request.limit,
+                offset=request.offset,
+                latest=request.latest,
+                after_id=None if request.after_id is None else int(request.after_id),
+                before_cursor=request.before_cursor,
+                include_ancestors=request.include_lineage,
+                tool_preview_chars=request.tool_preview_chars,
+                extra_whole_tool_names=request.extra_whole_tool_names,
+            )
+        return TranscriptPage(
+            rows=tuple(_transcript_row(row) for row in rows),
+            has_more=has_more,
+            next_cursor=next_cursor,
+        )
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         holder = self._store.holder()
@@ -591,16 +636,38 @@ class SQLiteMessageRepository:
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
 
-    def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
+    def read_prompt_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            result = timeline.get_session_messages_around(holder, session_id, row_id, limit=limit)
+            result = timeline.get_session_messages_around(
+                holder, session_id, row_id, limit=limit,
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
         if result is None:
             return None
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
                           has_older=page["has_older"], has_newer=page["has_newer"])
+
+    def read_display_message(
+        self,
+        session_id: SessionId,
+        message_id: MessageId,
+        *,
+        include_lineage: bool = True,
+    ) -> Optional[TranscriptRow]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            row = get_display_message(holder, session_id, int(message_id), include_ancestors=include_lineage)
+        return None if row is None else _transcript_row(row)
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         holder = self._store.holder()

@@ -26,8 +26,8 @@ These terms describe different parts of Hermes:
 - **Agent** is the running Hermes assistant that uses that configuration and
   state. "Hermes Agent" also names the product.
 
-- **Bot Mode bot** is a profile presented as a named entry in the desktop's
-  [Bot Mode](./bot-mode.md) roster, with an avatar and a persistent Bot Chat.
+- **Bot Mode bot** is a profile presented as a named entry in the Desktop and
+  Webapp [Bot Mode](./bot-mode.md) roster, with an avatar and a persistent Bot Chat.
   The same profile remains accessible from the CLI. Every Bot is a profile, but
   not every profile is a Bot: a profile becomes a Bot when Bot Mode stores its
   roster presentation (title, avatar, section, hidden state) in the profile's

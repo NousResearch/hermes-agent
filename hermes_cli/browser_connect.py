@@ -25,6 +25,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from agent.deadline import poll_until
 from agent.proxy_bypass import is_loopback_host
@@ -344,6 +345,40 @@ def detect_default_chromium(system: str | None = None) -> str | None:
     """Return the canonical key of the default Chromium browser, or None."""
     detect = {"Windows": _detect_default_windows, "Darwin": _detect_default_darwin}
     return detect.get(system or platform.system(), _detect_default_linux)()
+
+
+# Detection shells out (xdg-settings, `defaults read`), and /api/status asks on every poll; the
+# default browser of a machine changes rarely, so one answer serves a few minutes. The profile dir
+# is stat'ed on every call: launching the browser once creates it, and that should show at once.
+_REAL_PROFILE_AVAILABLE_TTL_S = 300.0
+_real_profile_available_cache: tuple[float, str | None] | None = None
+
+# Why ``browser.use_real_profile`` cannot work on this machine: no supported, installed stable
+# Chromium is the default browser (a headless host, a Hermes Cloud agent), or it is but has never
+# been launched, so there is no profile directory to snapshot yet.
+RealProfileBlocker = Literal["no_default_browser", "no_profile"]
+
+
+def _installed_default_chromium() -> str | None:
+    """The default browser's key when it is a supported stable Chromium whose binary is installed."""
+    global _real_profile_available_cache
+    now = time.monotonic()
+    if _real_profile_available_cache and now - _real_profile_available_cache[0] < _REAL_PROFILE_AVAILABLE_TTL_S:
+        return _real_profile_available_cache[1]
+    browser = detect_default_chromium()
+    installed = browser if browser not in (None, UNSUPPORTED_CHANNEL) and chromium_executable(browser) else None
+    _real_profile_available_cache = (now, installed)
+    return installed
+
+
+def real_profile_blocker() -> RealProfileBlocker | None:
+    """None when ``browser.use_real_profile`` can work on this machine, else why it cannot: the same
+    preconditions ``snapshot_real_profile`` fails on later, checked before the user turns it on."""
+    browser = _installed_default_chromium()
+    if browser is None:
+        return "no_default_browser"
+    src = real_profile_data_dir(browser)
+    return None if src and os.path.isdir(src) else "no_profile"
 
 
 # --- Real-profile SNAPSHOT launch -------------------------------------------------------

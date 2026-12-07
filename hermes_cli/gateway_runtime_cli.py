@@ -20,7 +20,8 @@ def ensure_exit_code(result) -> int:
 def _verdict_payload(result) -> dict:
     payload = asdict(result)
     if result.endpoint:
-        payload["endpoint"]["capabilities"] = sorted(result.endpoint.capabilities)
+        from hermes_cli.gateway_runtime import endpoint_payload
+        payload["endpoint"] = endpoint_payload(result.endpoint)
     # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
     # ``endpoint.code_sha``: a client that sees them differ is attached to a gateway that
     # outlived ``hermes update`` and must restart it rather than re-attach.

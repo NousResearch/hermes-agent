@@ -55,6 +55,7 @@ const MACOS_FALLBACK_BUTTON_X = 12
 
 interface ConnectionLike {
   windowButtonPosition?: { x: number; y: number } | null
+  nativeChrome?: { start: number; top: number; end: number } | null
   nativeOverlayWidth?: number | null
   isFullscreen?: boolean | null
 }
@@ -75,13 +76,26 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
     return null
   }
 
-  // Windows / WSLg: native overlay on the top-right.
+  const chrome = connection?.nativeChrome
+
+  if (chrome) {
+    if (chrome.end > 0) {
+      return { x: viewportWidth - chrome.end, y: 0, width: chrome.end, height: chrome.top || CONTROLS_BAND_HEIGHT }
+    }
+
+    if (chrome.start > 0) {
+      return { x: 0, y: 0, width: chrome.start, height: chrome.top || CONTROLS_BAND_HEIGHT }
+    }
+
+    return null
+  }
+
+  // Windows / WSLg fallback when nativeChrome is absent (older main/tests): native overlay on top-right.
   const overlayWidth = connection?.nativeOverlayWidth ?? 0
 
   if (overlayWidth > 0) {
     return { x: viewportWidth - overlayWidth, y: 0, width: overlayWidth, height: CONTROLS_BAND_HEIGHT }
   }
-
   // macOS: traffic lights on the top-left. windowButtonPosition === null means
   // the platform has no left-side controls at all (Windows/Linux w/o overlay).
   const pos = connection?.windowButtonPosition

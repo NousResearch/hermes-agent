@@ -634,7 +634,9 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
        that differs from the profile's, the profile adopts it (a stale guest never outlives a
-       sibling profile's sign-in, and never overwrites it).
+       sibling profile's sign-in, and never overwrites it). A shared guest never replaces a
+       profile's account, signed in or awaiting re-login: the store keeps a guest beside an
+       account's renewals, and adopting it would drop the user to the free tier unannounced.
     2. Otherwise the profile's own identity stands.
     3. Nothing anywhere: mint, persisting the credential before exchanging it.
     """
@@ -650,7 +652,8 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
         profile_state = _load_provider_state(auth_store, "nous")
         with _nous_shared_store_lock(timeout_seconds=max(timeout_seconds, 5.0)):
             shared = _read_shared_nous_state()
-            if shared and _shared_identity_key(shared) != _shared_identity_key(profile_state):
+            account_kept = profile_state and not is_guest_state(profile_state) and is_guest_state(shared)
+            if shared and not account_kept and _shared_identity_key(shared) != _shared_identity_key(profile_state):
                 state = {k: v for k, v in shared.items() if k != _SHARED_RENEWAL_KEY}  # another account's tokens
                 _store_provider_state(auth_store, "nous", state, set_active=not is_guest_state(state))
                 _save_auth_store(auth_store)

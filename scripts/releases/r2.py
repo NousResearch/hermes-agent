@@ -691,6 +691,8 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
 
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    if key.startswith("ci-cache/"):
+        return "private, no-store"
     if key.startswith("releases/channels/"):
         return "no-store"
     if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):
@@ -888,7 +890,7 @@ def _parse_copy_result(dest_key: str, response: Response) -> None:
     if not text:
         raise R2RequestError("PUT", dest_key, 502, "Empty CopyObject response")
     try:
-        root = ET.fromstring(text)
+        root = ET.fromstring(text)  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; parses our own R2 bucket's API response
     except ET.ParseError as exc:
         raise R2RequestError("PUT", dest_key, 502, text) from exc
     if root.tag.rsplit("}", 1)[-1] == "CopyObjectResult":

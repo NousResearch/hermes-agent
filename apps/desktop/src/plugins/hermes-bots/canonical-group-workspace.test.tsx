@@ -462,8 +462,8 @@ it('@-completes room members with the exact handle the gateway resolves', async 
 })
 
 it('uploads pasted and dropped files through the room upload and previews committed images inline', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = { attachment_id: 'img', kind: 'image', name: 'shot.png', mime: 'image/png', size: 1 }
   const large = { ...image, attachment_id: 'large', name: 'large.png', size: 6 * 1024 * 1024 }
 
@@ -515,8 +515,8 @@ it('uploads pasted and dropped files through the room upload and previews commit
 })
 
 it('re-gates previews on the observer after the room is hidden and shown, instead of refetching them all at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = { attachment_id: 'img', kind: 'image', name: 'shot.png', mime: 'image/png', size: 1 }
 
   const events = [
@@ -554,8 +554,8 @@ it('re-gates previews on the observer after the room is hidden and shown, instea
 })
 
 it('keeps automatic preview downloads bounded and never requests one file twice at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 
   const image = (n: number) => ({
     attachment_id: `img-${n}`,
@@ -633,8 +633,8 @@ it('keeps automatic preview downloads bounded and never requests one file twice 
 })
 
 it('starts waiting previews in order as downloads succeed or fail, never more than two at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 
   const image = (n: number) => ({
     attachment_id: `img-${n}`,
@@ -713,8 +713,8 @@ it('starts waiting previews in order as downloads succeed or fail, never more th
 })
 
 it('lets a connection whose downloads never settle stall only its own previews', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = (id: string) => ({ attachment_id: id, kind: 'image', name: `${id}.png`, mime: 'image/png', size: 1 })
 
   const message = (id: string, seq: number) => ({
@@ -850,7 +850,7 @@ it.each([
   expect(screen.getByRole('button', { name: /disband/i })).toBeTruthy()
 })
 
-it("keeps Stop and Deny while the gateway's methods cannot be read, and holds back Allow and room edits", async () => {
+it("keeps Stop and Deny while the gateway's methods cannot be read, and holds back Allow and Rename", async () => {
   const approval = {
     kind: 'approval',
     member_id: 'ops',
@@ -881,7 +881,8 @@ it("keeps Stop and Deny while the gateway's methods cannot be read, and holds ba
   await waitFor(() => expect(request.mock.calls.some(c => c[1] === 'groups.capabilities')).toBe(true))
   expect(within(card).queryByRole('button', { name: 'Allow once' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull()
-  expect(screen.queryByRole('button', { name: /disband/i })).toBeNull()
+  // A failed capability read is not a denial: the owner keeps Disband rather than losing it silently.
+  expect(screen.getByRole('button', { name: /disband/i })).toBeTruthy()
   const deny = within(card).getByRole('button', { name: 'Deny' }) as HTMLButtonElement
   await waitFor(() => expect(deny.disabled).toBe(false))
   fireEvent.click(deny)

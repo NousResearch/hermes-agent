@@ -58,8 +58,8 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Войти через ${provider}`,
   openedBrowser: provider => `Мы открыли ${provider} в вашем браузере.`,
   authorizeThere: 'Авторизуйте Hermes там.',
-  copyAuthCode: 'Скопируйте код авторизации и вставьте его ниже.',
-  pasteAuthCode: 'Вставьте код авторизации',
+  copyAuthCode: 'Если браузер не вернётся сюда автоматически, скопируйте код авторизации или полный адрес обратного вызова (callback URL) из адресной строки браузера и вставьте ниже.',
+  pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
   externalPending: provider =>

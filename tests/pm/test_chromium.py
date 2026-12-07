@@ -11,10 +11,11 @@ from pm.registry import walk
 from scripts.bundles.native import _bundle_package_names
 
 
-def test_browser_default_and_bundle_ship_full_chromium_only():
+def test_browser_default_ships_full_chromium_and_bundles_defer_it():
     closure = {package.name for package in walk(["chromium"])}
     bundled = set(_bundle_package_names())
-    assert "chromium" in set(default_package_names()) & bundled
+    assert "chromium" in set(default_package_names())
+    assert "chromium" not in bundled
     assert "chromium-headless-shell" not in closure | bundled
 
 

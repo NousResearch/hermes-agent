@@ -853,3 +853,49 @@ describe('ChatSidebar sidecar redial grace (#129393)', () => {
     expect(gatewayMocks.connect).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('ChatSidebar sidecar session', () => {
+  async function readyWith(payload: Record<string, unknown>) {
+    const { ChatSidebar } = await import('./ChatSidebar')
+
+    await render(<ChatSidebar channel="chat-1" />)
+    await vi.waitFor(() => expect(gatewayMocks.handlers.has('gateway.ready')).toBe(true))
+    await act(async () => {
+      gatewayMocks.handlers.get('gateway.ready')?.({ type: 'gateway.ready', payload })
+    })
+  }
+
+  it('creates its throwaway session on the in-process dispatcher', async () => {
+    await readyWith({ heartbeat: true })
+
+    await vi.waitFor(() =>
+      expect(gatewayMocks.request).toHaveBeenCalledWith('session.create', {
+        close_on_disconnect: true,
+        source: 'tool'
+      })
+    )
+  })
+
+  it('creates none when the ready frame says session_authority', async () => {
+    await readyWith({ heartbeat: true, session_authority: true })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(gatewayMocks.request).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain('invalid_params')
+  })
+
+  it('drops its ready listener when the connection fails before a ready frame', async () => {
+    const { ChatSidebar } = await import('./ChatSidebar')
+    gatewayMocks.connect.mockRejectedValueOnce(new Error('dial failed'))
+
+    await render(<ChatSidebar channel="chat-1" />)
+    await vi.waitFor(() => expect(gatewayMocks.connect).toHaveBeenCalled())
+    expect(gatewayMocks.handlers.has('gateway.ready')).toBe(true)
+    await act(async () => root.unmount())
+
+    // The effect's cleanup (also run before each redial on the reused client) removes it.
+    expect(gatewayMocks.handlers.has('gateway.ready')).toBe(false)
+  })
+})

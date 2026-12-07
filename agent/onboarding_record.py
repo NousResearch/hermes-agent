@@ -178,8 +178,9 @@ def delete_chat(db, session_id: str, delete: Callable[[], bool], *, persistence=
             scan, patch = store.sessions.session_ids_with_model_config_key, store.sessions.patch_model_config
         else:
             scan, patch = db.session_ids_with_model_config_key, db.patch_session_model_config
-        for sid in scan(KEY) if record.get("run_id") else ():
-            if ((older := load(db, sid, persistence=persistence)) or {}).get("run_id") == record["run_id"]:
+        run_id = record.get("run_id") if isinstance(record, dict) else None
+        for sid in scan(KEY) if run_id else ():
+            if ((older := load(db, sid, persistence=persistence)) or {}).get("run_id") == run_id:
                 patch(sid, {KEY: _end_deleted(older)})
         _announce(record.get("run_id"), session_id, "deleted")
     return True

@@ -826,6 +826,7 @@ class WebhookAdapter(BasePlatformAdapter):
         source = self._admission_source(route_name, profile, delivery_id)
         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC))
+        event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
         from gateway.platforms.webhook_ingress import admit_producer
         try:
             receipt = await admit_producer(self, event)

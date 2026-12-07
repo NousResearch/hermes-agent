@@ -97,7 +97,7 @@ def _rmtree_make_writable(func, path, exc):
     if isinstance(exc, tuple):
         exc = exc[1]
     if not isinstance(exc, PermissionError):
-        raise
+        raise exc
     for target in (path, os.path.dirname(path)):  # parent needed for unlink/rmdir
         if target:
             with contextlib.suppress(OSError):

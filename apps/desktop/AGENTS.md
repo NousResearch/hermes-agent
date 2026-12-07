@@ -148,6 +148,7 @@ at a seam — resolver precedence and its failure rungs, identity and scope
 boundaries, optimistic rollback and stale-response ordering, and both sides of a
 local/remote adapter with its profile routing intact. Match how the suite is
 actually run rather than inventing a command; when in doubt, read the scripts.
+New `src/**/*.test.ts` files default to the Node `ui-node` Vitest project and require `// @vitest-environment jsdom` when touching DOM APIs.
 
 ## The taste test before you hand off
 

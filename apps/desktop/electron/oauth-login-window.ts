@@ -22,14 +22,14 @@ import type { LoginAttempt } from './oauth-login-flights'
 import { shellMessages } from './shell-wording'
 
 export interface OauthLoginWindowLike {
-  destroy: () => void
-  focus: () => void
-  isDestroyed: () => boolean
-  isVisible: () => boolean
-  loadURL: (url: string, options?: unknown) => Promise<unknown>
-  on: (event: 'closed', listener: () => void) => unknown
-  show: () => void
-  webContents: { on: (event: string, listener: (...args: any[]) => void) => unknown }
+  destroy(): void
+  focus(): void
+  isDestroyed(): boolean
+  isVisible(): boolean
+  loadURL(url: string, options?: unknown): Promise<unknown>
+  on(event: 'closed', listener: () => void): unknown
+  show(): void
+  webContents: { on(event: string, listener: (...args: any[]) => void): unknown }
 }
 
 export interface OauthLoginWindowDeps<S> {

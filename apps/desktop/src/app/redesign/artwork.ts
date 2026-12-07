@@ -62,16 +62,18 @@ const isArtwork = (value: unknown): value is Artwork => ARTWORKS.includes(value 
 /** No artwork: the ground colour and the panels' grain alone. A choice, never part of the cycle. */
 export const NO_ARTWORK = 'none'
 
-export type ArtworkChoice = Artwork | typeof NO_ARTWORK
+/** Explicit opt-in to rotating launch artworks (persisted so turning the switch ON survives reload). */
+export const ROTATE_ARTWORK = 'rotate'
 
-/** The artwork the person chose (or none at all), or null: never chosen, so the launches rotate. An
- *  appearance preference like the accent (a machine-level UI preference, lib/ui-preferences/keys.ts),
- *  where the rotation itself stays per device. A stored value this build does not know reads as no
- *  choice, which is also what an older build makes of "none". */
+export type ArtworkChoice = Artwork | typeof NO_ARTWORK
+export type StoredArtworkChoice = ArtworkChoice | typeof ROTATE_ARTWORK
+
+/** The artwork the person chose (defaults to NO_ARTWORK / no background on fresh installs), or
+ *  ROTATE_ARTWORK / null when the user explicitly re-enables rotating launches via Settings' switch. */
 export const ARTWORK_CHOICE_KEY = 'hermes.desktop.portalArtwork.v1'
 
-export const $artworkChoice = persistentAtom<ArtworkChoice | null>(ARTWORK_CHOICE_KEY, null, {
-  decode: raw => (raw === NO_ARTWORK || isArtwork(raw) ? raw : null),
+export const $artworkChoice = persistentAtom<StoredArtworkChoice | null>(ARTWORK_CHOICE_KEY, NO_ARTWORK, {
+  decode: raw => (raw === NO_ARTWORK || raw === ROTATE_ARTWORK || isArtwork(raw) ? raw : NO_ARTWORK),
   encode: value => value
 })
 
@@ -79,13 +81,11 @@ export function chooseArtwork(artwork: Artwork): void {
   $artworkChoice.set(artwork)
 }
 
-/** Settings' artwork switch. Off paints none; on again goes back to the rotating launches (the
- *  welcome's "Make it yours" is where one artwork is picked for good). */
+/** Settings' artwork switch. Off paints none; on again persists rotating launches across reloads
+ *  (the welcome's "Make it yours" is where one artwork is picked for good). */
 export function setArtworkShown(shown: boolean): void {
-  $artworkChoice.set(shown ? null : NO_ARTWORK)
+  $artworkChoice.set(shown ? ROTATE_ARTWORK : NO_ARTWORK)
 }
-
-/** What each theme paints right now, as mirrored onto <html>; null where the redesign is not shown. */
 export const $paintedArtwork = atom<null | Record<ArtworkMode, ArtworkChoice>>(null)
 
 /** The launch's artwork. A launch that already picked keeps its pick (a second window, a reload);
@@ -144,8 +144,7 @@ export function installArtworkAttributes(root: HTMLElement = document.documentEl
         return
       }
 
-      const pick = choice ?? launchArtwork()
-
+      const pick = choice === null || choice === ROTATE_ARTWORK ? launchArtwork() : choice
       const painted =
         pick === NO_ARTWORK
           ? { dark: pick, light: pick }

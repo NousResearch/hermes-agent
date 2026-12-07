@@ -59,6 +59,9 @@ export const deGatewayHost: GatewayHostTranslations = {
     noLan: 'Dieser Computer hat keine Netzwerkadresse, die andere Geräte erreichen können.',
     modePublic: 'Eigene URL',
     modePublicDetail: port =>
-      `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`
+      `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`,
+    multiAccount: providers =>
+      `Die Anmeldung über ${providers} kann mehr als ein Konto zulassen. Wer sich anmeldet, handelt als du, mit denselben Chats, demselben Gedächtnis, demselben Agenten und demselben Terminal. Gib jeder Person ein eigenes Profil oder eine eigene Hermes-Instanz.`,
+    multiAccountDocs: 'Ein Besitzer pro Hermes'
   }
 }

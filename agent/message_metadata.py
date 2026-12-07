@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from time import time as wall_time
-from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
+from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
@@ -180,6 +180,10 @@ def unpriced_replay_fields() -> frozenset[str]:
     return _UNPRICED_CORE_FIELDS.union(opaque, text)
 
 
+@overload
+def without_persistence_fields(msg: dict[str, Any]) -> dict[str, Any]: ...
+@overload
+def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]: ...
 def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
     """*msg* itself when it carries no persistence-only field, else a shallow copy without them."""
     if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):

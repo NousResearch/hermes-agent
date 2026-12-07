@@ -1,4 +1,5 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 import { isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 
 import { shellMessages } from './shell-wording'
@@ -9,7 +10,8 @@ import { shellMessages } from './shell-wording'
 // and re-drives boot, which cascades into minutes of "not connected" and
 // orphaned python processes (#63454). The poll returns the moment the backend
 // responds, so fast machines see no change; 180s is deliberately generous.
-export const DEFAULT_BACKEND_READY_TIMEOUT_MS = 180_000
+// The renderer's boot wait is the same shared constant.
+export const DEFAULT_BACKEND_READY_TIMEOUT_MS = BACKEND_BOOT_WAIT_TIMEOUT_MS
 export const DEFAULT_BACKEND_READY_POLL_MS = 500
 // A cold backend can stall its event loop for tens of seconds while Windows
 // scans and byte-compiles the gateway import tree. At the default 15s socket

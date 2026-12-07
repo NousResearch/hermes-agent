@@ -37,11 +37,22 @@ import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
+  $portalProjectSessions,
   agentPortalProjectsFor,
+  DETACHED_PORTAL_PROJECT,
   openPortalCreateProjectDialog,
+  ownerSupportsProjectMembership,
+  portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
-import { moveSessionToPortalProjectSynced } from '@/store/portal-projects-sync'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
+import {
+  moveSessionToPortalProjectSynced,
+  portalSessionRowFor,
+  restorePortalSessionMembershipSynced
+} from '@/store/portal-projects-sync'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -301,19 +312,41 @@ function PortalMoveToProjectItems({
   title: string
 }) {
   const allProjects = useStore($portalAgentProjects)
-  const session = useStore($sessions).find(row => sessionMatchesStoredId(row, sessionId))
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const optimisticMap = useStore($portalOptimisticSessionProject)
+  const liveRows = useStore($sessions)
+  const hydratedRows = useStore($portalProjectSessions)
+  const carried = useStore($portalCarriedSessions)
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
   }
+
+  const session = portalSessionRowFor(liveRows, hydratedRows, owner, sessionId, {
+    carried: visiblePortalCarriedRows(carried),
+    unrouted: !ownerRoute
+  })
+
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const currentProjectId = resolvePortalProjectForSession(entry, { cwd: session?.cwd, id: sessionId })
+  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
+  const sessionProbe = {
+    cwd: session?.cwd,
+    git_repo_root: session?.git_repo_root,
+    id: sessionId,
+    ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
+  }
+  const currentProjectId = resolvePortalProjectForSession(entry, sessionProbe, undefined, {
+    backendSupportsProjectId,
+    optimistic
+  })
+  const activeProjects = entry.projects.filter(project => !project.archived)
 
   return (
     <>
       <div className="portal-project-submenu-heading">{agentLabel} projects</div>
-      {entry.projects.map(project => {
+      {activeProjects.map(project => {
         const active = project.id === currentProjectId
 
         return (
@@ -328,18 +361,28 @@ function PortalMoveToProjectItems({
               const previousProject = currentProjectId
                 ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
                 : null
-              moveSessionToPortalProjectSynced(owner, sessionId, project)
-              notify({
-                action: {
-                  label: 'Undo',
-                  onClick: () =>
-                    moveSessionToPortalProjectSynced(owner, sessionId, previousProject, {
-                      detach: previousProject === null
-                    })
-                },
-                durationMs: 4_000,
-                kind: 'success',
-                message: `Moved to ${project.name}.`
+              const prior = {
+                backendSupported: backendSupportsProjectId,
+                fallbackProject: previousProject,
+                movedTo: project.backend
+                  ? { storedProjectId: project.id }
+                  : { localProjectId: project.id, storedProjectId: null },
+                storedProjectId: session?.project_id
+              }
+              void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
+                if (!ok) {
+                  return
+                }
+
+                notify({
+                  action: {
+                    label: 'Undo',
+                    onClick: () => void restorePortalSessionMembershipSynced(owner, sessionId, prior)
+                  },
+                  durationMs: 4_000,
+                  kind: 'success',
+                  message: `Moved to ${project.name}.`
+                })
               })
             }}
           >
@@ -361,15 +404,26 @@ function PortalMoveToProjectItems({
             const previousProject = currentProjectId
               ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
               : null
-            moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true })
-            notify({
-              action: {
-                label: 'Undo',
-                onClick: () => moveSessionToPortalProjectSynced(owner, sessionId, previousProject)
-              },
-              durationMs: 4_000,
-              kind: 'info',
-              message: 'Removed from project.'
+            const prior = {
+              backendSupported: backendSupportsProjectId,
+              fallbackProject: previousProject,
+              movedTo: { storedProjectId: DETACHED_PORTAL_PROJECT },
+              storedProjectId: session?.project_id
+            }
+            void moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true }).then(ok => {
+              if (!ok) {
+                return
+              }
+
+              notify({
+                action: {
+                  label: 'Undo',
+                  onClick: () => void restorePortalSessionMembershipSynced(owner, sessionId, prior)
+                },
+                durationMs: 4_000,
+                kind: 'info',
+                message: 'Removed from project.'
+              })
             })
           }}
         >
@@ -377,14 +431,15 @@ function PortalMoveToProjectItems({
           <span>Remove from project</span>
         </kit.Item>
       ) : null}
-      {entry.projects.length > 0 && <kit.Separator />}
+      {activeProjects.length > 0 && <kit.Separator />}
       <kit.Item
         onSelect={() => {
           triggerHaptic('selection')
           openPortalCreateProjectDialog({
             agentLabel,
             owner,
-            session: { id: sessionId, title }
+            session: { id: sessionId, title },
+            unrouted: !ownerRoute
           })
         }}
       >
@@ -417,6 +472,35 @@ function sessionActionScope(
     ambient,
     canOpenTerminal: canOpenSessionInTerminal() && ambient,
     workspace: ownerRoute ? { workspaceMode: 'sessions' as const, ownerRoute } : undefined
+  }
+}
+
+/** The row menu always leads with this item; when the session is already a tab it stays in place,
+ *  disabled with the "Already open" hint so the rest of the menu never shifts. */
+function openInNewTabMenuItem({
+  alreadyOpen,
+  alreadyTabbed,
+  hint,
+  label,
+  onOpen,
+  sessionId
+}: {
+  alreadyOpen: string
+  alreadyTabbed: boolean
+  hint: string
+  label: string
+  onOpen: () => void
+  sessionId: string | null
+}): ActionItemSpec {
+  return {
+    ...(alreadyTabbed ? { ariaLabel: alreadyOpen, hint } : {}),
+    disabled: !sessionId || alreadyTabbed,
+    icon: 'browser',
+    label,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onOpen()
+    }
   }
 }
 
@@ -464,27 +548,29 @@ function useSessionActions({
   const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
-  // a tab): offering "Open in new tab" again is noise.
+  // a tab). The item stays in the row menu for a stable order, disabled with
+  // an "Already open" hint instead of vanishing.
   const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 
-  // OPEN — where else this session can go. A tab surface IS a tab already,
-  // so it only offers the window hop (and its own Close, below).
+  // OPEN — where else this session can go. A row always leads with "Open in
+  // new tab"; when the session is already a tab it stays first but disabled,
+  // so the menu's order never shifts. A tab surface IS a tab already, so it
+  // only offers the window hop (and its own Close, below).
   const openItems: ActionItemSpec[] = [
-    ...(surface === 'row' && !alreadyTabbed
+    ...(surface === 'row'
       ? [
-          spec({
-            disabled: !sessionId,
-            icon: 'browser',
+          openInNewTabMenuItem({
+            alreadyOpen: r.openInNewTabAlreadyOpen,
+            alreadyTabbed,
+            hint: r.alreadyOpen,
             label: r.openInNewTab,
-            onSelect: () => {
-              triggerHaptic('selection')
-              // Stack into the MAIN zone as a tab (center dock; the strip
-              // sticky-shows on gain) — the door to the tab bar. Focuses first
-              // if the session is already on screen.
-              openSession(sessionId, () => undefined, 'tab', actionScope.workspace)
-            }
+            // Stack into the MAIN zone as a tab (center dock; the strip
+            // sticky-shows on gain) — the door to the tab bar. Focuses first
+            // if the session is already on screen.
+            onOpen: () => openSession(sessionId, () => undefined, 'tab', actionScope.workspace),
+            sessionId
           })
         ]
       : []),
@@ -856,18 +942,19 @@ function DeleteSessionDialog({ open, onOpenChange, onConfirm, sessionTitle }: De
 interface SessionActionsMenuProps
   extends
     SessionActions,
-    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'sideOffset'> {
+    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'side' | 'sideOffset'> {
   children: React.ReactNode
 }
 
 /** The redesign's longer rows ("Move to project") keep one line: the menu grows past 160px. */
-const SESSION_MENU_WIDTH = { classic: 'w-40', portal: 'w-max min-w-40' } as const
+const SESSION_MENU_WIDTH = { classic: 'w-max min-w-40', portal: 'w-max min-w-40' } as const
 
 export function SessionActionsMenu({
   children,
   align = 'end',
   onOpenChange,
   open,
+  side,
   sideOffset = 6,
   ...actions
 }: SessionActionsMenuProps) {
@@ -885,6 +972,7 @@ export function SessionActionsMenu({
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={onOpenChange}
         open={open}
+        side={side}
         sideOffset={sideOffset}
       >
         {children}

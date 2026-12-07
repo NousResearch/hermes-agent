@@ -77,7 +77,25 @@ export interface InstallPlan {
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
+  /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
+   *  step (the desktop half, the inventory refresh) reaches the new machine. */
+  onMachine: () => boolean
   requestGateway: GatewayRequest
+}
+
+/** `deps` whose requester refuses every call once the user switched machines mid-install. */
+function onMachineOnly(deps: InstallDeps): InstallDeps {
+  const { copy, onMachine, requestGateway } = deps
+
+  const guarded = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> =>
+    onMachine() ? requestGateway<T>(method, params, timeoutMs) : Promise.reject(new Error(copy.desktopFailed))
+
+  return { ...deps, requestGateway: Object.assign(guarded, { ownerKey: requestGateway.ownerKey }) }
+}
+
+/** Refresh the inventory of the machine the install ran on; another machine's inventory is not this install's. */
+function refreshInventory(plan: InstallPlan, deps: InstallDeps): Promise<boolean | undefined> {
+  return deps.onMachine() ? loadAgentPlugins(deps.requestGateway, plan.profile) : Promise.resolve(undefined)
 }
 
 /** `stale`: a half was refused because the source left the commit the dialog showed. Retrying would resend
@@ -305,7 +323,7 @@ function agentStopsInstall(
   report: Report
 ): InstallOutcome | null {
   if (result.timedOut) {
-    void loadAgentPlugins(deps.requestGateway, plan.profile)
+    void refreshInventory(plan, deps)
 
     return { status: 'uncertain' }
   }
@@ -337,7 +355,8 @@ function failedOutcome(plan: InstallPlan, deps: InstallDeps, report: Report, age
 
 /** Install every half `installComponents` picks, then refresh the inventory. A client timeout on the agent
  *  half is `uncertain`: the backend may still be installing, so nothing else starts. */
-export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Promise<InstallOutcome> {
+export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps): Promise<InstallOutcome> {
+  const deps = onMachineOnly(unguarded)
   const components = installComponents(plan.request, plan.probe)
 
   if (!components.agent && !components.desktop) {
@@ -356,7 +375,7 @@ export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Pr
     await installDesktopHalf(plan, components, deps, report, agentResult)
   }
 
-  await loadAgentPlugins(deps.requestGateway, plan.profile)
+  await refreshInventory(plan, deps)
 
   for (const message of report.successes) {
     notify({ kind: 'success', message })

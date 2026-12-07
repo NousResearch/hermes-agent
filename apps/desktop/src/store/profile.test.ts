@@ -40,6 +40,7 @@ const {
   newSessionInProfile,
   prewarmProfileBackend,
   prewarmProfilePick,
+  profileLabel,
   refreshProfiles,
   selectProfile
 } = await import('./profile')
@@ -87,6 +88,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   $connection.set(null)
+})
+
+it('labels the untouched default profile as Hermes without changing its id', () => {
+  expect(profileLabel({ name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
+  expect(profileLabel({ name: 'research' })).toBe('research')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {
@@ -383,7 +391,7 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     ['newSessionInProfile', newSessionInProfile]
   ])('%s to another profile does not root the fresh draft in the old project', (_name, open) => {
     enterDefaultProfileProject()
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect(resolveNewSessionCwd()).toBe('')
 
     // The gateway swap is async: the old profile's project tree is still loaded
     // when the fresh draft resolves its cwd.
@@ -393,11 +401,12 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     expect(resolveNewSessionCwd()).not.toBe('/work/app1')
   })
 
-  it('keeps the entered project when the draft stays on the active profile', () => {
+  it('keeps the entered project scope, but a new chat still starts in Home', () => {
     enterDefaultProfileProject()
 
     newSessionInProfile('default')
 
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect($projectScope.get()).toBe('p_app1')
+    expect(resolveNewSessionCwd()).toBe('')
   })
 })

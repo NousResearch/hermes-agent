@@ -61,32 +61,98 @@
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-search-header {
-  min-width: 12rem;
-  max-width: 22rem;
-  flex: 1 1 16rem;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 auto;
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-filter-bar {
   min-width: 0;
   flex: 0 0 auto;
 }
+
 .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
   flex-wrap: nowrap;
+  align-items: center;
   gap: 0.5rem;
 }
 
-.page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
-  min-width: 10rem;
-  flex: 1 1 auto;
+/* The search box sits at the row's start (it read as crowded against Filters and was the first
+   thing `overflow: hidden` sliced); Filters/Sort/actions/scope keep the end. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-row {
+  justify-content: flex-end;
 }
 
-.page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'] {
-  height: 2rem;
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 {
+  justify-content: flex-start;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
+  min-width: 8rem;
+  max-width: 24rem;
+  flex: 1 1 14rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 > [data-catalog-actions] {
+  display: inline-flex;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: 0;
+}
+
+/* HADESK-336: the tab's setup actions ("Install from Git", `···`) follow Filters/Sort on row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-row-actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+/* Foundations 05/04 (HADESK-236): uniform 36px (2.25rem) controls, 8px apart, sentence-case Filters. */
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'],
+.page-redesigned .portal-page-sticky-controls .page-header-search [data-slot='search-field'] {
+  height: 2.25rem;
+  border-color: var(--portal-stroke-control);
   border-radius: var(--portal-radius-control);
 }
 
+.page-redesigned .portal-page-sticky-controls .catalog-filter-btn {
+  height: 2.25rem;
+  gap: 0.375rem;
+  padding-inline: 0.75rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.page-redesigned .portal-page-sticky-controls .catalog-filter-btn.is-filtered {
+  background-color: var(--portal-surface-control-pressed);
+  color: var(--ui-text-primary);
+}
+
+/* HADESK-336: the standalone Sort sits right after Filters in row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-sort {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-header-scope {
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 0.5rem;
+}
+
 .page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
-  height: 2rem;
+  height: 2.25rem;
+  max-width: 11rem;
+  min-width: 0;
 }
 
 .page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
@@ -95,17 +161,20 @@
 }
 
 /* Connections' own stylesheet sets `flex-wrap: wrap` and 2.5rem heights at `:root[data-shell='portal']`
-   specificity; normalize every sticky-bar control to one crisp 2rem height on one line. */
+   specificity; normalize every sticky-bar control to 2.25rem (36px) on one line (Foundations 03.1). */
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar {
   flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
 }
 
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
-  min-width: 10rem;
-  max-width: 24rem;
-  flex: 1 1 16rem;
-  height: 2rem;
+  min-width: 9rem;
+  max-width: 22rem;
+  flex: 1 1 14rem;
+  height: 2.25rem;
+  border-color: var(--portal-stroke-control);
   border-radius: var(--portal-radius-control);
 }
 
@@ -114,11 +183,13 @@
   .page-redesigned
   .portal-page-sticky-controls
   :is(button, a)[data-size][data-variant][data-variant='secondary']:is(.conn-filter-btn, .conn-add-btn) {
-  height: 2rem;
+  height: 2.25rem;
   padding-inline: 0.75rem;
   border-radius: var(--portal-radius-control);
   font-size: var(--portal-type-ui-size);
+  white-space: nowrap;
 }
+
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar-extra {
   flex-shrink: 0;
   margin-inline-start: 0;
@@ -130,23 +201,60 @@
 .page-redesigned .portal-page-sticky-controls :is(.conn-chips-row, .catalog-filter-mode, .catalog-filter-chips) {
   display: none;
 }
+
 .page-redesigned .portal-page-sticky-controls .page-header-search {
-  min-width: 10rem;
-  flex: 0 1 20rem;
+  min-width: 9rem;
+  flex: 0 1 18rem;
 }
 
-@media (max-width: 639.98px) {
-  /* A phone has no room for one row of everything: the controls take the bar's second line. */
-  .page-redesigned .portal-page-sticky-controls {
-    flex-wrap: wrap;
+/* Foundations 03.1 Narrow collapse ladder (container page-tab-bar): always ONE 48px row.
+   Medium (< 820px): hide secondary/filter text labels so icon buttons stay crisp.
+   Narrow (< 580px): compact search field width so tabs + tools never collide or wrap. */
+/* Foundations 03.1 + HADESK-262 3-tier narrow collapse ladder (container page-tab-bar):
+   always ONE 48px row with zero overlap even with long remote gateway selectors and Updates chips. */
+@container page-tab-bar (max-width: 68rem) {
+  .page-redesigned .portal-page-sticky-controls .catalog-filter-btn-label,
+  .page-redesigned .portal-page-sticky-controls .plugin-install-action > span,
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-filter-btn > span:not(.conn-filter-badge),
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-add-btn > span {
+    display: none;
   }
 
-  .page-redesigned .portal-page-sticky-controls .page-header-search {
-    flex-basis: 100%;
+  .page-redesigned .portal-page-sticky-controls .catalog-filter-btn,
+  .page-redesigned .portal-page-sticky-controls .plugin-install-action,
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls :is(.conn-filter-btn, .conn-add-btn) {
+    min-width: 2.25rem;
+    padding-inline: 0.5rem;
   }
 
-  .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .conn-toolbar) {
-    flex-wrap: wrap;
+  .page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
+    max-width: 8.5rem;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
+    min-width: 6.5rem;
+    flex: 0 1 11rem;
+  }
+}
+
+@container page-tab-bar (max-width: 36rem) {
+  .page-redesigned .portal-page-sticky-controls .capability-header-scope {
+    display: none;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .catalog-search-header,
+  .page-redesigned .portal-page-sticky-controls .page-header-search,
+  .page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child,
+  :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
+    min-width: 0;
+    max-width: none;
+    flex: 1 1 auto;
   }
 }
 
@@ -217,7 +325,7 @@
 
 
 /* Let Connections' scroller span the full stage width (same geometry as .capabilities-scroll on
-   Plugins & Skills): scrollbar at the stage edge, children centred on --page-content-max-width. */
+   Hermes Market): scrollbar at the stage edge, children centred on --page-content-max-width. */
 .page-redesigned .capabilities-page:has(> .conn-page) {
   max-width: none;
   padding-inline: 0;

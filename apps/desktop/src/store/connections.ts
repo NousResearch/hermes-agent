@@ -356,6 +356,14 @@ function waitForInitialConnection(): Promise<void> {
   })
 }
 
+function noteRestoreUnreachable(connectionId: string): void {
+  const kind = $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
+
+  if (kind) {
+    noteConnectionSwitch(kind, true, 'failed_dial')
+  }
+}
+
 /** The silent launch restore lands only while its target can still be reached.
  *  The window shows the source main opened first while the restore dials, and a
  *  down target's dial waits out its readiness budget: once the roster reports
@@ -378,6 +386,8 @@ async function restoreConnection(connectionId: string, options: SelectConnection
 
   const off = $fleetRoster.subscribe(roster => {
     if (ownsPick() && launchTargetUnreachable(roster, connectionId)) {
+      // The restore's own catch never runs for this pick (abandoning supersedes it): count it here.
+      noteRestoreUnreachable(connectionId)
       abandonPick()
     }
   })

@@ -11,6 +11,7 @@ import {
   noteConnectionSwitch,
   purgeConnectionMetrics,
   releaseConnectionScope,
+  renameConnectionMetricsScope,
   resetConnectionMetricsForTests
 } from './desktop-connection-metrics'
 import type { SharedMetricsRequester } from './shared-metrics'
@@ -42,11 +43,15 @@ const registry: DesktopConnectionsRegistry = {
   version: 2
 }
 
-function recorder() {
+function recorder(recorded = true) {
   const calls: { method: string; params: Record<string, unknown> }[] = []
 
   const request = (async (method: string, params: Record<string, unknown> = {}) => {
     calls.push({ method, params })
+
+    if (!recorded) {
+      throw new Error('reply lost')
+    }
 
     return { recorded: true }
   }) as SharedMetricsRequester
@@ -65,22 +70,30 @@ afterEach(() => {
 })
 
 describe('desktop connection metrics', () => {
-  it('reports each finished day once, as counts and types only', async () => {
+  it('reports each finished day once, through one backend, as counts and types only', async () => {
     noteConnectionInUse('scope-local', null, DAY1)
     noteConnectionSwitch('ssh', false, 'failed_dial', DAY1)
     // A switch that lands before the new profile's collection switch is read waits for it.
-    releaseConnectionScope()
+    releaseConnectionScope('hold')
     noteConnectionSwitch('ssh', false, 'ok', DAY1)
     noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
 
+    const lost = recorder(false)
+    const other = recorder()
     const { calls, request } = recorder()
 
-    await flushConnectionDays(request, DAY1)
+    await flushConnectionDays(request, 'scope-ssh', DAY1)
     expect(calls).toEqual([]) // today is still open
 
-    await flushConnectionDays(request, DAY2)
-    await flushConnectionDays(request, DAY2)
+    // The first backend may have recorded it before the reply was lost: no other backend gets it.
+    await flushConnectionDays(lost.request, 'scope-ssh', DAY2)
+    await flushConnectionDays(other.request, 'scope-local', DAY2)
+    expect(other.calls).toEqual([])
 
+    await flushConnectionDays(request, 'scope-ssh', DAY2)
+    await flushConnectionDays(request, 'scope-ssh', DAY2)
+
+    expect(lost.calls).toHaveLength(1)
     expect(calls).toHaveLength(1)
     expect(calls[0].method).toBe('shared_metrics.desktop_connections')
     expect(calls[0].params).toEqual({
@@ -115,15 +128,20 @@ describe('desktop connection metrics', () => {
     expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
   })
 
-  it('a profile that turns collection off takes back only what it contributed', async () => {
+  it('a profile that is off keeps nothing: what it contributed, under any name, and what it saw', async () => {
     noteConnectionInUse('scope-local', null, DAY1)
-    noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
+    noteConnectionInUse('scope-old-name', 'c-ssh', DAY1)
     noteConnectionSwitch('ssh', true, 'timed_out', DAY1)
-    purgeConnectionMetrics('scope-ssh')
+    // Renamed, then turned off under the new name.
+    renameConnectionMetricsScope('scope-old-name', 'scope-new-name')
+    purgeConnectionMetrics('scope-new-name')
+    // Still bound to the off profile: a failed pick there is not held for the next profile.
+    noteConnectionSwitch('remote', false, 'failed_dial', DAY1)
+    noteConnectionInUse('scope-local', null, DAY1)
 
     const { calls, request } = recorder()
 
-    await flushConnectionDays(request, DAY2)
+    await flushConnectionDays(request, 'scope-local', DAY2)
 
     expect(calls).toHaveLength(1)
     expect(calls[0].params).toMatchObject({ switches: [], used_count: 1, used_kinds: ['local'] })

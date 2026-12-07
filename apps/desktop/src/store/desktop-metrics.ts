@@ -45,10 +45,12 @@ import { KEYBIND_ACTION_IDS, KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { readJson, writeJson } from '@/lib/storage'
 
 import {
+  activateConnectionScope,
   flushConnectionDays,
   noteConnectionInUse,
   purgeConnectionMetrics,
-  releaseConnectionScope
+  releaseConnectionScope,
+  renameConnectionMetricsScope
 } from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
@@ -1279,6 +1281,7 @@ export function noteInteraction(now = Date.now(), mode: DesktopMode = $workspace
   const gap = lastInteractionAt ? now - lastInteractionAt : 0
 
   lastInteractionAt = now
+  noteBoundConnection(now)
 
   void withState(current => {
     const entry = (current.today.modes[mode] ??= { activeMs: 0, messages: 0 })
@@ -1637,7 +1640,7 @@ export function flushDesktopMetrics(): void {
   }
 
   void flushPendingDays()
-  void flushConnectionDays(request)
+  void flushConnectionDays(request, scope)
   void drainRendererCrashes()
 }
 
@@ -1669,10 +1672,10 @@ function forgetInMemory(): void {
   frameMetrics = null
 }
 
-/** The bound scope's connection is in use today (only while its collection is on). */
-function noteBoundConnection(): void {
+/** The user worked in the bound scope today (only while its collection is on). */
+function noteBoundConnection(now?: number): void {
   if (boundOwner !== null) {
-    noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null)
+    noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
   }
 }
 
@@ -1681,7 +1684,7 @@ function closeDesktopMetricsGate(decided: boolean): void {
     preConsent = null
   }
 
-  releaseConnectionScope()
+  releaseConnectionScope('drop')
   $desktopMetricsGate.set('off')
   forgetInMemory()
   tellMain(false)
@@ -1774,6 +1777,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
   $desktopMetricsGate.set(next)
 
   if (next !== 'on') {
+    releaseConnectionScope('drop')
     frameMetrics?.stop()
     frameMetrics = null
   }
@@ -1786,7 +1790,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
-    noteBoundConnection()
+    activateConnectionScope(scope)
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1827,7 +1831,7 @@ $apiRequestScope.listen((next, previous) => {
 
   // Publication revokes this owner's authority immediately; keep its counters under its own key.
   void persistBufferedMetrics(true)
-  releaseConnectionScope()
+  releaseConnectionScope('hold')
   boundOwner = null
   request = null
   preConsent = null
@@ -1850,6 +1854,7 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
+    purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
   }
 }
@@ -1871,6 +1876,7 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
       $desktopMetricsGate.set(null)
     }
 
+    renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
     await DesktopFrameMetrics.migrate(oldKey, newKey)
   }
 }
@@ -1889,9 +1895,7 @@ export function tickDesktopMetrics(): void {
   void flushPendingDays()
 
   if (desktopMetricsEnabled() && request) {
-    // A window left open across midnight is still in use the next day.
-    noteBoundConnection()
-    void flushConnectionDays(request)
+    void flushConnectionDays(request, scope)
   }
 }
 /** Test-only: write buffered counters locally without draining the outbox. */

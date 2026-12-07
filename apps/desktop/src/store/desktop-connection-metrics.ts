@@ -8,8 +8,9 @@
  * Unlike the per-profile records in desktop-metrics.ts, this is ONE record per app
  * (localStorage `hermes.desktop.connection-metrics.v1`): the saved connections are a fact about this
  * Desktop, and reporting them through every connected backend would count one person once per
- * machine. Each finished UTC day is sent once, through the first opted-in backend that records it,
- * then dropped; unsent days expire after a week. Connection ids stay in this record; only counts and
+ * machine. Each finished UTC day is pinned to the first opted-in scope it is sent through and is
+ * retried only there (that backend's day latch makes a retry after a lost reply a no-op), then
+ * dropped; unsent days expire after a week. Connection ids stay in this record; only counts and
  * connection types are sent, never a label, host, URL, user or key path.
  */
 
@@ -35,6 +36,8 @@ interface ScopeDay {
 
 interface StoredRecord {
   days: Record<string, Record<string, ScopeDay>>
+  /** day -> the scope it was first sent through. */
+  sent: Record<string, string>
   v: 1
 }
 
@@ -47,9 +50,12 @@ const OUTCOMES: readonly ConnectionSwitchOutcome[] = ['failed_activate', 'failed
 
 /** The bound scope hash while its collection is on; null between scopes. */
 let activeScope: string | null = null
-/** `scope|connection|day` last written, so the periodic tick costs no storage write. */
+/** With no scope on: `hold` = a new scope was published and its consent is not read yet, so an
+ *  outcome waits for that read; `drop` = the bound scope is off, undecided or unreadable. */
+let between: 'drop' | 'hold' = 'drop'
+/** `scope|connection|day` last written, so repeated interactions cost no storage write. */
 let lastNoted: string | null = null
-/** Outcomes noted between scopes (a switch lands before the new profile's switch is read). */
+/** Outcomes noted while a published scope's consent is being read. */
 let held: string[] = []
 let flushing = false
 
@@ -105,7 +111,11 @@ function read(): StoredRecord {
     }
   }
 
-  return { days, v: 1 }
+  const sent = Object.fromEntries(
+    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(([day, owner]) => day in days && typeof owner === 'string')
+  )
+
+  return { days, sent, v: 1 }
 }
 
 function write(record: StoredRecord, now = Date.now()): void {
@@ -113,8 +123,9 @@ function write(record: StoredRecord, now = Date.now()): void {
   const days = Object.fromEntries(
     Object.entries(record.days).filter(([day, scopes]) => day >= oldest && Object.keys(scopes).length > 0)
   )
+  const sent = Object.fromEntries(Object.entries(record.sent).filter(([day]) => day in days))
 
-  writeJson(CONNECTION_METRICS_KEY, Object.keys(days).length > 0 ? { days, v: 1 } : null)
+  writeJson(CONNECTION_METRICS_KEY, Object.keys(days).length > 0 ? { days, sent, v: 1 } : null)
 }
 
 function mutateScopeDay(scope: string, update: (entry: ScopeDay) => void, now = Date.now()): void {
@@ -145,9 +156,19 @@ function connectionKind(connectionId: string): DesktopConnectionKind | null {
   return kind ?? (connectionId === 'local' ? 'local' : null)
 }
 
-/** The bound scope's collection is on: it is in use today. `connectionId` '' or null is the local pool. */
-export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): void {
+/** The bound scope's collection is on: outcomes count under it, and those waiting for its read land. */
+export function activateConnectionScope(scope: string, now = Date.now()): void {
   activeScope = scope
+  const waiting = held
+
+  held = []
+  commit(scope, waiting, now)
+}
+
+/** The user worked in the bound scope while its collection is on: its connection was used today.
+ *  `connectionId` '' or null is the local pool. */
+export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): void {
+  activateConnectionScope(scope, now)
   const id = connectionId || 'local'
   const kind = connectionKind(id)
   const noted = `${scope}|${id}|${kind}|${utcDay(now)}`
@@ -164,16 +185,24 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
     }, now)
     lastNoted = noted
   }
-
-  const waiting = held
-
-  held = []
-  commit(scope, waiting, now)
 }
 
-/** The bound scope changed or its gate closed: later outcomes wait for the next scope that is on. */
-export function releaseConnectionScope(): void {
+/** A new scope was published (`hold`: outcomes wait for its consent read), or the bound scope read
+ *  off or undecided (`drop`: nothing is kept until a scope turns on). */
+export function releaseConnectionScope(next: 'drop' | 'hold'): void {
   activeScope = null
+  between = next
+
+  if (next === 'drop') {
+    held = []
+  }
+}
+
+/** The published scope's consent read failed: nobody vouches for what waited on it. */
+export function dropHeldConnectionOutcomes(): void {
+  if (activeScope === null) {
+    releaseConnectionScope('drop')
+  }
 }
 
 /** One finished connect to a saved connection: the launch restore (`launch`) or a user switch. */
@@ -193,7 +222,7 @@ export function noteConnectionSwitch(
 
     if (activeScope) {
       commit(activeScope, [key], now)
-    } else {
+    } else if (between === 'hold') {
       held = [...held, key].slice(-HELD_MAX)
     }
   } catch {
@@ -217,19 +246,68 @@ export function noteConnectionSwitchFailure(
   }
 }
 
-/** A scope read or turned collection off: drop what it contributed, and anything waiting for a scope. */
+/** A scope read or turned collection off, or its profile was deleted: drop what it contributed,
+ *  and anything waiting for a scope. */
 export function purgeConnectionMetrics(scope: string): void {
-  held = []
   lastNoted = null
 
-  if (activeScope === scope) {
-    activeScope = null
+  if (activeScope === scope || activeScope === null) {
+    releaseConnectionScope('drop')
+  }
+
+  held = []
+  const record = read()
+
+  for (const scopes of Object.values(record.days)) {
+    delete scopes[scope]
+  }
+
+  // A scope that is off can no longer send the days pinned to it.
+  for (const [day, owner] of Object.entries(record.sent)) {
+    if (owner === scope) {
+      delete record.sent[day]
+    }
+  }
+
+  write(record)
+}
+
+/** A profile rename: its contribution moves with it, so turning the new name off still removes it. */
+export function renameConnectionMetricsScope(from: string, to: string): void {
+  if (from === to) {
+    return
+  }
+
+  lastNoted = null
+
+  if (activeScope === from) {
+    releaseConnectionScope('hold')
   }
 
   const record = read()
 
   for (const scopes of Object.values(record.days)) {
-    delete scopes[scope]
+    const moved = scopes[from]
+
+    if (moved) {
+      const into = scopes[to] ?? { connections: [], kinds: [], switches: {} }
+
+      moved.connections.forEach(id => into.connections.includes(id) || into.connections.push(id))
+      moved.kinds.forEach(kind => into.kinds.includes(kind) || into.kinds.push(kind))
+
+      for (const [key, count] of Object.entries(moved.switches)) {
+        into.switches[key] = (into.switches[key] ?? 0) + count
+      }
+
+      scopes[to] = into
+      delete scopes[from]
+    }
+  }
+
+  for (const [day, owner] of Object.entries(record.sent)) {
+    if (owner === from) {
+      record.sent[day] = to
+    }
   }
 
   write(record)
@@ -283,7 +361,7 @@ function mergeDay(scopes: Record<string, ScopeDay>): Omit<SharedMetricsDesktopCo
   }
 }
 
-async function sendFinishedDays(request: SharedMetricsRequester, now: number): Promise<void> {
+async function sendFinishedDays(request: SharedMetricsRequester, through: string, now: number): Promise<void> {
   const registry = $connectionsRegistry.get()
 
   if (!registry) {
@@ -293,12 +371,16 @@ async function sendFinishedDays(request: SharedMetricsRequester, now: number): P
   const today = utcDay(now)
 
   for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
-    const scopes = read().days[day]
+    const pinned = read()
+    const scopes = pinned.days[day]
 
-    if (!scopes) {
+    // A day already sent elsewhere is retried only there: a second backend would count it again.
+    if (!scopes || (pinned.sent[day] ?? through) !== through) {
       continue
     }
 
+    pinned.sent[day] = through
+    write(pinned, now)
     const params: SharedMetricsDesktopConnectionsParams = { day, inventory: connectionInventory(registry), ...mergeDay(scopes) }
     const result = await request<{ recorded?: boolean }>('shared_metrics.desktop_connections', { ...params })
 
@@ -309,12 +391,18 @@ async function sendFinishedDays(request: SharedMetricsRequester, now: number): P
     const record = read()
 
     delete record.days[day]
+    delete record.sent[day]
     write(record, now)
   }
 }
 
-/** Send every finished day through `request` (the bound, opted-in backend). One window at a time. */
-export async function flushConnectionDays(request: SharedMetricsRequester, now = Date.now()): Promise<void> {
+/** Send every finished day through `request`, the opted-in backend of scope `through`. One window
+ *  at a time. */
+export async function flushConnectionDays(
+  request: SharedMetricsRequester,
+  through: string,
+  now = Date.now()
+): Promise<void> {
   if (flushing) {
     return
   }
@@ -327,11 +415,11 @@ export async function flushConnectionDays(request: SharedMetricsRequester, now =
     if (locks) {
       await locks.request(`${CONNECTION_METRICS_KEY}.flush`, { ifAvailable: true }, async lock => {
         if (lock) {
-          await sendFinishedDays(request, now)
+          await sendFinishedDays(request, through, now)
         }
       })
     } else {
-      await sendFinishedDays(request, now)
+      await sendFinishedDays(request, through, now)
     }
   } catch {
     // An older backend (no such method) or a flap: the day waits for the next attach.
@@ -343,6 +431,7 @@ export async function flushConnectionDays(request: SharedMetricsRequester, now =
 /** Test-only: forget in-memory state (localStorage is the test's to clear). */
 export function resetConnectionMetricsForTests(): void {
   activeScope = null
+  between = 'drop'
   lastNoted = null
   held = []
   flushing = false

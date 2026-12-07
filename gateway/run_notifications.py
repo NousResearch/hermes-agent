@@ -197,6 +197,27 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         owner_session_id: str = ""  # owning session the pre-flight proved for the completion's pin
         proven_session_id: str = ""  # session the pre-flight proved delivery reaches (a compression tip included)
         defer: bool = False  # unadmitted retry: settle without spending a delivery attempt
+        hold: bool = False  # Fix A: result is in a live steer buffer; keep the claim, settle nothing here
+
+    @dataclasses.dataclass
+    class _SteeredCompletion:
+        """One async-delegation result delivered mid-turn via ``agent.steer`` (Fix A). The durable row
+        keeps its pre-flight claim (``hold``) for the whole time the steer sits in the buffer, and the
+        watcher's settle pass renews that claim's lease on every pass so neither the orphan sweep nor a
+        competing consumer can touch the row. Consumption settles the row with the ORIGINAL claim id;
+        a steer dropped by a hard cancel, or one whose agent left the session past the grace span, is
+        withdrawn (buffered copy removed FIRST) and its claim released so the event re-queues cleanly."""
+        session_key: str = ""
+        ticket: str = ""
+        steered_at: float = 0.0
+        evt: Optional[dict] = None
+        agent: Any = None
+        delegation_id: str = ""
+        claim_id: str = ""  # the pre-flight claim held for this steer; the ack settles with it
+
+    # Buffered steer whose agent has left the session: the grace span before it is treated as lost
+    # (a cached agent may still be reused by the next turn, which would drain the steer itself).
+    _STEER_SETTLE_GRACE_S = 120.0
 
     async def _deliver_platform_notice(self, source, content: str) -> None:
         """Deliver a setup/operational notice using platform-specific privacy rules."""
@@ -1111,6 +1132,133 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         except Exception:
             logger.log(logging.WARNING if kind == "complete" else logging.DEBUG, fail_msg, exc_info=True)
 
+    def _steer_tracker(self) -> dict:
+        """``{delegation_id: _SteeredCompletion}`` for mid-turn steers awaiting consumption (Fix A).
+        Lazily created: the mixin has no ``__init__`` and tests build runners with ``object.__new__``."""
+        tracker = self.__dict__.get("_steered_completions")
+        if tracker is None:
+            tracker = {}
+            self.__dict__["_steered_completions"] = tracker
+        return tracker
+
+    def _current_turn_agent(self, session_key: str):
+        """The live agent running this session's turn, or None (Fix A helper). getattr-guarded: the
+        mixin also composes onto test doubles without the runner's session registry."""
+        peek = getattr(self, "_peek_session_state", None)
+        if not callable(peek):
+            return None
+        try:
+            state = peek(session_key)
+        except Exception:
+            return None
+        turn = getattr(state, "turn", None)
+        return getattr(turn, "agent", None)
+
+    def _try_steering_into_busy_turn(self, evt: dict, synth_text: str, claim: "_CompletionClaim") -> bool:
+        """Mid-turn delivery (Fix A): hand one delegation result to the target session's LIVE agent when
+        its turn is still running, instead of queueing it for an idle boundary. The steer is ticketed by
+        delegation id so the watcher can prove consumption; the caller keeps the durable claim held
+        (``claim.hold``) for the whole buffer span and ``_settle_steered_completions`` renews its lease,
+        acks it with the ORIGINAL claim id once the agent loop drains the steer — or withdraws the steer,
+        releases the claim and re-offers the event when the steer is lost.
+        False = no live busy agent, or the steer was refused: the caller proceeds with the normal
+        inbox delivery. Never raises."""
+        try:
+            delegation_id = str(evt.get("delegation_id") or "")
+            session_key = str(evt.get("session_key") or "")
+            if not delegation_id or not session_key or not synth_text:
+                return False
+            agent = self._current_turn_agent(session_key)
+            steer = getattr(agent, "steer", None)  # the pending sentinel and idle sessions have no agent
+            if not callable(steer):
+                return False
+            ticket = f"async-delegation:{delegation_id}"
+            if not bool(steer(synth_text, ticket=ticket)):
+                return False
+            self._steer_tracker()[delegation_id] = self._SteeredCompletion(
+                session_key=session_key, ticket=ticket, steered_at=time.monotonic(), evt=evt, agent=agent,
+                delegation_id=delegation_id, claim_id=claim.claim_id)
+            logger.info("Mid-turn steer accepted for %s (session %s)", delegation_id, session_key)
+            return True
+        except Exception as exc:
+            logger.warning("Mid-turn steer attempt failed: %s", exc)
+            return False
+
+    def _settle_steered_completions(self) -> None:
+        """Renew, ack or re-offer the durable rows behind mid-turn steers (Fix A). Watcher pass.
+
+        The steer path holds the pre-flight claim for the whole buffer span; this pass renews that
+        claim's lease on every pass, so the row stays out of the orphan sweep's reach (its candidates
+        need an idle row with no fresh claim) no matter how long the steer waits – 60 s, 300 s, 600 s.
+        Consumption is the ack: the row is completed with the ORIGINAL claim id the steer was made
+        under. A steer dropped by a hard cancel, or one whose agent has left the session with the
+        buffer unreachable past the grace span, is withdrawn – removing the buffered copy FIRST, so
+        the re-offer cannot double-deliver – its claim released under the same original id, and its
+        event re-queued for the normal delivery path. Never raises into the watcher."""
+        try:
+            tracker = self._steer_tracker()
+            if not tracker:
+                return
+            from agent.interrupt_control import peek_steer_fate
+            from agent.subagents.background import (claim_event_delivery, complete_event_delivery,
+                                                    complete_completion_delivery,
+                                                    refresh_completion_delivery,
+                                                    release_completion_delivery)
+            from terminal_backends.process_registry import process_registry
+            now = time.monotonic()
+            acked, reoffered = [], []
+            for delegation_id, sc in list(tracker.items()):
+                fate = peek_steer_fate(sc.agent, sc.ticket)
+                current = self._current_turn_agent(sc.session_key)
+                elapsed = now - sc.steered_at
+                if fate == "consumed":
+                    acked.append((delegation_id, sc))
+                elif fate == "dropped":
+                    reoffered.append((delegation_id, sc))  # hard cancel discarded it unread
+                elif fate == "buffered" and current is not sc.agent and elapsed >= self._STEER_SETTLE_GRACE_S:
+                    # The agent holding the steer is no longer this session's running agent: the buffer
+                    # is unreachable from any future turn. Withdraw the buffered copy, then re-offer;
+                    # a drain that consumed it between peek and withdraw turns this into an ack.
+                    if sc.agent is not None and sc.agent.withdraw_steer(sc.ticket):
+                        reoffered.append((delegation_id, sc))
+                    else:
+                        acked.append((delegation_id, sc))
+                elif fate is None and elapsed >= self._STEER_SETTLE_GRACE_S:
+                    reoffered.append((delegation_id, sc))  # safety valve: steer state unreadable
+                else:
+                    # Buffered with a live agent, or within the grace span: keep waiting for the drain
+                    # and renew the held claim's lease so the row stays sweep-invisible meanwhile.
+                    if sc.claim_id:
+                        refresh_completion_delivery(delegation_id, sc.claim_id)
+            for delegation_id, sc in acked:
+                tracker.pop(delegation_id, None)
+                settled = False
+                if sc.claim_id:
+                    # Settle with the ORIGINAL claim id (req: proper claim accounting).
+                    settled = complete_completion_delivery(delegation_id, sc.claim_id)
+                if not settled:
+                    # Claim no longer matches (row re-claimed/released underneath): fall back to a
+                    # fresh claim so the ack is never lost; the row must still be pending.
+                    claim = claim_event_delivery(sc.evt or {}, "gateway-steer-ack")
+                    if claim:
+                        complete_event_delivery(sc.evt or {}, claim)
+                        settled = True
+                if settled:
+                    logger.info("Mid-turn steer consumed: %s acknowledged (session %s)",
+                                delegation_id, sc.session_key)
+                else:
+                    logger.debug("Mid-turn steer ack could not settle %s (row no longer pending)", delegation_id)
+            for delegation_id, sc in reoffered:
+                tracker.pop(delegation_id, None)
+                if sc.claim_id:
+                    # Release under the original claim id so the re-queued event re-claims cleanly.
+                    release_completion_delivery(delegation_id, sc.claim_id)
+                if sc.evt is not None:
+                    process_registry.completion_queue.put(sc.evt)
+                    logger.info("Mid-turn steer lost: %s re-offered (session %s)", delegation_id, sc.session_key)
+        except Exception as exc:
+            logger.warning("Mid-turn steer settle pass failed: %s", exc)
+
     async def _completion_delivery_ready(self, evt: dict) -> bool:
         """Unavailable owners/transports must not spend a durable delivery attempt."""
         from gateway.wake import adapter_supports_push
@@ -1301,6 +1449,28 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Admission settles the durable claim, so the resolver starts from the owner proven here.
                 evt = {**evt, "parent_session_id": claim.owner_session_id,
                        "proven_session_id": claim.proven_session_id}
+            # Mid-turn delivery (Fix A): a live busy agent receives the result as a ticketed steer
+            # instead of an inbox message at an idle boundary. The durable claim is HELD for the whole
+            # buffer span (the watcher's settle pass renews its lease), settled with the ORIGINAL claim
+            # id on consumption, or released + re-offered when the steer is lost. Single final
+            # completions only.
+            if (evt.get("type") == "async_delegation" and not evt.get("task_failure_notice")
+                    and not sibling_claims and claim.claim_id):
+                delegation_id = str(evt.get("delegation_id") or "")
+                existing = self._steer_tracker().get(delegation_id)
+                if existing is not None:
+                    # Idempotency by delegation_id (req): a steer for this result is already in flight,
+                    # so NEVER deliver a second copy. If this offer took over a stale claim, re-point
+                    # the tracker at that live claim and keep holding it; the buffered steer stays the
+                    # single delivery and its settle pass acks under the re-pointed claim.
+                    existing.claim_id = claim.claim_id
+                    claim.hold = True
+                    logger.info("Mid-turn steer duplicate offer for %s ignored (already steered)",
+                                delegation_id)
+                    return True
+                if self._try_steering_into_busy_turn(evt, synth_text, claim):
+                    claim.hold = True  # keep the claim; the settle pass owns it from here on
+                    return True
             # The rows this admission settles: a turn that cannot confirm the owner offers them again.
             completion_ids = [claim.delegation_id] if claim.claim_id else []
             completion_ids += [sibling["delegation_id"] for sibling, claim_id in sibling_claims if claim_id]
@@ -1324,7 +1494,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 with self._completion_delivery_lock:
                     self._completion_deliveries_inflight.discard(identity)
             operation = "complete" if accepted else "defer" if refused or claim.defer else "release"
-            if claim.claim_id:
+            if claim.claim_id and not claim.hold:
+                # A held steer keeps its claim: the settle pass renews it until the steer is consumed
+                # (acked with the original claim id) or lost (released + re-offered). Settling here
+                # would free the row for the orphan sweep and allow a duplicate mid-turn delivery.
                 self._settle_durable_claim(operation, claim.delegation_id, claim.claim_id)
             for sibling, claim_id in sibling_claims:
                 if claim_id:
@@ -1651,6 +1824,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         last_orphan_sweep = None
         while self._running:
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
+                # Fix A: ack consumed mid-turn steers, re-offer lost ones (durable rows stay honest).
+                self._settle_steered_completions()
                 # Completions whose owner process died while this gateway runs (#97202).
                 if last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S:
                     last_orphan_sweep = time.monotonic()

@@ -137,12 +137,13 @@ def test_the_finalizing_owners_drain_parks_instead_of_dropping(monkeypatch):
 
 
 def test_a_delegation_the_park_lets_go_of_is_a_loud_loss_with_its_offer_cleared(monkeypatch, caplog):
-    """Bounded retention must not turn into silent loss: a parked delegation past its window is logged at WARNING
-    (as an unparked drop is) and its sweep offer is cleared; a startup replay (its owner process is dead, so the
-    orphan sweep re-offers it) is never parked at all."""
+    """Bounded retention must not turn into silent loss: a parked delegation past its window whose durable row
+    is gone (no longer pending) is logged at WARNING (as an unparked drop is) and its sweep offer is cleared;
+    a startup replay (its owner process is dead, so the orphan sweep re-offers it) is never parked at all."""
     caplog.set_level("WARNING", logger=notification_park.__name__)
     returned: list = []
     monkeypatch.setattr("agent.subagents.background.return_completion_offer", returned.append)
+    monkeypatch.setattr("agent.subagents.background.get_durable_delegation", lambda _did: None)
     monkeypatch.setattr(notification_park, "RETENTION_SECONDS", 0.0)
     live = _delegation()
     assert notification_park.park(live) is True
@@ -152,6 +153,31 @@ def test_a_delegation_the_park_lets_go_of_is_a_loud_loss_with_its_offer_cleared(
     assert returned == [live] and _parked() == []
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert notification_park.park(_delegation("deleg_replayed", restored=True)) is False
+
+
+def test_a_parked_delegation_whose_row_is_still_pending_is_reoffered_not_lost(monkeypatch, caplog):
+    """Fix B: when the park's window closes on a delegation whose durable row is still ``pending``, the result
+    is not lost - a fresh copy goes back on the shared queue stamped ``restored`` (a drain without an ownership
+    filter leaves it for the owner's poller, #64484), the offer is cleared for the sweep's backstop, and no
+    WARNING is logged because nothing was dropped."""
+    caplog.set_level("WARNING", logger=notification_park.__name__)
+    returned: list = []
+    monkeypatch.setattr("agent.subagents.background.return_completion_offer", returned.append)
+    monkeypatch.setattr("agent.subagents.background.get_durable_delegation",
+                        lambda did: {"delegation_id": did, "delivery_state": "pending"})
+    registry = _registry()
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
+    monkeypatch.setattr(notification_park, "RETENTION_SECONDS", 0.0)
+    live = _delegation("deleg_pending")
+    assert notification_park.park(live) is True
+    owner = _session(OWNER_KEY)
+
+    assert notification_park.claim(lambda evt: server._session_owns_notification_event("owner-sid", owner, evt)) == []
+    assert returned == [live] and _parked() == []
+    reoffered = _drain(registry.completion_queue)
+    assert [evt["delegation_id"] for evt in reoffered] == ["deleg_pending"]
+    assert reoffered[0].get("restored") is True and reoffered[0] is not live
+    assert [r for r in caplog.records if r.levelname == "WARNING"] == []
 
 
 def test_a_result_displaces_progress_notices_instead_of_being_refused(monkeypatch):
@@ -203,7 +229,9 @@ def test_shutdown_drain_hands_back_what_it_could_not_route(monkeypatch):
 def test_the_orphan_sweep_counts_a_parked_delegation_as_live_until_the_park_lets_go(tmp_path, monkeypatch, caplog):
     """The park is out of the ledger sweep's sight: without the held-copy mark, a live delegation parked past a
     claim lease reads as lost, so the sweep warns and queues a duplicate every lease. While parked it is never
-    re-offered; once the park lets go of it (TTL) the sweep re-offers the still-pending row."""
+    re-offered; once the park lets go of it (TTL) Fix B hands the still-pending row back at once (a restored
+    copy on the shared queue), so the sweep sees a live copy and adds no second one - it stays the backstop for
+    when that copy is dropped again."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tests.waiting import wait_until
     from agent.subagents import background as ad
@@ -234,7 +262,17 @@ def test_the_orphan_sweep_counts_a_parked_delegation_as_live_until_the_park_lets
 
         monkeypatch.setattr(notification_park, "time", SimpleNamespace(monotonic=lambda: float("inf")))  # past the TTL
         assert notification_park.claim(lambda _evt: False) == [] and _parked() == []
-        assert ad.sweep_orphaned_completions(sweep_q, now=lease + ad._CLAIM_LEASE_S) == 1
+        # Fix B: the park hands the still-pending row back at once - a restored copy is on the shared queue...
+        queued = list(registry.completion_queue.queue)
+        assert [evt["delegation_id"] for evt in queued] == [handle["delegation_id"]]
+        assert queued[0].get("restored") is True
+        # ...so the sweep sees a live copy and must not add another.
+        assert ad.sweep_orphaned_completions(sweep_q, now=lease + ad._CLAIM_LEASE_S) == 0
+        assert sweep_q.empty() and not [r for r in caplog.records if "Re-offering" in r.getMessage()]
+        # Once that copy is dropped again (an unowned poller hands the row back), the sweep is the backstop.
+        registry.completion_queue.queue.clear()
+        ad.return_completion_offer(queued[0])
+        assert ad.sweep_orphaned_completions(sweep_q, now=lease + 2 * ad._CLAIM_LEASE_S) == 1
         assert [evt["delegation_id"] for evt in _drain(sweep_q)] == [handle["delegation_id"]]
     finally:
         reset_hermes_home_override(token)

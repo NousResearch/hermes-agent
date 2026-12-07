@@ -21,8 +21,10 @@ it in the ledger's held-copy registry (``agent.subagents.background.mark_copy_he
 sweep, which cannot see this list, then neither warns that the copy was lost nor queues a duplicate. The copy is
 marked in ``park`` (inside the routing step, before the poller's ``release`` of its dequeue hold) and unmarked
 exactly once when it leaves: after the claiming poller has routed it (``unhold``), or when the park lets go of it
-(TTL, ``clear``). A delegation the park lets go of is a lost result, logged at WARNING as an unparked drop always
-was, with its offer cleared (``return_completion_offer``) so the sweep re-offers the still-pending row.
+(TTL, ``clear``). A delegation the park lets go of whose durable row is still ``pending`` is re-offered at once
+(Fix B): a fresh copy goes back on the completion queue stamped ``restored``, and the ledger's claim gate keeps
+it from delivering twice. One whose row is no longer pending is a lost result, logged at WARNING as an unparked
+drop always was, with its offer cleared (``return_completion_offer``) so the sweep re-offers the still-pending row.
 """
 
 from __future__ import annotations
@@ -59,8 +61,12 @@ def _is_progress(evt: dict) -> bool:
 
 
 def _release(events) -> None:
-    """Events the park let go of. A delegation is a lost result (WARNING, as an unparked drop logs it) whose offer
-    is cleared and whose hold ends, so the orphan sweep re-offers the still-pending row; see the module docstring."""
+    """Events the park let go of. A delegation whose durable row is still pending is re-offered at once
+    (Fix B): the parked copy was its only in-memory one and the row outlives the park, so it goes back on
+    this process's completion queue stamped ``restored`` (drains without an ownership filter leave it for
+    the owner's own poller, #64484) instead of waiting for the orphan sweep's lost-copy lease. A delegation
+    whose row is no longer pending is a lost result (WARNING, as an unparked drop always was), with its
+    offer cleared and its hold ended; see the module docstring."""
     if not events:
         return
     from agent.subagents.background import return_completion_offer
@@ -69,9 +75,42 @@ def _release(events) -> None:
         if is_delegation:
             return_completion_offer(evt)
         unhold([evt])
+        if is_delegation and _row_still_pending(evt):
+            _reoffer(evt)
+            continue
         (logger.warning if is_delegation else logger.debug)(
             "Dropping parked %s notification past its retention window (key=%r)",
             evt.get("type", "completion"), str(evt.get("session_key") or ""))
+
+
+def _row_still_pending(evt: dict) -> bool:
+    """True when the durable ledger row behind ``evt`` is still ``pending`` — the result is not lost yet,
+    so the park's release must hand it back instead of discarding it (Fix B)."""
+    delegation_id = str(evt.get("delegation_id") or "")
+    if not delegation_id:
+        return False
+    try:
+        from agent.subagents.background import get_durable_delegation
+        row = get_durable_delegation(delegation_id)
+        return bool(row) and row.get("delivery_state") == "pending"
+    except Exception:
+        return False
+
+
+def _reoffer(evt: dict) -> None:
+    """Put an expired delegation copy back on this process's completion queue, stamped ``restored`` so a
+    drain without an ownership filter leaves it for the owner's poller (#64484). The ledger's claim gate
+    keeps a re-offered row from delivering twice; if this copy is dropped again, the orphan sweep's
+    lost-copy detection covers the row as before."""
+    try:
+        from terminal_backends.process_registry import process_registry
+        copy = dict(evt)
+        copy["restored"] = True
+        process_registry.completion_queue.put(copy)
+        logger.info("Re-offering parked delegation %s past its retention window (key=%r)",
+                    copy.get("delegation_id"), _key(evt))
+    except Exception as exc:
+        logger.warning("Could not re-offer parked delegation %s: %s", evt.get("delegation_id"), exc)
 
 
 def _key(evt: dict) -> str:

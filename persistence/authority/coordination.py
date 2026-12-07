@@ -563,6 +563,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Under this claim: clear it and refund one attempt (not below 0)."""
         ...
 
+    def refresh_delivery_claim(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        """Under this claim: renew the lease (claimed_at + updated_at) without spending an attempt, so a result held in a live steer buffer stays out of the orphan sweep and out of a competing claim's reach."""
+        ...
+
     def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         """Under this claim: delivery ``dropped``."""
         ...

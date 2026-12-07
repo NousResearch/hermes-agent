@@ -658,6 +658,17 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                WHERE delegation_id=? AND delivery_state='pending' AND delivery_claim=?""",
             (time.time(), delegation_id, claim_id))
 
+    # Renew an ACTIVE claim's lease (bump claimed_at + updated_at) WITHOUT spending an attempt. This is how a
+    # result held in a live mid-turn steer buffer stays invisible to the orphan sweep (whose candidates need an
+    # idle row with no claim younger than DELEGATION_CLAIM_STALE_SECONDS) and to a competing claimant, for as
+    # long as the holder keeps refreshing. A holder that dies simply stops refreshing; the claim then goes stale
+    # and the normal sweep/replay path recovers the row, so this never strands an undelivered result.
+    def refresh_delivery_claim(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        now = time.time()
+        return self._update_delivery("""UPDATE async_delegations SET delivery_claimed_at=?, updated_at=?
+               WHERE delegation_id=? AND delivery_state='pending' AND delivery_claim=?""",
+            (now, now, delegation_id, claim_id))
+
     def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         return self._update_delivery("""UPDATE async_delegations SET delivery_state='dropped',
                       updated_at=?, delivery_claim=NULL,

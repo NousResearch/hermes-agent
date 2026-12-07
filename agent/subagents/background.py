@@ -570,6 +570,19 @@ def defer_completion_delivery(delegation_id: str, claim_id: str) -> bool:
         return store.coordination.defer_delivery(delegation_id=delegation_id, claim_id=claim_id)
 
 
+def refresh_completion_delivery(delegation_id: str, claim_id: str) -> bool:
+    """Renew an active delivery claim's lease without spending an attempt.
+
+    A result held in a live mid-turn steer buffer keeps its claim for as long as the buffer lives, so the
+    orphan sweep (and any competing claimant) cannot re-offer it; a dead holder simply stops refreshing and
+    the stale claim lets the normal recovery path take over. The worker ledger has no refresh op, so this is
+    owner-side only (the gateway holds steer-buffered claims)."""
+    if worker_ledger() is not None:
+        return False
+    with _DB_LOCK, _ledger() as store:
+        return store.coordination.refresh_delivery_claim(delegation_id=delegation_id, claim_id=claim_id)
+
+
 def drop_completion_delivery(delegation_id: str, claim_id: str) -> bool:
     """Terminally drop a claimed completion whose target is permanently gone (the
     spawning session ended at an explicit user boundary such as /new or reset).

@@ -362,6 +362,14 @@ export function useTranscriptEdgePaging({
       if (el.hasAttribute('data-timeline-jumping') || !seeded) {
         seedFrom(nextScrollTop)
 
+        // An effect re-run (atLiveBottom, hiddenCount) drops the baseline. A
+        // jump to the top before the next frame reseeds it is still a move up:
+        // there is nowhere higher to come from. tryShowEarlier skips a
+        // timeline jump itself.
+        if (nextScrollTop <= TOP_EDGE_PX) {
+          tryShowEarlier()
+        }
+
         return
       }
 

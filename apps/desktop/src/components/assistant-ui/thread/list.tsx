@@ -905,6 +905,23 @@ function isScrollbackReleaseBusy(
   )
 }
 
+function useTranscriptPaneBudget() {
+  useEffect(() => {
+    $mountedTranscriptPanes.set($mountedTranscriptPanes.get() + 1)
+
+    return () => $mountedTranscriptPanes.set($mountedTranscriptPanes.get() - 1)
+  }, [])
+
+  const mountedPanes = useStore($mountedTranscriptPanes)
+  const paneLifecycle = usePaneLifecycle()
+  const paneVisible = usePaneVisible()
+  // Hidden panes retain only a live-tail budget. Visible panes share the normal
+  // screen budget; a reveal backfills older rows in bounded transition steps.
+  const paneHidden = paneLifecycle === 'hot-hidden'
+
+  return { paneBudget: transcriptPaneBudget(mountedPanes, paneHidden), paneHidden, paneVisible }
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -967,27 +984,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     [scrollRef, scrollToBottom]
   )
 
-  useEffect(() => {
-    $mountedTranscriptPanes.set($mountedTranscriptPanes.get() + 1)
-
-    return () => $mountedTranscriptPanes.set($mountedTranscriptPanes.get() - 1)
-  }, [])
-
-  const mountedPanes = useStore($mountedTranscriptPanes)
-  const paneLifecycle = usePaneLifecycle()
-  const paneVisible = usePaneVisible()
-  // Hidden panes retain only a live-tail budget. Visible panes share the normal
-  // screen budget; a reveal backfills older rows in bounded transition steps.
-  const paneBudget = transcriptPaneBudget(mountedPanes, paneLifecycle === 'hot-hidden')
+  const { paneBudget, paneHidden, paneVisible } = useTranscriptPaneBudget()
 
   const hasGroups = groups.length > 0
 
-  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({
-    hasGroups,
-    paneBudget,
-    paneHidden: paneLifecycle === 'hot-hidden',
-    sessionKey
-  })
+  const [renderBudget, setRenderBudget] = useTranscriptRenderBudget({ hasGroups, paneBudget, paneHidden, sessionKey })
 
   const {
     baselineKeys: prependBaselineKeys,
@@ -1098,7 +1099,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     budgetCut,
     groupKeys,
     groups: weightedGroups,
-    holding: isHistorical && paneLifecycle !== 'hot-hidden',
+    holding: isHistorical && !paneHidden,
     sessionKey
   })
 
@@ -1483,6 +1484,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       applyRestoreRef.current = null
       resizeObserver.disconnect()
       cancelAnimationFrame(rafId)
+      // The cancelled frame was the settle: without this, backfill keeps
+      // waiting on it for 20 frames a step.
+      settleActiveRef.current = false
       releaseSwitching()
 
       if (loadSettledRef.current) {
@@ -1537,9 +1541,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
 
       // The programmatic write already recorded its target. A quantized
-      // scrollTop is still ours; recomputing the target here read scrollHeight
-      // again and forced layout on every switch frame.
-      if (Math.abs(nextScrollTop - ownScrollTop) <= SCROLL_TARGET_EPSILON_PX) {
+      // scrollTop is still ours; recomputing the target first read
+      // scrollHeight again and forced layout on every switch frame. A write
+      // outside applyTarget (a parked-offset prepend, bottom-follow growth)
+      // still lands on the target, so that check stays as the fallback.
+      if (
+        Math.abs(nextScrollTop - ownScrollTop) <= SCROLL_TARGET_EPSILON_PX ||
+        nextScrollTop === threadScrollTargetTop(target, el)
+      ) {
         return
       }
 

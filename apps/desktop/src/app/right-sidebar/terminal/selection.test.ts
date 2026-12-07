@@ -20,8 +20,8 @@ const addSelectionKey = () => (isMacPlatform() ? key({ key: 'l', metaKey: true }
 
 describe('resolveSurfaceColor', () => {
   afterEach(async () => {
-    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
     vi.restoreAllMocks()
+    await Promise.resolve()
   })
 
   it('probes the surface once per turn when two terminals mount together', () => {
@@ -36,6 +36,43 @@ describe('resolveSurfaceColor', () => {
     expect(resolveSurfaceColor('#ffffff')).toBe('rgb(1, 2, 3)')
     expect(resolveSurfaceColor('#000000')).toBe('rgb(1, 2, 3)')
     expect(appends).toHaveLength(1)
+  })
+
+  it('re-reads the new theme in a theme-switch rAF registered before a same-turn probe', async () => {
+    const queue: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      queue.push(cb)
+
+      return queue.length
+    })
+
+    let currentBg = 'rgb(255, 255, 255)'
+    vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      () => ({ backgroundColor: currentBg }) as CSSStyleDeclaration
+    )
+
+    let resolvedInThemeRaf = ''
+    window.requestAnimationFrame(() => {
+      resolvedInThemeRaf = resolveSurfaceColor('#000000')
+    })
+
+    expect(resolveSurfaceColor('#ffffff')).toBe('rgb(255, 255, 255)')
+    await Promise.resolve()
+
+    currentBg = 'rgb(16, 18, 24)'
+
+    while (queue.length > 0) {
+      queue.shift()!(16)
+    }
+
+    expect(resolvedInThemeRaf).toBe('rgb(16, 18, 24)')
+  })
+
+  it('does not cache a caller fallback when the computed surface is transparent', () => {
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({ backgroundColor: 'rgba(0, 0, 0, 0)' } as CSSStyleDeclaration)
+
+    expect(resolveSurfaceColor('#ffffff')).toBe('#ffffff')
+    expect(resolveSurfaceColor('#0f1117')).toBe('#0f1117')
   })
 })
 

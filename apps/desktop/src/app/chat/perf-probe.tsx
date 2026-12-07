@@ -50,7 +50,11 @@ declare global {
        */
       connected: () => boolean
       /** Mount files + multiple xterms for the synthetic right-pane scenario. */
-      rightPaneSetup: (opts: { cwd: string; terminals?: number }) => { procId: string; terminalIds: string[] }
+      /** `open: false` seeds the terminals closed, so a caller can time the open itself. */
+      rightPaneSetup: (opts: { cwd: string; open?: boolean; terminals?: number }) => {
+        procId: string
+        terminalIds: string[]
+      }
       rightPaneGit: (path: string, kind?: 'added' | 'conflicted' | 'modified') => void
       rightPaneReset: () => void
       rightPaneSelect: (id: string) => void
@@ -238,7 +242,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
     },
     rightPaneReset: resetRightPane,
     rightPaneSelect: selectTerminal,
-    rightPaneSetup: ({ cwd, terminals = 3 }) => {
+    rightPaneSetup: ({ cwd, open = true, terminals = 3 }) => {
       resetRightPane()
       rightPaneBaseline = {
         activeTerminalId: $activeTerminalId.get(),
@@ -265,7 +269,8 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
         selectTerminal(terminalIds.at(-1) ?? terminalIds[0])
       }
 
-      setTerminalTakeover(true)
+      // ensureAgentTerminal opens the terminal too: set the final state last.
+      setTerminalTakeover(open)
 
       return { procId, terminalIds }
     },

@@ -112,7 +112,8 @@ export default {
           }))
         }
 
-        const pane = window.__PERF_DRIVE__.rightPaneSetup({ cwd: ${JSON.stringify(REPO_ROOT)}, terminals: 2 })
+        // Seeded closed: opening it in setup ran the takeover measure before the clock started.
+        const pane = window.__PERF_DRIVE__.rightPaneSetup({ cwd: ${JSON.stringify(REPO_ROOT)}, open: false, terminals: 2 })
         if (pane.terminalIds && pane.terminalIds[0]) window.__PERF_DRIVE__.rightPaneSelect(pane.terminalIds[0])
         for (let round = 0; round < 6; round++) {
           // The first reveal boots xterm and the shell; later ones show the kept-alive terminal.
@@ -155,6 +156,19 @@ export default {
               shell: span('shell')
             }
           }))
+          // The PTY starts on a later frame than the reveal, so the open sample
+          // stops before it. Time a successful start on its own from the same
+          // reveal mark (persistent.tsx's \`shell\` mark is a re-render, not this).
+          if (round === 0) {
+            const boot = window.__TERMINAL_BOOT__ || {}
+            const deadline = performance.now() + 4000
+            while (performance.now() < deadline && boot.ptyStarted === undefined) {
+              await new Promise(resolve => requestAnimationFrame(resolve))
+            }
+            samples.push(boot.ptyStarted === undefined
+              ? { label: 'terminal-shell', ms: 0, extra: { timeout: true } }
+              : { label: 'terminal-shell', ms: Math.round((boot.ptyStarted - boot.reveal) * 10) / 10, extra: null })
+          }
           samples.push(await measure('chat-return', async () => {
             tree().reveal('session-tile:' + opened[round % opened.length].sid)
             return null
@@ -205,6 +219,7 @@ export default {
     const tab = summarize(pick('tab-switch'))
     const created = summarize(pick('new-session-tab'))
     const firstOpen = summarize(pick('terminal-open'))
+    const shellStart = summarize(pick('terminal-shell'))
     const terminal = summarize(pick('terminal-reveal'))
     const back = summarize(pick('chat-return'))
     const longtaskMax = Math.max(0, ...result.samples.map(sample => sample.longtaskMax || 0))
@@ -216,6 +231,7 @@ export default {
         tab_switch_p95_ms: tab.p95,
         tab_switch_max_ms: tab.max,
         terminal_open_ms: firstOpen.max,
+        terminal_shell_start_ms: shellStart.max,
         terminal_reveal_p95_ms: terminal.p95,
         terminal_reveal_max_ms: terminal.max,
         chat_return_p95_ms: back.p95,

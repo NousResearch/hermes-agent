@@ -9,6 +9,8 @@ import { $connectionsRegistry } from '@/store/connections'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
+import { $terminalTakeover } from '../store'
+
 import { $terminals, closeAllTerminals, closeOtherTerminals, createTerminal, updateTerminalReviveBuffer } from './terminals'
 import { useTerminalSession } from './use-terminal-session'
 
@@ -163,7 +165,7 @@ class Socket {
 // Real scrollback (a command and its output): main's idle-prompt heuristic would clear a lone line.
 const SAVED_HISTORY = '$ echo saved history\r\nsaved history'
 
-function Harness({ active = false, id }: { active?: boolean; id: string }) {
+function Harness({ active = false, hidden = false, id }: { active?: boolean; hidden?: boolean; id: string }) {
   const { hostRef, status } = useTerminalSession({
     id,
     cwd: '/work',
@@ -175,7 +177,7 @@ function Harness({ active = false, id }: { active?: boolean; id: string }) {
   return (
     <>
       <span>{status}</span>
-      <div ref={hostRef} />
+      <div aria-hidden={hidden || undefined} ref={hostRef} />
     </>
   )
 }
@@ -818,4 +820,46 @@ it('starts neither the shell nor WebGL before the terminal opens, even when the 
 
   expect(emulator.opens).toBe(1)
   expect(emulator.webglLoaded).toBe(1)
+})
+
+it('does not compile WebGL while the closed overlay keeps its box, then attaches when the terminal opens', async () => {
+  const flush = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  // The user went back to the chat: the overlay is aria-hidden but keeps its size.
+  const view = render(<Harness hidden id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(start).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(0)
+
+    view.rerender(<Harness id={id} />)
+    act(() => {
+      $terminalTakeover.set(true)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+    expect(emulator.webglLoaded).toBe(1)
+  } finally {
+    $terminalTakeover.set(false)
+  }
 })

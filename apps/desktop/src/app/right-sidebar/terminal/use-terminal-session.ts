@@ -11,7 +11,7 @@ import { isComposerChord } from '@/lib/keybinds/chords'
 import { $previewTarget } from '@/store/preview'
 import { useTheme } from '@/themes/context'
 
-import { $terminalInjection } from '../store'
+import { $terminalInjection, $terminalTakeover } from '../store'
 
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
@@ -215,9 +215,9 @@ export function useTerminalSession({
       return
     }
 
-    const boot = ((window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__ ??= {})
+    const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
 
-    if (boot.session === undefined) {
+    if (boot && boot.session === undefined) {
       boot.session = performance.now()
     }
 
@@ -284,6 +284,11 @@ export function useTerminalSession({
       isDisposed: () => disposed,
       isReplayingHistory: () => history.isReplaying(),
       onStarted: started => {
+        // Only a start that succeeded: a failed one leaves the harness to time out.
+        if (boot && boot.ptyStarted === undefined) {
+          boot.ptyStarted = performance.now()
+        }
+
         lastSentSize = { cols: term.cols, rows: term.rows }
         shellNameRef.current = started.shell || 'shell'
         setShellName(started.shell || 'shell')
@@ -382,6 +387,9 @@ export function useTerminalSession({
 
     let webglPending = false
 
+    const hostHidden = () =>
+      host.clientWidth <= 0 || host.clientHeight <= 0 || host.closest('[aria-hidden="true"]') !== null
+
     const attachWebgl = () => {
       webglFrame = null
 
@@ -389,10 +397,11 @@ export function useTerminalSession({
         return
       }
 
-      // A hidden pane is display:none, so this frame would compile shaders
-      // into a host the user has already left. That compile was landing on
-      // the chat-return frame. Resume when the pane has a box again.
-      if (host.clientWidth <= 0 || host.clientHeight <= 0) {
+      // A hidden pane would compile shaders into a host the user has already
+      // left; that compile was landing on the chat-return frame. A collapsed
+      // pane has no box, but the closed terminal overlay keeps its box and
+      // hides with visibility/opacity under aria-hidden. Resume on reveal.
+      if (hostHidden()) {
         webglPending = true
         webglPendingRef.current = true
 
@@ -460,6 +469,16 @@ export function useTerminalSession({
     }
 
     scheduleWebglRef.current = scheduleWebgl
+
+    // Reopening the closed overlay changes no box, so no resize fires to
+    // resume a deferred attach. The double frame lands after aria-hidden lifts.
+    cleanup.push(
+      $terminalTakeover.listen(open => {
+        if (open && webglPending && webglFrame === null) {
+          scheduleWebgl()
+        }
+      })
+    )
 
     // The PTY starts only after the host has a real box. A 0×0 spawn comes up
     // at 80×24 and opens a visible conhost window on Windows. It also waits for
@@ -581,13 +600,13 @@ export function useTerminalSession({
 
       term.options.fontSize = scaledTerminalFontSize()
 
-      if (boot.open === undefined) {
+      if (boot && boot.open === undefined) {
         boot.open = performance.now()
       }
 
       term.open(host)
 
-      if (boot.opened === undefined) {
+      if (boot && boot.opened === undefined) {
         boot.opened = performance.now()
       }
 
@@ -604,7 +623,7 @@ export function useTerminalSession({
       cleanup.push(() => window.cancelAnimationFrame(shellFrame))
     }
 
-    if (boot.font === undefined) {
+    if (boot && boot.font === undefined) {
       boot.font = performance.now()
     }
 
@@ -612,7 +631,7 @@ export function useTerminalSession({
       () => latestFontFamilyRef.current,
       () => !disposed && host.isConnected
     ).then(fontFamily => {
-      if (boot.fontDone === undefined) {
+      if (boot && boot.fontDone === undefined) {
         boot.fontDone = performance.now()
       }
 

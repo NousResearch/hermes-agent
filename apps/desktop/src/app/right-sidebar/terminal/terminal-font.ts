@@ -82,7 +82,7 @@ export function startTerminalFontPrewarm(): void {
     void warmTerminalFontFamily(resolveTerminalFontFamily($terminalFontFamily.get()))
   }
 
-  warmCurrent()
+  // subscribe() calls the listener once right away: that is the boot warm.
   $terminalFontFamily.subscribe(warmCurrent)
 }
 
@@ -94,9 +94,32 @@ function browserFontSet(): FontFaceLoader | undefined {
 
 const BUNDLED_TERMINAL_FACE = "'JetBrains Mono'"
 
+const GENERIC_FAMILIES = new Set([
+  'monospace',
+  'ui-monospace',
+  'serif',
+  'sans-serif',
+  'system-ui',
+  'cursive',
+  'fantasy'
+])
+
+/** The first family of a CSS stack as a `font` shorthand accepts it. A quoted
+ *  name may hold commas; an unquoted one with an apostrophe (`Foo's Mono`) is
+ *  quoted, or the shorthand would not parse. */
+function firstFamily(stack: string): string {
+  const first = /^\s*(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^,]*)/.exec(stack)?.[0].trim() ?? ''
+
+  if (!first || /^['"]/.test(first) || GENERIC_FAMILIES.has(first.toLowerCase())) {
+    return first
+  }
+
+  return quoteSingleFamily(first)
+}
+
 /** The face xterm will use, plus the bundled face when a custom first choice is not that. */
 function facesToWarm(fontFamily: string): string[] {
-  const first = fontFamily.split(',')[0]?.trim() || BUNDLED_TERMINAL_FACE
+  const first = firstFamily(fontFamily) || BUNDLED_TERMINAL_FACE
   const bare = first.replace(/^['"]|['"]$/g, '')
 
   if (bare === 'JetBrains Mono') {
@@ -126,7 +149,17 @@ export async function warmTerminalFontFamily(
     for (const descriptor of ['400', '700', 'italic 400']) {
       const spec = `${descriptor} 11px ${face}`
 
-      if (fontSet.check?.(spec)) {
+      // check() throws on a spec it cannot parse. Treat that as not ready:
+      // load() below reports it inside allSettled, so the open path goes on.
+      let ready = false
+
+      try {
+        ready = fontSet.check?.(spec) ?? false
+      } catch {
+        // see above
+      }
+
+      if (ready) {
         continue
       }
 

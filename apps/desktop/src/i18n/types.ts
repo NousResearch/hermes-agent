@@ -4005,6 +4005,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     lastTabKeptTitle: string
     resizePanes: string
     lastTabKeptBody: string
+    enforcedDockLockedTitle: string
+    enforcedDockLockedBody: string
     toggleStripTab: (title: string) => string
     minimize: string
     restore: string

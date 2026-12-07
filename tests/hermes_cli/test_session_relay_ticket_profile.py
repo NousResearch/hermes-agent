@@ -253,3 +253,47 @@ class TestAttachOnlyTicketFallback:
 
         assert closed.value.code == 4403
         assert attach_only.dials == []
+
+
+@pytest.fixture
+def symlinked_beta(relayed_webapp, tmp_path):
+    """``profiles/beta`` is a symlink to a directory outside the Hermes root."""
+    import shutil
+
+    beta = relayed_webapp.homes["beta"]
+    external = tmp_path / "external-beta"
+    external.mkdir()
+    (external / "config.yaml").write_text("{}", encoding="utf-8")
+    shutil.rmtree(beta)
+    beta.symlink_to(external, target_is_directory=True)
+    relayed_webapp.external_beta = external
+    return relayed_webapp
+
+
+@pytest.mark.parametrize("ws_query", ["?profile=beta", ""])
+def test_symlinked_profile_ticket_dials_original_profile_path_not_link_target(symlinked_beta, ws_query):
+    """The gateway is dialed with the ticket's own path so run-elsewhere markers are checked
+    against the Hermes root it lives under; ``.resolve()`` is for comparisons only."""
+    ticket = _mint_gateway_ticket(symlinked_beta.client, "beta")
+    sep = "&" if ws_query else "?"
+
+    with symlinked_beta.client.websocket_connect(f"/api/ws{ws_query}{sep}ticket={ticket}", headers=_ws_headers()) as ws:
+        assert ws.receive_json()["params"]["type"] == "gateway.ready"
+
+    assert [home for home, _ in symlinked_beta.dials] == [symlinked_beta.homes["beta"]]
+    assert symlinked_beta.dials[0][0] != symlinked_beta.external_beta
+    # A sibling profile, even through a symlink, is not the launch home.
+    assert symlinked_beta.relay.snapshot()["state"] == "starting"
+
+
+def test_symlinked_profile_ticket_still_refuses_cross_profile_query(symlinked_beta):
+    ticket = _mint_gateway_ticket(symlinked_beta.client, "beta")
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with symlinked_beta.client.websocket_connect(
+            f"/api/ws?profile=default&ticket={ticket}", headers=_ws_headers()
+        ) as ws:
+            ws.receive_text()
+
+    assert closed.value.code == 4403
+    assert symlinked_beta.dials == []

@@ -138,17 +138,23 @@ def _notice_lane(job: dict) -> Optional[str]:
     never re-sends to the target that refused."""
     from cron.scheduler_delivery import _normalize_deliver_value, _resolve_delivery_targets
 
-    failure_lane = str(job.get("failure_deliver") or "").strip()
-    if failure_lane:
-        return None if _normalize_deliver_value(failure_lane) == "local" else failure_lane
     refused = _resolve_delivery_targets(dict(job, failure_deliver=None))
     refused_keys = {_target_key(target) for target in refused}
-    homes = []
-    for platform in dict.fromkeys(str(target["platform"]).lower() for target in refused):
-        home = _resolve_delivery_targets(dict(job, deliver=platform, failure_deliver=None))
-        if home and not any(_target_key(target) in refused_keys for target in home):
-            homes.append(platform)
-    return ",".join(homes) or None
+
+    def elsewhere(part: str) -> bool:
+        """*part* reaches somewhere, and none of it is a target that refused (aliases included:
+        ``origin`` or a bare platform can resolve to the very chat that refused)."""
+        reached = _resolve_delivery_targets(dict(job, deliver=part, failure_deliver=None))
+        return bool(reached) and not any(_target_key(target) in refused_keys for target in reached)
+
+    failure_lane = str(job.get("failure_deliver") or "").strip()
+    if failure_lane:
+        if _normalize_deliver_value(failure_lane) == "local":
+            return None
+        parts = [part.strip() for part in failure_lane.split(",") if part.strip()]
+    else:
+        parts = list(dict.fromkeys(str(target["platform"]).lower() for target in refused))
+    return ",".join(part for part in parts if elsewhere(part)) or None
 
 
 def record_delivery_result(
@@ -208,18 +214,31 @@ _UNDELIVERED_NOTES = {
 _SILENT_OUTCOMES = (None, "suppressed", "suppressed_acked")
 
 
-def previous_output_delivery_note(job: dict) -> str:
-    """Caveat for ``context_from: self``: "" when the previous run's message reached the user."""
+def _last_message_outcome(job_id: str) -> Optional[str]:
+    """Delivery outcome of the job's latest message-bearing run: the run that wrote the archive
+    continuity injects (silent ticks write none). Pages the whole retained ledger, not a fixed
+    window, so a long quiet stretch cannot hide an unseen report."""
     from cron.executions import list_executions
 
+    cursor = None
+    while True:
+        rows = list_executions(job_id=job_id, limit=500, before_claimed_at=cursor)
+        for row in rows:
+            if row.get("delivery_outcome") not in _SILENT_OUTCOMES:
+                return row.get("delivery_outcome")
+        if len(rows) < 500:
+            return None
+        cursor = rows[-1]["claimed_at"]
+
+
+def previous_output_delivery_note(job: dict) -> str:
+    """Caveat for ``context_from: self``: "" when the previous run's message reached the user."""
     try:
-        rows = list_executions(job_id=str(job.get("id") or ""), limit=50)
+        outcome = _last_message_outcome(str(job.get("id") or ""))
     except Exception:
         logger.debug("Cron job %s: ledger unreadable for continuity note", job.get("id"),
                      exc_info=True)
         return ""
-    outcome = next((row.get("delivery_outcome") for row in rows
-                    if row.get("delivery_outcome") not in _SILENT_OUTCOMES), None)
     note = _UNDELIVERED_NOTES.get(outcome or "")
     if note is None:
         return ""

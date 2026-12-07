@@ -1,5 +1,6 @@
 """Terminal bookkeeping phases shared by scheduler execution paths."""
 
+import os
 import threading
 from typing import Optional
 
@@ -117,10 +118,12 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome
     if d.delivery_error or delivery_outcome == "delivered":
         # Only the direct send path sets delivery_error here; queued sends report from the drain.
-        # A gateway-hosted run (live adapters) leaves its notice to the gateway drain.
+        # A gateway-hosted run (live adapters) or a managed external worker leaves its notice to
+        # the gateway drain: only that lane reaches relay-fronted platforms.
+        external_worker = bool(os.environ.get("_HERMES_CRON_EXTERNAL_WORKER"))
         record_delivery_result(
             job, execution_id, d.delivery_error, for_failure=not d.success,
-            direct=adapters is None)
+            direct=adapters is None and not external_worker)
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"

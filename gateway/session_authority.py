@@ -1353,6 +1353,13 @@ class SessionAuthority:
             # callback (an agent thread outliving a timed-out turn) never follows the completion.
             if self.executing.get(session_id) != generation:
                 return False
+            # The turn's wire identity (tui_gateway/stream_segments.py), from the cursor ``_stamp_claim``
+            # minted with ``message.start``: advanced under the lock that publishes the frame, so every
+            # publisher of this execution (TurnRunner, a managed worker) shares the one cursor.
+            segments = live.event_stream.turn_segments
+            if segments is not None and segments[0] == generation:
+                from tui_gateway.stream_segments import stamp_reply_frame
+                payload = stamp_reply_frame(segments[1], event_type, payload)
             live.event_stream.note_progress(generation, event_type, payload)
             delivered = live.event_stream.publish(session_id, payload, event_type=event_type)
             from gateway.session_api_turn import publish_api_event

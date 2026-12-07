@@ -151,6 +151,27 @@ describe('prewarmTranscriptTails', () => {
     expect(readIds()).toEqual(['s11', 's10', 's9', 's8', 's7', 's6', 's5', 's4', 's3', 's2'])
   })
 
+  it('picks the recent rows without parsing every cached tail in the sidebar', async () => {
+    const rows = Array.from({ length: 30 }, (_, index) => row(`s${index}`, { last_active: NOW_MS / 1000 - 60 + index }))
+    setSessions(rows)
+    rows.forEach(entry => saveTranscriptTail(entry.id, [message('old')], 'work', NOW_MS - 120_000))
+    const getItem = vi.spyOn(window.localStorage, 'getItem')
+
+    // Reads start a microtask later, so the synchronous call is the candidate pick alone.
+    const warming = prewarmTranscriptTails(null)
+    const tailReads = getItem.mock.calls.filter(([key]) => key.startsWith('hermes.transcript-tail.v2:')).length
+    getItem.mockRestore()
+    await warming
+
+    expect(tailReads).toBeLessThanOrEqual(10)
+    expect(readIds()).toEqual(
+      rows
+        .slice(-10)
+        .map(entry => entry.id)
+        .reverse()
+    )
+  })
+
   it('keeps going after a failed read', async () => {
     setSessions([row('broken'), row('after')])
     getLatestSessionMessages.mockImplementation(async (id: string) => {

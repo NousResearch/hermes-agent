@@ -79,12 +79,23 @@ export function prewarmTranscriptTails(changedIds: Iterable<string> | null): Pro
   const named = changedIds ? new Set(changedIds) : null
   const open = $openStoredSessionIds.get()
 
-  $sessions
+  const candidates = $sessions
     .get()
-    .filter(row => (!named || named.has(row.id)) && staleScope(row, open))
+    .filter(row => !named || named.has(row.id))
     .sort((a, b) => b.last_active - a.last_active)
-    .slice(0, MAX_READS_PER_NOTICE)
-    .forEach(row => pending.add(row.id))
+  let queued = 0
+
+  // Recency first, so the freshness probe (a JSON parse of a cached tail) stops at the cap.
+  for (const row of candidates) {
+    if (queued >= MAX_READS_PER_NOTICE) {
+      break
+    }
+
+    if (staleScope(row, open)) {
+      pending.add(row.id)
+      queued += 1
+    }
+  }
 
   // Deferred a microtask so `draining` is assigned before drain can clear it.
   draining ??= Promise.resolve().then(drain)

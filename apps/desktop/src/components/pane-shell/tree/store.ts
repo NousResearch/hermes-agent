@@ -53,6 +53,7 @@ import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
+import { followTabOpeners } from './tab-opener'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -1607,12 +1608,11 @@ export function hydrateContributedPanes(): void {
 }
 
 function commit(next: LayoutNode | null) {
-  if (!next) {
-    return
+  if (next) {
+    next = followTabOpeners($layoutTree.get(), next) // closing a just-opened tab returns to its opener
+    $layoutTree.set(next)
+    persist(next)
   }
-
-  $layoutTree.set(next)
-  persist(next)
 }
 
 // ---------------------------------------------------------------------------

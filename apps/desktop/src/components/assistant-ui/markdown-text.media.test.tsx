@@ -284,6 +284,30 @@ describe('MessageTextContent filesystem markdown images', () => {
       'File paren shot',
       '/tmp/shot(1).png'
     ],
+    [
+      'nested brackets in alt text',
+      '![Dashboard [prod]](file:///tmp/prod-shot.png)',
+      'Dashboard [prod]',
+      '/tmp/prod-shot.png'
+    ],
+    [
+      'escaped bracket in alt text',
+      '![Dashboard \\] prod](file:///tmp/escaped-shot.png)',
+      'Dashboard ] prod',
+      '/tmp/escaped-shot.png'
+    ],
+    [
+      'surrounding whitespace around destination',
+      '![Padded shot]( ~/shot.png )',
+      'Padded shot',
+      '~/shot.png'
+    ],
+    [
+      'trailing whitespace after title',
+      '![Titled padded](file:///tmp/titled-pad.png "Screen" )',
+      'Titled padded',
+      '/tmp/titled-pad.png'
+    ],
     ['optional markdown title', '![Titled shot](file:///tmp/titled.png "Screen")', 'Titled shot', '/tmp/titled.png']
   ])('renders %s inline instead of blocking it in Streamdown', async (_label, markdown, expectedAlt, expectedPath) => {
     const { container } = render(<MessageTextContent text={markdown} />)
@@ -353,6 +377,20 @@ describe('MessageTextContent filesystem markdown images', () => {
 
     await waitFor(() => expect(container.textContent).toContain('![fenced](~/b.png)'))
     expect(container.textContent).toContain('![inline](file:///tmp/a.png)')
+    expect(container.querySelector('img')).toBeNull()
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('rejects hand-authored #media-image: links that target remote or non-filesystem URLs', async () => {
+    const { container } = render(
+      <MessageTextContent
+        text={
+          '[Remote](https://example.com/ok) [Sneaky](#media-image:https%3A%2F%2Fevil.example%2Fpixel.png) [ProtoRel](#media-image:%2F%2Fevil.example%2Fpixel.png) [Data](#media-image:data%3Aimage%2Fpng%3Bbase64%2CAAAA)'
+        }
+      />
+    )
+
+    await waitFor(() => expect(container.textContent).toContain('Sneaky'))
     expect(container.querySelector('img')).toBeNull()
     expect(api).not.toHaveBeenCalled()
   })

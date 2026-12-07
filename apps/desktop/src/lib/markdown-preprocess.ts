@@ -220,7 +220,7 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 // matched separately so paths with spaces route to the preview pipeline too
 // (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
 const FILE_LINK_RE =
-  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
+  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
 // Filesystem prefixes recognized on Markdown image destinations (`![alt](target)`):
 // POSIX absolute (`/` but not protocol-relative `//`), `file://`, `~/`, Windows
@@ -230,6 +230,45 @@ const FILE_LINK_RE =
 // spaces inside `<...>`. Routing them through `#media-image:` preserves alt
 // text, literal spaces, and balanced parentheses while resolving at view time.
 const FILESYSTEM_IMAGE_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
+
+function skipHorizontalSpaces(text: string, start: number): number {
+  let index = start
+
+  while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+    index += 1
+  }
+
+  return index
+}
+
+function findMatchingAltBracket(text: string, openBracket: number): number {
+  let depth = 0
+
+  for (let index = openBracket; index < text.length; index += 1) {
+    const ch = text[index]
+
+    if (ch === '\n') {
+      return -1
+    }
+
+    if (ch === '\\') {
+      index += 1
+      continue
+    }
+
+    if (ch === '[') {
+      depth += 1
+    } else if (ch === ']') {
+      depth -= 1
+
+      if (depth === 0) {
+        return index
+      }
+    }
+  }
+
+  return -1
+}
 
 function parseImageDestination(text: string, start: number): { nextIndex: number; target: string } | null {
   if (text[start] === '<') {
@@ -273,45 +312,37 @@ function parseImageDestination(text: string, start: number): { nextIndex: number
 }
 
 function skipOptionalMarkdownTitle(text: string, start: number): number {
-  let index = start
+  const quoteStart = skipHorizontalSpaces(text, start)
 
-  while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
-    index += 1
-  }
-
-  if (index === start) {
+  if (quoteStart === start) {
     return start
   }
 
-  const quote = text[index]
+  const quote = text[quoteStart]
 
   if (quote !== '"' && quote !== "'") {
+    return quoteStart
+  }
+
+  const close = text.indexOf(quote, quoteStart + 1)
+
+  if (close === -1 || text.slice(quoteStart + 1, close).includes('\n')) {
     return start
   }
 
-  const close = text.indexOf(quote, index + 1)
-
-  if (close === -1 || text.slice(index + 1, close).includes('\n')) {
-    return start
-  }
-
-  return close + 1
+  return skipHorizontalSpaces(text, close + 1)
 }
 
 function parseFilesystemImageAt(text: string, start: number): { alt: string; end: number; target: string } | null {
-  const altClose = text.indexOf(']', start + 2)
+  const altClose = findMatchingAltBracket(text, start + 1)
 
   if (altClose === -1 || text[altClose + 1] !== '(') {
     return null
   }
 
   const alt = text.slice(start + 2, altClose)
-
-  if (alt.includes('\n')) {
-    return null
-  }
-
-  const parsed = parseImageDestination(text, altClose + 2)
+  const destStart = skipHorizontalSpaces(text, altClose + 2)
+  const parsed = parseImageDestination(text, destStart)
 
   if (!parsed || !FILESYSTEM_IMAGE_TARGET_RE.test(parsed.target)) {
     return null

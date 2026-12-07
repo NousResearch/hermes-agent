@@ -46,6 +46,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
+from agent.message_metadata import data_use_requirement
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -3441,7 +3442,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self.summary_model = ""  # empty = use main model
         self._clear_compression_failure_cooldown()  # no cooldown — retry immediately
 
-    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float) -> str:
+    def _call_summary_llm(self, messages: list[dict[str, str]], prompt_started_at: float, data_use: frozenset[str] = frozenset()) -> str:
         """Issue the single aux summary call; return validated content text.
         ``messages`` is the ``[system, user]`` pair from ``_build_summary_prompt``.
         Raises RuntimeError for empty content or a length-truncated (PARTIAL) summary so the failure
@@ -3454,9 +3455,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 "model": self.model, "provider": self.provider, "base_url": self.base_url, "api_key": self.api_key,
                 "api_mode": self.api_mode,
             },
-            "messages": list(messages), "route_info": _aux_route,
-            # NO max_tokens: Anthropic/NIM wires forward it and a hard cap truncates summaries
-            # (thinking models burn it on reasoning). Timeout comes from call_llm config.
+            "messages": list(messages), "route_info": _aux_route, "data_use": data_use,
+            # NO max_tokens: a forwarded hard cap truncates summaries (thinking models burn it). Timeout: call_llm config.
         }
         # Pinned route (stall fallback) replaces task routing so the retry leaves the stalled backend.
         self._apply_summary_route(call_kwargs, _pinned_summary_call_kwargs())
@@ -3581,7 +3581,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
-            content = self._call_summary_llm(messages, prompt_started_at)
+            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content

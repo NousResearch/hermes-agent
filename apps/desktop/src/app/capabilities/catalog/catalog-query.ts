@@ -3,7 +3,7 @@ import { sortCatalogPlugins } from '@hermes/shared'
 import { memoArgs } from '@/lib/memo-args'
 
 import { PLUGIN_TIER_ORDER, pluginTier } from './catalog-curation'
-import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, searchText } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 
 export type CatalogSort = 'relevance' | 'discover' | 'usage' | 'stars' | 'newest' | 'updated' | 'name'
@@ -72,9 +72,9 @@ export const catalogTags = memoArgs((entries: CatalogEntry[], selected: string[]
   return ranked.filter(([value]) => shown.has(value)).map(([value, count]) => ({ value, label: value, count }))
 })
 
-/** Search terms: lowercase, with separators read as spaces so `kanban-gantt` finds `kanban gantt`. */
+/** Search terms in `searchText` form, so `kanban-gantt` finds `kanban gantt`. */
 const catalogQueryWords = (query: string) => {
-  const normalized = query.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const normalized = searchText(query)
 
   return normalized ? normalized.split(' ') : []
 }
@@ -107,11 +107,16 @@ export function filterCatalog(
   )
 }
 
-/** Returns a new array; `discover` keeps the feed's curated order and `relevance` keeps the
- *  caller's order (rankCatalogMatches applies the search tiers on top of it). */
+/** Returns a new array; `discover` keeps the feed's curated order. `relevance` is most starred
+ *  first, keeping feed order among equal or unknown stars; rankCatalogMatches puts the name-first
+ *  search tiers on top of whichever order is chosen. */
 export function sortCatalog(entries: CatalogEntry[], sort: CatalogSort, kind: CatalogKind) {
-  if (sort === 'discover' || sort === 'relevance') {
+  if (sort === 'discover') {
     return entries
+  }
+
+  if (sort === 'relevance') {
+    return [...entries].sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1))
   }
 
   if (kind === 'plugins' && sort !== 'name' && sort !== 'usage') {
@@ -144,11 +149,7 @@ const TIER_METADATA = 3
 const TIER_DESCRIPTION = 4
 const TIER_NONE = 5
 
-const normalizeSearchText = (value: string) =>
-  value.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
-
-function fieldRank(value: string, phrase: string, tokens: string[]): number {
-  const normalized = normalizeSearchText(value)
+function fieldRank(normalized: string, phrase: string, tokens: string[]): number {
   if (!normalized) {
     return TIER_NONE
   }
@@ -168,67 +169,29 @@ function fieldRank(value: string, phrase: string, tokens: string[]): number {
   return TIER_NONE
 }
 
-function groupRank(values: Array<string | undefined>, phrase: string, tokens: string[], tier: number): number {
-  const haystack = normalizeSearchText(values.filter(Boolean).join(' '))
-
-  if (!haystack) {
-    return TIER_NONE
-  }
-
-  return haystack.includes(phrase) || (tokens.length > 1 && tokens.every(token => haystack.includes(token)))
-    ? tier
-    : TIER_NONE
-}
+const groupMatches = (haystack: string, phrase: string, tokens: string[]) =>
+  Boolean(haystack) &&
+  (haystack.includes(phrase) || (tokens.length > 1 && tokens.every(token => haystack.includes(token))))
 
 function relevanceRank(entry: CatalogEntry, phrase: string, tokens: string[]): number {
-  const nameRank = Math.min(
-    fieldRank(entry.name, phrase, tokens),
-    fieldRank(entry.identifier, phrase, tokens),
-    fieldRank(catalogLabel(entry.name), phrase, tokens)
-  )
+  const nameRank = Math.min(...entry.searchNames.map(name => fieldRank(name, phrase, tokens)))
 
   if (nameRank !== TIER_NONE) {
     return nameRank
   }
 
-  const metadataRank = groupRank(
-    [...entry.tools, ...(entry.commands ?? []), entry.category, entry.categoryLabel, entry.author, ...entry.tags],
-    phrase,
-    tokens,
-    TIER_METADATA
-  )
-
-  if (metadataRank !== TIER_NONE) {
-    return metadataRank
+  if (groupMatches(entry.searchMetadata, phrase, tokens)) {
+    return TIER_METADATA
   }
 
-  const descriptionRank = groupRank(
-    [
-      entry.description,
-      entry.overview,
-      ...entry.hooks,
-      ...(entry.middleware ?? []),
-      ...entry.requirements,
-      ...entry.platforms,
-      entry.source
-    ],
-    phrase,
-    tokens,
-    TIER_DESCRIPTION
-  )
-
-  if (descriptionRank !== TIER_NONE) {
-    return descriptionRank
-  }
-
-  // `search` also carries fields the groups above do not name; it still only matched on prose.
+  // Description, overview, hooks, env and the other `search` fields: every token is somewhere in prose.
   return tokens.every(token => entry.search.includes(token)) ? TIER_DESCRIPTION : TIER_NONE
 }
 
 /** Best-first relevance tier for a non-empty query: 0 exact name/id/label, 1 name/id/label
  *  prefix, 2 name/id/label contains, 3 metadata, 4 description/hooks/middleware/env prose. */
 export function catalogRelevanceTier(entry: CatalogEntry, query: string): number {
-  const phrase = normalizeSearchText(query)
+  const phrase = searchText(query)
 
   return phrase ? relevanceRank(entry, phrase, phrase.split(' ')) : TIER_EXACT
 }
@@ -240,23 +203,25 @@ export function rankCatalogMatches(
   query: string,
   isInstalled: (entry: CatalogEntry) => boolean = () => false
 ): CatalogEntry[] {
-  const phrase = normalizeSearchText(query)
+  const phrase = searchText(query)
 
   if (!phrase) {
     return entries
   }
 
   const tokens = phrase.split(' ')
+  // One bucket per tier, filled in caller order: a stable O(n) pass instead of a 100k-row sort.
+  const tiers: CatalogEntry[][] = Array.from({ length: TIER_NONE + 1 }, () => [])
+  const installedExact: CatalogEntry[] = []
 
-  return entries
-    .map((entry, index) => ({ entry, index, tier: relevanceRank(entry, phrase, tokens) }))
-    .sort(
-      (a, b) =>
-        a.tier - b.tier ||
-        (a.tier === TIER_EXACT ? Number(isInstalled(b.entry)) - Number(isInstalled(a.entry)) : 0) ||
-        a.index - b.index
-    )
-    .map(({ entry }) => entry)
+  for (const entry of entries) {
+    const tier = relevanceRank(entry, phrase, tokens)
+    const bucket = tier === TIER_EXACT && isInstalled(entry) ? installedExact : tiers[tier]!
+
+    bucket.push(entry)
+  }
+
+  return installedExact.concat(...tiers)
 }
 
 /** First `limit` entries sharing a category or tag with `entry`; stops early on large feeds. */

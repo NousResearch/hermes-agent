@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import receiving_bridge_home, transport_profile_of
+from gateway.session_identity import identity_of, receiving_bridge_home, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -666,6 +666,39 @@ def build_channel_continuity_note(entry: SessionEntry, source: SessionSource) ->
     )
 
 
+def session_isolation_kwargs(config: Any, source: Optional[SessionSource], served_profile_config: Any = None) -> dict:
+    """``group_sessions_per_user`` / ``thread_sessions_per_user`` for *source*'s session.
+
+    Under ``multiplex_profiles`` the runner's and the session store's ``config`` is the launch
+    profile's alone, so a served profile's own settings were ignored: its groups were split per
+    participant whatever its config.yaml said. A served profile reads the GatewayConfig the
+    multiplexer loaded for it (``served_profile_config(name)``, None for the launch profile or an
+    uncached one), keyed like ``streaming_config_for_source`` (#136972); everything else keeps
+    *config*. Every reader of these two settings goes through here so key, sender label and the
+    shared-session prompt agree.
+    """
+    if served_profile_config is not None and source is not None and getattr(config, "multiplex_profiles", False) is True:
+        identity = identity_of(source)
+        runtime = identity.runtime_profile if identity is not None else (getattr(source, "profile", None) or None)
+        own = served_profile_config(runtime) if runtime else None
+        if own is not None:
+            config = own
+    return {
+        "group_sessions_per_user": getattr(config, "group_sessions_per_user", True),
+        "thread_sessions_per_user": getattr(config, "thread_sessions_per_user", False),
+    }
+
+
+def stamp_session_isolation(config: Any) -> None:
+    """Give every platform of *config* its profile's isolation settings in ``extra`` (adapters key
+    sessions from there). ``setdefault``: a value set on the platform itself stays."""
+    for platform_config in (getattr(config, "platforms", None) or {}).values():
+        extra = getattr(platform_config, "extra", None)
+        if isinstance(extra, dict):
+            extra.setdefault("group_sessions_per_user", getattr(config, "group_sessions_per_user", True))
+            extra.setdefault("thread_sessions_per_user", getattr(config, "thread_sessions_per_user", False))
+
+
 def is_shared_multi_user_session(
     source: SessionSource, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
@@ -870,6 +903,9 @@ class SessionStore(
     def __init__(self, sessions_dir: Path, config: GatewayConfig, has_active_processes_fn=None):
         self.sessions_dir = sessions_dir
         self.config = config
+        # Set by the gateway runner: served profile name -> its loaded GatewayConfig (None for the
+        # launch profile), so session keys honour each profile's own isolation settings.
+        self.profile_config_resolver = None
         self._entries: dict[str, SessionEntry] = {}
         self._loaded = False
         # A fallback-only initial load is reconciled with state.db once the handle recovers.
@@ -1568,13 +1604,11 @@ class SessionStore(
 
 def build_session_context(
     source: SessionSource, config: GatewayConfig, session_entry: Optional[SessionEntry] = None, event: Any = None,
+    served_profile_config: Any = None,
 ) -> SessionContext:
     """Build a full session context (for system prompt injection)."""
     connected = config.get_connected_platforms()
-    shared = is_shared_multi_user_session(
-        source, group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-        thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False),
-    )
+    shared = is_shared_multi_user_session(source, **session_isolation_kwargs(config, source, served_profile_config))
     actor = event if getattr(event, "user_id", None) is not None else source
     context = SessionContext(
         source=source, connected_platforms=connected, shared_multi_user_session=shared,

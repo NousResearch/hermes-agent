@@ -21,7 +21,7 @@ from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
-from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
+from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session, session_isolation_kwargs
 from gateway.session_transcript import TranscriptReadError
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
@@ -453,8 +453,7 @@ class GatewaySessionCommandsMixin:
         """Whether *source*'s session key is shared by every participant (not per-user); mirrors
         build_session_key's isolation rules so the guards stay in lock-step with the key."""
         return is_shared_multi_user_session(
-            source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+            source, **session_isolation_kwargs(self.config, source, getattr(self, "_served_profile_config", None)))
 
     def _row_is_shared_session(self, source: SessionSource, row: dict) -> bool:
         """Whether a same-chat persisted *row* is on a shared key. The caller's own ``shared_session``

@@ -1,10 +1,10 @@
 import { DEVICE_NOT_THIS, DEVICE_REFUSED, type UserDeviceAnswer } from '@hermes/shared'
 
 import type { ScopedServerRequest } from '@/store/gateway'
-import { rememberServerRequest } from '@/store/server-requests'
+import { forgetServerRequest, hasOpenServerRequest, rememberServerRequest } from '@/store/server-requests'
 import { isThisDevice, loadUserDevice, parkDeviceConsent, userDeviceBridge } from '@/store/user-device'
 
-import { type Handler, markNeedsInput, str } from './server-request-context'
+import { declineIfSessionStopped, type Handler, markNeedsInput, str } from './server-request-context'
 
 /**
  * The `device.*` server requests: a remote agent acting on this computer. Electron main judges
@@ -50,20 +50,52 @@ const params = <T>(request: ScopedServerRequest) => request.params as unknown as
 const deviceAuthorize: Handler = ctx => {
   const { request } = ctx
 
+  if (declineIfSessionStopped(ctx)) {
+    return
+  }
+
+  // Open before the bridge round trips, so a `request.cancel` during them forgets it.
+  rememberServerRequest(request)
+
+  // Withdrawn (`request.cancel`, already forgotten) or the chat was stopped meanwhile: no card.
+  const gone = () => {
+    if (!hasOpenServerRequest(request.id)) {
+      return true
+    }
+
+    if (declineIfSessionStopped(ctx)) {
+      forgetServerRequest(request.id)
+
+      return true
+    }
+
+    return false
+  }
+
   void bridgeFor(request).then(async bridge => {
     if (!bridge) {
+      forgetServerRequest(request.id)
+
+      return
+    }
+
+    if (gone()) {
       return
     }
 
     const answer = await bridge.authorize(params(request))
 
+    if (gone()) {
+      return
+    }
+
     if (!answer.ok || !('ask' in answer.result)) {
+      forgetServerRequest(request.id)
       relay(request, answer)
 
       return
     }
 
-    rememberServerRequest(request)
     parkDeviceConsent({
       detail: str(request.params.detail),
       requestId: request.id,

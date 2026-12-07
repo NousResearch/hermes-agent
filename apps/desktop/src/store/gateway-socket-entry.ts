@@ -2,10 +2,11 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
-import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { announceCloudSignIn, cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { cloudSignInRefusalOf, offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
-import { dismissNotification } from '@/store/notifications'
+import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
 // dial the renderer still treats as in flight, or the pruner reaps the switch
@@ -160,32 +161,35 @@ export function isLegacySecondary(entry: Secondary): boolean {
   return entry.connectionId == null
 }
 
+/** A profile name as the registry keys it (blank → `default`). */
+export const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
+
 // Read connection state through a call so TS control-flow analysis doesn't
 // narrow the getter to a constant across guards (it genuinely changes).
 export const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
 /** The registry dial of *entry* (`wake`: the user's own open). A Cloud machine's refused Nous login
- *  comes back as the one typed refusal both shells share (Desktop's arrives as an IPC message) and
- *  the user's own open offers its prompt; a machine that answers retires its prompt. */
+ *  comes back as the one typed refusal both shells share (Desktop's arrives as an IPC message), and
+ *  the user's own open offers its prompt. */
 export async function dialRoute(
   getConnectionFor: NonNullable<Window['hermesDesktop']['getConnectionFor']>,
   entry: Pick<Secondary, 'connectionId' | 'profile'>,
   wake: boolean
 ): Promise<HermesConnection> {
-  const connectionId = entry.connectionId ?? ''
-
   try {
-    const connection = await getConnectionFor({ connectionId, profile: entry.profile, ...(wake && { wake }) })
-    dismissNotification(cloudSignInNoticeId(connectionId))
-
-    return connection
+    return await getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
   } catch (error) {
-    const refusal = cloudSignInRefusalOf(error)
+    throw (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
+  }
+}
 
-    if (refusal && wake && !refusal.announced) {
-      announceCloudSignIn(refusal)
-    }
+/** *entry*'s socket opened: the machine answered, so a sign-in prompt for it no longer applies (a
+ *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
+export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
+  keptRouteOpened(entry.connectionId, entry.profile)
+  const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
 
-    throw refusal ?? error
+  if ($notifications.get().some(notice => notice.id === prompt)) {
+    dismissNotification(prompt)
   }
 }

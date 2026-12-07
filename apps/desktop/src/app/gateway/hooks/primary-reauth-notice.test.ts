@@ -82,3 +82,29 @@ it('applies a saved startup reauth error on finishBootOverlay for foreground pri
   reauth.sync()
   expect(state.failDesktopBoot).toHaveBeenCalledWith(WEBAPP_LAUNCH_REQUIRED)
 })
+
+// A Cloud machine as the window's primary: its refused Nous login (Desktop's IPC message) stops the
+// automatic redials as a sign-in verdict and shows the one Sign in again prompt, not a lost connection.
+it("latches a Cloud machine's refused Nous login on the primary and offers the Nous sign-in", async () => {
+  const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
+  const stop = listenForCloudSignIn()
+  const reauth = createPrimaryReauthState({
+    isBootCompleted: () => true,
+    isCancelled: () => false,
+    markBootCompleted: vi.fn()
+  })
+  const body = JSON.stringify({
+    error: 'cloud_signin_required',
+    connection_id: 'owl',
+    detail: 'x',
+    reason: 'insufficient_scope'
+  })
+
+  const latched = reauth.recordFailure(
+    new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`)
+  )
+
+  expect(latched).toMatchObject({ connectionId: 'owl', name: 'CloudSignInRequiredError' })
+  expect($notifications.get().map(n => [n.id, n.action?.label])).toEqual([['cloud-signin:owl', 'Sign in to Nous']])
+  stop()
+})

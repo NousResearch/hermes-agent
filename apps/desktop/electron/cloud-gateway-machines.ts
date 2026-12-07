@@ -25,7 +25,8 @@ import {
   cloudAgentAccessLostError,
   cloudDiscoveryUnavailableError,
   cloudExchangeRateLimitedError,
-  cloudSignInRequiredError
+  cloudSignInRequiredError,
+  isCloudSignInRequired
 } from './cloud-auth-errors'
 import type { NativeTokenSet } from './native-oauth'
 import { parseAgentTokenResponse } from './portal-oauth'
@@ -53,6 +54,8 @@ export interface GatewayCloudMachinesDeps {
   normalizeBaseUrl: (url: string) => string
   nowMs?: () => number
   log?: (line: string) => void
+  /** True while no user asked for the request (roster polling): a refused login is not re-asked. */
+  background?: () => boolean
 }
 
 interface ListedMachine {
@@ -159,6 +162,8 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
+  /** machine id -> the sign-in refusal its last mint met (cleared by the next good mint). */
+  const refusedLogins = new Map<string, unknown>()
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
@@ -242,14 +247,30 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       throw cloudDiscoveryUnavailableError()
     }
 
+    // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
+    // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
+    const parked = refusedLogins.get(machineId)
+
+    if (parked && deps.background?.()) {
+      throw parked
+    }
+
     const path = `/api/cloud/agents/${encodeURIComponent(machineId)}/token?account=${encodeURIComponent(ids.accountId)}`
     let body: any
 
     try {
       body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
     } catch (error) {
-      throw classifyGatewayMintError(error, ids)
+      const classified = classifyGatewayMintError(error, ids)
+
+      if (isCloudSignInRequired(classified)) {
+        refusedLogins.set(machineId, classified)
+      }
+
+      throw classified
     }
+
+    refusedLogins.delete(machineId)
 
     return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
   }

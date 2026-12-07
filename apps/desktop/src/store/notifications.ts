@@ -1,8 +1,8 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
-import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { announceCloudSignIn, cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
@@ -426,16 +426,10 @@ export function notifyError(
 ): string {
   // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
   // Webapp's typed): the toast is that prompt, never a second one beside it.
-  const refusal = cloudSignInRefusalOf(error)
+  const refusal = offerCloudSignInRefusal(error)
 
-  if (refusal) {
-    if (!refusal.announced) {
-      announceCloudSignIn(refusal)
-    }
-
-    if (refusal.announced) {
-      return cloudSignInNoticeId(refusal.connectionId)
-    }
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
   }
 
   const readable = readableError(error, fallback)

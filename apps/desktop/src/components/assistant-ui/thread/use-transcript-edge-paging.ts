@@ -1,9 +1,7 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import type { Animation } from 'use-stick-to-bottom'
 
 import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
 
-import { threadJumpAnimation } from './jump-scroll'
 import {
   BOTTOM_EDGE_PX,
   resolveShowEarlierAction,
@@ -53,11 +51,10 @@ interface TranscriptEdgePagingOptions {
   loadSettledRef: MutableRefObject<boolean>
   restoreFromBottomRef: MutableRefObject<number | null>
   cancelRestoreRef: MutableRefObject<(() => void) | null>
-  jumpRestoreRef: MutableRefObject<((animation: Animation) => void) | null>
   stopScroll: () => void
   showEarlier: () => void
   expandNewerWindow: () => void | Promise<boolean>
-  returnToLatest: () => void
+  requestToLatest: () => void
   /** Called before a newer page is requested: pin the rows the reader has mounted. */
   onNewerRequested: () => void
 }
@@ -134,11 +131,10 @@ export function useTranscriptEdgePaging({
   loadSettledRef,
   restoreFromBottomRef,
   cancelRestoreRef,
-  jumpRestoreRef,
   stopScroll,
   showEarlier,
   expandNewerWindow,
-  returnToLatest,
+  requestToLatest,
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
@@ -195,12 +191,11 @@ export function useTranscriptEdgePaging({
         return false
       }
 
-      returnToLatest()
-      jumpRestoreRef.current?.(threadJumpAnimation())
+      requestToLatest()
 
       return true
     },
-    [isHistorical, jumpRestoreRef, newerAvailable, returnToLatest]
+    [isHistorical, newerAvailable, requestToLatest]
   )
 
   // Page the focused transcript explicitly. Browser-default PageUp/PageDown

@@ -165,6 +165,14 @@ const PARKED_OFFSET_MAX_PAGES = 96
 
 // A reader parked this long has stopped scrolling past the composer; bring it back.
 const COMPOSER_UNDIM_AFTER_STALL_MS = 5000
+/** Keys that mean "take the viewport back" mid-jump. */
+const SMOOTH_JUMP_TAKEOVER_KEYS: Record<string, true> = {
+  ' ': true,
+  ArrowUp: true,
+  Home: true,
+  PageUp: true,
+  Spacebar: true
+}
 
 export const transcriptBackfillFrameCount = (
   firstPaint = FIRST_PAINT_BUDGET,
@@ -579,21 +587,123 @@ function useThreadScrollTarget(isHistorical: boolean): GetTargetScrollTop {
   }, [])
 }
 
+function useThreadSessionScrollId(sessionId: string | null): string | null {
+  const surfaceId = useComposerSurfaceId()
+
+  return sessionId ?? surfaceId
+}
+
+function useThreadJumpStarter({
+  jumpRestoreRef,
+  scrollToBottomUnlessSelecting
+}: {
+  jumpRestoreRef: React.MutableRefObject<((animation: Animation) => unknown) | null>
+  scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
+}) {
+  // Non-zero while a smooth jump owns the viewport. Used to suppress the
+  // restore ResizeObserver pin and to distinguish the spring's own scroll
+  // frames from a user takeover. Cleared when the jump promise settles.
+  const smoothJumpRef = useRef(0)
+
+  const startJump = useCallback(
+    (animation: Animation) => {
+      const instant = animation === 'instant'
+      const token = instant ? 0 : smoothJumpRef.current + 1
+
+      if (!instant) {
+        smoothJumpRef.current = token
+      }
+
+      const result = jumpRestoreRef.current
+        ? jumpRestoreRef.current(animation)
+        : scrollToBottomUnlessSelecting({ animation })
+
+      if (instant) {
+        return
+      }
+
+      if (!(result instanceof Promise)) {
+        if (smoothJumpRef.current === token) {
+          smoothJumpRef.current = 0
+        }
+
+        return
+      }
+
+      void result.finally(() => {
+        if (smoothJumpRef.current === token) {
+          smoothJumpRef.current = 0
+        }
+      })
+    },
+    [jumpRestoreRef, scrollToBottomUnlessSelecting]
+  )
+
+  return { smoothJumpRef, startJump }
+}
+
+function useThreadJumpToLatest({
+  isHistorical,
+  returnToLatest,
+  startJump
+}: {
+  isHistorical: boolean
+  returnToLatest?: () => void
+  startJump: (animation: Animation) => void
+}): () => void {
+  const pendingAnimationRef = useRef<Animation | null>(null)
+  const takePendingAnimation = useCallback(() => {
+    const animation = pendingAnimationRef.current
+    pendingAnimationRef.current = null
+
+    return animation
+  }, [])
+
+  const requestJump = useCallback(() => {
+    const animation = threadJumpAnimation()
+
+    if (isHistorical) {
+      // returnToLatest only queues a React selection change. Running the spring
+      // in this tick would measure the historical page, whose targetScrollTop
+      // pins to the current offset, so the library would abort on frame 0 as an
+      // instant jump. Defer until the live tail actually commits.
+      pendingAnimationRef.current = animation
+      returnToLatest?.()
+
+      return
+    }
+
+    startJump(animation)
+  }, [isHistorical, returnToLatest, startJump])
+
+  useEffect(() => {
+    if (isHistorical || pendingAnimationRef.current == null) {
+      return
+    }
+
+    const animation = takePendingAnimation()
+
+    if (animation != null) {
+      startJump(animation)
+    }
+  }, [isHistorical, startJump, takePendingAnimation])
+
+  return requestJump
+}
+
 function useThreadBottomFollow({
   isAtBottom,
   isHistorical,
-  jumpRestoreRef,
   paneVisible,
-  returnToLatest,
+  requestToLatest,
   scrollRef,
   scrollSessionId,
   scrollToBottomUnlessSelecting
 }: {
   isAtBottom: boolean
   isHistorical: boolean
-  jumpRestoreRef: React.MutableRefObject<((animation: Animation) => void) | null>
   paneVisible: boolean
-  returnToLatest?: () => void
+  requestToLatest: () => void
   scrollRef: React.RefObject<HTMLElement | null>
   scrollSessionId: string | null
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown
@@ -635,21 +745,8 @@ function useThreadBottomFollow({
   // the armed-restore path and the plain path use the same spring; reduced
   // motion still jumps instantly.
   useEffect(
-    () =>
-      onScrollToBottomRequest(() => {
-        if (isHistorical) {
-          returnToLatest?.()
-        }
-
-        const animation = threadJumpAnimation()
-
-        if (jumpRestoreRef.current) {
-          jumpRestoreRef.current(animation)
-        } else {
-          void scrollToBottomUnlessSelecting({ animation })
-        }
-      }, scrollSessionId),
-    [isHistorical, jumpRestoreRef, returnToLatest, scrollSessionId, scrollToBottomUnlessSelecting]
+    () => onScrollToBottomRequest(requestToLatest, scrollSessionId),
+    [requestToLatest, scrollSessionId]
   )
 
   // Waking from display: hidden (HUD mode hides the main window; OS hide does
@@ -888,7 +985,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const [restoreGrowTick, setRestoreGrowTick] = useState(0)
   const windowRequestRef = useRef<object | null>(null)
   const windowCommitRef = useRef<string | null>(null)
-  const jumpRestoreRef = useRef<((animation: Animation) => void) | null>(null)
+  const jumpRestoreRef = useRef<((animation: Animation) => unknown) | null>(null)
+  const { smoothJumpRef, startJump } = useThreadJumpStarter({ jumpRestoreRef, scrollToBottomUnlessSelecting })
+  const requestToLatest = useThreadJumpToLatest({ isHistorical, returnToLatest, startJump })
   const isRunning = useAuiState(s => s.thread.isRunning)
   // Read by the resize-pin callback so a turn boundary doesn't rebuild its
   // scroll listener and ResizeObserver.
@@ -1036,15 +1135,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     ? 'pt-[calc(var(--titlebar-height)+0.75rem)]'
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
-  const surfaceId = useComposerSurfaceId()
-  const scrollSessionId = sessionId ?? surfaceId
+  const scrollSessionId = useThreadSessionScrollId(sessionId)
 
   useThreadBottomFollow({
     isAtBottom,
     isHistorical,
-    jumpRestoreRef,
     paneVisible,
-    returnToLatest,
+    requestToLatest,
     scrollRef,
     scrollSessionId,
     scrollToBottomUnlessSelecting
@@ -1299,6 +1396,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       const previous = lastRestoreMetrics
       lastRestoreMetrics = next
 
+      // A smooth jump owns scrollTop through the library's spring. Pinning
+      // here would teleport past the animation; the library's own resize
+      // follow takes over once the jump settles.
+      if (smoothJumpRef.current > 0) {
+        return
+      }
+
       // ResizeObserver runs before paint; waiting for the next settle rAF
       // exposes a frame at the old offset when deferred markdown grows.
       // Once settled, only a transcript-row height change may re-pin — for a
@@ -1358,18 +1462,53 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
     }
 
-    // A position neither this effect nor use-stick-to-bottom produced is the
-    // user's (scrollbar drag, rail jump, find-in-page reveal) and ends the
-    // restore like wheel input does — otherwise the next ResizeObserver tick
-    // would rewrite scrollTop over a genuine scroll. Once cancelled, skip the
-    // scrollHeight read on every future scroll frame.
+    // While the spring writes scrollTop, the browser reports each downward step
+    // as a scroll event. That is our animation, not the user; cancelling restore
+    // on frame 1 would drop resize protection for the rest of the jump. An
+    // upward move is a genuine takeover (wheel/touch/key/scrollbar) and still
+    // cancels — the library's own scroll handler stops the animation too.
+    let lastObservedScrollTop = el.scrollTop
+
     const onScroll = () => {
+      const nextScrollTop = el.scrollTop
+      const previousScrollTop = lastObservedScrollTop
+      lastObservedScrollTop = nextScrollTop
+
       if (!restoreActive) {
         return
       }
 
-      if (el.scrollTop === ownScrollTop || el.scrollTop === threadScrollTargetTop(target, el)) {
+      if (nextScrollTop === ownScrollTop || nextScrollTop === threadScrollTargetTop(target, el)) {
         return
+      }
+
+      if (smoothJumpRef.current > 0 && nextScrollTop >= previousScrollTop) {
+        return
+      }
+
+      cancelRestore()
+    }
+
+    const onPointerDown = () => {
+      if (smoothJumpRef.current > 0) {
+        stopScroll()
+      }
+
+      cancelRestore()
+    }
+
+    const onTouchStart = () => {
+      if (smoothJumpRef.current === 0) {
+        return
+      }
+
+      stopScroll()
+      cancelRestore()
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (smoothJumpRef.current > 0 && SMOOTH_JUMP_TAKEOVER_KEYS[event.key]) {
+        stopScroll()
       }
 
       cancelRestore()
@@ -1388,9 +1527,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
       // The library owns scrollTop for a smooth jump — writing the target here
       // would be the snap this control is meant to avoid. An instant jump (the
-      // reduced-motion fallback) still pins synchronously.
+      // reduced-motion fallback) still pins synchronously. Once the spring
+      // settles, late growth re-pins instantly like any other automatic follow.
       applyRestoreRef.current = () => {
-        if (instant) {
+        if (instant || smoothJumpRef.current === 0) {
           applyTarget(el)
         } else {
           void scrollToBottomUnlessSelecting({ animation })
@@ -1404,16 +1544,20 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
 
       if (contentRef.current) {
+        // Observe below starts from the CURRENT metrics: a stale pre-jump
+        // measurement would make the first callback look like growth and snap.
+        lastRestoreMetrics = restoreResizeMetrics()
         resizeObserver.observe(contentRef.current)
       }
 
-      void scrollToBottomUnlessSelecting({ animation })
+      return scrollToBottomUnlessSelecting({ animation })
     }
 
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('scroll', onScroll, { passive: true })
-    el.addEventListener('pointerdown', cancelRestore, { passive: true })
-    el.addEventListener('keydown', cancelRestore)
+    el.addEventListener('pointerdown', onPointerDown, { passive: true })
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('keydown', onKeyDown)
 
     return () => {
       cancelRestoreRef.current = null
@@ -1422,8 +1566,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       jumpRestoreRef.current = null
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('scroll', onScroll)
-      el.removeEventListener('pointerdown', cancelRestore)
-      el.removeEventListener('keydown', cancelRestore)
+      el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('keydown', onKeyDown)
       cancelAnimationFrame(rafId)
       releaseSwitching()
       record()
@@ -1436,6 +1581,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     scrollStorageKey,
     scrollToBottomUnlessSelecting,
     sessionKey,
+    smoothJumpRef,
     stopScroll
   ])
 
@@ -1558,11 +1704,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     loadSettledRef,
     restoreFromBottomRef,
     cancelRestoreRef,
-    jumpRestoreRef,
     stopScroll,
     showEarlier,
     expandNewerWindow,
-    returnToLatest,
+    requestToLatest,
     onNewerRequested: pinFirstMountedRow
   })
 

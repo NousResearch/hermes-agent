@@ -548,6 +548,10 @@ it('lays the Agents header out as title, description, then one wrapping actions 
     'Every agent on this device and the machines you connect. Open one to see and change its settings.'
   )
 
+  // Three actions opt this header into the wider 760px stack (portal-page-header.css); every other
+  // page header stacks only below 520px so Settings Home and Command Center stay inline on desktop.
+  expect(header.className).toContain('agent-directory-header')
+
   // Source order is the compact stack's paint order (portal-page-header.css, `portal-header` query):
   // the H1 takes its own full-width row, the description follows, and the actions come last.
   expect(heading.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

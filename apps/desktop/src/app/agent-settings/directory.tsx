@@ -311,7 +311,12 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   if (failed) {
     return (
       <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
-        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
+        <PageHeader
+          actions={headerActions}
+          className="agent-directory-header"
+          description={frame.agentsDescription}
+          title={t.profiles.title}
+        />
         <RosterFailure error={failed.error} onRetry={retry} />
       </Panel>
     )
@@ -327,7 +332,12 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   return (
     <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
       <div className="agent-directory-scroll" data-scrolls="">
-        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
+        <PageHeader
+          actions={headerActions}
+          className="agent-directory-header"
+          description={frame.agentsDescription}
+          title={t.profiles.title}
+        />
         {agents.length >= SEARCH_FROM && (
           <SearchField
             aria-label={t.profiles.title}

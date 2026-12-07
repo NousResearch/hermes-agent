@@ -133,12 +133,14 @@
   gap: 0.5rem;
 }
 
-/* Narrow pane (a phone window, or any page beside the sidebar): the H1 gets its own full-width row,
+/* Every page stacks its title block once the pane is narrower than a phone column. The threshold
+   sits below Global Settings' 584px inner column, so Settings Home and Command Center keep their
+   H1, search and segmented control inline on desktop windows. The H1 gets its own full-width row,
    the description follows, and the actions take the next row at the inline start, wrapping by
    themselves. The DOM order is already title → description → actions, so the visual order needs no
-   reordering and screen readers read the same order. Above 760px the two-column H1 row above holds:
+   reordering and screen readers read the same order. Above 520px the two-column H1 row above holds:
    the title and the actions share one line with the description under them. */
-@container portal-header (max-width: 760px) {
+@container portal-header (max-width: 520px) {
   :where(:root[data-shell='portal']) .portal-page-header-title {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
@@ -172,6 +174,28 @@
   }
 
   :where(:root[data-shell='portal']) .portal-page-header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-top: 1rem;
+  }
+}
+
+/* The Agents directory carries three actions (Add section, Import agent from file…, Create agent):
+   roughly 520px of non-shrinking buttons on the H1's row. It therefore stacks from 760px, keeping
+   the H1 full-width with room to spare, while every other page keeps the inline row above 520px.
+   `agent-directory-header` is the opt-in directory.tsx puts on its PageHeader. */
+@container portal-header (max-width: 760px) {
+  :where(:root[data-shell='portal'])
+    .portal-page-header.agent-directory-header
+    .portal-page-header-title {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'title'
+      'description'
+      'actions';
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-header.agent-directory-header .portal-page-header-actions {
     flex-wrap: wrap;
     justify-content: flex-start;
     margin-top: 1rem;

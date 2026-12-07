@@ -113,8 +113,9 @@ def _send_notice_now(notice_id: str) -> None:
     def send(job, text, for_failure):
         # The notice's own key, not the run's: a restart-safe worker re-queues a send keyed by the
         # run's execution id, which already holds the refused output. A script job has no run
-        # session to file into the Inbox, so nothing needs the run's id here.
-        job = dict(job, execution_id=notice_id)
+        # session to file into the Inbox, so nothing needs the run's id here. Set on drain's own
+        # (transient) row dict: drain reads the suppression flag back from it.
+        job["execution_id"] = notice_id
         error = scheduler._deliver_result(job, text, for_failure=for_failure)
         # A notice every target hid (warning notifications off) is a disposition, not an alert.
         if not error and not job.get("_notification_all_targets_suppressed"):

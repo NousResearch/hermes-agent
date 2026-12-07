@@ -288,21 +288,20 @@ def _run_worker_turns(agent, frame, history):
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    code, last_output = 1, ''
+    code, output = 1, ''
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
         if isinstance(result, dict):
-            # Redact before the tail cut: a cut through a PEM header or a token prefix
-            # leaves a body the redactor no longer recognises.
+            # Redact before either output cut; a partial credential may no longer match.
             from hermes_cli import kanban_db as kb
-            last_output = kb.redact_review_value(str(result.get('final_response') or ''))[-500:]
+            output = kb.redact_review_value(str(result.get('final_response') or '')).strip()
         return result
     except Exception as exc:
         code = turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc))
         raise
     finally:
-        _record_worker_result(context, code, last_output)
+        _record_worker_result(context, code, output)
 
 
 def record_start_failure(frame, exc):
@@ -315,7 +314,16 @@ def record_start_failure(frame, exc):
     _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '')
 
 
-def _record_worker_result(context, code, last_output):
+def _bounded_unfiled_reply(output):
+    cap = 3500
+    if len(output) <= cap:
+        return output
+    marker = '\n[middle omitted]\n'
+    front = (cap - len(marker)) // 2
+    return output[:front] + marker + output[-(cap - len(marker) - front):]
+
+
+def _record_worker_result(context, code, output):
     _TURNS_DONE.set()
     import os
     from hermes_cli.kanban_db_connect import connect_closing
@@ -324,9 +332,16 @@ def _record_worker_result(context, code, last_output):
         if _bound_worker_matches(conn, context):
             # Closing a run clears its claim/PID and replaces metadata; keep the
             # result in the immutable attempt event stream instead.
-            kb._append_event(conn, context['task_id'], 'worker_result',
-                {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-                 'last_output': last_output}, run_id=context['run_id'])
+            result = {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
+                      'last_output': output[-500:]}
+            # A formal handoff already has its own summary. Keep a larger reply only for a
+            # successful turn still holding its exact claim and therefore missing that handoff.
+            if code == 0 and len(output) > 500 and conn.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND status='running' AND current_run_id=? AND claim_lock=?",
+                (context['task_id'], context['run_id'], context['claim_lock']),
+            ).fetchone():
+                result['unfiled_reply'] = _bounded_unfiled_reply(output)
+            kb._append_event(conn, context['task_id'], 'worker_result', result, run_id=context['run_id'])
 
 
 def record_worker_loss(policy, reason, *, pid=None, bound=False):

@@ -969,7 +969,7 @@ def _log_noise_prefixes() -> tuple[str, ...]:
     return ("session_id:", "Query:", t("cli.chat.initializing_agent"))
 
 
-def _worker_final_output(task_id: str, board: Optional[str] = None, *, limit: int = 400) -> str:
+def _worker_final_output(task_id: str, board: Optional[str] = None) -> str:
     """Best-effort read of a dead worker's last printed text, for the board diagnostic.
 
     A ``chat -q`` worker's stdout/stderr are redirected to its per-task log
@@ -999,7 +999,7 @@ def _worker_final_output(task_id: str, board: Optional[str] = None, *, limit: in
         ln = _LOG_CHROME.sub("", ln).strip()
         if ln and not ln.startswith(_log_noise_prefixes()):
             lines.append(ln)
-    return " ".join(lines)[-limit:]
+    return " ".join(lines)[-400:]
 
 
 @dataclass
@@ -1013,7 +1013,6 @@ class _DeadWorker:
     event_payload: dict
     protocol_violation: bool = False
     rate_limited: bool = False
-    summary: Optional[str] = None  # run summary: a clean exit's final text, the hand-off it never filed
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
@@ -1027,21 +1026,18 @@ class _DeadWorker:
 
 def _classify_dead_worker(
     pid: int, claimer: Optional[str], exit_code=None, *, task_id: Optional[str] = None,
-    board: Optional[str] = None,
+    board: Optional[str] = None, last_output: Optional[str] = None,
 ) -> _DeadWorker:
-    """Map a dead worker's reaped exit status to its reclaim bookkeeping.
+    """Book the exit with a short diagnostic, preferring the exact run's reply.
 
-    A crash or clean exit carries the worker's last output (``worker_output``; its last 400 chars
-    go in the error text) so the board and retry worker see WHY; a clean exit also keeps it whole
-    (<= 3500 chars, under the 4000-byte log tail) as the run summary. Rate-limited requeues need neither.
+    An empty managed reply is still authoritative; don't fill it from the shared log.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
     if task_id and not dead.rate_limited:
-        worker_output = _worker_final_output(task_id, board=board, limit=3500 if dead.protocol_violation else 400)
+        worker_output = last_output.strip()[-400:] if last_output is not None else _worker_final_output(task_id, board=board)
         if worker_output:
-            dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output[-400:]!r}"
+            dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
             dead.event_payload["worker_output"] = worker_output
-            dead.summary = f"[recovered from worker log, not filed via kanban_*] {worker_output}" if dead.protocol_violation else None
     return dead
 
 
@@ -1140,7 +1136,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             "WHERE status = 'running' AND worker_pid IS NOT NULL"
         ).fetchall()
         host_prefix = _kb._host_prefix()
-        from hermes_cli.kanban_owner_recovery import apply_attempt_note, managed_run_exit_code, owner_reclaim_blocked
+        from hermes_cli.kanban_owner_recovery import apply_attempt_note, managed_run_result, owner_reclaim_blocked
         for row in rows:
             lock = row["claim_lock"] or ""
             if not lock.startswith(host_prefix):
@@ -1158,10 +1154,14 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 continue
 
             pid = int(row["worker_pid"])
-            # A managed run's authority-recorded exit (its bound interpreter's, under this claim).
-            exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
-            dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board)
+            result = managed_run_result(conn, row["id"], pid, row["claim_lock"])
+            output = str(result.get("last_output") or "") if result else None
+            dead = _classify_dead_worker(pid, row["claim_lock"], result.get("exit_code"),
+                                         task_id=row["id"], board=board, last_output=output)
             apply_attempt_note(conn, row["id"], pid, dead)
+            raw_reply = result.get("unfiled_reply")
+            reply = (raw_reply if isinstance(raw_reply, str) else output or "").strip()
+            summary = f"[recovered reply, not a formal Kanban handoff]\n{reply}" if dead.protocol_violation and reply else None
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1176,7 +1176,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             run_id = _kb._end_run(
                 conn, row["id"],
                 outcome=dead.run_outcome, status=dead.run_outcome,
-                summary=dead.summary,
+                summary=summary,
                 error=dead.error_text,
                 metadata=dict(dead.event_payload),
             )

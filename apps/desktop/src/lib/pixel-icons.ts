@@ -60,6 +60,7 @@ export const TABLER_PIXEL = {
   Copy: 'copy',
   CopyIcon: 'copy',
   CornerDownLeft: 'corner-down-left',
+  CornerDownRight: 'corner-down-right', // branched chat title marker (3159:10935)
   Cpu: 'cpu',
   CreditCard: 'credit-card',
   Database: 'database',
@@ -442,6 +443,7 @@ export const RTL_MIRRORED: ReadonlySet<PixelIconName> = new Set<PixelIconName>([
   'chevron-left',
   'chevron-right',
   'corner-down-left',
+  'corner-down-right',
   'corner-up-left',
   'forward',
   'redo',

@@ -15,14 +15,19 @@ from urllib.parse import unquote, urlsplit
 
 from agent import redact
 
+_WORD_CHUNK_RE = re.compile(r"[a-z]{1,20}|[0-9]{1,4}")
+
 
 def _reads_as_words(token: str) -> bool:
-    """True when every separator-delimited chunk is a lowercase word or a number (``sk-hynix-
-    earnings-2026-12-04``). Any chunk mixing letters and digits or carrying a capital is key
-    material, so a key with separators inserted every few characters (``sk-proj-Zx9Qm2-Lp7Wv4-…``)
-    or a UUID-bodied Langfuse key (``sk-lf-1b2c3d4e-…``) is still refused."""
-    return all(chunk.isdigit() or (chunk.isalpha() and chunk.islower())
-               for chunk in re.split(r"[^A-Za-z0-9]+", token) if chunk)
+    """True when the body after ``sk-`` is two or more separated chunks, each a lowercase word
+    (<= 20 letters) or a short number (<= 4 digits), at least one of them a word
+    (``sk-hynix-earnings-2026-12-04``). A separator-free run (``sk-xlyzwqpkmj``,
+    ``sk-123456789012``), a chunk mixing letters and digits or carrying a capital
+    (``sk-proj-Zx9Qm2-Lp7Wv4-…``, the UUID-bodied ``sk-lf-1b2c3d4e-…``) and an all-number body
+    (``sk-1234-5678-9012-3456``) are key material."""
+    chunks = [c for c in re.split(r"[-_.]", token[3:]) if c]
+    return (len(chunks) >= 2 and any(c.isalpha() for c in chunks)
+            and all(_WORD_CHUNK_RE.fullmatch(c) for c in chunks))
 
 
 @functools.lru_cache(maxsize=4)

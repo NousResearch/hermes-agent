@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -81,10 +82,46 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_warn_after": ("warn_after", "exact_failure"),
     "same_tool_failure_warn_after": ("warn_after", "same_tool_failure"),
     "no_progress_warn_after": ("warn_after", "idempotent_no_progress"),
+    "near_identical_warn_after": ("warn_after", "near_identical_no_progress"),
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
+    "near_identical_block_after": ("hard_stop_after", "near_identical_no_progress"),
 }
+
+# Near-identical (token-overlap) streak: the exact-match detectors above are defeated by a model
+# that reshuffles a shell command (`export X; cmd` vs `cmd && export X`) or watches a trivially
+# drifting result (`CHANGED:47/47` -> `CHANGED:48/48`) — it re-ran the same terminal command 200+
+# times until the iteration budget with no byte-identical pair in sight. Compare token SETS
+# instead: calls to one tool whose ARGS and RESULT both overlap at least this much are one
+# non-progressing loop. Both sides must match so a sweep over N distinct records (similar args,
+# different results) is never flagged.
+NEAR_IDENTICAL_ARGS_JACCARD = 0.8
+NEAR_IDENTICAL_RESULT_JACCARD = 0.9
+# On a short command one decoration swap (adding `2>/dev/null`, `| head`) drops plain Jaccard under
+# the args threshold even though every meaningful token still matches, so below this many tokens
+# containment (intersection / smaller set) is allowed to satisfy the args test.
+NEAR_IDENTICAL_SHORT_ARGS_TOKENS = 6
+_NEAR_IDENTICAL_CONTAINMENT_MIN_TOKENS = 3  # 1-2 token args are too small for containment to mean anything
+_IDENTIFIER_MIN_CHARS = 8  # a differing token this long containing a digit = a record id, not a rephrase
+_NEAR_IDENTICAL_WINDOW_SLACK = 4  # window = block_after + slack; how many off-pattern calls a loop may contain
+_NEAR_IDENTICAL_RESULT_WINDOW_CHARS = 4000
+_NEAR_IDENTICAL_TOKEN_RE = re.compile(r"[^a-z0-9_#]+")
+_DIGIT_RUN_RE = re.compile(r"\d+")
+# Shell decoration a reworded command varies without changing what it does. Token sets already ignore
+# ordering, so `&&` vs newline needs nothing here; the rest are dropped before tokenising so they stop
+# diluting the overlap. Deliberately narrow: only pure no-ops (`; true`, `|| true`), truncation
+# (`| head`/`| tail`/`| cat`), redirects, and the `echo EXIT:$?` tail seen in the motivating session.
+_SHELL_DECORATION_RES = (
+    re.compile(r"\d*>>?&\d+"),                             # 2>&1, >&2
+    re.compile(r"\d*>>?\s*/dev/null"),                      # 2>/dev/null, > /dev/null
+    re.compile(r"\|+\s*(?:head|tail)\b(?:\s+-n?\s*\d+)?"),  # | head, | head -20, | tail -n 5
+    re.compile(r"\|+\s*cat\b"),
+    re.compile(r"\|\|?\s*true\b"),                          # || true
+    re.compile(r";\s*true\b"),
+    re.compile(r"echo\s+exit:\s*\$\?"),                     # echo EXIT:$?
+    re.compile(r"echo\s+\$\?"),
+)
 
 # Per-turn caps on runaway-prone tools (counters reset in reset_for_turn).
 _DEFAULT_MAX_WEB_SEARCHES_PER_TURN = 50
@@ -139,6 +176,10 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    # Near-identical (token-overlap) streak on one tool; wider than exact so a genuine
+    # edit -> re-run -> different-output cycle (which changes the result set) never trips it.
+    near_identical_warn_after: int = 4
+    near_identical_block_after: int = 8
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -167,12 +208,15 @@ class ToolCallGuardrailConfig:
 class IdenticalCallObservation:
     """``notice`` is appended after the result, ``stub`` replaces a byte-identical duplicate result;
     ``kind`` names the detector behind the notice (``identical_call_streak`` / ``identical_cycle``);
-    ``steer`` is set once the streak or cycle reaches the steer threshold."""
+    ``steer`` is set once the streak or cycle reaches the steer threshold; ``halt`` is set by a
+    detector that can only stop the loop by ending the turn (the near-identical breaker on a
+    platform with hard stops enabled)."""
 
     notice: str | None = None
     stub: str | None = None
     kind: str | None = None
     steer: ToolGuardrailDecision | None = None
+    halt: ToolGuardrailDecision | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +342,16 @@ _DECISION_MESSAGES: dict[str, str] = {
         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
         "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
     ),
+    "near_identical_call_streak_warning": (
+        "{tool_name} has been called {count} times with near-identical arguments returning "
+        "near-identical results. Rephrasing the same command is not progress; act on the result you "
+        "already have or change approach."
+    ),
+    "near_identical_call_streak_halt": (
+        "Stopped {tool_name}: {count} calls in a row had near-identical arguments and returned "
+        "near-identical results. This is a loop. Stop re-running it; act on the result already "
+        "provided or change strategy."
+    ),
     "loop_web_search_cap": (
         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
         "This looks like a runaway search loop. Work with the results you already have and give the user your answer."
@@ -371,6 +425,11 @@ class ToolCallGuardrailController:
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
         self._call_history: deque[tuple[ToolCallSignature, str, bool]] = deque(maxlen=_STALL_GUARD_CYCLE_HISTORY)
+        # Near-identical window (see NEAR_IDENTICAL_ARGS_JACCARD): the last calls on any tool as
+        # (tool, signature, args tokens, result tokens).
+        self._near_window: deque[tuple[str, ToolCallSignature, frozenset[str], frozenset[str]]] = deque(
+            maxlen=self.config.near_identical_block_after + _NEAR_IDENTICAL_WINDOW_SLACK,
+        )
         # tool_call_id -> spillover path, so a stub referencing a persisted-output preview can't dangle.
         self._persisted_result_paths: dict[str, str] = {}
         self._turn_web_search_count = 0
@@ -554,6 +613,7 @@ class ToolCallGuardrailController:
 
         notice = kind = None
         steer = None
+        halt = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice, kind = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name), "identical_call_streak"
             # The no-progress steer in before_call only covers idempotent_tools; this streak is
@@ -577,6 +637,20 @@ class ToolCallGuardrailController:
                 if laps >= self.config.no_progress_block_after:
                     steer = self._steer("identical_cycle_steer", tool_name, laps, signature, period=period)
 
+        # A reworded repeat is invisible to every detector above: shuffle a command's shell
+        # decoration or let its output drift and no two calls are ever byte-identical, so the loop
+        # runs to the iteration budget. Compare argument and result token SETS instead.
+        near_decision = self._observe_near_identical(
+            tool_name, _coerce_args(args), result if is_plain_str else None, signature,
+        )
+        if near_decision is not None:
+            # The halt must not be swallowed by a notice already on this result: in a loop the
+            # identical-call streak notice fires first, and the halt is the part that stops it.
+            if near_decision.should_halt:
+                halt = near_decision
+            if notice is None:
+                notice = f"[hermes note: {near_decision.message}]"
+
         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
         # duplicated effect, not progress. The refusing steer itself lives in before_call.
         success_count = self._successful_streak_count if signature == self._successful_streak_sig else 0
@@ -589,7 +663,7 @@ class ToolCallGuardrailController:
             stub = self._build_result_reference_stub(tool_name, args)
         if steer is not None:
             notice = toolguard_note(steer)  # the steer supersedes the advisory notice it escalates
-        return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer)
+        return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer, halt=halt)
 
     def _detect_identical_cycle(self) -> tuple[int, int] | None:
         """Detect a repeating identical-call cycle ending at the latest observed call.
@@ -623,6 +697,51 @@ class ToolCallGuardrailController:
                     continue
                 # A constant sub-cycle would already have fired at a smaller period.
                 return period, laps
+        return None
+
+    def _observe_near_identical(
+        self, tool_name: str, args: Mapping[str, Any], result: str | None, signature: ToolCallSignature,
+    ) -> ToolGuardrailDecision | None:
+        """Advance the near-identical window; return a warn/halt decision when it crosses a threshold.
+
+        ``count`` = this call plus every call in the retained window on the SAME tool whose args token
+        set overlaps at >= NEAR_IDENTICAL_ARGS_JACCARD and result token set at >= NEAR_IDENTICAL_RESULT_JACCARD.
+        A window (not a consecutive streak) so a loop survives the model decorating one iteration with
+        `echo EXIT:$?`. Args are compared with shell decoration stripped and, on short commands, with
+        containment instead of Jaccard (see ``_args_overlap``). A landed file edit clears the window
+        (edit -> re-run is progress). Pollers are exempt (an unchanged poll is progress). Non-string
+        results are never counted.
+
+        This is the one repeated-call detector that can end the turn, and only where hard stops are
+        enabled (unattended surfaces): the others steer, and they can afford to, because they key on
+        byte-identical args that `before_call` can refuse. A reworded repeat defeats every steer, so
+        without the halt it runs until the iteration budget.
+        """
+        if file_mutation_result_landed(tool_name, result):
+            # An edit that landed makes the next re-run a new experiment.
+            self._near_window.clear()
+            return None
+        if result is None or is_stall_guard_repeatable(tool_name):
+            return None
+        args_tokens = _token_set(_strip_shell_decorations(" ".join(_leaf_strings(args))))
+        result_tokens = _token_set(result[:_NEAR_IDENTICAL_RESULT_WINDOW_CHARS], fold_digits=True)
+        # Byte-identical args are the exact streak's business (and a poll shape upstream allows when the
+        # result drifts); this window counts REPHRASED calls — rewording a command is not waiting on it.
+        count = 1 + sum(
+            1 for prev_tool, prev_sig, prev_args, prev_result in self._near_window
+            if prev_tool == tool_name
+            and prev_sig != signature
+            and _args_overlap(args_tokens, prev_args) >= NEAR_IDENTICAL_ARGS_JACCARD
+            and not _differs_by_identifier(args_tokens, prev_args)
+            and _jaccard(result_tokens, prev_result) >= NEAR_IDENTICAL_RESULT_JACCARD
+        )
+        self._near_window.append((tool_name, signature, args_tokens, result_tokens))
+        if self.config.hard_stop_enabled and count >= self.config.near_identical_block_after:
+            if self._halt_decision is None:
+                return self._decide("halt", "near_identical_call_streak_halt", tool_name, count, signature)
+            return None
+        if self.config.warnings_enabled and count >= self.config.near_identical_warn_after:
+            return self._decide("warn", "near_identical_call_streak_warning", tool_name, count, signature)
         return None
 
     def record_persisted_result(self, tool_call_id: str, file_path: str) -> None:
@@ -784,6 +903,65 @@ def _result_hash(result: str | None, tool_name: str = "") -> str:
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
     return _sha256(_canonical_json(parsed))
+
+
+def _token_set(text: str, *, fold_digits: bool = False) -> frozenset[str]:
+    """Lowercase alphanumeric tokens of ``text``; order and punctuation are what a reshuffled command varies.
+    ``fold_digits`` collapses every digit run to ``#`` so a counter that ticks (``47/47`` -> ``48/48``) reads as unchanged."""
+    if fold_digits:
+        text = _DIGIT_RUN_RE.sub("#", text)
+    return frozenset(t for t in _NEAR_IDENTICAL_TOKEN_RE.split(text.lower()) if t)
+
+
+def _leaf_strings(value: Any) -> list[str]:
+    """Flatten arg values to their string leaves (unescaped — JSON's ``\\n`` would glue tokens together)."""
+    if isinstance(value, Mapping):
+        return [s for v in value.values() for s in _leaf_strings(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _leaf_strings(v)]
+    return [str(value)]
+
+
+def _differs_by_identifier(a: frozenset[str], b: frozenset[str]) -> bool:
+    """True when the tokens present on only one side include an identifier-shaped token (id, slug, hash,
+    path segment). Same command over N distinct records is iteration, not a loop — even at high overlap."""
+    return any(len(t) >= _IDENTIFIER_MIN_CHARS and any(ch.isdigit() for ch in t) for t in a ^ b)
+
+
+def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a and not b:
+        return 1.0
+    return len(a & b) / len(a | b)
+
+
+def _strip_shell_decorations(text: str) -> str:
+    """Drop decoration a reworded command varies (redirects, `| head`, `|| true`, `echo EXIT:$?`).
+
+    Token sets already ignore ordering, so the point is only to keep decoration from inflating the
+    denominator of an overlap on a command that is functionally identical.
+    """
+    for rx in _SHELL_DECORATION_RES:
+        text = rx.sub(" ", text)
+    return text
+
+
+def _args_overlap(a: frozenset[str], b: frozenset[str]) -> float:
+    """Args similarity: Jaccard, or containment (intersection / smaller set) for short commands.
+
+    A 6-token command that gains `2>/dev/null | head` on one side still matches on every meaningful
+    token, but Jaccard sees two new tokens against six and falls to ~0.75. Containment asks the weaker
+    question — is the smaller command entirely present in the larger one — which is what "same command,
+    decorated differently" actually looks like. Bounded to genuinely short commands and a minimum size
+    so a 2-token `ls` cannot be contained by an unrelated 12-token command.
+    """
+    if not a and not b:
+        return 1.0
+    intersection = len(a & b)
+    jaccard = intersection / len(a | b)
+    smaller = min(len(a), len(b))
+    if _NEAR_IDENTICAL_CONTAINMENT_MIN_TOKENS <= smaller <= NEAR_IDENTICAL_SHORT_ARGS_TOKENS and intersection:
+        return max(jaccard, intersection / smaller)
+    return jaccard
 
 
 _BOOL_WORDS = {w: True for w in ("1", "true", "yes", "on", "enabled")} | {w: False for w in ("0", "false", "no", "off", "disabled")}

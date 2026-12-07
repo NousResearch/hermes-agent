@@ -1327,7 +1327,7 @@ class AIAgent(
         decision = self._tool_guardrails.after_call(tool_name, function_args, function_result, failed=failed)
         # Identical-call stall guards observe the RAW result (before the per-call loop suffix) and are applied
         # at result construction so tool results stay append-only / cache-safe.
-        stall_notice = result_stub = stall_kind = stall_steer = None
+        stall_notice = result_stub = stall_kind = stall_steer = stall_halt = None
         if self._stall_guards_enabled():
             try:
                 observation = self._tool_guardrails.observe_call(
@@ -1336,6 +1336,7 @@ class AIAgent(
                 )
                 stall_notice, result_stub, stall_kind = observation.notice, observation.stub, observation.kind
                 stall_steer = observation.steer
+                stall_halt = observation.halt
             except Exception as exc:
                 logger.debug("stall-guard identical-call observation failed: %s", exc)
         # Result-reference stubbing: a 2nd+ identical call with a byte-identical FRESH result enters
@@ -1350,6 +1351,10 @@ class AIAgent(
             # Identical-call streak / batch-cycle steer: its note IS stall_notice, riding the result
             # of the call that reached it; the turn goes on.
             self._set_tool_guardrail_halt(stall_steer)
+        if stall_halt is not None:
+            # Near-identical loop breaker ``near_identical_call_streak_halt`` (hard_stop_enabled
+            # surfaces only): a reworded repeat survives every steer, so here the turn ends.
+            self._set_tool_guardrail_halt(stall_halt)
         if stall_notice:
             function_result = append_tool_result_note(function_result, stall_notice)
         return function_result

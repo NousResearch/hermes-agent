@@ -587,3 +587,19 @@ def test_refusing_lane_notifies_once_per_incident_not_once_per_run(run_env, monk
     run_env["transport"]["success"] = False
     s.run_one_job(dict(job))
     assert len(notices()) == 2
+
+
+@pytest.mark.parametrize("home", ["alerts", "report"])
+def test_refused_output_without_failure_lane_notifies_a_different_home_channel(
+        run_env, monkeypatch, home):
+    """No ``failure_deliver``: the notice goes to the platform's home channel only when that is a
+    different destination. The refused target is never sent to twice."""
+    monkeypatch.setenv("SLACK_HOME_CHANNEL", home)
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+
+    s.run_one_job({"id": "no-lane", "name": "report", "deliver": "slack:report", "no_agent": True})
+
+    sends = [call["chat_id"] for call in run_env["send"]]
+    assert sends.count("report") == 1, "the refused target must not get a second send"
+    assert sends.count("alerts") == (1 if home == "alerts" else 0)

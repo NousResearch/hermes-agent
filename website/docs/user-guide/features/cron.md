@@ -741,14 +741,18 @@ error. A delivery failure does not count toward the job's `failure_streak`
 
 A failed delivery stays visible after later runs:
 
-- **An incident, and a notice when there is a lane for it.** Each failed send
-  opens (or refreshes) one `delivery_failed` incident per job and target, listed
-  by `hermes cron incidents`. If the job sets `failure_deliver`, one `ran, but
-  delivering its result failed: <reason>` notice goes there. The notice follows
-  the same throttle as failure pings: a target that refuses every run sends one
-  notice, then a reminder only after `cron.failure_repeat_alert_hours`. Acking
-  the incident silences it. The next clean send resolves it. A notice that
-  itself fails never triggers another notice.
+- **An incident, and a notice when there is somewhere else to send it.** Each
+  failed send opens (or refreshes) one `delivery_failed` incident per job and
+  target, listed by `hermes cron incidents`. One `ran, but delivering its
+  result failed: <reason>` notice goes to the job's `failure_deliver` when set.
+  Otherwise it goes to the home channel of the platform that refused, but only
+  when that home is a different destination: the target that refused is never
+  sent to again. With neither, nothing is sent and the failure stays in
+  `hermes cron runs` and `hermes cron incidents`. The notice follows the same
+  throttle as failure pings: a target that refuses every run sends one notice,
+  then a reminder only after `cron.failure_repeat_alert_hours`. Acking the
+  incident silences it. The next clean send resolves it. A notice that itself
+  fails never triggers another notice.
 - **`last_delivery_error` survives silent runs.** A `[SILENT]` or `no_change`
   tick sends nothing, so it keeps the previous send's error. Only a later send
   clears it.

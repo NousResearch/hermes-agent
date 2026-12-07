@@ -131,9 +131,7 @@ describe('bot chat tab identity', () => {
 
     renderLead()
 
-    expect(
-      screen.getByRole('button', { name: 'Ada Lovelace' }).getAttribute('data-compact')
-    ).toBe('true')
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' }).getAttribute('data-compact')).toBe('true')
   })
 
   it('recognizes a bot chat held as a session tile', () => {

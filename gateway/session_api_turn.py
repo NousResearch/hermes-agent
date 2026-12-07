@@ -235,10 +235,19 @@ def _admit_api_payload(authority, adapter, sid, request_id, payload, settings, d
     # deleted session's tombstone still spends a client key), and the session's settings for its later
     # payload-less (internal) turns, committed with the admitted turn rather than by the drain (N50).
     target = ApiTargetClaim(settings=payload['api_turn_v1']['settings'], client_key=bool(kwargs.get('request_id')))
-    row, _created = yield lambda: store.admissions.admit(
+    row, _created = yield lambda: _watched_if(kwargs.get('watched'), store.admissions.admit(
         epoch=authority.epoch, principal_id='api', session_id=sid, request_id=request_id, payload=payload,
-        gate=authority.gate_refusal(), api_target=target)
+        gate=authority.gate_refusal(), api_target=target))
     return authority, ref, admission_row(row)
+
+
+def _watched_if(watched, admitted):
+    """A request whose client will watch its prompts (``observe_api_controls``) is watched from its commit, in
+    the same write: a drain already running the session can execute it before that client subscribes."""
+    if watched:
+        with _watched_admissions_lock:
+            _watched_admissions.add(admitted[0].admission_id)
+    return admitted
 
 
 def owns_api_run(adapter, run_id, owner_scope):
@@ -336,7 +345,8 @@ def recover_authority_api_turns(adapter, authority):
 
 
 async def run_api_turn(adapter, *, approval_notify_callback=None, approval_session_key=None, **kwargs):
-    admitted = await admit_api_turn_async(adapter, **kwargs)
+    watched = approval_notify_callback is not None and bool(approval_session_key)
+    admitted = await admit_api_turn_async(adapter, watched=watched, **kwargs)
     if approval_notify_callback is None or not approval_session_key:
         return await observe_api_turn(admitted, **kwargs)
     # A streaming surface advertises its own run id (``chatcmpl-*`` / ``run_*``): bind it to this

@@ -88,6 +88,54 @@ async def test_browser_exec_asks_only_when_the_api_client_watches_prompts(api, o
 
 
 @pytest.mark.asyncio
+async def test_a_streaming_request_is_watched_from_its_commit(api, owner, monkeypatch):
+    """A drain already running the session executes a committed admission before its stream subscribes (an
+    image request still awaits its media release then): the request's prompts must count as watched from the
+    commit, or browser_exec runs unasked in between."""
+    from gateway import session_api_turn as S
+
+    seen = []
+
+    def drain_runs_it_now(admitted, *args, **kwargs):
+        token = S.api_execution.set(admitted[2])  # the drain runs this admission before the stream subscribes
+        try:
+            seen.append(S.api_turn_unwatched())
+        finally:
+            S.api_execution.reset(token)
+        raise RuntimeError("stop")
+
+    async def plain_observe(admitted, **kwargs):
+        drain_runs_it_now(admitted)
+
+    monkeypatch.setattr(S, "observe_api_controls", drain_runs_it_now)
+    monkeypatch.setattr(S, "observe_api_turn", plain_observe)
+    with pytest.raises(RuntimeError, match="stop"):
+        await S.run_api_turn(api, session_id="streamed", user_message="hi", conversation_history=[],
+                             approval_notify_callback=lambda data: None, approval_session_key="chatcmpl-1")
+    with pytest.raises(RuntimeError, match="stop"):
+        await S.run_api_turn(api, session_id="plain", user_message="hi", conversation_history=[])
+    assert seen == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_a_v1_run_is_watched_from_its_commit(api, owner):
+    """/v1/runs admits, then observes the prompts from the run's own task: watched from the commit too."""
+    from gateway import session_api_turn as S
+    from gateway.platforms import api_server_runs
+
+    launch = SimpleNamespace(request_profile=None, user_message="hi", conversation_history=[], turn_author=None,
+                             walked_from=None, agent_kwargs={}, admission=None)
+    api._run_owners["run_1"] = "0" * 64
+    assert await api_server_runs._admit_run_to_authority(api, launch, "run_1", False, False, None, None,
+                                                         lambda *a, **k: None) is None
+    token = S.api_execution.set(launch.admission[2])
+    try:
+        assert not S.api_turn_unwatched()
+    finally:
+        S.api_execution.reset(token)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("watched", [False, True, "disconnected"])
 @pytest.mark.parametrize("successor", [False, True])
 async def test_a_background_child_keeps_its_parents_answer(api, owner, gate, watched, successor):

@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
+from hermes_cli.web_server_session_relay import _reason_text
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -275,11 +276,6 @@ def close_gateway_sockets(gateway_id: str) -> int:
             asyncio.run_coroutine_threadsafe(_close(ws, 4404, "Gateway removed"), loop)
             count += 1
     return count
-
-
-def _reason_text(reason: str) -> str:
-    """Bound close reason to <=120 UTF-8 bytes (RFC 6455 control frames cap reason at 123 bytes)."""
-    return reason.encode("utf-8")[:120].decode("utf-8", "ignore")
 
 
 async def _close(ws: WebSocket, code: int, reason: str = "") -> None:

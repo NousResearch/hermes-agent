@@ -18,6 +18,18 @@ from .method_ctx import HandlerRegistry, bind_module
 _registry = HandlerRegistry()
 
 
+def _rebuild_for_user_device(sid: str, session: dict) -> None:
+    """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
+    # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    tokens = _set_session_context(sid, cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]
+    try:
+        _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+
+
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
     """Return the text Bot Mode may render or relay after a completed turn.
 
@@ -707,7 +719,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
-    _sync_user_device(sid, session)  # execution turned On (or another computer) since the agent was built
+    user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
     _sync_agent_daybreak(agent)

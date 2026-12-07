@@ -50,6 +50,13 @@ def _watch_list(cfg: dict) -> list:
     return list(value) if isinstance(value, list) else []
 
 
+def _key_of(raw: str) -> Optional[str]:
+    try:
+        return WatchAccount.parse(raw).key
+    except ValueError:
+        return None
+
+
 def watched_accounts() -> list[WatchAccount]:
     """The accounts this profile agreed to have watched; unparseable entries are skipped."""
     from hermes_cli.config import load_config_readonly
@@ -71,10 +78,11 @@ def set_watching(account: WatchAccount, on: bool) -> bool:
 
     cfg = read_raw_config()
     current = [str(item) for item in _watch_list(cfg)]
-    present = account.key in current
-    if present == on:
+    # Compare parsed keys, so every spelling watched_accounts() accepts (case, spaces) can be turned off.
+    matches = [item for item in current if _key_of(item) == account.key]
+    if bool(matches) == on:
         return False
-    updated = current + [account.key] if on else [item for item in current if item != account.key]
+    updated = current + [account.key] if on else [item for item in current if item not in matches]
     raw_tools = cfg.get("tools")
     tools: dict[str, Any] = raw_tools if isinstance(raw_tools, dict) else {}
     raw_connectors = tools.get("connectors")

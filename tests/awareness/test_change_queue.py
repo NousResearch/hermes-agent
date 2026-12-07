@@ -43,3 +43,19 @@ def test_cursor_advances_only_after_the_items_commit():
     # Neither the cursor nor the half-written tick landed: the next tick reads the same changes again.
     assert read_cursor("slack") == "1.0"
     assert [c.item_id for c in list_changes()] == ["a"]
+
+
+def test_watch_consent_round_trips_through_the_profile_config():
+    from awareness.consent import WatchAccount, set_watching, watched_accounts
+    from hermes_cli.config import read_raw_config, save_config
+
+    assert watched_accounts() == []
+    assert set_watching(WatchAccount.parse("gmail/work"), True) is True
+    assert [a.key for a in watched_accounts()] == ["gmail/work"]
+    # A hand-written spelling watched_accounts() accepts can also be turned off.
+    cfg = read_raw_config()
+    cfg["tools"]["connectors"]["watch"] = [" GMAIL/work "]
+    save_config(cfg)
+    assert [a.key for a in watched_accounts()] == ["gmail/work"]
+    assert set_watching(WatchAccount.parse("gmail/work"), False) is True
+    assert watched_accounts() == []

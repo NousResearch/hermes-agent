@@ -16,6 +16,7 @@ import { ruCronControl } from './ru_cron_control'
 import { ruErrorCodes } from './ru_error_codes'
 import { ruErrorLayers } from './ru_error_layers'
 import { ruFirstRun } from './ru_first_run'
+import { ruGatewayAutostart } from './ru_gateway_autostart'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruInbox } from './ru_inbox'
 import { ruLocalModels } from './ru_local_models'
@@ -384,6 +385,7 @@ export const ruOverrides = {
     }
   },
   inbox: ruInbox,
+  gatewayAutostart: ruGatewayAutostart,
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
   common: {

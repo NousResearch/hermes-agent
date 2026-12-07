@@ -30,6 +30,7 @@ import { CloudModePanel } from './cloud-mode-panel'
 import { CloudSignInPendingRow } from './cloud-sign-in-pending'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { CONTROL_TEXT } from './constants'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from './gateway-autostart-setting'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
 import { ManagedUpdatesSection } from './managed-updates-section'
@@ -906,7 +907,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           />
         ) : null}
 
-        {embedded ? null : <GatewayPageTail keychain={keychainEncryption} standalone={standalone} />}
+        {embedded ? null : <GatewayPageTail envOverride={state.envOverride} keychain={keychainEncryption} mode={state.mode} standalone={standalone} />}
       </SettingsOverview>
 
       {/* Plain-text token opt-in: gated when secure storage is unavailable and a
@@ -954,16 +955,19 @@ function GatewayDiagnosticsRows({ keychain }: { keychain: ReturnType<typeof useK
 }
 
 interface GatewayPageTailProps {
+  envOverride: boolean
   keychain: ReturnType<typeof useKeychainEncryption>
+  mode: GatewayMode
   /** A subpage view: only the diagnostics, never the registry editors. */
   standalone: boolean
 }
 
 /** Below the connection form: diagnostics, then the saved-connections registry and managed updates. */
-function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
+function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPageTailProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const webAccessAvailable = useWebAccessAvailable()
+  const autostartShown = useGatewayAutostartShown()
 
   return redesign ? (
     standalone ? (
@@ -999,6 +1003,12 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
     )
   ) : (
     <>
+      {/* Classic only (the redesign shows it under System); only while this window is on the local gateway. */}
+      {autostartShown && mode === 'local' && !envOverride ? (
+        <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
+          <GatewayAutostartSetting />
+        </div>
+      ) : null}
       <div className="mt-6 grid gap-1">
         <GatewayDiagnosticsRows keychain={keychain} />
       </div>

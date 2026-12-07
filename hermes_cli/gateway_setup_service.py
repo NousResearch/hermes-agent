@@ -211,6 +211,45 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
     return False
 
 
+def record_installed_choice(backend: str | None, args) -> None:
+    """Record ``install`` after ``gateway install`` only when login start actually landed."""
+    from hermes_cli import gateway as gw
+
+    if backend is None or not gw._is_service_installed():
+        return
+    if getattr(args, "start_on_login", None) is True and not service_enabled(backend):
+        return
+    record_service_choice("install")
+
+
+def _expand_choice_from_dotenv(raw: dict) -> dict:
+    """Resolve ``${VAR}`` in ``gateway.service_install_choice`` using ``os.environ`` then read-only ``.env``."""
+    import os
+    import re
+    from hermes_cli.config import get_env_path
+
+    gw_cfg = raw.get("gateway")
+    val = gw_cfg.get("service_install_choice") if isinstance(gw_cfg, dict) else None
+    if not isinstance(val, str) or "${" not in val:
+        return raw
+    env_path = get_env_path()
+    dotenv_map = {}
+    if env_path.is_file():
+        try:
+            from dotenv import dotenv_values
+            dotenv_map = {k: v for k, v in dotenv_values(env_path).items() if v is not None}
+        except (ImportError, OSError):
+            dotenv_map = {}
+    expanded = re.sub(
+        r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
+        lambda m: os.environ.get(m.group(1), dotenv_map.get(m.group(1), m.group(0))),
+        val,
+    )
+    if expanded == val:
+        return raw
+    return {**raw, "gateway": {**gw_cfg, "service_install_choice": expanded}}
+
+
 def _recorded_choice():
     """Effective ``gateway.service_install_choice``: config.yaml, ``${VAR}`` expansion and the
     managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups)."""
@@ -221,8 +260,9 @@ def _recorded_choice():
     path = get_config_path()
     try:
         raw = read_config_doc(path) if config_exists(path) else {}
+        base = _expand_choice_from_dotenv(raw) if isinstance(raw, dict) else {}
         # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
-        data = apply_managed_overlay(_expand_env_vars(raw if isinstance(raw, dict) else {}))
+        data = apply_managed_overlay(_expand_env_vars(base))
     except Exception:
         logger.debug("service choice read failed", exc_info=True)
         return None

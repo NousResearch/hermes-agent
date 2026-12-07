@@ -195,6 +195,10 @@ def test_pin_check_reports_changed_and_missing_then_update_repins(tmp_path: Path
     "\n\ncheck = lambda name: name\n",
     "\n\nif True:\n    def check(name):\n        return name\n",
     "\n\ntry:\n    from os.path import basename as check\nexcept ImportError:\n    pass\n",
+    "\n\nmatch 1:\n    case _:\n        check = None\n",
+    "\n\nwith open(__file__) as check:\n    pass\n",
+    "\n\nif (check := None):\n    pass\n",
+    "\n\nmatch {}:\n    case {**check}:\n        pass\n",
 ])
 def test_pin_check_fails_when_a_later_binding_replaces_the_pinned_code(rebinding: str, tmp_path: Path, capsys) -> None:
     (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
@@ -209,6 +213,28 @@ def test_pin_check_fails_when_a_later_binding_replaces_the_pinned_code(rebinding
     assert pins.main(root) == 1
     assert "mod.py::check: bound 2 times" in capsys.readouterr().out
     assert pins.main([*root, "--update"]) == 1, "a shadowed function must not be re-pinned away"
+
+
+@pytest.mark.parametrize("not_a_binding", [
+    "\n\ncheck.cache = {}\n",
+    "\n\nREGISTRY = {}\nREGISTRY[check] = 1\n",
+    "\n\ncheck: object\n",
+    "\n\ntry:\n    pass\nexcept ValueError as check:\n    pass\n",
+    "\n\nNAMES = [check for check in ()]\n",
+    "\n\nHANDLER = lambda check: check\n",
+])
+def test_pin_check_ignores_statements_that_do_not_rebind_the_name(not_a_binding: str) -> None:
+    assert len(pins._bindings(pins.ast.parse(SOURCE + not_a_binding), "check")) == 1
+
+
+def test_pin_check_names_an_import_only_binding(tmp_path: Path, capsys) -> None:
+    (tmp_path / "mod.py").write_text("from os.path import basename as check\n", encoding="utf-8")
+    pin_file = tmp_path / pins.PIN_FILE
+    pin_file.parent.mkdir(parents=True)
+    pin_file.write_text(json.dumps({"trusted": [{"file": "mod.py", "name": "check", "trusted_for": "x", "sha256": ""}]}),
+                        encoding="utf-8")
+    assert pins.main(["--root", str(tmp_path)]) == 1
+    assert "pin the definition in the module that defines it" in capsys.readouterr().out
 
 
 def _args(**overrides) -> argparse.Namespace:

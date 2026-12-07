@@ -34,29 +34,67 @@ PIN_FILE = ".github/codeql/trusted-functions.json"
 
 
 # Module-level statements whose bodies still run at module level: a rebinding inside one counts.
-_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers")
+_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers", "cases")
+_NEW_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
 
-def _binds(node: ast.stmt, name: str) -> bool:
+def _target_names(target: ast.expr | None) -> set[str]:
+    """Names an assignment target binds: ``a``, ``a, *b``, ``[a, b]``; never ``a.x`` or ``a[i]``, which bind nothing."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return set().union(*(_target_names(element) for element in target.elts))
+    return set()
+
+
+def _own_expressions(node: ast.AST) -> list[ast.AST]:
+    """The expressions of one statement, without its nested statement blocks or new scopes."""
+    found: list[ast.AST] = []
+    pending = [value for field, value in ast.iter_fields(node) if field not in _BLOCK_FIELDS]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, ast.AST) and not isinstance(value, (ast.stmt, *_NEW_SCOPES)):
+            found.append(value)
+            pending.extend(ast.iter_child_nodes(value))
+    return found
+
+
+def _binds(node: ast.AST, name: str) -> bool:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return node.name == name
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names)
-    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
-    return any(
-        isinstance(sub, ast.Name) and sub.id == name
-        for target in targets if target is not None for sub in ast.walk(target)
-    )
+    names: set[str] = set()
+    if isinstance(node, ast.Assign):
+        names = set().union(*(_target_names(target) for target in node.targets))
+    elif isinstance(node, ast.AnnAssign):
+        names = _target_names(node.target) if node.value is not None else set()  # a bare ``x: T`` binds nothing
+    elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor)):
+        names = _target_names(node.target)
+    elif isinstance(node, (ast.With, ast.AsyncWith)):
+        names = set().union(*(_target_names(item.optional_vars) for item in node.items))
+    for expr in _own_expressions(node):  # walrus targets; ``case x:`` captures
+        if isinstance(expr, ast.NamedExpr):
+            names |= _target_names(expr.target)
+        elif isinstance(expr, (ast.MatchAs, ast.MatchStar)) and expr.name:
+            names.add(expr.name)
+        elif isinstance(expr, ast.MatchMapping) and expr.rest:
+            names.add(expr.rest)
+    return name in names
 
 
-def _bindings(tree: ast.Module, name: str) -> list[ast.stmt]:
-    """Every module-level statement that binds ``name``, including ones nested in if/try/with/for blocks.
+def _bindings(tree: ast.Module, name: str) -> list[ast.AST]:
+    """Every module-level statement that binds ``name``, including ones nested in if/try/with/for/match blocks.
 
     A second binding (a later ``def`` or assignment, an import over it) replaces the reviewed code at
     import time while the first one still hashes clean, so the check counts them all.
     """
-    found: list[ast.stmt] = []
-    pending = list(tree.body)
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = list(tree.body)
     while pending:
         node = pending.pop(0)
         if _binds(node, name):
@@ -71,11 +109,10 @@ def _bindings(tree: ast.Module, name: str) -> list[ast.stmt]:
 def _find(tree: ast.Module, name: str) -> ast.stmt | None:
     """The one module-level function, class or assignment called ``name``; None when absent or bound twice."""
     found = _bindings(tree, name)
-    if len(found) != 1 or not isinstance(
-        found[0], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)
-    ):
-        return None
-    return found[0]
+    node = found[0] if len(found) == 1 else None
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)):
+        return node
+    return None
 
 
 def code_hash(source: str, name: str) -> str | None:
@@ -120,6 +157,9 @@ def check(root: Path, entries: list[dict]) -> list[str]:
         actual = code_hash(source, entry["name"])
         if bound > 1:
             problems.append(f"{label}: bound {bound} times at module level; the pin covers one definition")
+        elif bound == 1 and actual is None:
+            problems.append(f"{label}: not found (bound here by an import or statement the pin cannot hash; "
+                            "pin the definition in the module that defines it)")
         elif actual is None:
             problems.append(f"{label}: not found (renamed or removed?)")
         elif actual != entry.get("sha256"):

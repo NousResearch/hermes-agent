@@ -28,6 +28,7 @@ function renderSubmenu(opts: {
   defaultEffort?: string
   effort?: string
   effortLevels?: readonly string[]
+  effortWire?: string
   fastControl: FastControl
   isActive?: boolean
   onSelectModel?: (model: string) => void
@@ -46,6 +47,7 @@ function renderSubmenu(opts: {
             defaultEffort={opts.defaultEffort ?? 'medium'}
             effort={opts.effort ?? 'medium'}
             effortLevels={opts.effortLevels}
+            effortWire={opts.effortWire}
             fastControl={opts.fastControl}
             isActive={opts.isActive ?? true}
             model="m1"
@@ -206,5 +208,18 @@ describe('the effort radio', () => {
 
     renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
     expect(offered()).toHaveLength(7)
+  })
+
+  it('marks the level the route sends when the effort is one the model does not offer', () => {
+    renderSubmenu({
+      effort: '',
+      effortLevels: ['none', 'low', 'high'],
+      effortWire: 'low',
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+    const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
+    expect(checked.map(row => row.textContent)).toEqual(['Low'])
   })
 })

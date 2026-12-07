@@ -24,6 +24,12 @@ export function declaredEffortChoices(levels?: readonly string[] | null): readon
   return levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
 }
 
+/** The radio row to mark: a level the model does not offer (the unset `medium` default on a
+ *  low/high model) marks the level the route sends for it, so the radio agrees with "Med→Low". */
+export function checkedEffortChoice(effort: string, wire: string | undefined, choices: readonly string[]): string {
+  return !choices.includes(effort) && wire && choices.includes(wire) ? wire : effort
+}
+
 /** How "fast" is achieved for a given model — two different mechanisms:
  *  - `param`: the Anthropic/OpenAI `speed=fast` request parameter.
  *  - `variant`: a separate `…-fast` sibling model selected via the model field.
@@ -184,6 +190,7 @@ export function ModelOptionsContent({
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
   const showThinkingToggle = reasoning && canDisableReasoning !== false
   const effortChoices = declaredEffortChoices(effortLevels)
+  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
 
   const setFast = (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
@@ -293,7 +300,7 @@ export function ModelOptionsContent({
           <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
             {copy.effort}
           </DropdownMenuLabel>
-          <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={effortValue}>
+          <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={checkedEffort}>
             {effortChoices.map(value => (
               <DropdownMenuRadioItem
                 className={dropdownMenuRow}

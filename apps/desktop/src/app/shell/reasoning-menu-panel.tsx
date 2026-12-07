@@ -1,14 +1,22 @@
 import { useStore } from '@nanostores/react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  dropdownMenuRow,
+  DropdownMenuSeparator
+} from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
+import { contextPickBase } from '@/lib/context-variant'
 import { catalogProviderMatches, currentModelCapabilities } from '@/lib/model-options'
+import { displayModelName } from '@/lib/model-status-label'
 import { collapseModelFamilies, familyModelIds } from '@/store/model-visibility'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { ModelOptionsContent, resolveContextControl, resolveFastControl } from './model-edit-submenu'
+import { formatModelPickerCopy, modelPickerCopy } from './model-picker/copy'
 import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
-
 /**
  * The composer's reasoning menu: the same options rows the catalog shows per
  * model row (Thinking / Fast / Effort), opened directly for the ACTIVE model
@@ -17,7 +25,8 @@ import { type ModelMenuHostProps, useModelMenuController } from './use-model-men
  * optimistic store, rollback.
  */
 export function ReasoningMenuPanel(props: ModelMenuHostProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const portal = usePortalShell()
   const view = useSessionView()
   const currentModel = useStore(view.$model)
   const { controller, defaultEffort, modelOptions } = useModelMenuController(props)
@@ -40,28 +49,44 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
   const family = collapseModelFamilies(providerModels).find(f => familyModelIds(f).includes(liveModel))
 
   const row = { isActive: true, model, provider }
+  const modelName = displayModelName(contextPickBase(liveModel) ?? liveModel)
+  const pickerCopy = modelPickerCopy(locale)
 
   return (
-    <ModelOptionsContent
-      canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
-      contextControl={family ? resolveContextControl(family, liveModel, providerRow?.capabilities) : undefined}
-      defaultEffort={defaultEffort}
-      effort={controller.current.effort}
-      effortWire={controller.current.effortWire}
-      fastControl={resolveFastControl(
-        liveModel,
-        providerModels,
-        caps?.fast ?? false,
-        controller.current.fast
-      )}
-      isActive
-      model={model}
-      onSelectModel={nextModel => controller.select(nextModel, provider)}
-      onSetOptions={patch => controller.setOptions(patch, row)}
-      provider={provider}
-      reasoning={caps?.reasoning ?? true}
-      serviceTier={controller.current.serviceTier}
-      ultrafastSupported={caps?.ultrafast ?? false}
-    />
+    <>
+      {portal ? (
+        <>
+          <DropdownMenuLabel
+            className="truncate"
+            data-model-picker-heading="context"
+            data-slot="reasoning-menu-context"
+          >
+            {formatModelPickerCopy(pickerCopy.effortForModel, { model: modelName })}
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator className="mx-0" />
+        </>
+      ) : null}
+      <ModelOptionsContent
+        canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
+        contextControl={family ? resolveContextControl(family, liveModel, providerRow?.capabilities) : undefined}
+        defaultEffort={defaultEffort}
+        effort={controller.current.effort}
+        effortWire={controller.current.effortWire}
+        fastControl={resolveFastControl(
+          liveModel,
+          providerModels,
+          caps?.fast ?? false,
+          controller.current.fast
+        )}
+        isActive
+        model={model}
+        onSelectModel={nextModel => controller.select(nextModel, provider)}
+        onSetOptions={patch => controller.setOptions(patch, row)}
+        provider={provider}
+        reasoning={caps?.reasoning ?? true}
+        serviceTier={controller.current.serviceTier}
+        ultrafastSupported={caps?.ultrafast ?? false}
+      />
+    </>
   )
 }

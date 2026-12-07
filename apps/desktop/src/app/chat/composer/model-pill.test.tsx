@@ -16,6 +16,7 @@ import {
   setCurrentModelSource,
   setCurrentServiceTier
 } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { COMPOSER_AREAS, type ComposerModelPillContext, type ComposerModelPillProvider } from './contrib'
 import { requestModelMenuToggle } from './focus'
@@ -36,6 +37,7 @@ afterEach(() => {
   setCurrentModel('')
   setCurrentModelSource('')
   setCurrentServiceTier('')
+  $shellChoice.set(null)
 })
 
 // #62055: a manual composer pick is sticky and silently overrides the
@@ -351,5 +353,60 @@ describe('ModelPill on a large-context pick', () => {
     expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
     expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
     expect(screen.queryByText(/900k/i)).toBeNull()
+  })
+})
+
+describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-532)', () => {
+  it('hides the caret on ModelPill in Portal when ReasoningPill is available and restores it in model-only mode or Classic', () => {
+    $shellChoice.set(true)
+
+    const { unmount } = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    const withEffort = screen.getByTestId('model-pill')
+
+    expect(withEffort.getAttribute('data-caret-hidden')).toBe('true')
+    expect(withEffort.querySelector('.portal-composer-pill-caret')).toBeNull()
+    unmount()
+
+    // Model-only mode (effort unavailable): ModelPill keeps its caret.
+    const modelOnly = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: false
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    modelOnly.unmount()
+
+    // Classic shell: untouched, always keeps its caret even when effort is available.
+    $shellChoice.set(false)
+    render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
   })
 })

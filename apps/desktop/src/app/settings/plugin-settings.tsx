@@ -211,6 +211,21 @@ export function usePluginSettingsRoute(active: boolean) {
   return { entries, missing: Boolean(route) && !target && !waiting, open, pending: active && waiting, target }
 }
 
+/** Desktop pages filed under `section`, kept in an agent's own Settings too. */
+export function useSectionPluginPages(section: string): PluginSettingsEntry[] {
+  const contributions = useContributions(SETTINGS_PLUGINS_AREA)
+
+  return useMemo(
+    () =>
+      pluginPagesInSection(
+        pluginSettingsEntries({ configTitle: '', contributions, packageOf: () => null, rows: [] }),
+        section,
+        [section]
+      ),
+    [contributions, section]
+  )
+}
+
 /** Every plugin settings page, live: Desktop plugins' registered pages plus an
  *  automatic page for each agent plugin that declares a `config_schema`
  *  (scoped to the Settings profile selector). */

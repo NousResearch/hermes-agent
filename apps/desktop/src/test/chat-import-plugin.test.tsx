@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 
+import { SettingsOwnerContext } from '@/app/settings/profile-scope'
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
 
 // @ts-expect-error - the bundled plugin is plain JavaScript without declarations.
@@ -120,6 +121,45 @@ describe('createImportApi', () => {
       ['/jobs/job%2F1'],
       ['/jobs/job%2F1/cancel', { method: 'POST' }]
     ])
+  })
+
+  it("sends every call to the agent it imports into, so the job's polls reach the same backend", async () => {
+    const rest = vi.fn().mockResolvedValue({})
+    const scope = { connectionId: 'local', profile: 'emma' }
+    const api = plugin.createImportApi(rest, vi.fn(), scope)
+
+    await api.startImport('up_1', ['c1'])
+    await api.job('job_1')
+    await api.cancel('job_1')
+
+    expect(rest.mock.calls.map(([, options]) => options.scope)).toEqual([scope, scope, scope])
+  })
+})
+
+describe('AgentChatImportPage', () => {
+  it("imports into the agent whose settings show it", async () => {
+    const rest = vi.fn().mockResolvedValue(PREVIEW)
+
+    render(
+      <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile: 'emma' }}>
+        <plugin.AgentChatImportPage getConvexToken={vi.fn()} openExternal={vi.fn()} rest={rest} signIn={vi.fn()} />
+      </SettingsOwnerContext.Provider>
+    )
+    chooseFile()
+
+    await waitFor(() => expect(rest).toHaveBeenCalled())
+    expect(rest.mock.calls[0]![0]).toBe('/preview')
+    expect(rest.mock.calls[0]![1].scope).toEqual({ connectionId: 'local', profile: 'emma' })
+  })
+
+  it('imports into the active agent from app Settings', async () => {
+    const rest = vi.fn().mockResolvedValue(PREVIEW)
+
+    render(<plugin.AgentChatImportPage getConvexToken={vi.fn()} openExternal={vi.fn()} rest={rest} signIn={vi.fn()} />)
+    chooseFile()
+
+    await waitFor(() => expect(rest).toHaveBeenCalled())
+    expect(rest.mock.calls[0]![1].scope).toBeUndefined()
   })
 })
 

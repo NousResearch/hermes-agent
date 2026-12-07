@@ -1,5 +1,14 @@
-import { Button, Checkbox, GlyphSpinner, host, ListRow, SegmentedControl, usePluginI18n } from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import {
+  Button,
+  Checkbox,
+  GlyphSpinner,
+  host,
+  ListRow,
+  SegmentedControl,
+  usePluginI18n,
+  useSettingsOwner
+} from '@hermes/plugin-sdk'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 export const ID = 'chat-import'
@@ -142,12 +151,13 @@ export function describeFailure(error) {
   }
 }
 
-export function createImportApi(rest, getConvexToken) {
+export function createImportApi(rest, getConvexToken, scope) {
   const job = id => `/jobs/${encodeURIComponent(id)}`
+  const call = (path, options) => (scope ? rest(path, { ...options, scope }) : options ? rest(path, options) : rest(path))
 
   return {
     previewFile: async file =>
-      rest('/preview', {
+      call('/preview', {
         method: 'POST',
         timeoutMs: PREVIEW_TIMEOUT_MS,
         upload: { bytes: await file.arrayBuffer(), contentType: file.type || undefined, filename: file.name }
@@ -155,11 +165,11 @@ export function createImportApi(rest, getConvexToken) {
     previewUnitalk: async () => {
       const token = await getConvexToken()
       if (!token) throw new Error(SIGNED_OUT)
-      return rest('/unitalk/preview', { body: { token }, method: 'POST', timeoutMs: PREVIEW_TIMEOUT_MS })
+      return call('/unitalk/preview', { body: { token }, method: 'POST', timeoutMs: PREVIEW_TIMEOUT_MS })
     },
-    startImport: (uploadId, ids) => rest('/import', { body: { ids, uploadId }, method: 'POST' }),
-    job: id => rest(job(id)),
-    cancel: id => rest(`${job(id)}/cancel`, { method: 'POST' })
+    startImport: (uploadId, ids) => call('/import', { body: { ids, uploadId }, method: 'POST' }),
+    job: id => call(job(id)),
+    cancel: id => call(`${job(id)}/cancel`, { method: 'POST' })
   }
 }
 
@@ -484,6 +494,19 @@ export function ChatImportPage({ api, openExternal, signIn, pollMs = JOB_POLL_MS
   })
 }
 
+export function AgentChatImportPage({ getConvexToken, rest, ...props }) {
+  const owner = useSettingsOwner()
+  const connectionId = owner?.connectionId
+  const profile = owner?.profile
+
+  const api = useMemo(
+    () => createImportApi(rest, getConvexToken, profile ? { connectionId, profile } : undefined),
+    [connectionId, getConvexToken, profile, rest]
+  )
+
+  return jsx(ChatImportPage, { api, ...props })
+}
+
 export default {
   id: ID,
   name: 'Chat Import',
@@ -492,14 +515,20 @@ export default {
     ctx.i18n.register(LOCALES)
 
     const clerk = host.clerk
-    const api = createImportApi(ctx.rest, convexTokenGetter(clerk))
+    const getConvexToken = convexTokenGetter(clerk)
     const signIn = typeof clerk?.signIn === 'function' ? () => clerk.signIn() : null
 
     ctx.registerSettingsPage({
       icon: 'cloud-download',
       id: 'import',
-      render: () => jsx(ChatImportPage, { api, openExternal: url => ctx.os.openExternal(url), signIn }),
-      // Imported chats become Hermes sessions, so the page lives under Settings > Memory & Context.
+      render: () =>
+        jsx(AgentChatImportPage, {
+          getConvexToken,
+          openExternal: url => ctx.os.openExternal(url),
+          rest: ctx.rest,
+          signIn
+        }),
+      // Imported chats become this agent's sessions.
       section: 'memory',
       title: ctx.i18n.t('title')
     })

@@ -1,0 +1,19 @@
+name: tts-voice-map
+title: TTS Voice Map
+repo: https://github.com/rainman74/hermes-plugins
+subdir: tts-voice-map
+sha: bd93b81c5d7d63971a518122615bbcc19c1a844a
+version: "1.1.0"
+description: "Per-chat Edge TTS voices for Telegram plus three fixes for voice replies. Voice map: a JSON file maps a chat id to an Edge voice, every other chat keeps the configured voice. Anchor: Hermes honours reply_to_mode 'off' for text but its media sender returns an explicit reply_to before it looks at the mode, so a voice note counts as an unanswered reply and Telegram's unread badge stays after reading (upstream NousResearch/hermes-agent#165160); the plugin removes reply_to from every send_voice call. Timeout: tools/tts_tool._run_edge_tts waits with result(timeout=60), which one provider-cap chunk exceeds on a slow host - the timeout surfaces with an empty message and the voice reply is dropped while the text still goes out; the cap becomes HERMES_TTS_SYNTH_TIMEOUT (default 240 s). Caption: a short reply rides as the caption of the voice bubble instead of being posted twice. Disclosure: the plugin rebinds four Hermes internals and the text_to_speech tool entry point, so it fails the no-core-override check of 'hermes plugins validate' and is not catalog-eligible as it stands; public seams (outbound voice kwargs, synthesis timeout) and the core anchor fix would replace it. Every patch is fail-open. Requires edge-tts."
+maintainer: rainman74
+tier: community
+category: audio
+docs_url: https://github.com/rainman74/hermes-plugins/tree/main/tts-voice-map
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

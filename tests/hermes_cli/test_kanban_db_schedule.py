@@ -70,12 +70,58 @@ def test_garbage_until_raises_without_parking(kanban_home):
         assert kb.get_task(conn, t).status == "ready"
 
 
-def test_garbage_reason_marker_parks_without_timer(kanban_home):
+@pytest.mark.parametrize("reason", [
+    "SCHEDULED_UNTIL=9999-99-99T99",
+    "SCHEDULED_UNTIL soon",
+    # A stated time that is not read must never collapse to midnight.
+    "SCHEDULED_UNTIL=2026-10-20 9:20 recheck",
+])
+def test_unreadable_reason_marker_refuses_the_park(kanban_home, reason):
+    """A marker the caller wrote but the kernel cannot read is refused, not
+    silently turned into an event-park nobody wakes."""
     with kbc.connect() as conn:
         t = kb.create_task(conn, title="wait", assignee="ops")
-        assert kb.schedule_task(conn, t, reason="SCHEDULED_UNTIL=9999-99-99T99")
-        task = kb.get_task(conn, t)
-        assert (task.status, task.scheduled_until) == ("scheduled", None)
+        with pytest.raises(ValueError, match="unreadable SCHEDULED_UNTIL marker"):
+            kb.schedule_task(conn, t, reason=reason)
+        assert kb.get_task(conn, t).status == "ready"
+
+
+@pytest.mark.parametrize(("reason", "stamp"), [
+    ("SCHEDULED_UNTIL=2026-10-20 14:20:00+00:00 - vendor window", "2026-10-20T14:20:00+00:00"),
+    ("next try SCHEDULED_UNTIL: `2026-10-20T14:20Z`.", "2026-10-20T14:20:00+00:00"),
+    ("SCHEDULED_UNTIL=2026-10-20", "2026-10-20T00:00:00"),
+])
+def test_marker_forms_keep_their_time(reason, stamp):
+    expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
+    assert kbs.parse_scheduled_marker(reason)[1] == expected
+
+
+def test_reason_marker_park_wakes_on_dispatch_tick(kanban_home):
+    """The ``kanban_schedule`` contract: a worker writes only the reason
+    marker, and the dispatcher tick alone wakes the card once it passes."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        assert kb.schedule_task(conn, t, reason=f"SCHEDULED_UNTIL={PAST} recheck vendor")
+        kbd.dispatch_once(conn, dry_run=True)
+        assert kb.get_task(conn, t).status == "ready"
+
+
+def test_parks_from_before_the_timer_are_armed_on_upgrade(kanban_home):
+    """A board parked by an older release (marker in the reason, no column)
+    gets its deadline armed when the column is first added."""
+    with kbc.connect() as conn:
+        due = kb.create_task(conn, title="due", assignee="ops")
+        bare = kb.create_task(conn, title="bare", assignee="ops")
+        assert kb.schedule_task(conn, due, reason=f"SCHEDULED_UNTIL={PAST} recheck")
+        assert kb.schedule_task(conn, bare, reason="waiting on vendor")
+        conn.execute("ALTER TABLE tasks DROP COLUMN scheduled_until")
+        kbc._migrate_add_optional_columns(conn)
+        assert kb.get_task(conn, due).scheduled_until == int(
+            datetime.datetime.fromisoformat(PAST).timestamp())
+        assert kb.get_task(conn, bare).scheduled_until is None
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, due).status == "ready"
+        assert kb.get_task(conn, bare).status == "scheduled"
 
 
 def test_future_deadline_stays_parked(kanban_home):

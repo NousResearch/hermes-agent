@@ -1034,14 +1034,25 @@ mapping, or a cap that is not a whole number. So a `max_spawn: 0` pause holds th
 The interval, failure limit, stale timeout, orphan reconcile and default assignee settings are
 read once at gateway start.
 
-### Scheduled task starts (`scheduled_at`)
+### Scheduled parks wake on their deadline
 
-Set `scheduled_at` on a task to delay dispatch until a specific time. The dispatcher skips ready tasks whose `scheduled_at` is in the future and picks them up on the first tick after that timestamp.
+`hermes kanban schedule <id>` (or a worker's `kanban_schedule` tool call) parks a card in
+**Scheduled**: it waits on time or an outside event and is never dispatched. Give the park a
+deadline and the dispatcher wakes it on the first tick after that time. It lands in `ready`
+(or `todo` while a parent is still open) with an `unblocked` event whose reason is
+`scheduled deadline elapsed`:
 
 ```bash
-hermes kanban create "nightly backup audit" \
-  --assignee ops --scheduled-at "2026-06-01T03:00:00Z"
+hermes kanban schedule t_1234 "vendor reopens Monday" --until 2026-10-19T09:00:00+02:00
 ```
+
+A worker sets the same deadline with the tool's `until` field, or by writing
+`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. A stamp without an offset is machine-local, and a
+date alone means local midnight. A deadline that cannot be read is refused rather than parked, so
+a timed park never quietly becomes one nobody wakes. A park with no deadline is an event-park:
+only `hermes kanban unblock` ends it. Parks made before this timer existed have their
+`SCHEDULED_UNTIL=` marker armed once, on the first start after upgrading; any already past wake on
+the next tick. `hermes kanban show <id> --json` reports the deadline as `scheduled_until` (epoch).
 
 ### Respawn guard
 
@@ -1486,7 +1497,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `blocked` | `{reason, kind, recurrences}` | Worker or human flipped the task to `blocked`. `kind` is the typed block reason (`needs_input`, `capability`, `transient`, or `null` for a generic block); `recurrences` is the unblock-loop counter. A `kind=dependency` block with no incomplete parent lands here as `needs_input` (payload adds `requested_kind: dependency`, `rekind_reason: no_open_parent`) because `todo` would only get it re-promoted and respawned on the next dispatch tick. Synthesizes a zero-duration run when called on a never-claimed task with `--reason`. |
 | `dependency_wait` | `{reason, kind}` or `{reason: parent_not_done, demoted: true, parent}` | Worker blocked with `kind=dependency` while at least one parent is still open — the task is only waiting on another task, so it routes to `todo` (parent-gated, auto-promoted) instead of `blocked` and no recurrence is counted. No human needed. Also emitted when `link`/`kanban_link` puts a `ready` child under a parent that is not `done`: the child drops back to `todo` and this event records why (the `ready → running` claim re-checks parents, so nothing can run it until the parent completes or the link is removed with `hermes kanban unlink`). |
 | `block_loop_detected` | `{reason, kind, recurrences, limit}` | A task was unblocked and re-blocked for the same reason `BLOCK_RECURRENCE_LIMIT` times (default 2). Instead of landing in `blocked` again — where a cron would keep unblocking it — it routes to `triage` for orchestration attention, breaking the unblock↔re-block loop. |
-| `unblocked` | — | `blocked → ready` (or `todo` if parents are still open), either manually or via `/unblock`. Resets the dispatcher's `consecutive_failures` but deliberately preserves `block_recurrences` so the loop breaker keeps its memory. `run_id` is `NULL`. |
+| `unblocked` | — | `blocked`/`scheduled` → `ready` (or `todo` if parents are still open), either manually, via `/unblock`, or by the dispatcher when a scheduled park's deadline passes (payload `{reason: "scheduled deadline elapsed", status, deadline}`). Resets the dispatcher's `consecutive_failures` but deliberately preserves `block_recurrences` so the loop breaker keeps its memory. `run_id` is `NULL`. |
 | `archived` | — | Hidden from the default board. If the task was still running, carries the `run_id` of the run that was reclaimed as a side effect. |
 
 **Edits** (human-driven changes that aren't transitions):

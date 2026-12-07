@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass
 from dataclasses import field
 from agent.deadline import poll_until
+from hermes_cli.kanban_db_schedule import backfill_scheduled_deadlines
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from pathlib import Path
 from typing import Any
@@ -966,7 +967,11 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
                 conn.execute(copy_sql)
     for name, ddl in _LATER_TASK_COLUMNS:
         if name not in cols:
-            _add_column_if_missing(conn, "tasks", name, ddl)
+            added = _add_column_if_missing(conn, "tasks", name, ddl)
+            if added and name == "scheduled_until" and _table_exists(conn, "task_events"):
+                # First add only: parks made before the timer existed carry
+                # their deadline as a reason marker; arm them once.
+                backfill_scheduled_deadlines(conn)
 
     # Indexes over additive ``tasks`` columns must be created AFTER the columns
     # exist: ``executescript`` parses each statement against the live schema,

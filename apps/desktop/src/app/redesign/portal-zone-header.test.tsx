@@ -7,10 +7,10 @@ import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
-import { group } from '@/components/pane-shell/tree/model'
+import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
@@ -647,6 +647,40 @@ it('updates a mounted non-fixed zone strip live when tabStripDefault changes', (
   } finally {
     act(() => setTabStripDefault(originalDefault))
     act(() => disposeSecond())
+    dispose()
+  }
+})
+
+it('does not attach right-sidebar controls to a dedicated bottom-row terminal zone (HADESK-461)', () => {
+  const dispose = panes()
+  const disposeTools = registry.registerMany([
+    { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' },
+    { area: 'panes', data: { placement: 'bottom' }, id: 'terminal', render: () => null, title: 'Terminal' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const rightGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  const bottomGroup = group(['terminal'], { active: 'terminal', id: 'grp-bottom-terminal' })
+  $layoutTree.set(
+    split('column', [
+      split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), rightGroup]),
+      bottomGroup
+    ])
+  )
+
+  try {
+    const bottom = renderZone(bottomGroup)
+    expect(bottom.container.querySelector('[data-slot="portal-panel-add-tool"]')).toBeNull()
+    expect(bottom.container.querySelector('[data-slot="portal-panel-more-tool"]')).toBeNull()
+    bottom.unmount()
+
+    const right = renderZone(rightGroup)
+    expect(right.container.querySelector('[data-slot="portal-panel-add-tool"]')).not.toBeNull()
+    expect(right.container.querySelector('[data-slot="portal-panel-more-tool"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTools()
     dispose()
   }
 })

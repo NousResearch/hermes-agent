@@ -49,6 +49,7 @@ import {
   LOCAL_CONNECTION_ID,
   migrateV1ToRegistry,
   normalizeRegistry,
+  ownerScope,
   reconcileRegistryDrift,
   REGISTRY_QUARANTINE_CAP,
   type RegistryConnection,
@@ -321,13 +322,19 @@ const urlKey = (value: unknown) =>
 const sshKey = (c: RegistryConnection) =>
   `${(c.user || '').toLowerCase()}@${(c.host || '').toLowerCase()}:${c.port ?? 22}::${(c.remoteProfile || '').trim()}`
 
-/** The duplicate identity normalizeConnectionInput refuses twice: URL for remote/cloud, target for ssh. */
+/**
+ * The duplicate identity normalizeConnectionInput refuses twice: URL for remote/cloud, target for
+ * ssh, within one owner's rows (ownerScope): a row someone saved for themselves on the gateway's
+ * Webapp is never the same connection as Desktop's at that address.
+ */
 export function dialIdentity(c: RegistryConnection): null | string {
+  const owner = c.savedBy ? `${c.savedBy}|` : ''
+
   if (c.kind === 'remote' || c.kind === 'cloud') {
-    return `url:${urlKey(c.url)}`
+    return `${owner}url:${urlKey(c.url)}`
   }
 
-  return c.kind === 'ssh' ? `ssh:${sshKey(c)}` : null
+  return c.kind === 'ssh' ? `${owner}ssh:${sshKey(c)}` : null
 }
 
 function fillMissingSecrets(target: RegistryConnection, source: RegistryConnection): RegistryConnection {
@@ -540,13 +547,17 @@ const safeUrl = (url: unknown) => {
   }
 }
 
+/**
+ * The ONE row Desktop's by-URL sign-in map stands for at `baseUrl`: Desktop's own (the rows everyone
+ * shares) first, else the first row there. Reads and writes both go through it, so a set read for
+ * a URL is only ever that row's and a refresh lands back on it, never on another person's row at
+ * the same address.
+ */
 function connectionIdForUrl(registry: ConnectionRegistry, baseUrl: string): null | string {
   const key = safeUrl(baseUrl)
+  const at = registry.connections.filter(c => (c.kind === 'remote' || c.kind === 'cloud') && key && safeUrl(c.url) === key)
 
-  return (
-    registry.connections.find(c => (c.kind === 'remote' || c.kind === 'cloud') && key && safeUrl(c.url) === key)?.id ||
-    null
-  )
+  return (ownerScope(at, undefined)[0] ?? at[0])?.id || null
 }
 
 interface LegacyTokenEntry {
@@ -883,7 +894,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         const key = safeUrl(url)
         const usable = boundSet(set, url)
 
-        if (key && usable) {
+        if (key && usable && connectionIdForUrl(registry, key) === id) {
           out[key] = { encoding: 'plain', value: JSON.stringify(usable) }
         }
       }

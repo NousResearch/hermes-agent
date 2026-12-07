@@ -456,14 +456,24 @@ def _remote_input(data: dict, cid: str, kind: str, registry: dict) -> dict:
     return entry
 
 
-def normalize_connection_input(data: dict, registry: dict, *, peers: Optional[dict] = None) -> dict:
+def owner_scope(registry: dict, owner: Optional[str]) -> dict:
+    """*registry* cut to one owner's rows (``owner`` None: the rows everyone shares), the set a
+    save's URL / SSH-target duplicate check, a URL match and a by-URL sign-in lookup compare within.
+    Several owners may each keep a row at one address; one owner never keeps two. ``ownerScope`` in
+    ``electron/connection-registry.ts``."""
+    return {**registry, "connections": [c for c in registry["connections"] if c.get(OWNER_FIELD) == owner]}
+
+
+def normalize_connection_input(data: dict, registry: dict, *, new_owner: Optional[str] = None) -> dict:
     """``normalizeConnectionInput``: validate a save payload into a registry entry. Keys absent from
-    *data* are TS ``undefined``. *peers* (default *registry*) holds the rows the URL / SSH-target
-    duplicate check compares with (the saving principal's own, ``gateway_connections``); labels and
-    ids are checked against all of *registry*."""
-    peers = registry if peers is None else peers
+    *data* are TS ``undefined``. The URL / SSH-target duplicate check compares within the saved
+    row's :func:`owner_scope`: the stored row's owner for an edit, *new_owner* for a new row (the
+    saving dashboard principal, ``gateway_connections``; Desktop never sets one). Labels and ids are
+    checked against all of *registry*."""
     label = js_str(data.get("label")).strip()
     input_id = data.get("id") or None
+    edited = next((c for c in registry["connections"] if input_id and c["id"] == input_id), None)
+    peers = owner_scope(registry, edited.get(OWNER_FIELD) if edited is not None else new_owner)
     _check_label(label, input_id, registry)
     kind = data.get("kind")
     if kind == "local":

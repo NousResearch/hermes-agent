@@ -115,10 +115,11 @@ _PAGE = ('<!doctype html><meta charset="utf-8"><title>{title}</title>'
 @router.get(oauth.CALLBACK_PATH)
 async def oauth_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
     """The loopback redirect the remote sends the browser to. Answers a page only: the tokens stay
-    on this server."""
+    on this server. A public path (the one-use state is the credential), so it carries no session:
+    the sign-in completes as the person who started it."""
     try:
         await run_in_threadpool(lambda: oauth.complete_sign_in(
-            code=code, state=state, error=error, error_description=error_description))
+            code=code, state=state, error=error, error_description=error_description, by_redirect=True))
     except (oauth.OAuthSignInError, store.NoSuchConnection, store.ConnectionStoreError,
             store.ConnectionStoreBusy) as exc:
         page = _PAGE.format(title="Sign-in failed", body=html.escape(str(exc)))

@@ -110,6 +110,16 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
+/**
+ * The rows one owner keeps (`owner` undefined: the rows everyone shares, which is every row native
+ * Desktop saves): a save's URL / SSH-target duplicate check, Apply's URL match and the by-URL
+ * sign-in lookup compare within it, so several owners may each keep a row at one address and one
+ * owner never keeps two. `owner_scope` in hermes_cli/gateway_connections_normalize.py.
+ */
+export function ownerScope<T extends { savedBy?: string }>(connections: T[], owner: string | undefined): T[] {
+  return connections.filter(c => c.savedBy === owner)
+}
+
 /** The row's owner as stored (`savedBy`), kept when it is a non-empty string. */
 export function savedByField(entry: { savedBy?: unknown }): Pick<RegistryConnection, 'savedBy'> {
   return typeof entry.savedBy === 'string' && entry.savedBy ? { savedBy: entry.savedBy } : {}
@@ -1123,6 +1133,9 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       registry.connections.map(c => c.id)
     )
 
+  // An edit keeps its row's owner; Desktop's new rows have none.
+  const peers = ownerScope(registry.connections, registry.connections.find(c => c.id === input.id)?.savedBy)
+
   if (kind === 'ssh') {
     const ssh = normalizeSshConfig({
       mode: 'ssh',
@@ -1146,7 +1159,7 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
     const sshKey = (c: { host?: string; port?: number; remoteProfile?: string; user?: string }) =>
       `${(c.user || '').toLowerCase()}@${(c.host || '').toLowerCase()}:${c.port ?? 22}::${(c.remoteProfile || '').trim()}`
 
-    const sshDupe = registry.connections.find(c => c.kind === 'ssh' && c.id !== id && sshKey(c) === sshKey(sshFields))
+    const sshDupe = peers.find(c => c.kind === 'ssh' && c.id !== id && sshKey(c) === sshKey(sshFields))
 
     if (sshDupe) {
       throw new Error(`A connection to this SSH host already exists ("${sshDupe.label}").`)
@@ -1173,7 +1186,7 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
     // cloud entry and a remote entry pointing at the same gateway are dupes.
     const urlKey = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
 
-    const urlDupe = registry.connections.find(
+    const urlDupe = peers.find(
       c => (c.kind === 'remote' || c.kind === 'cloud') && c.id !== id && urlKey(c.url || '') === urlKey(url)
     )
 
@@ -1766,7 +1779,9 @@ export function reconcileAppliedGlobalConnection(
   const block = config.remote && typeof config.remote === 'object' ? config.remote : {}
   const url = normalizeRemoteBaseUrl(block.url)
 
-  const existing = registry.connections.find(connection => {
+  // Desktop's own row at that address: one someone saved for themselves on the gateway's Webapp
+  // stays theirs (Apply then adds a row everyone shares beside it).
+  const existing = ownerScope(registry.connections, undefined).find(connection => {
     if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
       return false
     }
@@ -1938,7 +1953,7 @@ export function reconcileRegistryDrift(
     return unchanged
   }
 
-  const alreadyRegistered = registry.connections.some(connection => {
+  const alreadyRegistered = ownerScope(registry.connections, undefined).some(connection => {
     if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
       return false
     }

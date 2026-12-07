@@ -122,16 +122,21 @@ export function sshCompositeKey(composite: string): string {
  * (normalizeConnectionInput enforces the same keys in the save path):
  *  - at most ONE local entry, ever;
  *  - remote/cloud entries are duplicates when their normalized URLs match;
- *  - ssh entries are duplicates on user@host:port + remote profile.
+ *  - ssh entries are duplicates on user@host:port + remote profile;
+ *  - URL and SSH duplicates count within the edited row's owner (`savedBy`) only, as the stores'
+ *    ownerScope: a row someone keeps for themselves may share an address with a shared one.
  * Returns the existing entry the candidate collides with, or null.
  */
 export function findDuplicateConnection(
   editor: Pick<EditorState, 'host' | 'id' | 'kind' | 'remoteProfile'> & { url: string },
-  connections: DesktopRegistryConnection[]
+  allConnections: DesktopRegistryConnection[]
 ): DesktopRegistryConnection | null {
   if (editor.kind === 'local') {
-    return connections.find(c => c.kind === 'local' && c.id !== editor.id) ?? null
+    return allConnections.find(c => c.kind === 'local' && c.id !== editor.id) ?? null
   }
+
+  const owner = allConnections.find(c => c.id === editor.id)?.savedBy
+  const connections = allConnections.filter(c => c.savedBy === owner)
 
   if (editor.kind === 'remote' || editor.kind === 'cloud') {
     const key = normalizeGatewayUrl(editor.url)

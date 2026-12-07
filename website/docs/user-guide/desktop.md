@@ -232,7 +232,8 @@ When the Webapp has a sign-in (a Hermes Cloud machine or any shared Webapp sever
 to), a connection someone saves there is theirs alone: other signed-in people do not see it in the
 list and cannot open, relay to, edit or remove it, and its credential is only ever used for its owner.
 Connections saved without a sign-in, from the native app, or by the machine's own Hermes Cloud sync
-stay visible to everyone, as before.
+stay visible to everyone, as before. Two people may each keep their own connection to the same
+address, and each signs in to it separately; connection names stay unique across everyone's.
 
 Each saved gateway joins the Webapp's gateway switcher and the sidebar's gateway groups. The
 browser still talks only to the gateway serving the page. That gateway sends each request and socket

@@ -31,11 +31,14 @@ principal (:mod:`hermes_cli.dashboard_auth.principal`, bound once per request by
 saved by a principal records it (:data:`OWNER_FIELD`, set here, never taken from a client, kept by
 every edit and by the machine sync); another principal reads the store without it, its id answers
 as no such row on every lookup (so its credentials are never dialled, relayed or signed in with),
-and saves, removals and primary/last-used picks see and change only the rows that principal may see
-(the others are written back untouched). Rows with no owner (saved without dashboard auth, by native
-Desktop, or by the machine sync) are everyone's, as before. URL and SSH-target duplicates are
-checked among the saving principal's own rows; labels stay unique store-wide, as the normalizer
-keeps them. Without dashboard auth there is no principal and every row is served as before.
+and every save, removal and primary/last-used pick checks the row it names against what that
+principal may see BEFORE any side effect, then applies exactly the requested operation to the whole
+store (other rows and choices are never rewritten from a filtered view). Rows with no owner (saved
+without dashboard auth, by native Desktop, or by the machine sync) are everyone's, as before. URL
+and SSH-target duplicates are checked within one owner's rows (``owner_scope``: several people may
+each keep a row at one address, as native Desktop does); labels stay unique store-wide, as the
+normalizer keeps them. Without dashboard auth there is no principal and every row is served as
+before.
 """
 
 from __future__ import annotations
@@ -178,20 +181,6 @@ def _seen(registry: dict) -> dict:
     return seen
 
 
-def _unseen_kept(full: dict, before: dict, after: dict) -> dict:
-    """*after* (the actor's change to its view *before*) written over *full*: rows it may not see
-    stay where they were, and a primary / last-used it did not change keeps the stored one."""
-    changed = {c["id"]: c for c in after["connections"]}
-    hidden = {c["id"] for c in full["connections"] if not may_see(c)}
-    connections = [c if c["id"] in hidden else changed.pop(c["id"]) for c in full["connections"]
-                   if c["id"] in hidden or c["id"] in changed]
-    connections += list(changed.values())
-    picked = {k: after[k] if after[k] != before[k] else full[k] for k in ("primary", "lastUsed")}
-    kept = {k: full[k] for k in ("quarantined",) if k in full}
-    rest = {k: v for k, v in after.items() if k != "quarantined"}
-    return {**rest, **picked, **kept, "connections": connections}
-
-
 def read_registry(path: Optional[Path] = None) -> dict:
     """The normalized registry as the acting principal sees it, secrets included (server-internal),
     plus ``revision``."""
@@ -234,16 +223,19 @@ def _mutate(change: Callable[[dict], Any], path: Optional[Path] = None) -> tuple
 
 
 def _mutate_seen(change: Callable[[dict, dict], Any]) -> tuple[dict, Any]:
-    """:func:`_mutate` for the acting principal: ``change(seen, full)`` gets the registry as it sees
-    it (and the whole one, read-only) and returns its change to the seen one; the answer is the
-    written registry as it sees it."""
-    def apply(full: dict):
-        before = _seen(full)
-        updated, extra = change(before, full)
-        return _unseen_kept(full, before, updated), extra
-
-    registry, extra = _mutate(apply)
+    """:func:`_mutate` for the acting principal: ``change(seen, full)`` checks the row it names
+    against the registry as the principal sees it (another person's id is no such row) BEFORE it
+    applies the requested operation to the whole registry and returns that; the answer is the
+    written registry as the principal sees it."""
+    registry, extra = _mutate(lambda full: change(_seen(full), full))
     return {**_seen(registry), "revision": registry["revision"]}, extra
+
+
+def _seen_id(seen: dict, connection_id: str) -> str:
+    """*connection_id* when the acting principal may see that row, else :class:`NoSuchConnection`."""
+    if not any(c["id"] == connection_id for c in seen["connections"]):
+        raise NoSuchConnection(f'No connection with id "{connection_id}".')
+    return connection_id
 
 
 def _plain(secret: Any) -> str:
@@ -275,7 +267,9 @@ def _token_preview(value: str) -> Optional[str]:
 
 
 def _public_connection(entry: dict) -> dict:
-    rest = {k: v for k, v in entry.items() if k not in ("token", "headers", "ownerTokens", OWNER_FIELD)}
+    # OWNER_FIELD stays: a reader only ever sees its own rows' owner (itself), and the Settings
+    # duplicate check compares within one owner's rows as the store does.
+    rest = {k: v for k, v in entry.items() if k not in ("token", "headers", "ownerTokens")}
     token = _plain(entry.get("token"))
     headers = entry.get("headers")
     return {**rest, "tokenSet": bool(token), "tokenPreview": _token_preview(token),
@@ -336,14 +330,6 @@ def _owned(entry: dict, existing: Optional[dict]) -> dict:
     return {**{k: v for k, v in entry.items() if k != OWNER_FIELD}, **({OWNER_FIELD: owner} if owner else {})}
 
 
-def _own_rows(seen: dict) -> dict:
-    """The rows a save's URL / SSH-target duplicate check compares with: the acting principal's own
-    (everything without a principal)."""
-    who = dashboard_principal.current()
-    return seen if who is None else {**seen, "connections": [
-        c for c in seen["connections"] if c.get(OWNER_FIELD) == who or c["kind"] == "local"]}
-
-
 def save_connection(payload: dict) -> tuple[dict, dict]:
     """Create or edit one connection: Electron ``saveRegistryConnection``. Returns
     ``(public connection, registry)``. Raises :class:`DuplicateConnection` on a label, URL or SSH
@@ -368,12 +354,12 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
         if isinstance(payload.get("headers"), dict):
             data["headers"] = _incoming_headers(payload["headers"], (existing or {}).get("headers"))
         entry = normalize_connection_input(merge_connection_input(data, existing), full,
-                                           peers=_own_rows(registry))
+                                           new_owner=dashboard_principal.current())
         if (entry["kind"] == "remote" and entry.get("authMode") != "oauth" and not _plain(entry.get("token"))
                 and not _kept_envelope(entry.get("token"), existing)):
             raise ConnectionStoreError("Remote gateway session token is required.")
         entry = _owned(_server_fields(entry, existing), existing)
-        return upsert_connection(registry, entry), entry
+        return upsert_connection(full, entry), entry
 
     registry, entry = _mutate_seen(change)
     return _public_connection(entry), registry
@@ -388,19 +374,19 @@ def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
 def remove_connection(connection_id: str) -> dict:
     if find_connection(connection_id) is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
-    return _mutate_seen(lambda seen, _full: (_remove(seen, connection_id), None))[0]
+    return _mutate_seen(lambda seen, full: (_remove(full, _seen_id(seen, connection_id)), None))[0]
 
 
 def set_primary(connection_id: str) -> dict:
-    return _mutate_seen(lambda seen, _full: (set_primary_connection(seen, connection_id), None))[0]
+    return _mutate_seen(lambda seen, full: (set_primary_connection(full, _seen_id(seen, connection_id)), None))[0]
 
 
 def set_launch_mode(mode: str) -> dict:
-    return _mutate_seen(lambda seen, _full: (set_connection_launch_mode(seen, mode), None))[0]
+    return _mutate_seen(lambda _seen_reg, full: (set_connection_launch_mode(full, mode), None))[0]
 
 
 def set_last_used(connection_id: str) -> dict:
-    return _mutate_seen(lambda seen, _full: (set_last_used_connection(seen, connection_id), None))[0]
+    return _mutate_seen(lambda seen, full: (set_last_used_connection(full, _seen_id(seen, connection_id)), None))[0]
 
 
 def _entry(connection_id: str) -> dict:
@@ -461,7 +447,9 @@ def _tokens_of(entry: dict) -> Optional[dict]:
     url = _entry_url(entry)
     doc, _corrupt, _exists = _token_doc(tokens_path())
     found = doc["tokens"].get(connection_id)
-    if found is None and url:
+    # A sign-in kept for an address no row named yet (native Desktop's, before its save) belongs to
+    # the machine: only a row everyone shares adopts it, never one person's private row.
+    if found is None and url and OWNER_FIELD not in entry:
         found = doc["unbound"].get(url)
         found = {**found, "baseUrl": url} if isinstance(found, dict) else None
     if not (isinstance(found, dict) and found.get("accessToken")) or url is None or _bound_url(found) != url:

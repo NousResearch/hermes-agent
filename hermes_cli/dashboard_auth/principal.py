@@ -15,8 +15,9 @@ for the machine itself.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 #: A request on an auth-gated gateway that carries no identity this module reads: owns nothing.
 NOBODY = "nobody:"
@@ -56,3 +57,14 @@ def bind(principal: Optional[str]) -> None:
 
 def current() -> Optional[str]:
     return _principal.get()
+
+
+@contextmanager
+def acting_as(principal: Optional[str]) -> Iterator[None]:
+    """Act as *principal* inside the block only (work done for the principal that began it, such as
+    a sign-in its own browser's redirect completes)."""
+    token = _principal.set(principal)
+    try:
+        yield
+    finally:
+        _principal.reset(token)

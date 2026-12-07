@@ -372,3 +372,36 @@ test('another writer’s save replays as the same per-connection pushes a local 
   ])
   assert.deepEqual(registryChanges(after, { ...after, primary: 'd' }), [{ connectionId: 'd', reason: 'saved' }])
 })
+
+test('rows two people keep at one address never hand each other a sign-in through the by-URL token io', () => {
+  const { root, userData } = scratch()
+  const url = 'https://shared.example'
+  writeJson(path.join(root, GATEWAY_CONNECTIONS_FILE), {
+    version: 2,
+    revision: 1,
+    primary: 'local',
+    launchMode: 'primary',
+    lastUsed: 'local',
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'bob', kind: 'remote', label: 'Bob', url, authMode: 'oauth', savedBy: 'basic||bob' },
+      { id: 'alice', kind: 'remote', label: 'Alice', url, authMode: 'oauth', savedBy: 'basic||alice' }
+    ],
+    importedFrom: { [fs.realpathSync.native(userData)]: { at: 1 } }
+  })
+  writeJson(path.join(root, GATEWAY_CONNECTION_TOKENS_FILE), {
+    version: 1,
+    revision: 1,
+    tokens: { bob: { ...tokenSet('bob-at'), baseUrl: url }, alice: { ...tokenSet('alice-at'), baseUrl: url } },
+    unbound: {},
+    undecrypted: {}
+  })
+  const io = storeFor(root, userData).nativeTokenIo()
+
+  // The URL stands for ONE row (the first there, no row being Desktop's): read and refresh it alone.
+  assert.deepEqual(loadNativeTokenSet(url, io), tokenSet('bob-at'))
+  persistNativeTokenSet(url, tokenSet('bob-2'), io)
+  const tokens = readJson(path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)).tokens
+  assert.deepEqual(tokens.bob, { ...tokenSet('bob-2'), baseUrl: url })
+  assert.deepEqual(tokens.alice, { ...tokenSet('alice-at'), baseUrl: url })
+})

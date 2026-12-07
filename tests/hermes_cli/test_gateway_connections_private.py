@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from hermes_cli import gateway_connections as store
+from hermes_cli import gateway_connections_oauth as oauth
+from hermes_cli.dashboard_auth.principal import acting_as
 from tests.hermes_cli import test_webapp_gated_sign_out as webapp_gate
+from tests.hermes_cli.test_gateway_connections_oauth import REMOTE, FakeRemote
 from tests.hermes_cli.test_webapp_gated_sign_out import _sign_in_with_oauth, _sign_in_with_password
 
 gated = webapp_gate.gated  # the Webapp behind the sign-in gate (a password and an OAuth provider)
@@ -111,3 +116,82 @@ def test_without_dashboard_auth_a_save_records_no_owner_and_every_row_is_listed(
     assert all("savedBy" not in c for c in stored["connections"])
     assert _ids(client) == ["local", "home"]
     assert client.delete("/api/gateway-connections/home").status_code == 200
+
+
+@pytest.fixture
+def signed_in_pair(gated, monkeypatch):
+    """Alice and Bob signed in to one gated Webapp, Alice holding a private OAuth row at a stand-in
+    remote that enforces the native PKCE flow."""
+    fake = FakeRemote()
+    monkeypatch.setattr(oauth, "_client", lambda: httpx.Client(transport=httpx.MockTransport(fake.handle)))
+    monkeypatch.setattr(oauth, "_flights", {})
+    alice, bob = gated.browser(), gated.browser()
+    for client in (alice, bob):
+        client.headers.update(ORIGIN)
+    _sign_in_with_password(alice)
+    _sign_in_with_oauth(bob)
+    saved = alice.post("/api/gateway-connections", json={
+        "kind": "remote", "label": "Alice oauth", "url": REMOTE, "authMode": "oauth"})
+    assert saved.status_code == 200, saved.text
+    return fake, alice, bob, saved.json()["connection"]["id"]
+
+
+def _start(fake, client, row):
+    started = client.post(f"/api/gateway-connections/{row}/oauth/start", json={})
+    assert started.status_code == 200, started.text
+    code, state = fake.issue_code(started.json()["authorizeUrl"])
+    return f"{oauth.CALLBACK_PATH}?code={code}&state={state}"
+
+
+def test_the_owner_finishes_a_private_rows_sign_in_through_the_public_redirect(signed_in_pair):
+    fake, alice, _bob, row = signed_in_pair
+    # The redirect path is public (no session reaches it): the sign-in completes as its starter.
+    page = alice.get(_start(fake, alice, row))
+    assert page.status_code == 200, page.text
+    status = alice.get(f"/api/gateway-connections/{row}/oauth").json()
+    assert status["signedIn"] and not status["pending"]
+
+
+def test_another_persons_requests_on_a_private_row_leave_its_pending_sign_in_usable(signed_in_pair):
+    fake, alice, bob, row = signed_in_pair
+    callback = _start(fake, alice, row)
+    _same_answer(bob.delete(f"/api/gateway-connections/{row}/oauth"),
+                 bob.delete("/api/gateway-connections/no-such-row/oauth"), row)
+    pasted = bob.post(f"/api/gateway-connections/{row}/oauth/complete",
+                      json={"url": f"http://127.0.0.1:9120{callback}"})
+    assert pasted.status_code != 200
+    assert alice.get(f"/api/gateway-connections/{row}/oauth").json()["pending"]
+    assert alice.get(callback).status_code == 200
+    assert alice.get(f"/api/gateway-connections/{row}/oauth").json()["signedIn"]
+
+
+def test_a_launch_choice_lands_exactly_as_named_whatever_another_person_picked(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with acting_as("basic||alice"):
+        hers, _ = store.save_connection({"kind": "remote", "label": "Alice home", "url": "http://10.1.1.1:9119",
+                                         "token": "a-token"})
+        store.set_last_used(hers["id"])
+    with acting_as("basic||bob"):
+        his, _ = store.save_connection({"kind": "remote", "label": "Bob home", "url": "http://10.1.1.2:9119",
+                                        "token": "b-token"})
+        store.set_primary(his["id"])
+        assert store.read_registry()["lastUsed"] == his["id"]  # hers reads as his primary
+        store.set_last_used(his["id"])  # ...and he opens that same row explicitly
+    stored = json.loads(store.store_path().read_text())
+    assert (stored["primary"], stored["lastUsed"]) == (his["id"], his["id"])
+    with acting_as("basic||bob"):
+        store.set_primary("local")
+    assert json.loads(store.store_path().read_text())["primary"] == "local"
+
+
+def test_a_sign_in_kept_for_an_unsaved_address_is_never_adopted_by_a_private_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    url = "http://10.1.1.3:9119"
+    # Native Desktop signed in before any row named this address.
+    store.tokens_path().write_text(json.dumps({"version": 1, "revision": 1, "tokens": {}, "undecrypted": {},
+                                               "unbound": {url: {"accessToken": "desktop-at"}}}))
+    with acting_as("basic||bob"):
+        his, _ = store.save_connection({"kind": "remote", "label": "Bob box", "url": url, "authMode": "oauth"})
+        assert store.read_tokens(his["id"]) is None
+    shared, _ = store.save_connection({"kind": "remote", "label": "Team box", "url": url, "authMode": "oauth"})
+    assert store.read_tokens(shared["id"])["accessToken"] == "desktop-at"

@@ -1,0 +1,19 @@
+name: testingbot
+title: TestingBot
+repo: https://github.com/testingbot/mcp-server
+sha: 50098cd30dde81d3c31e740e6e89c08f66a0d600  # main, merge of mcp-server#39 (Hermes trust: untrusted)
+subdir: plugins/testingbot
+description: "TestingBot runs manual and automated tests on real browsers and real iOS and Android devices in the cloud. This plugin connects Hermes to TestingBot through the official TestingBot MCP server (@testingbot/mcp-server, stdio, version pinned per plugin release). The agent can drive a remote browser or device step by step, start live sessions, take cross-browser screenshots, run Maestro, Espresso and XCUITest suites, open a tunnel to localhost, and read tests, builds, logs and failure analysis. Skills cover running an existing Playwright/Cypress/WebdriverIO/Selenium/Appium suite on TestingBot, testing localhost, running Maestro flows, cross-browser checks, explaining failed tests, summarising builds and finding flaky tests. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/). Disclosure: the plugin starts `npx -y @testingbot/mcp-server@<version>`, which downloads the server from npm on first use and runs it locally. The server calls api.testingbot.com and the TestingBot hub as the user, and the results join the session context, so they reach the user's model provider. Tools that start browsers, devices, screenshots or test runs use the account's test minutes. Some tools change account data (update or delete tests, builds and uploaded apps, stop tests, upload apps), and every tool declares readOnlyHint, destructiveHint and openWorldHint. plugin.json sets the server to trust: untrusted, so Hermes asks before any tool not annotated readOnlyHint: true and refuses those tools in unattended runs. Credentials come from TESTINGBOT_KEY / TESTINGBOT_SECRET when they are set in the server's environment. Otherwise tb_login opens a browser sign-in at testingbot.com, and the server stores the resulting key in ~/.testingbot/credentials. startTunnel downloads the TestingBot Tunnel from testingbot.com and runs it with Java 17+ so remote browsers can reach localhost. No telemetry."
+maintainer: TestingBot
+tier: community
+category: tools
+docs_url: https://github.com/testingbot/mcp-server#readme
+version: "1.4.4"
+platforms: []
+known_issues:
+  - "Needs Node.js 18+ (npx). Sign in once: ask the agent to run tb_login, or set TESTINGBOT_KEY and TESTINGBOT_SECRET."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

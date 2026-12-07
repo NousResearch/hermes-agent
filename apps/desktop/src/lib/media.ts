@@ -186,8 +186,16 @@ export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, s
   // A Docker agent's /workspace is its session's own sandbox. Only send
   // session_id alongside the profile/connection proven to own it; when the
   // owner is unknown, keep the read sessionless (#0ecbd041526).
+  // sessionFileOwnerScope omits connectionId when the session lives on the
+  // ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
+  // sessions to keep them on the native reader (honoring Settings size limits).
   const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-  const via = session ?? owner
+  const via: OwnerScope | undefined = session
+    ? {
+        ...session,
+        ...(!session.connectionId && !isRemoteGateway() ? { connectionId: LOCAL_CONNECTION_ID } : {})
+      }
+    : owner
   const scopedSessionId = session && sessionId ? sessionId : undefined
   const nativeReader = window.hermesDesktop?.readFileDataUrl
 

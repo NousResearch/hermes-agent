@@ -321,4 +321,30 @@ describe('native Desktop reads', () => {
     expect(readFileText).toHaveBeenCalledWith(NOTE)
     expect(requests).toEqual([])
   })
+
+  it('keeps local Electron image reads on the native reader when the session belongs to the local connection', async () => {
+    globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+    const readFileDataUrl = vi.fn(async () => SHOT_DATA_URL)
+    const api = vi.fn(async () => ({ dataUrl: 'data:image/png;base64,R0FURVdBWQ==' }))
+    Object.defineProperty(win, 'hermesDesktop', { configurable: true, value: { api, readFileDataUrl } })
+    $connection.set({ connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'default' } as never)
+    setSessionOwnerHint('remote-sess', { connectionId: 'mini', profile: 'ops' })
+
+    // Local main chat (owner omitted) and explicit local tile both stay on the native reader.
+    await expect(resolveMediaDisplaySrc(SHOT, undefined, 'stored-1')).resolves.toBe(SHOT_DATA_URL)
+    await expect(resolveMediaDisplaySrc(SHOT, OWNER, 'stored-1')).resolves.toBe(SHOT_DATA_URL)
+    expect(readFileDataUrl).toHaveBeenCalledTimes(2)
+    expect(api).not.toHaveBeenCalled()
+
+    // A remote-owned session in the same local Electron window still reads from its gateway with session_id.
+    await expect(resolveMediaDisplaySrc(SHOT, undefined, 'remote-sess')).resolves.toBe(
+      'data:image/png;base64,R0FURVdBWQ=='
+    )
+    expect(readFileDataUrl).toHaveBeenCalledTimes(2)
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'mini',
+      path: `/api/fs/read-data-url?path=${encodeURIComponent(SHOT)}&session_id=remote-sess`,
+      profile: 'ops'
+    })
+  })
 })

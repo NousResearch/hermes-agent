@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { registry } from '@/contrib/registry'
 
 import { findGroup, group, split } from './model'
-import { $layoutTree, activateTreePane, dismissTreePane, moveTreePane } from './store'
+import {
+  $dismissedPanes,
+  $layoutTree,
+  activateTreePane,
+  adoptContributedPanes,
+  dismissTreePane,
+  moveTreePane,
+  revealTreePane
+} from './store'
 import { resetTabOpenersForTests } from './tab-opener'
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
@@ -32,5 +42,35 @@ describe('closing a just-opened tab returns to its opener', () => {
     dismissTreePane('p')
 
     expect(strip()).toMatchObject({ active: 'c', panes: ['a', 'b', 'c'] })
+  })
+})
+
+describe('a tab adopted behind the active one and fronted by a later reveal', () => {
+  const disposers: (() => void)[] = []
+
+  beforeEach(() => {
+    resetTabOpenersForTests()
+    $dismissedPanes.set(new Set())
+    $layoutTree.set(group(['a', 'b', 'c'], { active: 'a', id: 'g' }))
+  })
+
+  afterEach(() => {
+    disposers.splice(0).forEach(dispose => dispose())
+  })
+
+  it('still returns to the tab it was opened from (session tabs open this way)', () => {
+    // The same two commits a session tab goes through: registry adoption appends it, then
+    // focusOpenSession -> revealTreePane fronts it.
+    disposers.push(
+      registry.register({ area: 'panes', data: { dock: { pane: 'a', pos: 'center' } }, id: 'p', render: () => null, title: 'p' })
+    )
+    adoptContributedPanes()
+    expect(strip()).toMatchObject({ active: 'a', panes: ['a', 'b', 'c', 'p'] })
+
+    revealTreePane('p')
+    expect(strip()?.active).toBe('p')
+
+    dismissTreePane('p')
+    expect(strip()).toMatchObject({ active: 'a', panes: ['a', 'b', 'c'] })
   })
 })

@@ -227,10 +227,12 @@ class GatewayTurnPersistenceMixin:
         stream gate that keeps reasoning above a streamed answer (one combined message)."""
         if source.platform == Platform.LOCAL and not _acp_launch(self, source):
             return False
+        from gateway.display_config import source_display_config
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:
+            key = _platform_config_key(source.platform)
             return _resolve_gateway_display_bool(
-                _load_gateway_config(), _platform_config_key(source.platform), "show_reasoning",
+                source_display_config(self, source, _load_gateway_config(), key), key, "show_reasoning",
                 default=bool(getattr(self, "_show_reasoning", False)), platform=source.platform,
                 require_platform_override_for={Platform.MATTERMOST},
             )
@@ -255,10 +257,11 @@ class GatewayTurnPersistenceMixin:
             display_reasoning = last_reasoning.strip()
         # Per-platform render style: Discord defaults to "-# " subtext, others keep the code block.
         try:
-            from gateway.display_config import resolve_display_setting
+            from gateway.display_config import resolve_display_setting, source_display_config
             from gateway.run import _load_gateway_config, _platform_config_key
+            key = _platform_config_key(source.platform)
             _reasoning_style = resolve_display_setting(
-                _load_gateway_config(), _platform_config_key(source.platform), "reasoning_style", "code",
+                source_display_config(self, source, _load_gateway_config(), key), key, "reasoning_style", "code",
             )
         except Exception:
             logger.debug("reasoning_style resolution failed; using code", exc_info=True)

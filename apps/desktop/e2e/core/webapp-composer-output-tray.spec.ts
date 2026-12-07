@@ -65,68 +65,76 @@ function readJoin(page: Page) {
   })
 }
 
-test('redesign composer: + stays still with a whole focus ring; outputs join the card and leave one at a time', async () => {
-  test.setTimeout(180_000)
+// Floating Composer adds a 6px grab band above the docked card: the join must close it too.
+for (const floating of [false, true]) {
+  test(`redesign composer: + stays still with a whole focus ring; outputs join the card and leave one at a time (floating composer ${floating ? 'on' : 'off'})`, async () => {
+    test.setTimeout(180_000)
 
-  await withWebapp('webapp-composer-output-tray', async (sandbox, provider, browser) => {
-    const site = path.join(sandbox.root, 'site')
-    fs.mkdirSync(site, { recursive: true })
-    const files = ['index.html', 'status.html'].map(name => path.join(site, name))
-    provider.script('U1-write', [
-      {
-        toolCalls: files.map(file => ({
-          name: 'write_file',
-          args: { content: '<!doctype html><title>page</title><h1>page</h1>', path: file }
-        }))
-      },
-      { text: ['Wrote ', 'both ', 'pages.'] }
-    ])
+    await withWebapp(`webapp-composer-output-tray-${floating ? 'floating' : 'docked'}`, async (sandbox, provider, browser) => {
+      const site = path.join(sandbox.root, 'site')
+      fs.mkdirSync(site, { recursive: true })
+      const files = ['index.html', 'status.html'].map(name => path.join(site, name))
+      provider.script('U1-write', [
+        {
+          toolCalls: files.map(file => ({
+            name: 'write_file',
+            args: { content: '<!doctype html><title>page</title><h1>page</h1>', path: file }
+          }))
+        },
+        { text: ['Wrote ', 'both ', 'pages.'] }
+      ])
 
-    seedUiPreferences(sandbox.hermesHome, { ...DISCOVERY_SPLASHES_SEEN }, { overwrite: true })
-    const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 840 } })
-    const page = await context.newPage()
-    await page.goto(webappLaunchLink(sandbox))
-    await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-    await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
+      seedUiPreferences(
+        sandbox.hermesHome,
+        { ...DISCOVERY_SPLASHES_SEEN, 'hermes.desktop.composerPopout.gesturesEnabled': String(floating) },
+        { overwrite: true }
+      )
+      const context = await browser.newContext({ reducedMotion: 'reduce', viewport: { width: 1280, height: 840 } })
+      const page = await context.newPage()
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
+      await expect(page.locator('[data-slot="composer-drag-region"]')).toHaveCount(floating ? 1 : 0)
 
-    // `+`: opening and closing its menu neither turns nor moves the glyph; Escape returns focus to
-    // it with a focus ring the card's clip does not cut down to one edge.
-    const add = page.locator(ADD)
-    const rest = await readAdd(page)
-    await add.click()
-    await expect(page.getByRole('menu')).toBeVisible()
-    const open = await readAdd(page)
-    expect(open.transform, 'the plus does not rotate while its menu is open').toBe('none')
-    expect(open.box, 'the plus does not move while its menu is open').toEqual(rest.box)
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('menu')).toHaveCount(0)
-    await expect(add).toBeFocused()
-    expect((await readAdd(page)).ringInsideClip, 'the whole focus ring is visible').toBe(true)
+      // `+`: opening and closing its menu neither turns nor moves the glyph; Escape returns focus to
+      // it with a focus ring the card's clip does not cut down to one edge.
+      const add = page.locator(ADD)
+      const rest = await readAdd(page)
+      await add.click()
+      await expect(page.getByRole('menu')).toBeVisible()
+      const open = await readAdd(page)
+      expect(open.transform, 'the plus does not rotate while its menu is open').toBe('none')
+      expect(open.box, 'the plus does not move while its menu is open').toEqual(rest.box)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menu')).toHaveCount(0)
+      await expect(add).toBeFocused()
+      expect((await readAdd(page)).ringInsideClip, 'the whole focus ring is visible').toBe(true)
 
-    // Output-only: the agent's files sit in a tray that shares the card's edges and its one divider.
-    await send(page, 'U1-write make two pages')
-    const tray = page.locator('[data-slot="composer-status-stack"]')
-    await expect(tray.getByText('status.html')).toBeVisible({ timeout: 60_000 })
-    await expect(tray.getByText('index.html')).toBeVisible()
-    const joined = await readJoin(page)
-    expect(joined.tray, 'tray mounted').not.toBeNull()
-    expect(joined.tray!.leftStep, 'no step at the left junction').toBe(0)
-    expect(joined.tray!.rightStep, 'no step at the right junction').toBe(0)
-    expect(joined.tray!.gapToCard, 'no gap between tray and card').toBe(0)
-    expect(joined.tray!.bottomBorder, "the card's top hairline is the only divider").toBe('rgba(0, 0, 0, 0)')
-    expect(joined.surfaceTopRadius, 'the card squares its top corners under the tray').toBe('0px')
-    expect(joined.tray!.topRadius, 'the tray keeps the rounded exterior corners').not.toBe('0px')
+      // Output-only: the agent's files sit in a tray that shares the card's edges and its one divider.
+      await send(page, 'U1-write make two pages')
+      const tray = page.locator('[data-slot="composer-status-stack"]')
+      await expect(tray.getByText('status.html')).toBeVisible({ timeout: 60_000 })
+      await expect(tray.getByText('index.html')).toBeVisible()
+      const joined = await readJoin(page)
+      expect(joined.tray, 'tray mounted').not.toBeNull()
+      expect(joined.tray!.leftStep, 'no step at the left junction').toBe(0)
+      expect(joined.tray!.rightStep, 'no step at the right junction').toBe(0)
+      expect(joined.tray!.gapToCard, 'no gap between tray and card').toBe(0)
+      expect(joined.tray!.bottomBorder, "the card's top hairline is the only divider").toBe('rgba(0, 0, 0, 0)')
+      expect(joined.surfaceTopRadius, 'the card squares its top corners under the tray').toBe('0px')
+      expect(joined.tray!.topRadius, 'the tray keeps the rounded exterior corners').not.toBe('0px')
 
-    // Dismissing one output keeps the other and the draft; the last one takes the tray with it and
-    // hands the card its rounded corners back. Nothing on disk is deleted.
-    await composer(page).fill('draft survives')
-    await tray.locator('.status-row', { hasText: 'index.html' }).getByRole('button', { name: 'Dismiss' }).click()
-    await expect(tray.getByText('index.html')).toHaveCount(0)
-    await expect(tray.getByText('status.html')).toBeVisible()
-    await tray.locator('.status-row', { hasText: 'status.html' }).getByRole('button', { name: 'Dismiss' }).press('Enter')
-    await expect(tray).toHaveCount(0)
-    expect((await readJoin(page)).surfaceTopRadius, 'rounded again once the tray is gone').not.toBe('0px')
-    await expect(composer(page)).toHaveText('draft survives')
-    expect(files.every(file => fs.existsSync(file)), 'dismissing never deletes the file').toBe(true)
+      // Dismissing one output keeps the other and the draft; the last one takes the tray with it and
+      // hands the card its rounded corners back. Nothing on disk is deleted.
+      await composer(page).fill('draft survives')
+      await tray.locator('.status-row', { hasText: 'index.html' }).getByRole('button', { name: 'Dismiss' }).click()
+      await expect(tray.getByText('index.html')).toHaveCount(0)
+      await expect(tray.getByText('status.html')).toBeVisible()
+      await tray.locator('.status-row', { hasText: 'status.html' }).getByRole('button', { name: 'Dismiss' }).press('Enter')
+      await expect(tray).toHaveCount(0)
+      expect((await readJoin(page)).surfaceTopRadius, 'rounded again once the tray is gone').not.toBe('0px')
+      await expect(composer(page)).toHaveText('draft survives')
+      expect(files.every(file => fs.existsSync(file)), 'dismissing never deletes the file').toBe(true)
+    })
   })
-})
+}

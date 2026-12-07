@@ -1441,15 +1441,15 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     # selector-less argv; on Windows any argv). For that read, a host's replacement on the default root may
     # read as either home.
     tail = (pin_host_profile_selector(argv) if host else argv)[1:]
-    homes = [home]
-    if host and home:
+    homes = [str(home)] if home else []
+    if host and homes:
         from hermes_constants import get_default_hermes_root
         homes.append(str(get_default_hermes_root()))
 
     def same_runtime(pid: int) -> bool:
         if "home" not in entry:
             return True
-        if not home:
+        if not homes:
             return False
         live_home, ct = gateway_pid_home(pid), get_process_start_time(pid)
         return (live_home is not None and any(_same_hermes_home(live_home, h) for h in homes)

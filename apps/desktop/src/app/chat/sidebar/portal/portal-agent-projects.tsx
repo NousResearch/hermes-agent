@@ -941,7 +941,7 @@ export function PortalAgentProjects({
           : Object.entries(entry.sessionProject)
               .filter(([, pid]) => pid === project.id)
               .map(([sid]) => sid)
-              .sort()
+              .sort((a, b) => a.localeCompare(b, 'en'))
               .join('\0')
 
         return (

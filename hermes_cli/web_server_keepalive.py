@@ -29,6 +29,7 @@ never fires.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Mapping, Optional
 
 _log = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ def _ws_ping_setting(dash_cfg: Mapping[str, Any], key: str) -> Any:
         return DEFAULT_WS_PING_S
     if number == 0:
         return _PING_OFF
-    if number < 0 or number != number:  # negative or NaN: not a cadence
+    if number < 0 or math.isnan(number):  # negative or NaN: not a cadence
         return DEFAULT_WS_PING_S
     return number
 

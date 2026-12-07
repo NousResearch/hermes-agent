@@ -438,10 +438,10 @@ def stream_file(path: str, chunk_size: int = 1024 * 1024) -> Iterable[bytes]:
 
 def file_sha256(path: str | bytes | os.PathLike[str]) -> str:
     if not _ACTIVE_CANCELS.get():
-        with open(path, "rb") as handle:
+        with open(path, "rb") as handle:  # NOSONAR -- local release artifact path chosen by the operator; hashing only reads it
             return hashlib.file_digest(handle, "sha256").hexdigest()
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open(path, "rb") as handle:  # NOSONAR -- local release artifact path chosen by the operator; hashing only reads it
         while chunk := handle.read(4 * 1024 * 1024):
             if _is_cancelled():
                 raise _DownloadCancelled()

@@ -415,7 +415,7 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
 
   const today = utcDay(now)
 
-  for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
+  for (const day of Object.keys(read().days).filter(entry => entry < today).sort((a, b) => a.localeCompare(b, 'en'))) {
     const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
 
     // Claim and acknowledge under the write lock; the request runs outside it, so no window's

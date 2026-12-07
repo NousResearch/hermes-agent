@@ -694,7 +694,7 @@ export async function fetchMergedBrowserSessions<T>(
   bootstrapFor: (connectionId: string) => BrowserBootstrap
 ): Promise<T> {
   const owner = request.connectionId || LOCAL_CONNECTION_ID
-  const parsed = new URL(request.path, 'http://webapp.local')
+  const parsed = new URL(request.path, 'http://webapp.local') // NOSONAR -- dummy base for parsing only; only pathname+search are returned
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
 
   const startPrimary = (singleGateway = false) =>

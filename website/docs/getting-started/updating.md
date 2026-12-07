@@ -177,7 +177,7 @@ shared; the application that most recently registered it handles links.
 
 ### Passive update notices
 
-Pinned or noninteractive installations can disable passive CLI version and banner update checks:
+Version queries (`hermes --version`, `-V`, `/version`) report local information without requesting updates. Use `hermes update --check` to explicitly check for updates. Pinned or noninteractive installations can also disable passive banner update checks:
 
 ```bash
 hermes config set updates.check false

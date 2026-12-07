@@ -1,0 +1,23 @@
+{
+  "display_currency": "CNY",
+  "usd_to_local": "7.20",
+  "overrides": [
+    {
+      "provider": "acme-cloud",
+      "model": "widget-pro-v2",
+      "currency": "CNY",
+      "input_per_million": "36.00",
+      "output_per_million": "108.00",
+      "cache_read_per_million": "3.60",
+      "cache_write_per_million": "36.00",
+      "source_url": "https://example.invalid/acme/pricing",
+      "pricing_version": "example-placeholder-v1"
+    },
+    {
+      "provider": "acme-cloud",
+      "model": "widget-lite-v1",
+      "discount": "0.90",
+      "pricing_version": "example-ten-percent-off"
+    }
+  ]
+}

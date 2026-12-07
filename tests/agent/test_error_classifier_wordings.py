@@ -104,10 +104,11 @@ class TestOverflowByErrorCode:
 
     @pytest.mark.parametrize("status", [400, None])
     @pytest.mark.parametrize("code", ["context_length_exceeded", "context_window_exceeded"])
-    def test_overflow_code_compresses_under_generic_message(self, status, code):
-        body = {"error": {"message": "request was rejected by the upstream gateway",
-                          "type": "invalid_request_error", "code": code}}
-        error = MockAPIError("request was rejected by the upstream gateway", status_code=status, body=body)
+    @pytest.mark.parametrize("message", ["request was rejected by the upstream gateway",
+                                         "INVALID_REQUEST_BODY: request rejected by upstream"])
+    def test_overflow_code_compresses_under_generic_message(self, status, code, message):
+        body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+        error = MockAPIError(message, status_code=status, body=body)
         result = classify_api_error(error, provider="custom")
         assert (result.reason, result.should_compress) == (FailoverReason.context_overflow, True)
 

@@ -20,11 +20,18 @@ def registry(monkeypatch):
     return ProcessRegistry()
 
 
-@pytest.mark.parametrize("data, expected", [("abc", "3"), ("abc\n", "4")])
-def test_close_after_write_ends_input(registry, tmp_path, data, expected):
-    session = registry.spawn_local("wc -c", cwd=str(tmp_path), use_pty=True)
+@pytest.mark.parametrize("stty, data, expected", [
+    ("", "abc", "3"),
+    ("", "abc\n", "4"),
+    ("", "abc\r", "4"),  # ICRNL (default) turns the CR into a line end
+    ("stty -icrnl; ", "abc\r", "4"),  # without ICRNL the CR stays pending: still a partial line
+])
+def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
+    session = registry.spawn_local(f"{stty}echo READY; wc -c", cwd=str(tmp_path), use_pty=True)
     try:
-        wait_until(lambda: registry.poll(session.id)["status"] == "running", timeout=5, what="PTY child running")
+        # READY: the line settings are in place before the bytes arrive.
+        wait_until(lambda: "READY" in (registry.poll(session.id).get("output_preview") or ""), timeout=5,
+                   what="PTY child ready")
         assert registry.write_stdin(session.id, data)["status"] == "ok"
         assert registry.close_stdin(session.id)["status"] == "ok"
         poll = wait_until(lambda: (p := registry.poll(session.id))["status"] == "exited" and p, timeout=5,

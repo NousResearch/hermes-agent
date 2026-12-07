@@ -667,8 +667,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
             return
           }
 
+          const typeChar = composerFocusSoftTypeChar(event, combo)
           event.preventDefault()
-          requestComposerFocus('active', { typeChar: composerFocusSoftTypeChar(event, combo) })
+          requestComposerFocus('active', { typeChar })
 
           return
         }

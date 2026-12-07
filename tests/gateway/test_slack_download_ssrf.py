@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.platforms.base import ssrf_redirect_guard
-from plugins.platforms.slack.adapter_file_urls import is_slack_file_url
+from plugins.platforms.slack.file_urls import is_slack_file_url
 
 
 def _ensure_slack_mock():

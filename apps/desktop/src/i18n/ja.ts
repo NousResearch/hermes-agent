@@ -2413,6 +2413,7 @@ export const jaOverrides = {
       copyId: 'ID をコピー',
       export: 'エクスポート',
       branchFrom: '分岐',
+      branchTag: branch => `ブランチ ${branch}`,
       rename: '名前を変更…',
       archive: 'アーカイブ',
       unarchive: 'アーカイブを解除',

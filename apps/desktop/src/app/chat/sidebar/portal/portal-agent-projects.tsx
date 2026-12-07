@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
@@ -24,6 +25,7 @@ import {
   reorderProjectList,
   sortPortalProjects
 } from '@/store/portal-agent-order'
+import { $portalProjectTrees } from '@/store/portal-project-trees'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -62,15 +64,12 @@ import { $selectedStoredSessionId } from '@/store/session'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { useCollapsedLiveSummary } from './portal-live-mark'
+import { buildProjectWorktreeTags, type PortalWorktreeTags } from './portal-project-worktree-tags'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
@@ -100,11 +99,12 @@ interface ProjectRowProps {
   project: PortalProject
   searching: boolean
   sessions: SessionInfo[]
+  worktreeTags?: PortalWorktreeTags
   open: boolean
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderChats: (sessions: SessionInfo[]) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
@@ -413,8 +413,9 @@ interface ProjectChatsProps {
   onLoadOlder?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
-  renderChats: (sessions: SessionInfo[]) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
   sessions: SessionInfo[]
+  worktreeTags?: PortalWorktreeTags
 }
 
 /** The expanded project's chats, or its loading/empty states. */
@@ -430,7 +431,8 @@ function ProjectChats({
   onStartChat,
   open,
   renderChats,
-  sessions
+  sessions,
+  worktreeTags
 }: ProjectChatsProps) {
   if (!open) {
     return null
@@ -457,7 +459,7 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions)}
+          {renderChats(sessions, worktreeTags)}
           {hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"
@@ -511,6 +513,7 @@ function PortalProjectRow({
   renderChats,
   searching,
   sessions,
+  worktreeTags,
   onNewSessionSplit,
   dragging = false,
   dropHover = false,
@@ -739,6 +742,7 @@ function PortalProjectRow({
         open={open}
         renderChats={renderChats}
         sessions={sessions}
+        worktreeTags={worktreeTags}
       />
     </div>
   )
@@ -761,7 +765,7 @@ export interface PortalAgentProjectsProps {
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
-  renderChats: (sessions: SessionInfo[]) => ReactNode
+  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
 }
 
 /** Projects nested inside an expanded agent block, above its loose chats (Figma 1701:9935). */
@@ -789,6 +793,11 @@ export function PortalAgentProjects({
   const backendSupport = useStore($portalProjectBackendSupport)
   const importDismissed = useStore($portalProjectImportDismissed)
   const importing = useStore($portalProjectImporting)
+  const showsAdvancedChrome = useStore($showsAdvancedChrome)
+  const projectTreeSnapshots = useStore($portalProjectTrees)
+  const ownerProjectTree = Object.values(projectTreeSnapshots[agentSidebarKey(owner)] ?? {}).map(
+    snapshot => snapshot.node
+  )
   const copy = usePortalProjectsCopy()
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
@@ -801,6 +810,20 @@ export function PortalAgentProjects({
   const legacyCandidates = legacyPortalProjectImportCandidates(entry, backendSupported)
   const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
   const isImporting = Boolean(importing[ownerKey])
+  const worktreeTagsByProject = new Map<string, PortalWorktreeTags>()
+
+  for (const project of ordered) {
+    const tags = buildProjectWorktreeTags({
+      advanced: showsAdvancedChrome,
+      project,
+      sessions: sessionsByProject.get(project.id) ?? [],
+      tree: ownerProjectTree
+    })
+
+    if (tags.size > 0) {
+      worktreeTagsByProject.set(project.id, tags)
+    }
+  }
 
   if (ordered.length === 0 && !showImportBanner) {
     return null
@@ -896,12 +919,7 @@ export function PortalAgentProjects({
             >
               {isImporting ? copy.importSyncing : copy.importSync}
             </Button>
-            <Button
-              disabled={isImporting}
-              onClick={() => dismissPortalProjectImport(owner)}
-              size="xs"
-              variant="ghost"
-            >
+            <Button disabled={isImporting} onClick={() => dismissPortalProjectImport(owner)} size="xs" variant="ghost">
               {copy.importDismiss}
             </Button>
           </div>
@@ -963,6 +981,7 @@ export function PortalAgentProjects({
             renderChats={renderChats}
             searching={searching}
             sessions={chats}
+            worktreeTags={worktreeTagsByProject.get(project.id)}
           />
         )
       })}

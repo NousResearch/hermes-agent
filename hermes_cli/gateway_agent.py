@@ -1041,13 +1041,20 @@ class GatewayAgent:
         turn.close_segment()
 
     def _on_interim(self, payload, stream_callback, starts):
-        text = payload.get("text")
+        text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return  # no turn to seal (the same guard as ``_close_segment``)
+        stripped = str(text or "").strip()
+        # ``already_streamed`` names the server's stream; after a replay gap this viewer dropped the
+        # live deltas, so the seal is the only copy it gets unless its own segment already holds it.
+        received = bool(payload.get("already_streamed")) and (
+            not turn.gapped or stripped in (turn.shown.strip(), turn.spoken.strip()))
         self._close_segment(starts)
-        self._turn.seen.add(str(text or "").strip())
         if self.interim_assistant_callback is not None:
-            self.interim_assistant_callback(text, already_streamed=bool(payload.get("already_streamed")))
-        elif not payload.get("already_streamed") and text and str(text).strip():
+            self.interim_assistant_callback(text, already_streamed=received)
+        elif not received and stripped:
             self._emit_print(text)
+        turn.seen.add(stripped)  # shown: by its deltas, the callback, or the print above
 
     def _on_tool_generating(self, payload, stream_callback, starts):
         if self.tool_gen_callback is not None:

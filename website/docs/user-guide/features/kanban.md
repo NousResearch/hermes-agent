@@ -151,6 +151,7 @@ reason `unreadable_at_head` and its parser's complaint on the receipt
 (`unreadable_workflows`); a workflow file on the base commit that cannot be read
 fails the whole set closed as `missing` with reason `unreadable_at_base`, because it
 cannot be shown not to gate a pull request.
+
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

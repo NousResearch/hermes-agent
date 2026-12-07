@@ -15,7 +15,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
     is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, refusing_locked_omissions
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -102,7 +102,10 @@ async def get_config_issues(profile: Optional[str] = None):
     """
     from hermes_cli.config import validate_config_structure
 
-    issues = await scoped_to_thread(profile, validate_config_structure)
+    try:
+        issues = await scoped_to_thread(profile, validate_config_structure)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
 
 

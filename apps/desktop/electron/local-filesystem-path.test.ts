@@ -42,6 +42,7 @@ test('absolutizes protocol-relative URLs as https and leaves everything else alo
 
 test('launchable file types are never handed to the OS opener; documents still are', () => {
   const noStat = () => null
+  const noLink = () => null
 
   const launchable: Array<[string, NodeJS.Platform]> = [
     ['C:\\Users\\me\\Downloads\\setup.EXE', 'win32'],
@@ -52,6 +53,9 @@ test('launchable file types are never handed to the OS opener; documents still a
     ['C:\\Users\\me\\Downloads\\invoice.exe . ', 'win32'],
     ['C:\\Users\\me\\Downloads\\invoice.exe::$DATA', 'win32'],
     ['/Users/me/Downloads/Elegant.saver', 'darwin'],
+    ['/Users/me/Downloads/Open.term', 'darwin'],
+    ['C:\\Users\\me\\Downloads\\payload.shs', 'win32'],
+    ['C:\\Users\\me\\Downloads\\update.msu', 'win32'],
     ['/Applications/Calculator.app/', 'darwin'],
     ['/Users/me/Downloads/run.command', 'darwin'],
     ['/home/me/Downloads/thing.AppImage', 'linux'],
@@ -60,14 +64,14 @@ test('launchable file types are never handed to the OS opener; documents still a
   ]
 
   for (const [value, platform] of launchable) {
-    assert.equal(isLaunchableLocalPath(value, platform, noStat), true, `expected ${value} to be revealed`)
+    assert.equal(isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
   }
 
   for (const value of ['/home/me/report.pdf', '/home/me/notes.md', '/home/me/shot.png', '/home/me/page.html']) {
-    assert.equal(isLaunchableLocalPath(value, 'linux', noStat), false, `expected ${value} to open`)
+    assert.equal(isLaunchableLocalPath(value, 'linux', noStat, noLink), false, `expected ${value} to open`)
   }
 
-  assert.equal(isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat), false)
+  assert.equal(isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat, noLink), false)
 })
 
 test('an extensionless executable file is launchable on POSIX; an executable document is not', () => {
@@ -82,4 +86,16 @@ test('an extensionless executable file is launchable on POSIX; an executable doc
     isLaunchableLocalPath('/home/me/project', 'linux', () => ({ isFile: false, mode: 0o40755 })),
     false
   )
+})
+
+test('a symlink is judged by the target the OS opener follows', () => {
+  const plain = () => ({ isFile: true, mode: 0o100644 })
+  const toApp = () => '/Applications/Tool.app'
+  const toExecutable = () => '/home/me/bin/payload'
+  const executable = () => ({ isFile: true, mode: 0o100755 })
+  const toDocument = () => '/home/me/docs/report.pdf'
+
+  assert.equal(isLaunchableLocalPath('/Users/me/notes.pdf', 'darwin', plain, toApp), true)
+  assert.equal(isLaunchableLocalPath('/home/me/notes.pdf', 'linux', executable, toExecutable), true)
+  assert.equal(isLaunchableLocalPath('/home/me/latest', 'linux', executable, toDocument), false)
 })

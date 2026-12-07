@@ -331,10 +331,12 @@ async def test_background_process_on_the_device_is_polled_and_killed_through_it(
 @pytest.mark.asyncio
 async def test_sticky_device_follows_the_setting_not_the_connection(device_chat, tmp_path):
     """The session keeps its device across a disconnect (same fingerprint, so a notification turn
-    builds the same agent) and an Ask/Always change; turning the setting Off withdraws it."""
+    builds the same agent) and an Ask/Always change. Off withdraws it without changing the agent (same
+    fingerprint): a device="user" call is refused at once, nothing reaches the app; On again restores it."""
     from gateway import user_device_bridge
+    from tools.user_device.dispatch import WITHDRAWN_ERROR
     from tui_gateway.connection_capabilities import apply_client_capabilities
-    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), scope="session"))
     try:
         turn = _turn(chat)
         fingerprint = user_device_bridge.turn_device_fingerprint(turn)
@@ -345,8 +347,45 @@ async def test_sticky_device_follows_the_setting_not_the_connection(device_chat,
         chat.client.closed = True
         assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint
         chat.client.closed = False
+
         apply_client_capabilities(chat.client, {"device": None})
-        assert user_device_bridge.turn_device(turn) is None
-        assert user_device_bridge.bind_turn(turn) is None
+        assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint  # schema + prompt stay
+        sent = len(chat.client.frames)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            off = await asyncio.to_thread(_call, chat, "terminal", {"command": "hostname", "device": "user"})
+        finally:
+            user_device_bridge.release_turn(token)
+        assert off == {"success": False, "error": WITHDRAWN_ERROR}
+        assert len(chat.client.frames) == sent  # no authorize, no exec
+
+        apply_client_capabilities(chat.client, {"device": _descriptor(tmp_path, chat.work)})
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            on = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo back-on", "device": "user"})
+        finally:
+            user_device_bridge.release_turn(token)
+        assert "back-on" in on["output"], on
+        assert len(chat.client.requests("device.authorize")) == 1  # a fresh consent: Off forgot the grants
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_session_created_while_off_never_gets_the_device(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    try:
+        apply_client_capabilities(client, {"device": None})
+        from gateway.session_authorities import owner_scope
+        with owner_scope(chat.authority):
+            created = await client.connection.dispatch({"id": 2, "method": "session.create", "params": {
+                "request_id": f"c-{uuid.uuid4().hex[:6]}", "source": "cli", "cwd": str(tmp_path),
+                "model": "m", "toolsets": []}})
+        fresh = SimpleNamespace(**{**vars(chat), "session_id": created["result"]["session_id"]})
+        assert user_device_bridge.turn_device(_turn(fresh)) is None
+        assert user_device_bridge.turn_device(_turn(chat)) is not None  # the earlier chat keeps it, withdrawn
     finally:
         await _close(chat)

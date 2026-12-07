@@ -496,10 +496,9 @@ def _cron_registry_profile_count(ticked: list) -> int:
 def _start_gateway_start_cron_and_housekeeping(runner):
     """Start the cron scheduler thread + gateway housekeeping thread; returns
     ``(cron_stop, cron_provider, cron_thread, housekeeping_thread)``."""
-    from gateway.run import (Dict, Platform, _cron_profile_gate, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
+    from gateway.run import (Platform, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
-    from cron.scheduler_provider import (
-        InProcessCronScheduler, resolve_cron_scheduler, scheduler_for_profile_mode)
+    from cron.scheduler_provider import resolve_cron_scheduler, scheduler_for_profile_mode
     cron_stop = threading.Event()
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
@@ -515,6 +514,28 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         resolve_cron_scheduler(), multiplex_profiles=_cron_registry_profile_count(cron_profile_homes) > 1)
     # The control socket's ``cron-fire`` verb admits fires for THIS scheduler, never a re-resolved one.
     runner._cron_provider = cron_provider
+    from gateway.run_sessions_only import runner_sessions_only
+    # Sessions only: manual Run now (``cron-run-now``) admits through the provider above; nothing ticks,
+    # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
+    cron_thread = None if runner_sessions_only(runner) else _start_cron_ticker(
+        runner, cron_provider, cron_stop, cron_profile_homes)
+
+    # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
+    housekeeping_thread = threading.Thread(
+        target=_start_gateway_housekeeping, args=(cron_stop,),
+        kwargs={"adapters": runner.adapters, "loop": asyncio.get_running_loop(),
+                "cron_provider": cron_provider if cron_thread is not None else None,
+                "runner": runner, "cron_thread": cron_thread},
+        daemon=True, name="gateway-housekeeping")
+    from gateway.runtime_ownership import process_ownership
+    process_ownership.start_writer(housekeeping_thread)
+    return cron_stop, cron_provider, cron_thread, housekeeping_thread
+
+
+def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_profile_homes):
+    """Start the supervised cron ticker for *cron_provider*; returns its thread."""
+    from gateway.run import Dict, _cron_profile_gate, _cron_tick_profile_homes, asyncio, logger
+    from cron.scheduler_provider import InProcessCronScheduler
     cron_start_kwargs: Dict[str, Any] = {"adapters": runner.adapters, "loop": asyncio.get_running_loop()}
 
     if isinstance(cron_provider, InProcessCronScheduler) and cron_profile_homes:
@@ -547,15 +568,7 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         cron_provider.start, args=(cron_stop,), kwargs=cron_start_kwargs, stop_event=cron_stop)
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
-
-    # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
-    housekeeping_thread = threading.Thread(
-        target=_start_gateway_housekeeping, args=(cron_stop,),
-        kwargs={"adapters": runner.adapters, "loop": asyncio.get_running_loop(),
-                "cron_provider": cron_provider, "runner": runner, "cron_thread": cron_thread},
-        daemon=True, name="gateway-housekeeping")
-    process_ownership.start_writer(housekeeping_thread)
-    return cron_stop, cron_provider, cron_thread, housekeeping_thread
+    return cron_thread
 
 
 async def _start_gateway_shutdown_tail(
@@ -892,20 +905,23 @@ def _start_gateway_early_environment_probe() -> None:
 
 
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
-                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+                        sessions_only: bool = False) -> bool:
     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
     from pm.extras import suppress_interactive_install_prompts
     with suppress_interactive_install_prompts():
-        return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit)
+        return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
 async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
-                                 verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+                                 verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+                                 sessions_only: bool = False) -> bool:
     """Start the gateway and run until interrupted; False if it failed to start (non-zero exit so
     systemd can auto-restart). ``replace`` kills any existing instance first (avoids restart-loop
     deadlocks); ``force`` starts without consulting the host owner at all; ``idle_exit`` arms the
-    unmanaged idle exit (``gateway.run_idle_exit``) for a client-started daemon."""
+    unmanaged idle exit (``gateway.run_idle_exit``) for a client-started daemon; ``sessions_only``
+    starts no messaging platform and no cron ticker (``gateway.run_sessions_only``)."""
     from gateway.run import (
         GatewayRunner,
         _enable_multiplex_log_routing,
@@ -987,7 +1003,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # long ahead of it: one landing within the head start is in the runner's config; a slower one
         # (a clone, another installer's lock) leaves the ready platforms serving and starts when it lands.
         from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
-        _recovered, _plugin_recovery = await recover_plugins_for_start()
+        _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only)
         if _recovered and config is None:
             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
 
@@ -997,6 +1013,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             runner = GatewayRunner(resolved_config)
         finally:
             unpin_launch_store(_launch_store_pin)
+        from gateway.run_sessions_only import apply_sessions_only
+        apply_sessions_only(runner, sessions_only)
         await initialize_gateway_runtime(runner)
         # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
         # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.

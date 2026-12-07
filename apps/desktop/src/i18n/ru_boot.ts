@@ -78,6 +78,7 @@ export const ruBoot = {
       signedInMessage: 'Переподключение к удалённому шлюзу…',
       signInIncompleteTitle: 'Вход не завершён',
       signInIncompleteMessage: 'Окно входа закрылось до завершения аутентификации.',
+      browserSignInIncompleteMessage: 'Вход в браузере не завершён.',
       signInFailed: 'Не удалось войти',
       signInToRemoteGateway: 'Войти в удалённый шлюз',
       signInWithProvider: provider => `Войти через ${provider}`,

@@ -358,6 +358,70 @@ describe('GitHub PR hover card', () => {
     })
     expect(screen.getByRole('img', { name: 'Private repository' })).toBeTruthy()
   })
+
+  it('converts anchor rects and viewport dimensions from zoomed screen pixels under Webapp UI scale', async () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    const prevInnerWidth = window.innerWidth
+    const prevInnerHeight = window.innerHeight
+    const zoomListeners = new Set<(state: { level: number; percent: number }) => void>()
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      zoom: {
+        factor: () => Number(window.document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1,
+        get: async () => ({ level: 0, percent: 125 }),
+        onChanged: cb => {
+          zoomListeners.add(cb)
+
+          return () => zoomListeners.delete(cb)
+        },
+        setPercent: () => {}
+      }
+    } as Window['hermesDesktop']
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+
+      const chip = await renderReady()
+      Object.defineProperty(chip, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      let anchorRect = new DOMRect(500, 250, 125, 25)
+      vi.spyOn(chip, 'getClientRects').mockImplementation(() => [anchorRect] as unknown as DOMRectList)
+
+      fireEvent.mouseEnter(chip)
+      act(() => {
+        vi.advanceTimersByTime(PR_CARD_OPEN_DELAY_MS + 1)
+      })
+
+      const card = screen.getByRole('tooltip')
+      // Layout position of (500, 250..275) at 1.25x zoom is left=400, bottom=220; +6px gap -> top=226.
+      expect(card.style.left).toBe('400px')
+      expect(card.style.top).toBe('226px')
+
+      // Near the right edge of a 1200px viewport at 1.25x (960px layout width, 336px default card width):
+      // clamping against unscaled 1200 would leave left=856 -> 1070px screen (clipped off-screen).
+      anchorRect = new DOMRect(1000, 250, 125, 25)
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(card.style.left).toBe(`${960 - 336 - 8}px`)
+
+      // Live scale change to 150% re-anchors once settled.
+      window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+      Object.defineProperty(chip, 'currentCSSZoom', { configurable: true, value: 1.5 })
+      anchorRect = new DOMRect(600, 300, 150, 30)
+      act(() => {
+        zoomListeners.forEach(cb => cb({ level: 2, percent: 150 }))
+      })
+      expect(card.style.left).toBe('400px')
+      expect(card.style.top).toBe('226px')
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevInnerHeight })
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })
 
 describe('placeGithubPrCard', () => {
@@ -591,7 +655,8 @@ describe('GitHub PR link: early hover and live refresh', () => {
 })
 
 describe('GitHub PR link: near-viewport loading', () => {
-  const THREE = 'See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3.'
+  const THREE =
+    'See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3.'
 
   it('asks for a link only once it nears the viewport, through one shared observer', async () => {
     near = 'manual'

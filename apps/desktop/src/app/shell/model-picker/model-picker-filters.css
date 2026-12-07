@@ -153,7 +153,7 @@
 
 :root[data-shell='portal'] .mp-menu {
   z-index: var(--mp-layer);
-  max-height: calc(100dvh - 16px);
+  max-height: calc(100dvh / var(--browser-ui-scale, 1) - 16px);
   overflow-y: auto;
   box-sizing: border-box;
   display: flex;

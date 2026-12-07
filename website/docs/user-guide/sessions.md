@@ -29,7 +29,7 @@ The SQLite database stores:
 ### Authenticated gateway session access and attribution
 
 The gateway owns execution; a client does not own the running agent. Verified
-operators of the same gateway agent can attach to canonical local CLI, TUI, or
+operators of the same agent can attach to canonical local CLI, TUI, or
 Desktop sessions created through another operator authentication method. For
 example, a native local operator and an authenticated dashboard operator can
 access the same conversation without creating another runtime. Closing a client

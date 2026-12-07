@@ -371,7 +371,7 @@ Process-global state that is not yet agent-scoped:
 
 | Surface | State at time of writing |
 | --- | --- |
-| MCP discovery and tool registration | Process-global; the first agent to build an agent wins the discovery slot. Full per-agent MCP registries are tracked in `#67605`. |
+| MCP discovery and tool registration | Process-global; the first agent to start wins the discovery slot. Full per-agent MCP registries are tracked in `#67605`. |
 | Terminal / sandbox env (`TERMINAL_*`) | Global by allowlist; tools read it from the process environment. |
 | Built-in tool registry | Built-ins are process-global; plugin-registered tools are overlaid per agent via `hermes_home_key()`. |
 | Provider/capability registries | Same hybrid overlay pattern (browser, image-gen, TTS, transcription, video-gen, web-search, secret sources). |

@@ -1079,7 +1079,7 @@ What is transmitted now:
 - Each package carries `install_id` verbatim: the persistent, agent-scoped
   random UUID described above.
 - It is generated locally (`uuid4`), contains no hardware, account, user, or
-  machine-derived information, and identifies a *agent*, not a person.
+  machine-derived information, and identifies an *agent*, not a person.
 - It is stable until the user deletes the shared-metrics directory, which
   regenerates it (see A.4).
 

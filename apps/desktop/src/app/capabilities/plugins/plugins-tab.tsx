@@ -363,7 +363,7 @@ function PluginRestartBanner({
   return (
     <Alert
       className={cn(
-        'items-center border-amber-500/40 bg-amber-500/10 text-foreground [&>svg]:mt-0 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300',
+        'items-center border-ds-warning/40 bg-ds-warning/10 text-foreground [&>svg]:mt-0 [&>svg]:text-ds-warning',
         !agentLayout && 'mx-6 mt-3 w-auto shrink-0'
       )}
       data-slot="plugin-restart-banner"
@@ -387,12 +387,12 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ds-warning/40 bg-ds-warning/10 px-3 py-2 text-xs text-foreground"
       data-slot="plugin-restart-notice"
       role="status"
     >
       <span className="inline-flex min-w-0 items-center gap-2">
-        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-ds-warning" />
         <span>{p.restartRequiredTip}</span>
       </span>
       <Button disabled={restarting} onClick={onRestart} size="xs" variant="secondary">

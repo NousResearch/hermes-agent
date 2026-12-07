@@ -101,14 +101,14 @@ function useLiveThumbnail(bot: RosterRow, running: boolean) {
 }
 
 const TONE_RING: Partial<Record<PortalTone, string>> = {
-  human: 'ring-2 ring-red-500/80',
-  other: 'ring-2 ring-amber-500/70'
+  human: 'ring-2 ring-ds-danger/80',
+  other: 'ring-2 ring-ds-warning/70'
 }
 
 const HERO_DOT_CLASS: Partial<Record<PortalTone | 'idle', string>> = {
-  human: 'bg-red-400',
-  live: 'bg-emerald-400',
-  other: 'bg-amber-400'
+  human: 'bg-ds-danger',
+  live: 'bg-ds-success',
+  other: 'bg-ds-warning'
 }
 export function ScreenHero({ bot, meta }: { bot: RosterRow; meta?: BotMeta | null }) {
   // A profile switch must discard the previous owner's pixels before painting.

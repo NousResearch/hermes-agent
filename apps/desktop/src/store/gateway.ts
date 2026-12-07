@@ -539,7 +539,7 @@ function publishActiveConnection(connection: HermesConnection): void {
   }
 }
 
-async function openSecondary(entry: Secondary): Promise<void> {
+async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   const desktop = window.hermesDesktop
 
   const reauthError = g.reauthFailures.get(entry.scope)?.error
@@ -611,7 +611,7 @@ async function openSecondary(entry: Secondary): Promise<void> {
     const conn =
       entry.connectionId && desktop.getConnectionFor
         ? await withTimeout(
-            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile }),
+            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) }),
             SOURCE_SWITCH_DIAL_TIMEOUT_MS,
             `Timed out connecting to profile "${entry.profile}"`
           )
@@ -738,7 +738,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
   }
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, spawnPriority === 'foreground')
   } catch (error) {
     recordDialFailure(entry, error)
     throw error
@@ -1396,7 +1396,7 @@ export async function retainGatewayForAgent(
 
   try {
     if (!isOpen(entry.gateway)) {
-      await openSecondary(entry)
+      await openSecondary(entry, userTurn || spawnPriority === 'foreground')
     }
   } catch (error) {
     release()
@@ -1639,7 +1639,7 @@ export async function openGatewayForAgent(
   }
 
   try {
-    await openSecondary(entry)
+    await openSecondary(entry, spawnPriority === 'foreground')
   } catch (error) {
     if (activationLease) {
       entry.activationLeaseUntil = 0

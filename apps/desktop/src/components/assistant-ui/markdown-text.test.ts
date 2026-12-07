@@ -210,6 +210,7 @@ describe('preprocessMarkdown', () => {
     const cases: [string, string][] = [
       ['unmatched ![', '!['.repeat(25_000)],
       ['unmatched ![ with trailing valid image', `${'!['.repeat(25_000)}](file:///tmp/ok.png)`],
+      ['multiline unmatched ![ with trailing valid image', `${'![\n'.repeat(60_000)}![ok](file:///tmp/ok.png)`],
       ['unclosed bare paren', '![a](/tmp/('.repeat(15_000)],
       ['unclosed angle bracket', `${'![a](<~/shot'.repeat(15_000)}>`],
       ['unclosed title quote', '![a](/tmp/x "'.repeat(15_000)],
@@ -224,7 +225,7 @@ describe('preprocessMarkdown', () => {
       expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(250)
 
       if (input.endsWith('file:///tmp/ok.png)')) {
-        expect(output).toContain('[](#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
+        expect(output).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
       }
     }
   })

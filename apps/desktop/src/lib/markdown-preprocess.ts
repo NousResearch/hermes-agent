@@ -238,10 +238,10 @@ interface LineImageIndex {
   tokenCloseParen: Map<number, number>
 }
 
-function skipHorizontalSpaces(text: string, start: number, end: number): number {
+function skipHorizontalSpaces(line: string, start: number): number {
   let index = start
 
-  while (index < end && (text[index] === ' ' || text[index] === '\t')) {
+  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) {
     index += 1
   }
 
@@ -251,7 +251,7 @@ function skipHorizontalSpaces(text: string, start: number, end: number): number 
 /** Single linear pass over one line to pair `![...](` brackets and balanced
  *  parentheses within non-whitespace tokens, so repeated unmatched openers
  *  cannot make image rewriting quadratic on the UI thread. */
-function indexLineForImages(text: string, lineStart: number, lineEnd: number): LineImageIndex {
+function indexLineForImages(line: string): LineImageIndex {
   const closeBracket = new Map<number, number>()
   const tokenCloseParen = new Map<number, number>()
   const bracketStack: number[] = []
@@ -260,8 +260,8 @@ function indexLineForImages(text: string, lineStart: number, lineEnd: number): L
   let lastDoubleQuote = -1
   let lastSingleQuote = -1
 
-  for (let i = lineStart; i < lineEnd; i += 1) {
-    const ch = text[i]
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
 
     if (ch === '"') {
       lastDoubleQuote = i
@@ -286,7 +286,7 @@ function indexLineForImages(text: string, lineStart: number, lineEnd: number): L
     } else if (ch === ']' && bracketStack.length > 0) {
       const open = bracketStack.pop()!
 
-      if (open > lineStart && text[open - 1] === '!' && i + 1 < lineEnd && text[i + 1] === '(') {
+      if (open > 0 && line[open - 1] === '!' && line[i + 1] === '(') {
         closeBracket.set(open, i)
       }
     }
@@ -295,9 +295,9 @@ function indexLineForImages(text: string, lineStart: number, lineEnd: number): L
   return { closeBracket, lastDoubleQuote, lastSingleQuote, tokenCloseParen }
 }
 
-function parseAngleBracketDestination(text: string, start: number, lineEnd: number): { nextIndex: number; target: string } | null {
-  for (let index = start + 1; index < lineEnd; index += 1) {
-    const ch = text[index]
+function parseAngleBracketDestination(line: string, start: number): { nextIndex: number; target: string } | null {
+  for (let index = start + 1; index < line.length; index += 1) {
+    const ch = line[index]
 
     // CommonMark forbids unescaped `<` inside `<...>` destinations; stopping on
     // `<` also prevents repeated `![a](<` openers from scanning quadratically.
@@ -306,7 +306,7 @@ function parseAngleBracketDestination(text: string, start: number, lineEnd: numb
     }
 
     if (ch === '>') {
-      return { nextIndex: index + 1, target: text.slice(start + 1, index) }
+      return { nextIndex: index + 1, target: line.slice(start + 1, index) }
     }
   }
 
@@ -314,23 +314,22 @@ function parseAngleBracketDestination(text: string, start: number, lineEnd: numb
 }
 
 function parseImageDestination(
-  text: string,
+  line: string,
   start: number,
-  lineEnd: number,
   lineIndex: LineImageIndex
 ): { nextIndex: number; target: string } | null {
-  if (start >= lineEnd) {
+  if (start >= line.length) {
     return null
   }
 
-  if (text[start] === '<') {
-    return parseAngleBracketDestination(text, start, lineEnd)
+  if (line[start] === '<') {
+    return parseAngleBracketDestination(line, start)
   }
 
   let index = start
 
-  while (index < lineEnd) {
-    const ch = text[index]
+  while (index < line.length) {
+    const ch = line[index]
 
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ')') {
       break
@@ -350,17 +349,17 @@ function parseImageDestination(
     index += 1
   }
 
-  return index === start ? null : { nextIndex: index, target: text.slice(start, index) }
+  return index === start ? null : { nextIndex: index, target: line.slice(start, index) }
 }
 
-function skipOptionalMarkdownTitle(text: string, start: number, lineEnd: number, lineIndex: LineImageIndex): number {
-  const quoteStart = skipHorizontalSpaces(text, start, lineEnd)
+function skipOptionalMarkdownTitle(line: string, start: number, lineIndex: LineImageIndex): number {
+  const quoteStart = skipHorizontalSpaces(line, start)
 
-  if (quoteStart === start || quoteStart >= lineEnd) {
+  if (quoteStart === start || quoteStart >= line.length) {
     return quoteStart
   }
 
-  const quote = text[quoteStart]
+  const quote = line[quoteStart]
 
   if (quote !== '"' && quote !== "'") {
     return quoteStart
@@ -372,19 +371,14 @@ function skipOptionalMarkdownTitle(text: string, start: number, lineEnd: number,
     return start
   }
 
-  const close = text.indexOf(quote, quoteStart + 1)
+  const close = line.indexOf(quote, quoteStart + 1)
 
-  if (close === -1 || close >= lineEnd) {
-    return start
-  }
-
-  return skipHorizontalSpaces(text, close + 1, lineEnd)
+  return skipHorizontalSpaces(line, close + 1)
 }
 
 function parseFilesystemImageAt(
-  text: string,
+  line: string,
   start: number,
-  lineEnd: number,
   lineIndex: LineImageIndex
 ): { alt: string; end: number; target: string } | null {
   const altClose = lineIndex.closeBracket.get(start + 1)
@@ -393,67 +387,61 @@ function parseFilesystemImageAt(
     return null
   }
 
-  const destStart = skipHorizontalSpaces(text, altClose + 2, lineEnd)
-  const prefixProbeStart = text[destStart] === '<' ? destStart + 1 : destStart
+  const destStart = skipHorizontalSpaces(line, altClose + 2)
+  const prefixProbeStart = line[destStart] === '<' ? destStart + 1 : destStart
 
-  if (!FILESYSTEM_IMAGE_TARGET_RE.test(text.slice(prefixProbeStart, Math.min(lineEnd, prefixProbeStart + 8)))) {
+  if (!FILESYSTEM_IMAGE_TARGET_RE.test(line.slice(prefixProbeStart, prefixProbeStart + 8))) {
     return null
   }
 
-  const parsed = parseImageDestination(text, destStart, lineEnd, lineIndex)
+  const parsed = parseImageDestination(line, destStart, lineIndex)
 
   if (!parsed || !FILESYSTEM_IMAGE_TARGET_RE.test(parsed.target)) {
     return null
   }
 
-  const afterTitle = skipOptionalMarkdownTitle(text, parsed.nextIndex, lineEnd, lineIndex)
+  const afterTitle = skipOptionalMarkdownTitle(line, parsed.nextIndex, lineIndex)
 
-  if (afterTitle >= lineEnd || text[afterTitle] !== ')') {
+  if (line[afterTitle] !== ')') {
     return null
   }
 
-  return { alt: text.slice(start + 2, altClose), end: afterTitle + 1, target: parsed.target }
+  return { alt: line.slice(start + 2, altClose), end: afterTitle + 1, target: parsed.target }
 }
 
-function rewriteFilesystemImagesInLine(text: string, lineStart: number, lineEnd: number): string {
-  const firstOpen = text.indexOf('![', lineStart)
+function rewriteFilesystemImagesInLine(line: string): string {
+  const firstOpen = line.indexOf('![')
 
-  if (firstOpen === -1 || firstOpen >= lineEnd) {
-    return text.slice(lineStart, lineEnd)
+  if (firstOpen === -1 || line.indexOf('](', firstOpen + 2) === -1) {
+    return line
   }
 
-  const firstCloseParen = text.indexOf('](', firstOpen + 2)
-
-  if (firstCloseParen === -1 || firstCloseParen >= lineEnd) {
-    return text.slice(lineStart, lineEnd)
-  }
-
-  const lineIndex = indexLineForImages(text, lineStart, lineEnd)
+  const lineIndex = indexLineForImages(line)
 
   if (lineIndex.closeBracket.size === 0) {
-    return text.slice(lineStart, lineEnd)
+    return line
   }
 
-  let cursor = lineStart
+  let cursor = 0
   let out = ''
 
-  while (cursor < lineEnd) {
-    const start = text.indexOf('![', cursor)
+  while (cursor < line.length) {
+    const start = line.indexOf('![', cursor)
 
-    if (start === -1 || start >= lineEnd) {
-      out += text.slice(cursor, lineEnd)
+    if (start === -1) {
+      out += line.slice(cursor)
       break
     }
 
-    const match = parseFilesystemImageAt(text, start, lineEnd, lineIndex)
+    const match = parseFilesystemImageAt(line, start, lineIndex)
 
     if (!match) {
-      out += text.slice(cursor, start + 2)
+      out += line.slice(cursor, start + 2)
       cursor = start + 2
       continue
     }
 
-    out += text.slice(cursor, start)
+    out += line.slice(cursor, start)
     out += `[${match.alt}](${mediaImageMarkdownHref(match.target)})`
     cursor = match.end
   }
@@ -466,24 +454,7 @@ function rewriteFilesystemImages(text: string): string {
     return text
   }
 
-  let lineStart = 0
-  let out = ''
-
-  while (lineStart <= text.length) {
-    const nl = text.indexOf('\n', lineStart)
-    const lineEnd = nl === -1 ? text.length : nl
-
-    out += rewriteFilesystemImagesInLine(text, lineStart, lineEnd)
-
-    if (nl === -1) {
-      break
-    }
-
-    out += '\n'
-    lineStart = nl + 1
-  }
-
-  return out
+  return text.split('\n').map(rewriteFilesystemImagesInLine).join('\n')
 }
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task

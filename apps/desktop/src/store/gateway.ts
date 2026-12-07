@@ -8,7 +8,6 @@ import {
   probeGatewayLiveness,
   reconnectBackoffDelayMs,
   registryBackendScopeKey,
-  resolveGatewayWsUrl,
   type ServerRequest
 } from '@hermes/shared'
 import { batch } from 'nanostores'
@@ -55,10 +54,12 @@ import {
   isLegacySecondary,
   isOpen,
   joinedDialOpened,
+  mintSecondaryWsUrl,
   normKey,
   parksUntilSignIn,
   routeOpened,
-  type Secondary
+  type Secondary,
+  wakingDial
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
@@ -546,7 +547,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     return openSecondary(entry, wake)
   }
 
-  const pending = (async () => {
+  const dial = (async () => {
     // A secondary can be reopened directly by the next routed user action,
     // without passing through reconnectSecondary(). Its previous backend may
     // have been respawned, so every stored→runtime binding for this exact scope
@@ -615,17 +616,13 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       entry.connectionId && desktop.getGatewayWsUrlFor
         ? {
             getGatewayWsUrl: () =>
-              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile })
+              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
           }
         : entry.connectionId
           ? {}
           : desktop
 
-    const wsUrl = await withTimeout(
-      resolveGatewayWsUrl(wsDeps, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
-      `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
-    )
+    const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
 
     try {
       await entry.gateway.connect(wsUrl)
@@ -662,6 +659,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       publishActiveConnection(conn)
     }
   })()
+  const pending = wakingDial(entry, wake, dial)
 
   entry.connectPromise = pending
   entry.connectWakes = wake

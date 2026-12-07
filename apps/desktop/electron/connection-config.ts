@@ -18,6 +18,7 @@
  *     this via the public `/api/status` field `auth_required: true`.
  */
 
+import type { CloudSignInIpcSentinel } from '../../shared/src/cloud-signin-ipc'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 // Bare + prefixed variants of the session cookies the gateway may set,
@@ -37,6 +38,7 @@ import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 //     AT cookie. A liveness check that looked only at the AT cookie would
 //     force a needless full re-login every ~15 min — hence cookiesHaveLiveSession.
 import { readStatusCode } from './api-transport'
+import { cloudSignInIpcSentinelOf } from './cloud-auth-errors'
 import { sharesHostBackend } from './host-backend-singleton'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { shellMessages } from './shell-wording'
@@ -242,10 +244,22 @@ async function withTransientRetries(run, options: any = {}) {
 }
 
 /** Serialize a fresh-WS-URL attempt across Electron's IPC boundary. */
-async function gatewayWsUrlIpcResult(resolveWsUrl: () => Promise<string>) {
+async function gatewayWsUrlIpcResult(
+  resolveWsUrl: () => Promise<string>
+): Promise<
+  | CloudSignInIpcSentinel
+  | { error: string; needsOauthLogin?: true; ok: false }
+  | { ok: true; wsUrl: string }
+> {
   try {
     return { ok: true as const, wsUrl: await resolveWsUrl() }
   } catch (error) {
+    const refusal = cloudSignInIpcSentinelOf(error)
+
+    if (refusal) {
+      return refusal
+    }
+
     return {
       error: error instanceof Error ? error.message : String(error),
       ...(isGatewayAuthRejection(error) ? { needsOauthLogin: true as const } : {}),

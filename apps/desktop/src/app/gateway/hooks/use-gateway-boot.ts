@@ -18,6 +18,7 @@ import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
+import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -1832,6 +1833,15 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         void warnIfTerminalBackendUnavailable()
       } catch (err) {
+        // A Cloud primary's refused Nous login: its one prompt, parked (no boot retry, no recovery
+        // overlay, no automatic redial); the user's own open is what tries again.
+        if (!cancelled && cloudSignInRefusalOf(err) && primaryReauth.recordFailure(err)) {
+          primaryReauth.finishBootOverlay()
+          setSessionsLoading(false)
+
+          return
+        }
+
         if (!cancelled) {
           const message = err instanceof Error ? err.message : String(err)
 

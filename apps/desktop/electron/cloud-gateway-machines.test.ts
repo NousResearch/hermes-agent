@@ -154,6 +154,7 @@ function harness(
     listings,
     portalExchanges,
     background,
+    rows,
     setGateway: (up: boolean) => void (gatewayUp = up)
   }
 }
@@ -397,5 +398,21 @@ test('a refused login is not re-asked by background polls until a request the us
   refuse = false
   h.background.value = false
   await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+  expect(h.tokenCalls()).toHaveLength(2)
+})
+
+// The park belongs to the binding that was refused: the same machine id now bound to another saved
+// row (a reassigned binding) is a new ask, even from a background poll.
+test('a refused login parks only its own binding, not a reassigned machine', async () => {
+  const h = harness({
+    tokenError: () => httpStatusError(403, JSON.stringify({ detail: { code: 'insufficient_scope', message: 'no' } }))
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  h.background.value = true
+  h.rows.set(normalizeRemoteBaseUrl(URL_A), { ...ROW_A, connectionId: 'night-owl-moved' })
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
   expect(h.tokenCalls()).toHaveLength(2)
 })

@@ -2,7 +2,8 @@ import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
 import { cloudSignInAnswered } from '@/lib/cloud-signin'
-import { CLOUD_WAKE_TIMEOUT_MS, wakingWhile } from '@/lib/cloud-waking'
+import { wakingWhile } from '@/lib/cloud-waking'
+import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 
 /**
  * A user's open of a Hermes Cloud machine from the Webapp, before its socket is dialed: one relayed

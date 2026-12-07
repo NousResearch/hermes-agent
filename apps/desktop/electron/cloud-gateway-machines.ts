@@ -162,7 +162,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
-  /** machine id -> the sign-in refusal its last mint met (cleared by the next good mint). */
+  /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
@@ -249,7 +249,9 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
     // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
-    const parked = refusedLogins.get(machineId)
+    // Keyed by the whole binding: the same machine reassigned to another account or row is a new ask.
+    const binding = JSON.stringify([ids.accountId, machineId, ids.connectionId ?? ''])
+    const parked = refusedLogins.get(binding)
 
     if (parked && deps.background?.()) {
       throw parked
@@ -264,13 +266,13 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       const classified = classifyGatewayMintError(error, ids)
 
       if (isCloudSignInRequired(classified)) {
-        refusedLogins.set(machineId, classified)
+        refusedLogins.set(binding, classified)
       }
 
       throw classified
     }
 
-    refusedLogins.delete(machineId)
+    refusedLogins.delete(binding)
 
     return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
   }

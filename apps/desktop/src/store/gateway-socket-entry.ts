@@ -1,11 +1,16 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
+import { isGatewayReauthRequired, resolveGatewayWsUrl } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { cloudSignInRefusalOf, offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
-import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import {
+  CLOUD_WAKE_TIMEOUT_MS,
+  RECONNECT_ATTEMPT_TIMEOUT_MS,
+  SOURCE_SWITCH_DIAL_TIMEOUT_MS,
+  withTimeout
+} from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
 import { $notifications, dismissNotification } from '@/store/notifications'
@@ -170,23 +175,58 @@ export const normKey = (profile: string | null | undefined): string => (profile 
 // narrow the getter to a constant across guards (it genuinely changes).
 export const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
-/** The registry dial of *entry* (`wake`: the user's own open). A Cloud machine's refused Nous login
- *  comes back as the one typed refusal both shells share (Desktop's arrives as an IPC message), and
- *  the user's own open offers its prompt. */
+/** What a failed dial of a secondary throws: a Cloud machine's refused Nous login (from the
+ *  descriptor, the ticket mint or the socket, any step) as the one typed refusal both shells share,
+ *  its prompt offered when the user asked (`wake`); anything else as it came. */
+export function dialFailure(error: unknown, wake: boolean): unknown {
+  return (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
+}
+
+/** The registry dial of *entry* (`wake`: the user's own open). */
 export async function dialRoute(
   getConnectionFor: NonNullable<Window['hermesDesktop']['getConnectionFor']>,
   entry: Pick<Secondary, 'connectionId' | 'profile'>,
   wake: boolean
 ): Promise<HermesConnection> {
-  const dial = getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
-  const cloudRow = wake ? $connectionsRegistry.get()?.connections.find(row => row.id === entry.connectionId) : undefined
-
   try {
-    // The user's open of a Cloud machine waits out its cold start saying so, as the Webapp's does.
-    return await (cloudRow?.cloudMachineId ? wakingWhile(cloudRow.id, cloudRow.label || cloudRow.id, dial) : dial)
+    return await getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
   } catch (error) {
-    throw (wake ? offerCloudSignInRefusal(error) : cloudSignInRefusalOf(error)) ?? error
+    throw dialFailure(error, wake)
   }
+}
+
+/** The Hermes Cloud machine row a user's own open (*wake*) of *entry* dials, if it is one. */
+function wakingCloudRow(entry: Pick<Secondary, 'connectionId'>, wake: boolean) {
+  const row = wake ? $connectionsRegistry.get()?.connections.find(conn => conn.id === entry.connectionId) : undefined
+
+  return row?.cloudMachineId ? row : undefined
+}
+
+/** A user's whole open of a Cloud machine (descriptor, ticket mint, socket) waits out its cold start
+ *  saying so, as the Webapp's does, inside the one shared budget (CLOUD_WAKE_TIMEOUT_MS). */
+export function wakingDial<T>(entry: Pick<Secondary, 'connectionId'>, wake: boolean, dial: Promise<T>): Promise<T> {
+  const row = wakingCloudRow(entry, wake)
+  const typed = dial.catch(error => {
+    throw dialFailure(error, wake)
+  })
+
+  return row ? wakingWhile(row.id, row.label || row.id, typed) : typed
+}
+
+/** *entry*'s fresh WebSocket URL, its ticket minted within budget: a user's own open of a Cloud
+ *  machine waits out its cold start (CLOUD_WAKE_TIMEOUT_MS); every other mint keeps the
+ *  reconnect-class budget. */
+export function mintSecondaryWsUrl(
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean,
+  deps: Parameters<typeof resolveGatewayWsUrl>[0],
+  conn: HermesConnection
+): Promise<string> {
+  return withTimeout(
+    resolveGatewayWsUrl(deps, conn),
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
+  )
 }
 
 /** *entry*'s socket opened: the machine answered, so a sign-in prompt for it no longer applies (a

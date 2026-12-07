@@ -175,7 +175,7 @@ import {
 } from '../shell/titlebar'
 import { TitlebarControls, TitlebarSessionTab } from '../shell/titlebar-controls'
 import { useTouchTitlebar } from '../shell/use-touch-titlebar'
-import { WslgWindowControls } from '../shell/wslg-window-controls'
+import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
@@ -1301,7 +1301,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   }
 
   const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
-  // WSLg: Electron's native overlay drifts its hit-region under RAIL, so the
+  // Windows/Linux/WSLg: the window has no native caption buttons, so the
   // renderer paints its own min/max/close (main decides via customWindowControls).
   const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
   const interfaceMode = useStore($interfaceMode)
@@ -1350,7 +1350,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             />
           )}
           {!isHudWindow() && customWindowControls && (
-            <WslgWindowControls
+            <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}
               isMaximized={Boolean(connection?.isMaximized)}
             />

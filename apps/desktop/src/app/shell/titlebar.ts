@@ -99,8 +99,9 @@ export function titlebarControlsYNudge({
   return TITLEBAR_MAC_TRAFFIC_LIGHTS_Y_NUDGE
 }
 
-/** Whether the band's trailing cluster runs to the window's end: no native caption buttons hold
- *  that corner (macOS keeps its lights at the start; the browser has none). */
+/** Whether the band's trailing cluster runs to the window's end: no caption buttons hold that
+ *  corner (macOS keeps its lights at the start; the browser has none; Windows/Linux/WSLg reserve
+ *  the renderer-drawn cluster's 138px). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
 /** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
@@ -153,7 +154,7 @@ export function titlebarControlsPosition(
   const top = Math.max(0, TITLEBAR_CONTROLS_TOP)
 
   // No left-side native controls to dodge:
-  //   - Windows/Linux: native min/max/close render on the right via titleBarOverlay.
+  //   - Windows/Linux/WSLg: the renderer-drawn min/max/close sit on the right.
   //   - macOS fullscreen: traffic lights are hidden.
   // In both cases, pin the cluster to the edge with a small inset.
   if (windowButtonPosition === null || isFullscreen) {

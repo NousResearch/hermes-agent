@@ -1,23 +1,19 @@
-import type { CSSProperties, PointerEvent } from 'react'
+import type { PointerEvent } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
-import { usePortalShell } from '@/store/shell-variant'
 
-import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_HEIGHT } from './titlebar'
-import { useTitlebarHeight } from './use-touch-titlebar'
-interface WslgWindowControlsProps {
+interface WindowControlsProps {
   isFullscreen: boolean
   isMaximized: boolean
 }
 
-// Full-height caption buttons sized to match the native Windows cluster
-// (~46px wide × full titlebar height). `h-full` fills the cluster box, whose
-// height is pinned to the window's band below — NOT var(--titlebar-height), which
-// the contrib shell zeroes for content subtrees (controller.tsx), collapsing
-// the buttons if inherited.
-const buttonClass =
-  'grid h-full w-[46px] place-items-center border-0 bg-transparent p-0 text-muted-foreground transition-colors duration-75 select-none [-webkit-app-region:no-drag] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring hover:bg-white/10 hover:text-foreground active:bg-white/15'
+/** Rex-inspired self-drawn caption cluster: 3 × 46px = 138px wide, 34px tall, in CSS px.
+ *  The renderer paints it on Windows, Linux and WSLg, where the windows carry no native
+ *  caption buttons (`electron/main.ts`), and it scales with Chromium zoom like every other
+ *  DOM surface — so the published nativeChrome geometry is the same 138 × 34 box. */
+const BUTTON_CLASS =
+  'grid h-full w-[2.875rem] place-items-center border-0 bg-transparent p-0 text-muted-foreground transition-colors duration-75 select-none [-webkit-app-region:no-drag] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring hover:bg-[var(--portal-surface-chrome-hover,var(--chrome-action-hover))] hover:text-foreground active:bg-[var(--portal-surface-chrome-pressed,var(--ui-control-active-background))]'
 
 // Match the native titlebar tools: stopPropagation (NOT preventDefault) on
 // pointerdown. preventDefault on pointerdown suppresses the synthesized click
@@ -27,15 +23,13 @@ const buttonClass =
 // main side in performWindowControl (win.focus()).
 const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation()
 
-export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowControlsProps) {
+export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProps) {
   const controls = window.hermesDesktop?.windowControls
-  const portal = usePortalShell()
-  const titlebarHeight = useTitlebarHeight()
-  const captionHeight = portal ? PORTAL_CHAT_BAR_HEIGHT : Math.max(TITLEBAR_HEIGHT, titlebarHeight)
 
   if (!controls || isFullscreen) {
     return null
   }
+
   // Call the bridge with NO arguments: contextBridge structured-clones every
   // argument into the preload world and a React SyntheticEvent (DOM nodes,
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`
@@ -44,14 +38,13 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
   return (
     <div
       aria-label="Window controls"
-      className="fixed right-0 top-0 z-80 flex items-stretch overflow-hidden bg-(--ui-chat-surface-background) text-[10px]"
-      // Pin the real titlebar height: the shared --titlebar-height var is
-      // contextually zeroed inside the contrib shell, so read the band itself.
-      style={{ height: `${captionHeight}px` } as CSSProperties}
+      className="fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px]"
+      data-window-controls=""
+      role="group"
     >
       <button
         aria-label="Minimize window"
-        className={buttonClass}
+        className={BUTTON_CLASS}
         onClick={() => controls.minimize()}
         onPointerDown={stopTitlebarDrag}
         type="button"
@@ -60,7 +53,7 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
       </button>
       <button
         aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-        className={buttonClass}
+        className={BUTTON_CLASS}
         onClick={() => controls.toggleMaximize()}
         onPointerDown={stopTitlebarDrag}
         type="button"
@@ -70,7 +63,7 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
       <button
         aria-label="Close window"
         className={cn(
-          buttonClass,
+          BUTTON_CLASS,
           'hover:bg-[#c42b1c] hover:text-white active:bg-[#b3271a] active:text-white dark:hover:bg-[#c42b1c]'
         )}
         onClick={() => controls.close()}

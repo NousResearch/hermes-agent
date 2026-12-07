@@ -3,18 +3,19 @@ import { useEffect, useState } from 'react'
 
 import { $connection } from '@/store/session'
 
-// Measure the EXACT width of the native window-controls overlay (min/max/close)
-// straight from the browser, instead of a hardcoded reservation.
+// Measure the EXACT width of Electron's native Window Controls Overlay
+// (min/max/close) when a host exposes one, instead of a hardcoded reservation.
 //
-// When Electron's Window Controls Overlay is active (native Windows AND WSLg),
-// Chromium exposes `navigator.windowControlsOverlay`. Its getTitlebarAreaRect()
-// returns the draggable title-bar rect that EXCLUDES the controls, so the
-// controls' width on the right is `innerWidth - rect.right`. This is precise and
-// self-correcting across DPI / host themes / window states — no magic numbers,
-// and it sidesteps the WSLg-vs-Windows footprint guesswork.
+// Chromium exposes `navigator.windowControlsOverlay` only while its native
+// overlay is active. Its getTitlebarAreaRect() returns the draggable title-bar
+// rect that EXCLUDES the controls, so the controls' width on the right is
+// `innerWidth - rect.right`. Precise and self-correcting across DPI / host
+// themes / window states.
 //
-// Returns null when WCO is unavailable (macOS, plain Linux, or before first
-// layout), so callers fall back to the static reservation from the main process.
+// Windows, Linux and WSLg now draw their cluster in the renderer and expose no
+// native overlay, so this returns null there; callers fall back to the static
+// 138px reservation from the main process. macOS returns null too (traffic
+// lights sit at the start).
 
 interface WindowControlsOverlayLike {
   visible: boolean
@@ -70,9 +71,10 @@ export function useWindowControlsOverlayWidth(): number | null {
   return width
 }
 
-/** Px the native caption buttons hold at the window's right edge: the live WCO measurement, else
- *  the main process's static reservation, else 0 (macOS lights sit at the start; the web app has
- *  no titlebar). For surfaces that render outside the shell wrapper publishing these vars. */
+/** Px the caption cluster holds at the window's right edge: the live native-WCO measurement when a
+ *  host exposes one, else the main process's static reservation, else 0 (macOS lights sit at the
+ *  start; the web app has no titlebar). For surfaces outside the shell wrapper publishing these
+ *  vars. */
 export function useNativeWindowControlsWidth(): number {
   const measured = useWindowControlsOverlayWidth()
   const reserved = useStore($connection)?.nativeOverlayWidth

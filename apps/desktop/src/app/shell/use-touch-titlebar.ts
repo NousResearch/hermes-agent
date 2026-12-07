@@ -72,9 +72,18 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
   const stopChrome = $connection.subscribe(connection => {
     const chrome = connection?.nativeChrome
+    const controlsEnd = chrome?.end ?? connection?.nativeOverlayWidth ?? 0
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
     root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
-    root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+    root.style.setProperty('--window-controls-right', `${controlsEnd}px`)
+
+    // Windows/Linux/WSLg paint their caption cluster over the top-right corner; right-side
+    // sheets and narrow overlays keep their full height and shift their × / headers below it.
+    if (!connection?.isFullscreen && (Boolean(chrome?.end) || Boolean(connection?.nativeOverlayWidth))) {
+      root.setAttribute('data-window-controls-end', '')
+    } else {
+      root.removeAttribute('data-window-controls-end')
+    }
   })
 
   return () => {
@@ -84,5 +93,6 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     root.style.removeProperty('--window-native-start')
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
+    root.removeAttribute('data-window-controls-end')
   }
 }

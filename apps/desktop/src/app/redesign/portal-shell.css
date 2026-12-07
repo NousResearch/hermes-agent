@@ -1627,6 +1627,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   inset-inline-start: var(--portal-rail-width);
 }
 
+/* A right-side sheet keeps its full height behind the self-drawn - □ × cluster; only its content
+   starts below the 34px bar under [data-window-controls-end] (normally the band's 6px inset). */
+:root[data-shell='portal'] [data-narrow-overlay-side='right'] {
+  padding-block-start: var(--titlebar-band-height, 0px);
+}
+
+:root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+  padding-block-start: 2.125rem;
+}
+
 /* The developer rail keeps its column too, wherever it has one (it has no compact form): a sheet
    run to the window's end would put its rows under the rail's buttons. Between two rails, a wide
    pane's sheet stops at the first as well. */

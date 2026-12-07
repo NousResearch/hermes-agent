@@ -78,11 +78,11 @@ export function overlayStyle({
   wcOverlap
 }: OverlayStyleInput): CSSProperties {
   const underBand = portal || hostHas('narrowOverlayChrome')
-  const paddingTop = underBand ? titlebarHeight : wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
+  const controlsTop = wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
 
   if (portal && side === 'left') {
     return {
-      paddingTop,
+      paddingTop: titlebarHeight,
       width: chatSidebar
         ? 'var(--portal-sheet-panel-width)'
         : `min(${overlayWidth ?? '18rem'}, var(--portal-sheet-panel-max-width))`
@@ -91,8 +91,14 @@ export function overlayStyle({
 
   const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
 
-  // The redesign's global/developer rails take space outside this overlay's layout root.
-  return portal ? { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', paddingTop, width } : { paddingTop, width }
+  // The redesign's right sheet gets its top padding from CSS: the band inset normally, and the
+  // 34px self-drawn window-control bar under [data-window-controls-end] (portal-shell.css). The
+  // global/developer rails take space outside this overlay's layout root.
+  if (portal) {
+    return { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', width }
+  }
+
+  return { paddingTop: underBand ? titlebarHeight : controlsTop, width }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap

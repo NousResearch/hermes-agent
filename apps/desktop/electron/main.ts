@@ -42,7 +42,7 @@ import {
   shell,
   systemPreferences
 } from 'electron'
-import type { Session } from 'electron'
+import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
@@ -1433,7 +1433,7 @@ const APP_ICON_PATHS = appIconCandidates({
   unpackedPathFor
 })
 
-interface TitleBarThemeState { background?: string | null; foreground?: string | null; mode?: string | null }; let rendererTitleBarTheme: TitleBarThemeState | null = null
+interface TitleBarThemeState { background?: string | null; mode?: string | null }; let rendererTitleBarTheme: TitleBarThemeState | null = null
 
 // Force the NATIVE window appearance (vibrancy material, titlebar, the
 // pre-first-paint window background) to follow the APP theme instead of the
@@ -1634,27 +1634,35 @@ function getWindowBackgroundColor() {
   return nativeTheme.shouldUseDarkColors ? '#111111' : '#f7f7f7'
 }
 
-// Transparent WCO — renderer chrome shows through. rgba(0,0,0,0) can fall back
-// to GetFrameColor() on some Electron builds; rgba(1,0,0,0) is the escape hatch.
-const TITLEBAR_OVERLAY_COLOR = 'rgba(1, 0, 0, 0)'
-
-// WSLg returns false: the RDP host paints nothing for a frameless window and
-// Electron's own overlay drifts its hit-region under RAIL, so the renderer
-// paints its own min/max/close (wslg-window-controls.tsx) over the
-// hermes:window-control IPC channel. See titleBarOverlayOptions.
+// Only macOS uses Electron's Window Controls Overlay (to reserve the traffic-light band's
+// height). Windows, Linux and WSLg paint their caption cluster in the renderer
+// (app/shell/window-controls.tsx) and request no overlay, so `false` here leaves their
+// windows frameless with no native buttons. See titleBarOverlayOptions.
 function getTitleBarOverlayOptions(win?, kind: WindowChromeKind = windowChrome.kindOf(win)) {
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: windowChrome.titlebarHeightFor(kind),
-    color: TITLEBAR_OVERLAY_COLOR,
-    foreground:
-      rendererTitleBarTheme && isHexColor(rendererTitleBarTheme.foreground) ? rendererTitleBarTheme.foreground : null,
-    dark: nativeTheme.shouldUseDarkColors,
-    // The native WCO buttons don't scale with the page; scale the overlay so
-    // its height tracks the zoomed renderer titlebar (#81086).
-    zoomFactor: win?.webContents?.getZoomFactor?.()
+    titlebarHeight: windowChrome.titlebarHeightFor(kind)
   })
+}
+
+/**
+ * Native frame/titlebar per platform. macOS keeps `titleBarStyle: 'hidden'` with its
+ * traffic-light overlay. Windows keeps `titleBarStyle: 'hidden'` WITHOUT `titleBarOverlay`, so
+ * DWM retains the window shadow, rounded corners, Aero Snap and resize borders while painting no
+ * native buttons. Linux and WSLg — whose GTK/WM chrome varies across window managers — are
+ * frameless (`frame: false`). Every non-macOS window paints its own cluster in the renderer.
+ */
+function nativeWindowFrameOptions(kind: WindowChromeKind): BrowserWindowConstructorOptions {
+  if (IS_MAC) {
+    return { titleBarStyle: 'hidden', titleBarOverlay: getTitleBarOverlayOptions(undefined, kind) }
+  }
+
+  if (IS_WINDOWS) {
+    return { titleBarStyle: 'hidden' }
+  }
+
+  return { frame: false }
 }
 
 const MEDIA_MIME_TYPES = {
@@ -1992,7 +2000,6 @@ const remoteWsHeaderStore = createRemoteWsHeaderStore()
 const previewWatchers = new Map()
 let previewShortcutActive = false
 const f12ShortcutActiveWindows = new Set<number>()
-let nativeThemeListenerInstalled = false
 
 let bootProgressState = {
   error: null,
@@ -5955,7 +5962,7 @@ const getNativeOverlayWidth = () => nativeOverlayWidth({ isWindows: IS_WINDOWS, 
 function getWindowState(win = mainWindow) {
   return buildNativeWindowState({
     buttonPosition: getWindowButtonPosition(win),
-    controls: windowControlState(win, !IS_WINDOWS && IS_WSL),
+    controls: windowControlState(win, !IS_MAC),
     darwinMajor: DARWIN_MAJOR,
     isFullscreen: Boolean(win?.isFullScreen?.()),
     isMac: IS_MAC,
@@ -5964,7 +5971,6 @@ function getWindowState(win = mainWindow) {
     isWindows: IS_WINDOWS,
     isWsl: IS_WSL,
     overlayFallbackWidth: getNativeOverlayWidth(),
-    titlebarHeight: windowChrome.titlebarHeightFor(windowChrome.kindOf(win)),
     zoomFactor: win?.webContents?.getZoomFactor?.() ?? 1
   })
 }
@@ -6554,7 +6560,6 @@ function restorePersistedZoomLevel(window) {
 }
 
 function syncZoomChrome(window) {
-  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
   sendWindowStateChanged(undefined, window)
 }
 
@@ -11596,8 +11601,7 @@ function spawnSecondaryWindow({
     minWidth: SESSION_WINDOW_MIN_WIDTH,
     minHeight: SESSION_WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: getTitleBarOverlayOptions(),
+    ...nativeWindowFrameOptions('chat'),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -11699,8 +11703,7 @@ function spawnBrowserWindow(tabId) {
     minWidth: BROWSER_WINDOW_MIN_WIDTH,
     minHeight: BROWSER_WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: getTitleBarOverlayOptions(undefined, 'browser'),
+    ...nativeWindowFrameOptions('browser'),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -11808,8 +11811,7 @@ function createInstanceWindow(
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: getTitleBarOverlayOptions(),
+    ...nativeWindowFrameOptions('chat'),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -12891,14 +12893,10 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    // Frameless title bar on every platform so the renderer can paint the
-    // "hide sidebar" button (and other left-side titlebar tools) flush with
-    // the top edge — matching the macOS layout where the traffic lights sit
-    // inside the same band. On Windows/Linux, titleBarOverlay tells Electron
-    // to paint native min/max/close in the top-right of the renderer; on
-    // macOS it just reserves a content inset alongside the traffic lights.
-    titleBarStyle: 'hidden',
-    titleBarOverlay: getTitleBarOverlayOptions(),
+    // macOS keeps `titleBarStyle: 'hidden'` with its traffic-light overlay. Windows keeps the
+    // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;
+    // Linux/WSLg are frameless. Windows/Linux/WSLg paint min/max/close in the renderer.
+    ...nativeWindowFrameOptions('chat'),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -12936,17 +12934,6 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     if (icon && shouldOverrideDockIcon({ platform: process.platform, isPackaged: app.isPackaged })) {
       // The window icon is full-bleed for Linux; the Dock wants the mac grid.
       app.dock?.setIcon(resolveAppIcon([path.join(APP_ROOT, 'assets', 'icon-mac.png')]) ?? icon)
-    }
-  }
-
-  if (!IS_MAC) {
-    if (!nativeThemeListenerInstalled) {
-      nativeThemeListenerInstalled = true
-      nativeTheme.on('updated', () => {
-        for (const win of BrowserWindow.getAllWindows()) {
-          applyTitleBarOverlay(win, getTitleBarOverlayOptions(win))
-        }
-      })
     }
   }
 
@@ -15847,21 +15834,11 @@ ipcMain.on('hermes:active-work', (event, payload) => {
 })
 
 ipcMain.on('hermes:titlebar-theme', (_event, payload) => {
-  if (!payload || !isHexColor(payload.background) || !isHexColor(payload.foreground)) {
+  if (!payload || !isHexColor(payload.background)) {
     return
   }
 
-  rendererTitleBarTheme = {
-    background: payload.background,
-    foreground: payload.foreground
-  }
-
-  // Repaint the native (Windows/Linux) titlebar overlay on every open chat
-  // window, not just the primary — instance peers and session windows share the
-  // one app theme. applyTitleBarOverlay no-ops on the frameless pet overlay.
-  for (const win of BrowserWindow.getAllWindows()) {
-    applyTitleBarOverlay(win, getTitleBarOverlayOptions(win))
-  }
+  rendererTitleBarTheme = { background: payload.background }
 })
 
 // Pin the native appearance to the app theme (see NATIVE_THEME_CONFIG_PATH).

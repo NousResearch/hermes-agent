@@ -122,8 +122,33 @@ describe('titlebarBandHeight', () => {
     stop()
   })
 
-  // Main placed the find bar, toast stack and floating HUDs (and pets, floating panes) against the
-  // compact 34px band on every host; a touch browser host must not push them down in classic.
+  it('publishes the trailing-controls flag while Windows/Linux caption buttons are live', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+    const flag = () => root.hasAttribute('data-window-controls-end')
+
+    // macOS lights sit at the start: no trailing controls.
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 0, start: 72, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(false)
+
+    // Windows/Linux/WSLg: the renderer-drawn cluster owns the top-right corner.
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(true)
+
+    // Fallback before nativeChrome arrives.
+    $connection.set({ isFullscreen: false, nativeOverlayWidth: 138 } as HermesConnection)
+    expect(flag()).toBe(true)
+
+    // Fullscreen hides the cluster.
+    $connection.set({ isFullscreen: true, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    expect(flag()).toBe(false)
+
+    $connection.set({ isFullscreen: false, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
+    stop()
+    expect(flag()).toBe(false)
+    $connection.set(null)
+  })
+
   it("keeps classic's body-portalled readers on the compact band under a touch pointer", () => {
     const root = document.createElement('html')
     const stop = installTitlebarBandProperty(root)

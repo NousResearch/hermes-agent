@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { WslgWindowControls } from './wslg-window-controls'
+import { WindowControls } from './window-controls'
 
 const windowControls = {
   close: vi.fn(),
@@ -17,7 +17,7 @@ const originalHermesDesktop = desktopWindow.hermesDesktop
 function renderControls(isMaximized = false, path = '/', isFullscreen = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <WslgWindowControls isFullscreen={isFullscreen} isMaximized={isMaximized} />
+      <WindowControls isFullscreen={isFullscreen} isMaximized={isMaximized} />
     </MemoryRouter>
   )
 }
@@ -33,7 +33,7 @@ afterEach(() => {
   }
 })
 
-describe('WslgWindowControls', () => {
+describe('WindowControls', () => {
   it('routes minimize, maximize and close through the desktop bridge', () => {
     desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
 
@@ -65,6 +65,22 @@ describe('WslgWindowControls', () => {
     renderControls(false, '/', true)
 
     expect(screen.queryByLabelText('Window controls')).toBeNull()
+  })
+
+  it('draws a 138 × 34 transparent cluster above every sheet layer', () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+
+    renderControls()
+
+    const cluster = screen.getByLabelText('Window controls')
+
+    // 3 × 46px = 138px wide, 34px tall, no opaque paint: the sheet or top band
+    // shows through beneath the buttons.
+    expect(cluster.className).toContain('h-[2.125rem]')
+    expect(cluster.className).toContain('w-[8.625rem]')
+    expect(cluster.className).toContain('bg-transparent')
+    // Above --z-modal (sheets/dialogs) and the Radix sheet portal.
+    expect(cluster.className).toContain('z-(--z-window-controls)')
   })
 
   it('stops pointerdown propagation without cancelling the click', () => {

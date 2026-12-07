@@ -288,6 +288,9 @@
     --z-over-modal-content: 210;
     --z-switcher-backdrop: 219;
     --z-switcher: 220;
+    /* Windows/Linux self-drawn caption buttons (- □ ×): always above sheets, dialogs and the
+       command surfaces they may be showing over. */
+    --z-window-controls: 260;
     /* Boot and blocking states, in the order they can stack. */
     --z-connecting: 1200;
     --z-onboarding: 1300;

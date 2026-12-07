@@ -267,6 +267,24 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* ── Self-drawn window controls over right sheets (Windows/Linux/WSLg) ──────────────────────
+   The - □ × cluster paints above the sheet portal (app/shell/window-controls.tsx, z-index
+   --z-window-controls), so a right sheet keeps its FULL height behind it. Only its content starts
+   below the 34px bar (2.125rem), and its × drops to 34px + the 14px top-3.5 inset it already uses
+   (48px), so the two never collide. Custom header sheets (connections, messaging, routines) add
+   that same 2.125rem on top of their own header rhythm and therefore stay clear as well.
+   `.agent-sheet` does its own 16px-rhythm math in agent-settings.css. */
+:root[data-shell='portal'][data-window-controls-end]
+  [data-slot='sheet-content'][data-sheet-side='right']:not(.agent-sheet) {
+  padding-block-start: 2.125rem;
+}
+
+:root[data-shell='portal'][data-window-controls-end]
+  [data-slot='sheet-content'][data-sheet-side='right']
+  :is(.sheet-close-button, [data-slot='sheet-close']) {
+  top: calc(2.125rem + 0.875rem);
+}
+
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {
   background-color: var(--portal-surface-scrim);
 }

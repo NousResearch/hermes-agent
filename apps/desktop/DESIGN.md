@@ -1303,6 +1303,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-branch-row` | `2rem` | ″ |  |
 | `--portal-sidebar-branch-gap` | `0.25rem` | ″ |  |
 | `--portal-sidebar-branch-pad` | `0.625rem` | ″ |  |
+| `--portal-sidebar-branch-arrow-slot` | `1rem` | ″ | The corner arrow before a nested chat's title (3159:10935): a 10x11 glyph in a 16px slot, tertiary ink quieted to Figma's .42 so the marker reads without competing with the title. |
+| `--portal-sidebar-branch-arrow-ink` | `color-mix(in srgb, var(--ui-text-tertiary) 42%, transparent)` | ″ |  |
 | `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |

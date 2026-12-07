@@ -648,6 +648,32 @@ button.portal-section-title:hover {
   display: none;
 }
 
+/* A nested branch's 16px marker slot: the corner arrow is decorative and never shrinks, so a long
+   title ellipsizes before the timestamp while the marker stays whole. */
+.portal-branch-arrow,
+.portal-branch-more-spacer {
+  flex-shrink: 0;
+  width: var(--portal-sidebar-branch-arrow-slot);
+}
+
+.portal-branch-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--portal-sidebar-branch-arrow-slot);
+  color: var(--portal-sidebar-branch-arrow-ink);
+}
+
+.portal-branch-arrow > svg {
+  flex-shrink: 0;
+}
+
+/* "N more branches" carries no arrow, but its text starts where the branch titles do: the same
+   16px inline-start slot, logical so RTL lines up too. */
+.portal-branch-more-spacer {
+  height: var(--portal-sidebar-branch-arrow-slot);
+}
+
 .portal-agent-sessions .portal-branch-list .portal-session-meta {
   margin-inline-start: var(--portal-space-tight);
 }

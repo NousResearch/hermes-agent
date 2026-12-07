@@ -60,6 +60,7 @@ import { Computer as PxComputer } from 'pixelarticons/react/Computer.js'
 import { Copy as PxCopy } from 'pixelarticons/react/Copy.js'
 import { CopyX as PxCopyX } from 'pixelarticons/react/CopyX.js'
 import { CornerDownLeft as PxCornerDownLeft } from 'pixelarticons/react/CornerDownLeft.js'
+import { CornerDownRight as PxCornerDownRight } from 'pixelarticons/react/CornerDownRight.js'
 import { CornerUpLeft as PxCornerUpLeft } from 'pixelarticons/react/CornerUpLeft.js'
 import { Cpu as PxCpu } from 'pixelarticons/react/Cpu.js'
 import { CreditCard as PxCreditCard } from 'pixelarticons/react/CreditCard.js'
@@ -345,6 +346,7 @@ export const PIXEL_ICONS = {
   copy: PxCopy,
   'copy-x': PxCopyX,
   'corner-down-left': PxCornerDownLeft,
+  'corner-down-right': PxCornerDownRight,
   'corner-up-left': PxCornerUpLeft,
   cpu: PxCpu,
   'credit-card': PxCreditCard,

@@ -167,11 +167,14 @@ function touchIndex(store: Storage, suffix: string): void {
 
 /** Persist the tail of a session's transcript. No-op on empty/oversized.
  *  Pass the session's owning scope ({connectionId, profile}, or just the
- *  profile name) so the entry can only ever be read against that backend. */
+ *  profile name) so the entry can only ever be read against that backend.
+ *  `savedAt` lets a background read stamp when it STARTED, so a turn that
+ *  landed mid-read still looks newer than the cached tail. */
 export function saveTranscriptTail(
   storedSessionId: string,
   messages: ChatMessage[],
-  scope?: TranscriptTailScope
+  scope?: TranscriptTailScope,
+  savedAt = Date.now()
 ): void {
   const id = (storedSessionId ?? '').trim()
   const store = storage()
@@ -180,7 +183,7 @@ export function saveTranscriptTail(
     return
   }
 
-  const entry: CacheEntry = { messages: messages.slice(-TAIL_MESSAGES), savedAt: Date.now() }
+  const entry: CacheEntry = { messages: messages.slice(-TAIL_MESSAGES), savedAt }
 
   let serialized: string
 
@@ -223,20 +226,13 @@ export function saveTranscriptTail(
   }
 }
 
-/** Cached tail for a stored session, or null. Corrupt entries self-evict.
- *  Only entries saved under the SAME owning scope are returned (#94828). */
-export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTailScope): ChatMessage[] | null {
-  const id = (storedSessionId ?? '').trim()
-  const store = storage()
-
-  if (!store || !id) {
-    return null
-  }
-
+/** The stored entry; null when absent or storage is unreadable, undefined when
+ *  present but unusable (corrupt or empty) so a reader may evict it. */
+function readEntry(id: string, scope?: TranscriptTailScope): CacheEntry | null | undefined {
   let raw: null | string = null
 
   try {
-    raw = store.getItem(PREFIX + entrySuffix(id, scope))
+    raw = storage()?.getItem(PREFIX + entrySuffix(id, scope)) ?? null
   } catch {
     return null
   }
@@ -248,45 +244,55 @@ export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTa
   try {
     const parsed = JSON.parse(raw) as CacheEntry
 
-    if (!parsed || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
-      throw new Error('empty')
-    }
-
-    // Repair, don't just trust: a tail persisted by an older build (or by a
-    // producer bug) can carry two `tool-call` parts with one `toolCallId`
-    // inside a single message. This path paints DIRECTLY into the view, and a
-    // poisoned entry is re-read identically on every launch — the "one pane
-    // permanently broken" shape of #87857. Renaming at read keeps already-
-    // affected installs from crash-looping forever on upgraded builds.
-    return parsed.messages.map(withUniqueToolCallIdsWithinMessage)
+    return parsed && Array.isArray(parsed.messages) && parsed.messages.length > 0 ? parsed : undefined
   } catch {
-    try {
-      store.removeItem(PREFIX + entrySuffix(id, scope))
-    } catch {
-      // best effort
-    }
-
-    return null
+    return undefined
   }
 }
 
-/** When the entry for this scope was saved (ms), or null. Read-only, unlike
- *  loadTranscriptTail: a freshness probe must not evict what the next paint reads. */
+/** Cached tail for a stored session, or null. Corrupt entries self-evict.
+ *  Only entries saved under the SAME owning scope are returned (#94828). */
+export function loadTranscriptTail(storedSessionId: string, scope?: TranscriptTailScope): ChatMessage[] | null {
+  const id = (storedSessionId ?? '').trim()
+
+  if (!id) {
+    return null
+  }
+
+  const entry = readEntry(id, scope)
+
+  if (entry) {
+    try {
+      // Repair, don't just trust: a tail persisted by an older build (or by a
+      // producer bug) can carry two `tool-call` parts with one `toolCallId`
+      // inside a single message. This path paints DIRECTLY into the view, and a
+      // poisoned entry is re-read identically on every launch — the "one pane
+      // permanently broken" shape of #87857. Renaming at read keeps already-
+      // affected installs from crash-looping forever on upgraded builds.
+      return entry.messages.map(withUniqueToolCallIdsWithinMessage)
+    } catch {
+      // unrepairable: evicted below
+    }
+  }
+
+  if (entry !== null) {
+    try {
+      storage()?.removeItem(PREFIX + entrySuffix(id, scope))
+    } catch {
+      // best effort
+    }
+  }
+
+  return null
+}
+
+/** When a usable entry for this scope was saved (ms), or null. Read-only,
+ *  unlike loadTranscriptTail: a freshness probe must not evict what the next paint reads. */
 export function transcriptTailSavedAt(storedSessionId: string, scope?: TranscriptTailScope): null | number {
   const id = (storedSessionId ?? '').trim()
-  const store = storage()
+  const savedAt = id ? readEntry(id, scope)?.savedAt : undefined
 
-  if (!store || !id) {
-    return null
-  }
-
-  try {
-    const savedAt = (JSON.parse(store.getItem(PREFIX + entrySuffix(id, scope)) ?? 'null') as CacheEntry | null)?.savedAt
-
-    return typeof savedAt === 'number' ? savedAt : null
-  } catch {
-    return null
-  }
+  return typeof savedAt === 'number' ? savedAt : null
 }
 
 /** Drop one session's cached tail (session deleted / cache poisoned). With a

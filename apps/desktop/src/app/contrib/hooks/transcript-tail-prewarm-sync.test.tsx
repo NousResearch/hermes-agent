@@ -2,7 +2,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { transcriptRestScope } from '@/app/session/hooks/use-session-actions/provisional-transcript'
 import type { SessionInfo } from '@/hermes'
 import { $changeEventsAvailable, $sessionsChangeTick, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile, setShowAllProfiles } from '@/store/profile'
@@ -55,9 +54,9 @@ function session(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo 
   }
 }
 
+// Local primary, untagged rows on profile `default`: resume reads them under 'default'.
 function cachedText(id: string): string | undefined {
-  const row = $sessions.get().find(entry => entry.id === id)
-  const part = loadTranscriptTail(id, transcriptRestScope(undefined, row, ''))?.at(-1)?.parts[0]
+  const part = loadTranscriptTail(id, 'default')?.at(-1)?.parts[0]
 
   return part && 'text' in part ? part.text : undefined
 }

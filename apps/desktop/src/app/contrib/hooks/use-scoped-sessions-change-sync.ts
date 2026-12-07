@@ -1,7 +1,10 @@
 import { useEffect, useRef } from 'react'
 
 import { sidebarFetchProfile } from '@/app/session/hooks/bot-mode-fetch-scope'
-import { prewarmTranscriptTails } from '@/app/session/hooks/use-session-actions/transcript-tail-prewarm'
+import {
+  prewarmRecentTailsAfter,
+  prewarmTranscriptTails
+} from '@/app/session/hooks/use-session-actions/transcript-tail-prewarm'
 import { normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import { $sidebarShowArchived } from '@/store/layout'
 import {
@@ -137,7 +140,7 @@ function executeScopedSessionsChangeBatch(
 ): void {
   const runFullListRefresh = () => {
     // The notice named no rows, so warm the most recent once the list is current.
-    void Promise.resolve(ctx.refreshSessions()).then(() => prewarmTranscriptTails(null))
+    prewarmRecentTailsAfter(ctx.refreshSessions())
     void ctx.refreshMessagingSessions()
 
     if ($sidebarShowArchived.get()) {

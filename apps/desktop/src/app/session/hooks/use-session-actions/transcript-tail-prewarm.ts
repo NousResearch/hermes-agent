@@ -1,65 +1,101 @@
-import { getLatestSessionMessages } from '@/hermes'
+import { getLatestSessionMessages, type SessionInfo } from '@/hermes'
 import { toChatMessages } from '@/lib/chat-messages'
 import { $selectedStoredSessionId, $sessions } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
-import { saveTranscriptTail, transcriptTailSavedAt } from '@/store/transcript-tail-cache'
+import { saveTranscriptTail, transcriptTailSavedAt, type TranscriptTailScope } from '@/store/transcript-tail-cache'
 
 import { transcriptRestScope } from './provisional-transcript'
 import { ambientResumeConnectionId } from './resume-owner'
 
-// sessions.changed can name many rows at once; reads stay sequential and few
-// so a background warm never competes with the chat the user is looking at.
-const MAX_READS_PER_PASS = 10
+// sessions.changed can name many rows at once; each notice queues at most this
+// many, so a background warm never competes with the chat the user is looking at.
+const MAX_READS_PER_NOTICE = 10
 
-let generation = 0
+// One queue for every caller: a later notice adds work and never cancels a
+// running read, and reads stay one at a time however many notices arrive.
+const pending = new Set<string>()
+let draining: null | Promise<void> = null
+
+// Open chats are kept current by their live runtime and flush on release.
+function openIds(): Set<null | string> {
+  return new Set([$selectedStoredSessionId.get(), ...$sessionTiles.get().map(tile => tile.storedSessionId)])
+}
+
+/** The cache scope to refresh, or undefined when the row needs no read. */
+function staleScope(row: SessionInfo, open: Set<null | string>): TranscriptTailScope | undefined {
+  if (open.has(row.id)) {
+    return undefined
+  }
+
+  // The scope resume paints with; undefined only when neither the row nor the
+  // ambient connection names an owner, and then there is no safe key (#94828).
+  const scope = transcriptRestScope(undefined, row, ambientResumeConnectionId())
+
+  return scope && (transcriptTailSavedAt(row.id, scope) ?? 0) < row.last_active * 1000 ? scope : undefined
+}
+
+async function warm(id: string): Promise<void> {
+  const row = $sessions.get().find(entry => entry.id === id)
+  const scope = row && staleScope(row, openIds())
+
+  if (!scope) {
+    return
+  }
+
+  const startedAt = Date.now()
+
+  try {
+    // passive: a background warm must never wake a sleeping backend or machine.
+    const page = await getLatestSessionMessages(id, scope, { passive: true })
+
+    // During the read the user may have opened the chat, or resume may have
+    // saved a newer tail; the older page must not overwrite either.
+    if (
+      (!page.session_id || page.session_id === id) &&
+      !openIds().has(id) &&
+      (transcriptTailSavedAt(id, scope) ?? 0) <= startedAt
+    ) {
+      saveTranscriptTail(id, toChatMessages(page.messages), scope, startedAt)
+    }
+  } catch {
+    // One unreachable owner must not starve the rest of the queue.
+  }
+}
+
+async function drain(): Promise<void> {
+  for (let id = pending.values().next().value; id !== undefined; id = pending.values().next().value) {
+    pending.delete(id)
+    await warm(id)
+  }
+
+  // Same tick as the empty check, so a caller arriving now starts a new drain.
+  draining = null
+}
 
 /**
  * Refresh the durable tail cache for sidebar rows that changed, so a later
  * switch paints from cache instead of waiting on a round trip (#165760).
- * `null` means the notice could not name rows: warm the most recent instead.
- * A newer call supersedes this one and its in-flight read is dropped.
+ * `null` means the notice could not name rows: queue the most recent instead.
+ * Resolves once the shared queue is empty.
  */
-export async function prewarmTranscriptTails(changedIds: Iterable<string> | null): Promise<void> {
-  const pass = ++generation
+export function prewarmTranscriptTails(changedIds: Iterable<string> | null): Promise<void> {
   const named = changedIds ? new Set(changedIds) : null
-  const ambientConnectionId = ambientResumeConnectionId()
-  // Open chats are kept current by their live runtime and flush on release.
-  const open = new Set([$selectedStoredSessionId.get(), ...$sessionTiles.get().map(tile => tile.storedSessionId)])
-  let reads = 0
+  const open = openIds()
 
-  const rows = $sessions
+  $sessions
     .get()
-    .filter(row => !open.has(row.id) && (!named || named.has(row.id)))
+    .filter(row => (!named || named.has(row.id)) && staleScope(row, open))
     .sort((a, b) => b.last_active - a.last_active)
+    .slice(0, MAX_READS_PER_NOTICE)
+    .forEach(row => pending.add(row.id))
 
-  for (const row of rows) {
-    if (pass !== generation || reads >= MAX_READS_PER_PASS) {
-      return
-    }
+  // Deferred a microtask so `draining` is assigned before drain can clear it.
+  draining ??= Promise.resolve().then(drain)
 
-    // No owner on the row means no safe cache key (#94828); the resume path
-    // would not paint it from cache either.
-    if (!row.profile && !row.connection_id) {
-      continue
-    }
+  return draining
+}
 
-    const scope = transcriptRestScope(undefined, row, ambientConnectionId)
-
-    if ((transcriptTailSavedAt(row.id, scope) ?? 0) >= row.last_active * 1000) {
-      continue
-    }
-
-    reads += 1
-
-    try {
-      // passive: a background warm must never wake a sleeping backend or machine.
-      const page = await getLatestSessionMessages(row.id, scope, { passive: true })
-
-      if (pass === generation && (!page.session_id || page.session_id === row.id)) {
-        saveTranscriptTail(row.id, toChatMessages(page.messages), scope)
-      }
-    } catch {
-      // One unreachable owner must not starve the rest of the pass.
-    }
-  }
+/** Warm the most recent rows once a full list refresh has landed. */
+export function prewarmRecentTailsAfter(listRefresh: unknown): void {
+  void Promise.resolve(listRefresh).then(() => prewarmTranscriptTails(null))
 }

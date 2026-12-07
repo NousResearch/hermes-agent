@@ -95,6 +95,7 @@
   min-height: calc(2rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.625rem;
   border-radius: var(--portal-radius-control);
+  padding-block: calc(0.25rem - var(--portal-row-trim, 0px) / 2);
   padding-inline: 0.625rem;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);

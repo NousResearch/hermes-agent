@@ -241,7 +241,8 @@ def test_a_bind_beyond_this_machine_keeps_the_sign_in_gate(world, capsys):
     assert launcher.cmd_webapp(_args(host="0.0.0.0")) == 1
     out = capsys.readouterr().out
     assert "host: 0.0.0.0" in world["config"].read_text(encoding="utf-8")
-    assert "only behind sign-in" in out and "hermes dashboard password" in out and reason in out
+    assert ("only behind sign-in" in out and "hermes webapp register" in out
+            and "hermes webapp password" in out and reason in out)
     assert world["calls"]["opened"] == []
 
 

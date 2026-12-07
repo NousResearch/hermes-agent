@@ -164,6 +164,15 @@ def generic_failure_notice(job_name: str, job_id: str, cleaned_error: str) -> st
     )
 
 
+def delivery_failed_notice(job_name: str, job_id: str, reason: str) -> str:
+    """The run finished, but the platform refused its result (the run itself did not fail)."""
+    return (
+        f"⚠️ Cron '{job_name}' ran, but delivering its result failed: {reason}. "
+        f"The output is saved under {cron_output_dir_display(job_id)}; see `hermes cron runs {job_id}`, "
+        f"or change where it goes with `hermes cron edit {job_id} --deliver <target>`."
+    )
+
+
 def script_timeout_notice(job_name: str, job_id: str) -> str:
     return (
         f"⚠️ Cron '{job_name}' failed: its script timed out. No model was invoked. "

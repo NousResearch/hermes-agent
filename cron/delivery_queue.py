@@ -321,10 +321,10 @@ def recover_abandoned() -> int:
                 fenced.append((json.loads(row["job_json"] or "{}"), row["execution_id"],
                                error, bool(row["for_failure"])))
         _prune_terminal_unlocked(conn)
-    from cron.delivery_outcome import enqueue_delivery_failure, settle_quietly
+    from cron.delivery_outcome import record_delivery_result, settle_quietly
 
     for job, execution_id, error, for_failure in fenced:
-        enqueue_delivery_failure(job, execution_id, error, for_failure=for_failure)
+        record_delivery_result(job, execution_id, error, for_failure=for_failure)
         settle_quietly(job.get("id"), execution_id)
     return len(fenced)
 
@@ -351,10 +351,11 @@ def drain(
                 error = f"{type(exc).__name__}: {exc}"
             if _finish(row["execution_id"], error=error,
                        suppressed=bool(row["job"].get("_notification_all_targets_suppressed"))):
-                from cron.delivery_outcome import enqueue_delivery_failure, settle_quietly
+                from cron.delivery_outcome import record_delivery_result, settle_quietly
 
-                enqueue_delivery_failure(
-                    row["job"], row["execution_id"], error, for_failure=bool(row["for_failure"]))
+                if error or not row["job"].get("_notification_all_targets_suppressed"):
+                    record_delivery_result(row["job"], row["execution_id"], error,
+                                           for_failure=bool(row["for_failure"]))
                 settle_quietly(row["job"].get("id"), row["execution_id"])
         finally:
             with _lock:

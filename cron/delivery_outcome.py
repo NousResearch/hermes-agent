@@ -76,34 +76,122 @@ def settled_outcome(execution_id: str) -> Optional[str]:
     return terminal[0] if terminal else None
 
 
-def enqueue_delivery_failure(
+def _due_delivery_incident(job: dict) -> Optional[str]:
+    """Open or refresh the job's lane-keyed delivery incident; its id when a notice is due.
+
+    The signature is the lane, not the adapter's error text (retry-after counts and receipt keys
+    vary per run and would mint a new incident each time, #112746). A notice is due when the
+    incident is new or re-opened, or ``alerted`` past ``cron.failure_repeat_alert_hours``; a
+    ``detected`` row whose last notice never left and an operator-``closed`` one stay quiet, so a
+    lane that rejects every run costs one notice per cooldown, not one per tick."""
+    from cron.incidents import DELIVERY_FAILURE_TYPE, get_incident, upsert_incident
+    from cron.scheduler import _repeat_alert_withheld
+
+    lane = job.get("deliver") or "local"
+    if isinstance(lane, (list, tuple)):
+        lane = ",".join(str(target) for target in lane)
+    incident_id, is_new = upsert_incident(
+        job["id"], f"output delivery to {lane} failed", job_name=job.get("name"),
+        failure_type=DELIVERY_FAILURE_TYPE)
+    incident = get_incident(incident_id) or {}
+    if is_new or (incident.get("state") == "alerted" and not _repeat_alert_withheld(incident)):
+        return incident_id
+    return None
+
+
+def _send_notice_now(notice_id: str) -> None:
+    """Script jobs have no gateway draining the queue: claim and send only this notice.
+    Terminal rows and concurrent gateway claims still fence duplicate sends."""
+    from cron import scheduler
+    from cron.delivery_queue import drain
+
+    def send(job, text, for_failure):
+        error = scheduler._deliver_result(job, text, for_failure=for_failure)
+        if not error:
+            scheduler._mark_incident_alerted(job.get("_failure_incident_id"))
+        return error
+
+    drain(send, limit=1, execution_id=notice_id)
+
+
+def _notice_lane(job: dict) -> Optional[str]:
+    """The job's explicit failure lane, or None: the output lane just refused this job's
+    message, so the notice needs a lane of its own (``failure_deliver``)."""
+    from cron.scheduler_delivery import _normalize_deliver_value
+
+    lane = str(job.get("failure_deliver") or "").strip()
+    return None if not lane or _normalize_deliver_value(lane) == "local" else lane
+
+
+def record_delivery_result(
     job: dict, execution_id: str, delivery_error: Optional[str], *, for_failure: bool = False,
     direct: bool = False,
 ) -> None:
-    """Queue one diagnostic per execution, never another diagnostic for a failed notice."""
-    if not delivery_error or for_failure or not job.get("failure_deliver"):
+    """React to one terminal send of a run's output.
+
+    A clean send resolves the job's delivery incidents. A refused one opens (or refreshes) a
+    lane-keyed incident, so ``hermes cron incidents`` lists it, and queues ONE notice through the
+    job's ``failure_deliver`` lane behind that incident's throttle. A failed notice never
+    produces another notice."""
+    if for_failure:
         return
-    from agent.redact import redact_sensitive_text
-    from cron.delivery_queue import enqueue
-    from cron.scheduler_failure_copy import generic_failure_notice
-
-    notice_id = f"{execution_id}:delivery-failure"
-    cleaned = redact_sensitive_text(str(delivery_error), force=True, redact_url_credentials=True)
-    content = generic_failure_notice(
-        job.get("name") or job["id"], job["id"],
-        f"output delivery failed: {' '.join(cleaned.split())[:180]}")
     try:
-        enqueue(notice_id, dict(job, execution_id=notice_id), content, for_failure=True)
-        if direct:
-            from cron import scheduler
-            from cron.delivery_queue import drain
+        if not delivery_error:
+            from cron.incidents import resolve_delivery_incidents
 
-            # Direct script jobs have no gateway to drain the queue. Claim only this notice;
-            # terminal rows and concurrent gateway claims still fence duplicate sends.
-            drain(lambda j, text, failure: scheduler._deliver_result(
-                j, text, for_failure=failure), limit=1, execution_id=notice_id)
+            resolve_delivery_incidents(job["id"])
+            return
+        incident_id = _due_delivery_incident(job)
+        if incident_id is None or _notice_lane(job) is None:
+            logger.info("Cron delivery %s: no failure notice (no failure_deliver lane, or the "
+                        "incident was already raised)", execution_id)
+            return
+        from agent.redact import redact_sensitive_text
+        from cron.delivery_queue import enqueue
+        from cron.scheduler_failure_copy import delivery_failed_notice
+
+        notice_id = f"{execution_id}:delivery-failure"
+        cleaned = redact_sensitive_text(str(delivery_error), force=True, redact_url_credentials=True)
+        content = delivery_failed_notice(
+            job.get("name") or job["id"], job["id"], " ".join(cleaned.split())[:180])
+        enqueue(notice_id, dict(job, execution_id=notice_id, _failure_incident_id=incident_id),
+                content, for_failure=True)
+        if direct:
+            _send_notice_now(notice_id)
     except Exception:
-        logger.warning("Cron delivery %s: could not queue failure notice", execution_id, exc_info=True)
+        logger.warning("Cron delivery %s: could not record delivery result", execution_id,
+                       exc_info=True)
+
+
+# Ledger outcome of the previous message-bearing run -> the caveat the next run's continuity
+# block carries. Silent ticks (``suppressed``) never produced the archive continuity reads.
+_UNDELIVERED_NOTES = {
+    "failed": ("That output was NOT delivered: the platform refused it{reason}. The user has not "
+               "seen it, so do not treat it as already reported."),
+    "not_configured": ("That output was not delivered anywhere (the job had no delivery target). "
+                       "The user has not seen it."),
+    "queued": "Delivery of that output was never confirmed; the user may not have seen it.",
+}
+_SILENT_OUTCOMES = (None, "suppressed", "suppressed_acked")
+
+
+def previous_output_delivery_note(job: dict) -> str:
+    """Caveat for ``context_from: self``: "" when the previous run's message reached the user."""
+    from cron.executions import list_executions
+
+    try:
+        rows = list_executions(job_id=str(job.get("id") or ""), limit=50)
+    except Exception:
+        logger.debug("Cron job %s: ledger unreadable for continuity note", job.get("id"),
+                     exc_info=True)
+        return ""
+    outcome = next((row.get("delivery_outcome") for row in rows
+                    if row.get("delivery_outcome") not in _SILENT_OUTCOMES), None)
+    note = _UNDELIVERED_NOTES.get(outcome or "")
+    if note is None:
+        return ""
+    error = " ".join(str(job.get("last_delivery_error") or "").split())[:160]
+    return note.format(reason=f" ({error})" if error else "")
 
 
 def settle_queued_delivery(job_id: Optional[str], execution_id: Optional[str]) -> bool:

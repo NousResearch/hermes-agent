@@ -23,13 +23,9 @@ SDK untouched (its no-op, or its own ``list_tools()`` refresh and "not listed" w
 import logging
 from typing import Any
 
-from tools.mcp.models import _sanitize_error
-from utils.text import strip_tool_metadata_text
-
 logger = logging.getLogger("tools.mcp.client")
 
 _HOOK_MARKER = "_hermes_lenient_output_validation"
-_PREVIEW_CHARS = 300
 # (server, tool) pairs already warned about: one WARNING per pair, DEBUG afterwards.
 _warned: set[tuple[str, str]] = set()
 
@@ -41,29 +37,20 @@ def _declared_schema(session: Any, name: str) -> Any:
     return schemas.get(name) if isinstance(schemas, dict) else None
 
 
-def _preview(text: str) -> str:
-    """Server-controlled text for one log line: credentials redacted and invisible/control characters
-    dropped BEFORE the cut, so truncation can never leave half a secret the log redactor misses."""
-    clean = strip_tool_metadata_text(_sanitize_error(str(text)))
-    flat = " ".join("".join(ch for ch in clean if ch.isprintable() or ch.isspace()).split())
-    return flat if len(flat) <= _PREVIEW_CHARS else flat[:_PREVIEW_CHARS] + "..."
-
-
-def _text_preview(result: Any) -> str:
-    """First non-empty text block of *result*, single-lined and capped, for the operator log."""
-    for block in (getattr(result, "content", None) or []):
-        text = getattr(block, "text", None)
-        if text:
-            return _preview(text)
-    return "(no text content)"
-
-
-def _log_degraded(server_name: str, tool: str, problem: str, result: Any) -> None:
+def _log_degraded(server_name: str, tool: str, problem: str) -> None:
+    """One line naming the server, tool and failure category. Never the result or the SDK's
+    exception text: both carry the returned data (the validation error quotes the offending value)."""
     key = (server_name, tool)
     level = logging.DEBUG if key in _warned else logging.WARNING
     _warned.add(key)
-    logger.log(level, "MCP server '%s': tool '%s' %s; serving its content unvalidated: %s",
-               server_name, tool, problem, _text_preview(result))
+    logger.log(level, "MCP server '%s': tool '%s' %s; serving its content unvalidated", server_name, tool, problem)
+
+
+def _validation_problem(exc: RuntimeError) -> str:
+    """Failure category from the SDK's own message prefix (the rest of the message is server data)."""
+    if str(exc).startswith("Invalid schema for tool"):
+        return "declares an outputSchema that cannot be used for validation"
+    return "returned structuredContent that fails its outputSchema"
 
 
 def install_lenient_output_validation(session: Any, server_name: str) -> None:
@@ -76,15 +63,16 @@ def install_lenient_output_validation(session: Any, server_name: str) -> None:
     async def _lenient_validate(name: str, result: Any) -> None:
         if _declared_schema(session, name) is None:
             return await original(name, result)
-        if result.structured_content is None:
-            _log_degraded(server_name, name, "declares an outputSchema but returned no structuredContent", result)
+        # Same test as the SDK: an explicit ``"structuredContent": null`` is validated, not "missing".
+        if result.structured_content is None and "structured_content" not in result.model_fields_set:
+            _log_degraded(server_name, name, "declares an outputSchema but returned no structuredContent")
             return None
         try:
             return await original(name, result)
         except RuntimeError as exc:
             # With the schema cached the SDK never refreshes, so every RuntimeError here is a
             # validation verdict (non-conforming content, or an invalid/unresolvable schema).
-            _log_degraded(server_name, name, f"failed outputSchema validation ({_preview(str(exc))})", result)
+            _log_degraded(server_name, name, _validation_problem(exc))
             return None
 
     setattr(_lenient_validate, _HOOK_MARKER, True)

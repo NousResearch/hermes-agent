@@ -1,4 +1,4 @@
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { elementScroll, observeElementOffset, useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
 import { createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react'
 
 /** Lists up to this many rows render every row; longer ones mount only what the sidebar shows. */
@@ -55,12 +55,6 @@ export function WindowedRows({
       return
     }
 
-    if (parent !== scroller) {
-      setScroller(parent)
-
-      return
-    }
-
     const sync = () => {
       const offset = list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop
       setScrollMargin(current => (Math.abs(current - offset) > 0.5 ? offset : current))
@@ -68,6 +62,13 @@ export function WindowedRows({
 
     setGap(parseFloat(getComputedStyle(list).rowGap) || 0)
     sync()
+
+    if (parent !== scroller) {
+      setScroller(parent)
+
+      return
+    }
+
     // Sections are the scroller's children: watch each one's size. A section added, removed or
     // reordered (an open project moving above this list) resizes nothing, so watch the DOM too,
     // except this list's own rows mounting as it scrolls.
@@ -109,8 +110,10 @@ export function WindowedRows({
     getScrollElement: () => scroller,
     // jsdom and the first paint have no scroller yet; the real rect takes over on first observe.
     initialRect: { height: 800, width: 300 },
+    observeElementOffset: observeScrollTop,
     overscan: OVERSCAN_ROWS,
-    scrollMargin
+    scrollMargin,
+    scrollToFn: scrollToIfMoved
   })
 
   // Asked to reveal one of this list's chats that is not mounted: scroll it into the window.
@@ -157,6 +160,34 @@ function insideWindowedRows(record: MutationRecord) {
   const target = record.target instanceof Element ? record.target : record.target.parentElement
 
   return Boolean(target?.closest('[data-slot="windowed-rows"]'))
+}
+
+// Read the shared scroller's scrollTop on attach so crossing WINDOW_ROWS_AT never resets it to 0.
+function observeScrollTop<T extends Element>(
+  instance: Virtualizer<T, Element>,
+  cb: (offset: number, isScrolling: boolean) => void
+) {
+  if (instance.scrollElement) {
+    cb(instance.scrollElement.scrollTop, false)
+  }
+
+  return observeElementOffset(instance, cb)
+}
+
+// Skip no-op scrollTo writes so attaching a windowed list never interrupts active scrolling.
+function scrollToIfMoved<T extends Element>(
+  offset: number,
+  options: Parameters<typeof elementScroll<T>>[1],
+  instance: Virtualizer<T, Element>
+) {
+  const el = instance.scrollElement
+  const target = offset + (options.adjustments ?? 0)
+
+  if (el && Math.abs(el.scrollTop - target) < 0.5) {
+    return
+  }
+
+  elementScroll(offset, options, instance)
 }
 
 /** One key getter per distinct key order: the virtualizer rebuilds every row's measurement when

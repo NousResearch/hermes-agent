@@ -64,6 +64,7 @@ import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-col
 import { PortalDisclosure } from './portal-disclosure'
 import { PortalHiddenAgents } from './portal-hidden-agents'
 import { useCollapsedLiveSummary } from './portal-live-mark'
+import { useRevealWhenSelected } from './portal-reveal'
 import { PortalSectionHeader } from './portal-section-header'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
 
@@ -168,6 +169,7 @@ function AgentCard({
   const c = useHiddenAgentCopy()
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
+  const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
@@ -224,6 +226,7 @@ function AgentCard({
           onDragOver={order.onDragOver}
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
+          ref={headingRef}
         >
           <svg aria-hidden="true" className="portal-agent-outline">
             <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />

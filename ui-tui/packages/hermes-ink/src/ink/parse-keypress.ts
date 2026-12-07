@@ -311,9 +311,15 @@ interface TextBurst {
 }
 
 // A CR held from the previous read: a flush (or an escape sequence, which is
-// no paste chunk) releases it as `return`; text read inside the window takes
-// it as the line break of a split paste.
-function resumeHeldReturn(prevState: KeyParseState, input: string, isFlush: boolean): [ParsedKey[], string] {
+// no paste chunk) releases it as `return`; a paste-sized text read inside the
+// window takes it as the line break of a split paste. A keystroke-sized read
+// releases it too -- see resumeHeldReturn.
+function resumeHeldReturn(
+  prevState: KeyParseState,
+  input: string,
+  isFlush: boolean,
+  now: number
+): [ParsedKey[], string] {
   if (!prevState.pendingReturn) {
     return [[], input]
   }
@@ -324,7 +330,31 @@ function resumeHeldReturn(prevState: KeyParseState, input: string, isFlush: bool
   // humans do not produce multi-line paste content in spaced single-keystroke
   // reads. Scripted writes (cold start, large back-to-back chunks) keep the
   // split-paste hold.
-  if (isFlush || input.startsWith('\x1b') || prevState.pendingReturnHumanish) {
+  //
+  // The follow-up read itself has the last word. Split-paste content arrives
+  // in paste-sized chunks; even when a short non-bracketed paste splits into
+  // keystroke-sized lines, kernel/PTY relay delivery keeps those reads under
+  // HUMAN_READ_GAP_MS of each other. A read that is keystroke-sized AND
+  // arrives at human spacing -- at least HUMAN_READ_GAP_MS after the arming
+  // read (keystroke tempo, not relay speed) but strictly inside the quiet
+  // window (a gap at the boundary is a stalled event loop or a trickle, not
+  // typing) -- is indistinguishable from a typist resuming after Enter, no
+  // matter how the CR was armed (a large preceding read or a cold start can
+  // defeat the human-cadence test alone), so it releases the Enter. Fusing a
+  // CR into such a read emits one text token carrying \r, which the composer
+  // routes through the bracketed-paste path: chip-spaced phantom spaces
+  // mid-word, a space after '/' when typing paths, and the cursor desync
+  // that follows.
+  const followUpGap = now - (prevState.lastReadAt ?? Number.NEGATIVE_INFINITY)
+
+  const keystrokeSized =
+    !isFlush &&
+    input.length > 0 &&
+    input.length <= HUMAN_READ_MAX_BYTES &&
+    followUpGap >= HUMAN_READ_GAP_MS &&
+    followUpGap < BURST_END_QUIET_MS
+
+  if (isFlush || input.startsWith('\x1b') || prevState.pendingReturnHumanish || keystrokeSized) {
     return [[parseKeypress('\r')], input]
   }
 
@@ -455,7 +485,7 @@ export function parseMultipleKeypresses(
   const isFlush = input === null
   const [decoded, utf8Tail] = decodeReadWithUtf8Tail(prevState, input)
 
-  const [held, inputString] = resumeHeldReturn(prevState, decoded, isFlush)
+  const [held, inputString] = resumeHeldReturn(prevState, decoded, isFlush, now)
   const keys: ParsedInput[] = [...held]
   const burst: TextBurst = createTextBurst(prevState, isFlush)
 

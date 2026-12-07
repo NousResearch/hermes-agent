@@ -163,10 +163,14 @@ describe('held-Enter (burst) vs fast human typing', () => {
 
     // Upstream contract (tmux-style scripted writer): with no prior read
     // history, a text read ending in CR followed by a fast continuation is
-    // split-paste content, not a human Enter.
+    // split-paste content, not a human Enter. The continuation must be
+    // paste-sized: a keystroke-sized read is indistinguishable from typing,
+    // and a fused CR in one reaches the composer as a fake bracketed paste
+    // (chip-spaced phantom spaces mid-word, stuck cursor) — see the
+    // keystroke-sized describe block below.
     for (const [chunk, now] of [
       ['one\r', 1_000],
-      ['two', 1_100]
+      ['and a paste-sized continuation chunk', 1_100]
     ] as Array<[string, number]>) {
       const [parsed, next] = parseMultipleKeypresses(state, chunk, now)
 
@@ -182,6 +186,101 @@ describe('held-Enter (burst) vs fast human typing', () => {
     const joined = keys.map(k => (typeof k.raw === 'string' ? k.raw : '')).join('')
 
     expect(returns).toHaveLength(0)
-    expect(joined).toContain('\rtwo')
+    expect(joined).toContain('\rand a paste-sized continuation chunk')
+  })
+})
+
+describe('keystroke-sized follow-up releases the held Enter (fake-paste fusion)', () => {
+  // The follow-up read decides: split-paste content arrives in paste-sized
+  // chunks (kernel/PTY relay buffers), a typist resuming after Enter emits
+  // keystroke-sized reads. Fusing a CR into a keystroke-sized read yields one
+  // text token containing \r, which the composer routes through the
+  // bracketed-paste path — the phantom chip space mid-word at wrap points,
+  // the space after '/' when typing paths, and the cursor desync behind it.
+
+  it('human typing a path after a scripted-looking line read keeps the Enter as a submit', () => {
+    let state = INITIAL_STATE
+    const keys: Array<Record<string, unknown>> = []
+
+    // Cold start with a scripted-looking arming read (large, no prior read):
+    // pendingReturnHumanish is false. A human then types a path 120 ms later
+    // — keystroke-sized reads must release the Enter, not fuse it into '/'.
+    for (const [chunk, now] of [
+      ['dir listing please xxxxx\r', 1_000],
+      ['/etc/passwd', 1_120]
+    ] as Array<[string, number]>) {
+      const [parsed, next] = parseMultipleKeypresses(state, chunk, now)
+
+      keys.push(...(parsed as Array<Record<string, unknown>>))
+      state = next
+    }
+
+    const [flushed] = parseMultipleKeypresses(state, null, 1_120 + BURST_END_QUIET_MS)
+
+    keys.push(...(flushed as Array<Record<string, unknown>>))
+
+    const returns = keys.filter(k => k.name === 'return')
+
+    expect(returns).toHaveLength(1)
+    expect(keys.some(k => typeof k.raw === 'string' && /\r/.test(k.raw) && k.raw !== '\r')).toBe(false)
+    expect(keys.some(k => k.raw === '/etc/passwd')).toBe(true)
+  })
+
+  it('fast-typist follow-up after a scripted-looking previous read releases the Enter', () => {
+    let state = INITIAL_STATE
+    const keys: Array<Record<string, unknown>> = []
+
+    // The arming read is human-sized, but the read BEFORE it was large
+    // (ConPTY re-coalesced a whole batch), so the human-cadence test fails
+    // on previous-read size. The follow-up is 2 keystroke bytes: it must
+    // release the Enter even though neither cadence signal fired.
+    for (const [chunk, now] of [
+      ['x'.repeat(40), 1_000],
+      ['hello there\r', 1_015],
+      ['ok', 1_030]
+    ] as Array<[string, number]>) {
+      const [parsed, next] = parseMultipleKeypresses(state, chunk, now)
+
+      keys.push(...(parsed as Array<Record<string, unknown>>))
+      state = next
+    }
+
+    const [flushed] = parseMultipleKeypresses(state, null, 1_030 + BURST_END_QUIET_MS)
+
+    keys.push(...(flushed as Array<Record<string, unknown>>))
+
+    const returns = keys.filter(k => k.name === 'return')
+
+    expect(returns).toHaveLength(1)
+    expect(keys.some(k => typeof k.raw === 'string' && /\r/.test(k.raw) && k.raw !== '\r')).toBe(false)
+    expect(keys.some(k => k.raw === 'ok')).toBe(true)
+  })
+
+  it('paste-sized follow-up inside the window still fuses the CR as split-paste content', () => {
+    let state = INITIAL_STATE
+    const keys: Array<Record<string, unknown>> = []
+
+    // Preservation: scripted back-to-back writes with a large continuation
+    // keep the split-paste hold — the Enter must NOT surface as a submit.
+    for (const [chunk, now] of [
+      ['x'.repeat(40), 1_000],
+      ['hello there\r', 1_015],
+      ['a paste-sized continuation chunk here', 1_025]
+    ] as Array<[string, number]>) {
+      const [parsed, next] = parseMultipleKeypresses(state, chunk, now)
+
+      keys.push(...(parsed as Array<Record<string, unknown>>))
+      state = next
+    }
+
+    const [flushed] = parseMultipleKeypresses(state, null, 1_025 + BURST_END_QUIET_MS)
+
+    keys.push(...(flushed as Array<Record<string, unknown>>))
+
+    const returns = keys.filter(k => k.name === 'return')
+    const joined = keys.map(k => (typeof k.raw === 'string' ? k.raw : '')).join('')
+
+    expect(returns).toHaveLength(0)
+    expect(joined).toContain('\ra paste-sized continuation chunk here')
   })
 })

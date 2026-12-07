@@ -151,6 +151,9 @@ def userns_sandbox_blocked() -> bool:
         return False  # unprobeable: keep the sandbox, as before this check existed
     if rc == 0 or rc == _EXIT_EPERM or (rc == _EXIT_ENOSPC and _max_user_namespaces() == "0"):
         _userns_blocked = rc != 0
+        if _userns_blocked:
+            logger.info("browser: this host refuses the namespaces Chromium's sandbox needs (errno %d); "
+                        "launching Chromium with %s", rc - 100, " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
         return _userns_blocked
     return False
 

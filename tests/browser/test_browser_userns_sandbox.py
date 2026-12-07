@@ -47,6 +47,13 @@ def test_kernel_verdict_reaches_agent_and_dock_argv(monkeypatch, probe, bypass):
 def test_real_probe_agrees_with_util_linux(monkeypatch):
     """The shipped probe, run for real, answers what util-linux's unshare(1) says about the same namespaces."""
     monkeypatch.setattr(launcher, "_userns_blocked", None)
-    kernel_allows = subprocess.run(["unshare", "--user", "--pid", "--net", "--fork", "true"],
-                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False).returncode == 0
-    assert launcher.userns_sandbox_blocked() is (not kernel_allows)
+    util = subprocess.run(["unshare", "--user", "--pid", "--net", "--fork", "true"],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    err = util.stderr.decode("utf-8", "replace")
+    if util.returncode == 0:
+        expected = False
+    elif "Operation not permitted" in err or ("No space left" in err and launcher._max_user_namespaces() == "0"):
+        expected = True
+    else:
+        pytest.skip(f"util-linux saw a transient refusal, no standing verdict to compare: {err.strip()}")
+    assert launcher.userns_sandbox_blocked() is expected

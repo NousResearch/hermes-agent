@@ -124,6 +124,41 @@ describe('connecting overlay vs recovery surface', () => {
     expect(isRecoveryShown()).toBe(false)
   })
 
+  it('keeps decoding while the gateway is still connecting after the desktop boot finished', async () => {
+    vi.useFakeTimers()
+
+    try {
+      setGatewayState('closed')
+      $desktopBoot.set({ ...$desktopBoot.get(), error: null, progress: 4, running: true, visible: true })
+
+      const { rerender } = render(<GatewayConnectingOverlay />)
+      expect(isConnectingShown()).toBe(true)
+
+      await act(async () => {
+        $desktopBoot.set({ ...$desktopBoot.get(), progress: 100, running: false, visible: false })
+        rerender(<GatewayConnectingOverlay />)
+      })
+
+      const samples: string[] = []
+
+      for (let tick = 0; tick < 8; tick++) {
+        await act(async () => {
+          vi.advanceTimersByTime(60)
+        })
+
+        const [node] = screen.queryAllByText(
+          (_, el) => /^CONN[/\\|\-_=+<>~:*A-Z]*$/.test(el?.textContent?.trim() ?? '')
+        )
+
+        samples.push(node?.textContent?.trim() ?? '')
+      }
+
+      expect(samples.every(sample => sample === 'CONNECTING')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('soft gateway switch keeps the shell — no fullscreen CONNECTING', async () => {
     setGatewayState('open')
 

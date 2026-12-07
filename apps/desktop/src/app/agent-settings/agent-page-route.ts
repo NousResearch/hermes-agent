@@ -1,11 +1,7 @@
 import { SETTINGS_ROUTE } from '../routes'
 
 import type { AgentRouteOwner } from './data'
-import {
-  agentSettingsSearch,
-  type AgentSettingsSection,
-  resolveAgentSettingsSection
-} from './settings-routes'
+import { agentSettingsSearch, type AgentSettingsSection, resolveAgentSettingsSection } from './settings-routes'
 
 /** The five choices that open the 640px sheet over the Overview (HADESK-380). */
 export type AgentChoiceSheet = 'name' | 'style' | 'voice' | 'model' | 'approvals'

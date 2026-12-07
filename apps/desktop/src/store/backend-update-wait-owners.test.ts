@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  $backendUpdateWait,
-  refreshBackendUpdatePreflight,
-  resetBackendUpdateWait
-} from '@/store/backend-update-wait'
+import { $backendUpdateWait, refreshBackendUpdatePreflight, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $connectionsRegistry } from '@/store/connections'
 import { $connection } from '@/store/session'
@@ -194,7 +190,13 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
         windowButtonPosition: { x: 0, y: 0 },
         wsUrl: 'ws://machine-a:8443/api/ws'
       })
-      $backendUpdateStatus.set({ behind: 1, commits: [], fetchedAt: Date.now(), supported: true, updateAvailable: true })
+      $backendUpdateStatus.set({
+        behind: 1,
+        commits: [],
+        fetchedAt: Date.now(),
+        supported: true,
+        updateAvailable: true
+      })
 
       getUpdateActiveWorkMock.mockResolvedValueOnce({
         active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task on A' }],
@@ -291,7 +293,12 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
       })
 
       // 1. Machine A starts a standalone backend update and enters wait state.
-      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-in-flight-a', name: 'hermes-update', ok: true, pid: 701 })
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-in-flight-a',
+        name: 'hermes-update',
+        ok: true,
+        pid: 701
+      })
       getActionStatusMock
         .mockResolvedValueOnce({
           action_id: 'act-in-flight-a',
@@ -385,7 +392,12 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
         wsUrl: 'ws://machine-a:8443/api/ws'
       })
 
-      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-cloud-switch', name: 'hermes-update', ok: true, pid: 702 })
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-cloud-switch',
+        name: 'hermes-update',
+        ok: true,
+        pid: 702
+      })
       getActionStatusMock
         .mockResolvedValueOnce({
           action_id: 'act-cloud-switch',

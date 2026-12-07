@@ -4,12 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
-import {
-  $agentPlugins,
-  $agentPluginsOwnerKey,
-  $agentPluginsProfile,
-  $agentPluginsStatus
-} from '@/store/agent-plugins'
+import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile, $agentPluginsStatus } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
 import { AddonsCollection, bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'

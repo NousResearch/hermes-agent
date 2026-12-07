@@ -70,11 +70,7 @@ import { $selectedStoredSessionId } from '@/store/session'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -215,7 +211,10 @@ function PortalProjectMenu({
           {p.menuRename}
         </DropdownMenuItem>
         {project.backend ? (
-          <DropdownMenuItem disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
+          <DropdownMenuItem
+            disabled={activeProjectId === project.id}
+            onSelect={() => void setActiveProject(project.id)}
+          >
             <Codicon aria-hidden name="target" size="0.875rem" />
             {p.menuSetActive}
           </DropdownMenuItem>
@@ -820,12 +819,7 @@ export function PortalAgentProjects({
             >
               {isImporting ? copy.importSyncing : copy.importSync}
             </Button>
-            <Button
-              disabled={isImporting}
-              onClick={() => dismissPortalProjectImport(owner)}
-              size="xs"
-              variant="ghost"
-            >
+            <Button disabled={isImporting} onClick={() => dismissPortalProjectImport(owner)} size="xs" variant="ghost">
               {copy.importDismiss}
             </Button>
           </div>

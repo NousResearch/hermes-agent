@@ -3,7 +3,9 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
+import { announceCloudSignIn, cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import { dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
 // dial the renderer still treats as in flight, or the pruner reaps the switch
@@ -156,4 +158,34 @@ export function isLegacySecondary(entry: Secondary): boolean {
   // builds that predate the field instead of leaving an old legacy socket
   // behind during a mode apply.
   return entry.connectionId == null
+}
+
+// Read connection state through a call so TS control-flow analysis doesn't
+// narrow the getter to a constant across guards (it genuinely changes).
+export const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
+
+/** The registry dial of *entry* (`wake`: the user's own open). A Cloud machine's refused Nous login
+ *  comes back as the one typed refusal both shells share (Desktop's arrives as an IPC message) and
+ *  the user's own open offers its prompt; a machine that answers retires its prompt. */
+export async function dialRoute(
+  getConnectionFor: NonNullable<Window['hermesDesktop']['getConnectionFor']>,
+  entry: Pick<Secondary, 'connectionId' | 'profile'>,
+  wake: boolean
+): Promise<HermesConnection> {
+  const connectionId = entry.connectionId ?? ''
+
+  try {
+    const connection = await getConnectionFor({ connectionId, profile: entry.profile, ...(wake && { wake }) })
+    dismissNotification(cloudSignInNoticeId(connectionId))
+
+    return connection
+  } catch (error) {
+    const refusal = cloudSignInRefusalOf(error)
+
+    if (refusal && wake && !refusal.announced) {
+      announceCloudSignIn(refusal)
+    }
+
+    throw refusal ?? error
+  }
 }

@@ -65,6 +65,7 @@ _ALREADY_RESOLVED_NOTICE = "This approval was already answered."  # a concurrent
 _TAPPER_REFUSAL_NOTICE = ("Could not verify you are a member of this channel, so the tap was "
                           "ignored. If you are a member, ask an admin to check the bot's channel access.")
 _CARD_MISMATCH_NOTICE = "This tap does not match the card's own routing state — nothing was changed."
+_SENDER_NOT_AUTHORIZED_NOTICE = "You are not authorized to answer this."  # platform allowlist gate on taps
 _SETTLED_ELSEWHERE_NOTICE = "✅ Answered elsewhere — this card is settled."  # typed answer or another surface
 _PICKER_PROVIDER_PAGE = 8  # provider buttons per picker card page
 _PICKER_MODEL_PAGE = 8     # model buttons per picker card page
@@ -904,6 +905,22 @@ class MattermostAdapter(BasePlatformAdapter):
         member = await self._api_get(f"channels/{channel_id}/members/{user_id}")
         return bool(member.get("user_id")) and bool(member.get("channel_id"))
 
+    async def _tap_sender_admitted(self, user_id: str, chat_id: str) -> bool:
+        """Platform-allowlist admission check for a card TAP (shared by every tap class).
+
+        The tap path bypasses the message path, so the gate that default-denies TYPED answers
+        must run here explicitly — otherwise a channel member the gateway would never admit
+        could settle a card by tapping it while typing the same answer would be refused. Chat
+        type is resolved faithfully (best effort; identity is what the gates see), as the
+        approval-callback path has always done. ``None`` from ``_is_sender_authorized`` means
+        "no check registered", NOT a refusal — the authority gates below stay the authority.
+        """
+        chat_type = "dm"
+        ch = await self._api_get(f"channels/{chat_id}") if chat_id else {}
+        if ch.get("type"):
+            chat_type = _CHANNEL_TYPE_MAP.get(ch["type"], "channel")
+        return self._is_sender_authorized(user_id, chat_type, chat_id) is not False
+
     def _mm_callback_url(self) -> str:
         return f"http://{self._cb_host}:{self._cb_port}{_CALLBACK_PATH}{self._cb_secret}"
 
@@ -1083,14 +1100,11 @@ class MattermostAdapter(BasePlatformAdapter):
                 logger.warning("Mattermost: callback identity unverifiable (user=%s peer %s)",
                                self._hash_user_id(user_id), peer)
                 return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
-            chat_type = "dm"
-            ch = await self._api_get(f"channels/{chat_id}") if chat_id else {}
-            if ch.get("type"):
-                chat_type = _CHANNEL_TYPE_MAP.get(ch["type"], "channel")
-            # Platform gate: a sender the adapter would never admit cannot answer approvals.
-            # None ("no check registered") is NOT a refusal — the approval gate's own authority
-            # check below is the authority, exactly as for typed /approve.
-            if self._is_sender_authorized(user_id, chat_type, chat_id) is False:
+            # Platform gate (shared helper with the picker/clarify/confirm taps): a sender the
+            # adapter would never admit cannot answer approvals. None ("no check registered") is
+            # NOT a refusal — the approval gate's own authority check below is the authority,
+            # exactly as for typed /approve.
+            if not await self._tap_sender_admitted(user_id, chat_id):
                 # Refuse WITHOUT claiming: the card stays answerable by an authorized user.
                 text = "You are not authorized to answer this approval."
                 return aiohttp.web.json_response(self._mm_error_response(text))
@@ -1300,6 +1314,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if not await self._tapper_verified(user_id, str(state.get("chat_id") or "")):
             logger.warning("Mattermost: picker tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
             return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
+        if not await self._tap_sender_admitted(user_id, str(state.get("chat_id") or "")):
+            logger.info("Mattermost: picker tap refused by the sender gate (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_SENDER_NOT_AUTHORIZED_NOTICE))
         if requester := picker_refusal(state.get("on_model_selected"), user_id, extra=self.config.extra):
             logger.info("Mattermost: picker tap refused user=%s", self._hash_user_id(user_id))
             return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
@@ -1435,6 +1452,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if not await self._tapper_verified(user_id, str(entry.get("chat_id") or "")):
             logger.warning("Mattermost: clarify tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
             return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
+        if not await self._tap_sender_admitted(user_id, str(entry.get("chat_id") or "")):
+            logger.info("Mattermost: clarify tap refused by the sender gate (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_SENDER_NOT_AUTHORIZED_NOTICE))
         clarify_id = str(entry.get("clarify_id") or "")
         if requester := clarify_refusal(clarify_id, user_id, extra=self.config.extra):
             return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
@@ -1486,6 +1506,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if not await self._tapper_verified(user_id, str(entry.get("chat_id") or "")):
             logger.warning("Mattermost: confirm tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
             return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
+        if not await self._tap_sender_admitted(user_id, str(entry.get("chat_id") or "")):
+            logger.info("Mattermost: confirm tap refused by the sender gate (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_SENDER_NOT_AUTHORIZED_NOTICE))
         session_key = str(entry.get("session_key") or "")
         confirm_id = str(entry.get("confirm_id") or "")
         if requester := slash_confirm_refusal(session_key, confirm_id, user_id, extra=self.config.extra):

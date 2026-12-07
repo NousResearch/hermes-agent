@@ -282,3 +282,86 @@ async def test_picker_tap_from_non_member_stays_out(adapter):
     body = _json.loads(resp.text)
     assert "error" in body and "update" not in body
     assert "p1" in adapter._mm_pickers
+
+
+# --- sender-allowlist parity (review round 2, P1: any channel member answers) ---
+#
+# A TAP bypasses the message path, so it must run the same default-deny allowlist gate the
+# typed answer would hit: a verified channel member whose messages the gateway would ignore
+# cannot settle a card by tapping it. Refusals come WITHOUT claiming, so the card stays
+# live for an authorized user either way.
+
+def _stub_sender_gate(inst, authorized):
+    """Sender-gate stand-in: the allowlist verdict is the test variable, not the config."""
+    inst._is_sender_authorized = lambda *a, **k: authorized
+
+
+@pytest.mark.asyncio
+async def test_clarify_tap_by_member_off_allowlist_refused_card_stays_live(adapter):
+    adapter._mm_clarifies = {"p1": {"post_id": "p1", "chat_id": "c1", "clarify_id": "cl1",
+                                    "session_key": "s", "choices": ["a", "b"],
+                                    "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=True)  # a genuine channel member...
+    _stub_sender_gate(adapter, False)       # ...but off the Hermes allowlist
+    resp = await adapter._handle_mm_clarify_tap("p1", "0", "teammate", "teammate")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_clarifies, "a sender-gate refusal must not consume the card"
+
+
+@pytest.mark.asyncio
+async def test_confirm_tap_by_member_off_allowlist_refused_and_resolve_untouched(adapter):
+    adapter._mm_confirms = {"p1": {"post_id": "p1", "chat_id": "c1", "confirm_id": "cf1",
+                                   "session_key": "s", "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=True)
+    _stub_sender_gate(adapter, False)
+    resp = await adapter._handle_mm_confirm_tap("p1", "always", "teammate", "teammate")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_confirms, "Always-Approve must not persist across a gate refusal"
+
+
+@pytest.mark.asyncio
+async def test_picker_tap_by_member_off_allowlist_refused(adapter):
+    adapter._mm_pickers = {"p1": {"post_id": "p1", "chat_id": "c1", "providers": [],
+                                  "model_list": ["m"], "on_model_selected": lambda *a, **k: None}}
+    _stub_mm_api(adapter, members_ok=True)
+    _stub_sender_gate(adapter, False)
+    resp = await adapter._handle_mm_picker_tap("p1", "mm", "0", "teammate", "teammate")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_pickers
+
+
+@pytest.mark.asyncio
+async def test_sender_gate_sees_the_resolved_chat_type(adapter):
+    """The gate runs with (sender, chat_type, chat_id) faithfully, as the message path does:
+    _stub_mm_api answers channels/c1 with type "O" -> "channel"."""
+    calls = []
+
+    def gate(uid, chat_type=None, chat_id=None, **kw):
+        calls.append((uid, chat_type, chat_id))
+        return False
+
+    adapter._is_sender_authorized = gate
+    adapter._mm_confirms = {"p1": {"post_id": "p1", "chat_id": "c1", "confirm_id": "cf1",
+                                   "session_key": "s", "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=True)
+    await adapter._handle_mm_confirm_tap("p1", "once", "u9", "u9")
+    assert calls == [("u9", "channel", "c1")]
+
+
+@pytest.mark.asyncio
+async def test_gate_none_is_not_a_refusal_clarify_tap_proceeds(adapter):
+    """The "no check registered" verdict stays a pass-through: with the gate answering None the
+    tap reaches the authority gate exactly as it did before (cl1 is nothing-pending: never
+    refused, so the tap settles as expired-notice rather than being blocked)."""
+    adapter._mm_clarifies = {"p1": {"post_id": "p1", "chat_id": "c1", "clarify_id": "cl1",
+                                    "session_key": "s", "choices": ["a", "b"],
+                                    "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=True)
+    adapter._is_sender_authorized = lambda *a, **k: None
+    resp = await adapter._handle_mm_clarify_tap("p1", "0", "u1", "u1")
+    body = _json.loads(resp.text)
+    assert "p1" not in adapter._mm_clarifies, "None-gate must be a pass-through"
+    assert "update" in body

@@ -8,6 +8,8 @@ export const frRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de machines de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
     sending:
       'Si vous partagez, Hermes envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire propre à cet agent. Hormis une note unique indiquant que Hermes a été installé, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
     sendDesc:

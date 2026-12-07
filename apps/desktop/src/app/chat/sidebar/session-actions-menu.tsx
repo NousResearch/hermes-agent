@@ -75,7 +75,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, closeAllOpenSessionTiles, requestForOwnedSession } from '@/store/session-states'
 import { ackStoredSessionId } from '@/store/session-unread'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
@@ -145,13 +145,17 @@ export async function renameSessionPreferringRpc(
   // slice, not recents — a recents-only lookup misses them and the rename
   // falls through to the active gateway profile instead of the owning bot
   // profile (#126732). Resolve across every sidebar slice.
-  const resolvedProfile =
-    (profile ?? '').trim() ||
-    ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))?.profile ||
-    undefined
+  const requestedProfile = (profile ?? '').trim()
+  const matchedRow = ownerLookupSessionRows().find(
+    s =>
+      sessionMatchesStoredId(s, storedSessionId) &&
+      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+  )
+  const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
+  const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(ownerRoute, scope.profile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
@@ -160,8 +164,8 @@ export async function renameSessionPreferringRpc(
         .find(
           tile =>
             tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === ownerRoute?.connectionId &&
-            tile.ownerRoute?.profile === ownerRoute?.profile
+            tile.ownerRoute?.connectionId === resolvedOwner?.connectionId &&
+            tile.ownerRoute?.profile === resolvedOwner?.profile
         )?.runtimeId
 
   const gateway = activeGateway()
@@ -187,8 +191,8 @@ export async function renameSessionPreferringRpc(
     }
   }
 
-  return ownerRoute
-    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, ownerRoute)
+  return resolvedOwner
+    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, resolvedOwner)
     : renameSession(storedSessionId, title, resolvedProfile)
 }
 
@@ -475,6 +479,35 @@ function sessionActionScope(
   }
 }
 
+/** The row menu always leads with this item; when the session is already a tab it stays in place,
+ *  disabled with the "Already open" hint so the rest of the menu never shifts. */
+function openInNewTabMenuItem({
+  alreadyOpen,
+  alreadyTabbed,
+  hint,
+  label,
+  onOpen,
+  sessionId
+}: {
+  alreadyOpen: string
+  alreadyTabbed: boolean
+  hint: string
+  label: string
+  onOpen: () => void
+  sessionId: string | null
+}): ActionItemSpec {
+  return {
+    ...(alreadyTabbed ? { ariaLabel: alreadyOpen, hint } : {}),
+    disabled: !sessionId || alreadyTabbed,
+    icon: 'browser',
+    label,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onOpen()
+    }
+  }
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -519,27 +552,29 @@ function useSessionActions({
   const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
-  // a tab): offering "Open in new tab" again is noise.
+  // a tab). The item stays in the row menu for a stable order, disabled with
+  // an "Already open" hint instead of vanishing.
   const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 
-  // OPEN — where else this session can go. A tab surface IS a tab already,
-  // so it only offers the window hop (and its own Close, below).
+  // OPEN — where else this session can go. A row always leads with "Open in
+  // new tab"; when the session is already a tab it stays first but disabled,
+  // so the menu's order never shifts. A tab surface IS a tab already, so it
+  // only offers the window hop (and its own Close, below).
   const openItems: ActionItemSpec[] = [
-    ...(surface === 'row' && !alreadyTabbed
+    ...(surface === 'row'
       ? [
-          spec({
-            disabled: !sessionId,
-            icon: 'browser',
+          openInNewTabMenuItem({
+            alreadyOpen: r.openInNewTabAlreadyOpen,
+            alreadyTabbed,
+            hint: r.alreadyOpen,
             label: r.openInNewTab,
-            onSelect: () => {
-              triggerHaptic('selection')
-              // Stack into the MAIN zone as a tab (center dock; the strip
-              // sticky-shows on gain) — the door to the tab bar. Focuses first
-              // if the session is already on screen.
-              openSession(sessionId, () => undefined, 'tab', actionScope.workspace)
-            }
+            // Stack into the MAIN zone as a tab (center dock; the strip
+            // sticky-shows on gain) — the door to the tab bar. Focuses first
+            // if the session is already on screen.
+            onOpen: () => openSession(sessionId, () => undefined, 'tab', actionScope.workspace),
+            sessionId
           })
         ]
       : []),
@@ -911,18 +946,19 @@ function DeleteSessionDialog({ open, onOpenChange, onConfirm, sessionTitle }: De
 interface SessionActionsMenuProps
   extends
     SessionActions,
-    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'sideOffset'> {
+    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'side' | 'sideOffset'> {
   children: React.ReactNode
 }
 
 /** The redesign's longer rows ("Move to project") keep one line: the menu grows past 160px. */
-const SESSION_MENU_WIDTH = { classic: 'w-40', portal: 'w-max min-w-40' } as const
+const SESSION_MENU_WIDTH = { classic: 'w-max min-w-40', portal: 'w-max min-w-40' } as const
 
 export function SessionActionsMenu({
   children,
   align = 'end',
   onOpenChange,
   open,
+  side,
   sideOffset = 6,
   ...actions
 }: SessionActionsMenuProps) {
@@ -940,6 +976,7 @@ export function SessionActionsMenu({
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={onOpenChange}
         open={open}
+        side={side}
         sideOffset={sideOffset}
       >
         {children}

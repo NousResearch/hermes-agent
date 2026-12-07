@@ -23,6 +23,7 @@ interface MockUpdateState {
   }>
   canCancel: boolean
   cancelCalls: number
+  checkVersion?: string
   completed: boolean
   forceCalls: number
   running: boolean
@@ -47,17 +48,19 @@ const UPDATE_AVAILABLE_CHECK = {
 }
 
 async function installBackendUpdateRoutes(page: Page, state: MockUpdateState): Promise<void> {
-  await page.route('**/api/hermes/update/check*', route =>
-    route.fulfill({
+  await page.route('**/api/hermes/update/check*', route => {
+    const checkBase = state.checkVersion
+      ? { ...UPDATE_AVAILABLE_CHECK, current_version: state.checkVersion }
+      : UPDATE_AVAILABLE_CHECK
+
+    return route.fulfill({
       body: JSON.stringify(
-        state.completed
-          ? { ...UPDATE_AVAILABLE_CHECK, behind: 0, commits: [], update_available: false }
-          : UPDATE_AVAILABLE_CHECK
+        state.completed ? { ...checkBase, behind: 0, commits: [], update_available: false } : checkBase
       ),
       contentType: 'application/json',
       status: 200
     })
-  )
+  })
 
   await page.route('**/api/hermes/update/active-work*', route =>
     route.fulfill({
@@ -313,6 +316,108 @@ test('Portal Webapp backend update wait flow: pre-flight, waiting, open chat, tr
       await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 30_000 })
       expect(state.forceCalls).toBe(1)
       await expect(page.getByText('Update didn’t finish')).toHaveCount(0)
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+test('Portal Webapp backend update waiting pill stays visible when /api/status reports version "unknown"', async () => {
+  await withWebapp('backend-update-wait-unknown-ver', async (sandbox, _provider, browser) => {
+    seedUiPreferences(
+      sandbox.hermesHome,
+      {
+        ...DISCOVERY_SPLASHES_SEEN,
+        'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+        'hermes-desktop-mode-v1': 'dark',
+        'hermes-desktop-tips-enabled-v1': 'false'
+      },
+      { overwrite: true }
+    )
+
+    const context = await browser.newContext({
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      viewport: { width: 1280, height: 860 }
+    })
+
+    try {
+      const page = await context.newPage()
+
+      const state: MockUpdateState = {
+        activeWork: [
+          {
+            current_tool: 'terminal',
+            elapsed_s: 1440,
+            kind: 'chat',
+            profile: 'default',
+            session_id: 'sess-unknown-ver',
+            title: 'Shallow checkout release run',
+            waiting_for_user: true
+          }
+        ],
+        canCancel: false,
+        cancelCalls: 0,
+        completed: false,
+        forceCalls: 0,
+        running: false,
+        startCalls: 0,
+        waitRemainingS: 1554,
+        waitingForIdle: false
+      }
+
+      // Shallow/tagless checkouts (including CI) return base_version === "unknown" on /api/status.
+      await page.route('**/api/status*', async route => {
+        const upstream = await route.fetch()
+        const body = (await upstream.json()) as Record<string, unknown>
+
+        await route.fulfill({
+          body: JSON.stringify({ ...body, version: 'unknown' }),
+          contentType: 'application/json',
+          status: upstream.status()
+        })
+      })
+      await installBackendUpdateRoutes(page, state)
+
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal', { timeout: 60_000 })
+
+      const bell = page.getByRole('button', { name: 'Notifications' })
+      await expect(bell).toBeVisible({ timeout: 30_000 })
+      await bell.click()
+
+      const tray = page.getByRole('dialog', { name: 'Notifications' })
+      await expect(tray.getByText('Update available')).toBeVisible({ timeout: 30_000 })
+      await tray.getByRole('button', { name: 'Update' }).click()
+
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
+      await dialog.getByRole('button', { name: 'Update when idle' }).click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 30_000 })
+      await dialog.getByRole('button', { name: 'Continue in background' }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
+
+      // 1) Falls back to /api/hermes/update/check current_version while /api/status says "unknown".
+      const waitingPill = page.getByRole('button', { name: /backend .*waiting · 1/i })
+      await expect(waitingPill).toBeVisible({ timeout: 15_000 })
+      await expect(waitingPill).toContainText('backend v0.23.6+10 · waiting · 1')
+      await waitingPill.click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
+      await dialog.getByRole('button', { name: 'Continue in background' }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
+
+      // 2) Reload rejoin when BOTH /api/status and /api/hermes/update/check report "unknown":
+      //    pill stays visible without a version string and still reopens the waiting dialog.
+      state.checkVersion = 'unknown'
+      await page.reload()
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+
+      await expect(waitingPill).toBeVisible({ timeout: 30_000 })
+      await expect(waitingPill).toContainText('Backend · waiting · 1')
+      await waitingPill.click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
     } finally {
       await context.close()
     }

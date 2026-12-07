@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
 import { normalize } from '@/lib/text'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -242,5 +243,35 @@ describe('classic compatibility and live shell switching', () => {
     expect(classicIds).toContain(SETTING_IDS.appearance.appActions)
     expect(classicIds).toContain(SETTING_IDS.appearance.tabStrip)
     expect(classicIds).toContain(SETTING_IDS.appearance.vibeHearts)
+  })
+})
+
+describe('gateway autostart search availability', () => {
+  const originalDesktop = window.hermesDesktop
+  const searchIds = (portal: boolean) => settingSearchTargets(TRANSLATIONS.en, portal, 'en').map(target => target.id)
+
+  afterEach(() => {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+  })
+
+  it('offers the startup hit only to a native window on the local gateway', () => {
+    window.hermesDesktop = {
+      ...originalDesktop,
+      gatewayService: { get: vi.fn(), set: vi.fn(), onChanged: vi.fn(() => () => undefined) }
+    }
+
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    expect(searchIds(false)).toContain(SETTING_IDS.gateway.gatewayAutostart)
+    expect(searchIds(true)).toContain(SETTING_IDS.system.gatewayAutostart)
+
+    for (const mode of ['remote', 'ssh', 'cloud']) {
+      $connection.set({ connectionId: mode, mode } as never)
+      expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
+      expect(searchIds(true)).not.toContain(SETTING_IDS.system.gatewayAutostart)
+    }
+
+    $connection.set(null)
+    expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
   })
 })

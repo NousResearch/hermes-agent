@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
@@ -8,7 +10,10 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 
-import { decodeSshGatewayAttachIpcMessage, sshGatewayAttachErrorKind } from '../../../shared/src/ssh-gateway-attach-errors'
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
@@ -288,6 +293,30 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+// Electron wraps invoke failures as "Error invoking remote method '<name>': Error: <detail>".
+// String slicing instead of a regex: the detail is library input, and a pattern over it
+// backtracks on long adversarial messages.
+function unwrappedIpcErrorDetail(raw: string, multiline: boolean): string | undefined {
+  const prefix = "Error invoking remote method '"
+  const marker = "': Error: "
+  const prefixAt = raw.indexOf(prefix)
+
+  if (prefixAt < 0) {
+    return undefined
+  }
+
+  const markerAt = raw.indexOf(marker, prefixAt + prefix.length)
+
+  if (markerAt < 0) {
+    return undefined
+  }
+
+  const start = markerAt + marker.length
+  const detail = multiline ? raw.slice(start) : raw.slice(start).split('\n', 1)[0]
+
+  return detail ? detail : undefined
+}
+
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
@@ -328,13 +357,13 @@ export function readableError(
   if (sshGatewayAttachErrorKind(error)) {
     const message =
       decodeSshGatewayAttachIpcMessage(raw)?.message ??
-      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      unwrappedIpcErrorDetail(raw, true) ??
       raw
 
     return { message, category: 'other' }
   }
 
-  const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
+  const unwrapped = unwrappedIpcErrorDetail(raw, false) ?? raw
   const cleaned = cleanErrorText(unwrapped)
   const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
   const classified = summarizeErrorMessage(rawDetail, fallback)
@@ -419,6 +448,14 @@ export function notifyError(
   fallback: string,
   options: { action?: NotificationAction; id?: string } = {}
 ): string {
+  // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
+  // Webapp's typed): the toast is that prompt, never a second one beside it.
+  const refusal = offerCloudSignInRefusal(error)
+
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
+  }
+
   const readable = readableError(error, fallback)
   logErrorToDesktopLog(error, fallback)
 

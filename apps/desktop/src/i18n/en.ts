@@ -18,9 +18,11 @@ import { enErrorCodes } from './en_error_codes'
 import { enErrorLayers } from './en_error_layers'
 import { enExternalOpenFailed } from './en_external_open'
 import { enFirstRun } from './en_first_run'
+import { enGatewayAutostart } from './en_gateway_autostart'
 import { enGatewayHost } from './en_gateway_host'
 import { enGithubPrLink } from './en_github_pr'
 import { enInbox } from './en_inbox'
+import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
 import { enMemoryLayers } from './en_memory_layers'
 import { enModelMenu } from './en_model_menu'
@@ -47,8 +49,10 @@ export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,
+  linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,
   sandbox: enSandbox,
+  gatewayAutostart: enGatewayAutostart,
   appTour: enAppTour,
   inbox: enInbox,
   firstRun: enFirstRun,
@@ -3374,6 +3378,7 @@ export const en: Translations = {
       copyId: 'Copy ID',
       export: 'Export',
       branchFrom: 'Branch',
+      branchTag: branch => `branch ${branch}`,
       rename: 'Rename…',
       archive: 'Archive',
       unarchive: 'Unarchive',
@@ -3382,6 +3387,9 @@ export const en: Translations = {
       hideTabBar: 'Hide tab bar',
       openInNewTab: 'Open in new tab',
       openInSplit: 'Open in split',
+      alreadyOpen: 'Already open',
+      // Spoken name for the disabled row item: visible text plus why it cannot be used.
+      openInNewTabAlreadyOpen: 'Open in new tab, unavailable, already open',
       copyIdFailed: 'Could not copy session ID',
       sessionActions: 'Session actions',
       sessionRunning: 'Session running',
@@ -4728,7 +4736,8 @@ export const en: Translations = {
       errorOpenHermesFolderFailed: 'Could not open the Hermes folder',
       errorUpdateApiKey: 'Update API key',
       errorSignInAgain: provider => `Sign in to ${provider} again`,
-      errorSignInFreeTier: 'Sign in with a Nous account',
+      errorSignInFreeTier: 'Sign in or sign up for Nous Portal',
+      errorConnectProvider: 'Use a different provider',
       errorOauthExpired: provider => `Your ${provider} sign-in expired or was revoked. Sign in again to keep chatting.`,
       errorOpenLogs: 'Open logs',
       errorOpenLogsFailed: 'Could not open the logs folder',
@@ -5020,6 +5029,8 @@ export const en: Translations = {
     openImage: 'Open image',
     downloadImage: 'Download image',
     savingImage: 'Saving image',
+    previousImage: 'Previous image',
+    nextImage: 'Next image',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     resetZoom: 'Reset zoom',

@@ -17,8 +17,11 @@ import {
 } from '@/store/plugin-update-all'
 import { $gatewayState } from '@/store/session'
 
+import { useSettingsOwner } from '../../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
 import { CatalogSwitch } from '../catalog/catalog-switch'
+
+import { rescanAll } from './plugin-uninstall'
 
 /** Plugins tab header: "Update all" and the profile's auto-update switch (`plugins.auto_apply`).
  *  `checkForUpdates` adds the on-demand update check (the agent's own Plugins page), gated so the
@@ -33,6 +36,7 @@ export function PluginUpdateAllActions({
   const { t } = useI18n()
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const owner = useSettingsOwner()
   const gatewayState = useStore($gatewayState)
   const running = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
   const auto = useStore($pluginAutoUpdate)
@@ -72,6 +76,11 @@ export function PluginUpdateAllActions({
   const updateAll = async () => {
     try {
       const summary = await updateAllAgentPlugins(requestGateway, scope)
+
+      // An updated unified package's desktop half must be reloaded too, as a single Update does.
+      if (summary.updated) {
+        void rescanAll(requestGateway, scope, owner)
+      }
 
       if (!summary.rows.length) {
         notify({ kind: 'success', message: p.updateAllNone })

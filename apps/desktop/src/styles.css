@@ -1447,6 +1447,18 @@
   -webkit-app-region: no-drag;
 }
 
+/* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
+   it closes; Radix's scroll lock marks the body for exactly that span. The OS
+   hit-tests window-drag regions before the page sees the click, so a press on
+   a drag strip (the empty part of a tab bar, the titlebar band) moved the
+   window and never reached the layer's outside-click dismiss: the menu stayed
+   open. Nothing drags the window while such a layer is up. */
+body[data-scroll-locked] *,
+body[data-scroll-locked] *::before,
+body[data-scroll-locked] *::after {
+  -webkit-app-region: no-drag !important;
+}
+
 /* Button variant styling lives entirely in the cva in components/ui/button.tsx
    (the single source of truth). Don't re-add [data-slot='button'] rules here —
    attribute selectors out-specify the Tailwind utilities and silently override

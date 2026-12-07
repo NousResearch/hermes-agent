@@ -468,13 +468,14 @@ async function exerciseManagementEntries(page: Page, redesigned: boolean) {
   }
 
   const agentsTitle = redesigned ? 'Agents' : 'Profiles'
-  const newAgentName = redesigned ? 'New agent' : 'New profile'
+  const newAgentName = redesigned ? 'Create agent' : 'New profile'
+  const agentDialogName = redesigned ? 'New agent' : 'New profile'
 
   await page.getByRole('heading', { name: agentsTitle, exact: true }).first().waitFor({ state: 'visible' })
 
   const newAgent = page.getByRole('button', { name: newAgentName, exact: true }).first()
   await newAgent.click()
-  const agent = page.getByRole('dialog', { name: newAgentName, exact: true })
+  const agent = page.getByRole('dialog', { name: agentDialogName, exact: true })
   await agent.getByRole('textbox').first().fill('terminology-smoke')
   await agent.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(agent).not.toBeVisible()

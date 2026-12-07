@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useMemo } from 'react'
+import { AnimatePresence, motion, type Transition } from 'motion/react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
@@ -31,9 +32,12 @@ import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
 import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { usePortalShell } from '@/store/shell-variant'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
+
+import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
@@ -89,6 +93,24 @@ const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
 
 const hasRunningTodo = (group: StatusGroup) =>
   group.type === 'todo' && group.items.some(item => item.todoStatus === 'in_progress' && item.state === 'running')
+
+/** The redesign's tray motion (HADESK-465): it grows up out of the composer in 340ms and folds
+ *  back in 260ms, the fade always the shorter of the two, on a curve with no overshoot. */
+const TRAY_MOTION = {
+  collapse: { ease: [0.4, 0, 0.2, 1], height: 0.26, opacity: 0.16 },
+  reveal: { ease: [0.25, 0.8, 0.25, 1], height: 0.34, opacity: 0.2 }
+} as const
+
+/** Instant when motion is off: Classic, the OS reduced-motion setting, or the app's animation pause. */
+function trayTransition(phase: keyof typeof TRAY_MOTION, animate: boolean): Transition {
+  if (!animate) {
+    return { duration: 0 }
+  }
+
+  const { ease, height, opacity } = TRAY_MOTION[phase]
+
+  return { height: { duration: height, ease: [...ease] }, opacity: { duration: opacity, ease: 'easeOut' } }
+}
 
 interface ComposerStatusStackProps {
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
@@ -327,59 +349,110 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // status card, above the billing wall, above everything. They're the only
   // rows up here you press instead of read, so nothing may ever stack on top
   // of them. Rendered outside the card (below) so the pills float.
-  const visible = sections.length > 0
 
   // No height to publish: the stack is an in-flow child of the composer dock,
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
+  return (
+    <StatusTray outputs={previewRows.length > 0} scrolledUp={scrolledUp} sections={sections} sessionId={sessionId} />
+  )
+}
 
-  if (!visible) {
-    return null
+interface StatusTrayProps {
+  /** Whether an agent output is among the rows: only that earns the grow and fold. */
+  outputs: boolean
+  scrolledUp: boolean
+  sections: { key: string; node: ReactNode }[]
+  sessionId: null | string
+}
+
+/**
+ * A tray that empties without motion must leave in the same render, not linger a frame while
+ * `AnimatePresence` plays a zero-length exit: bumping the epoch remounts the presence with the tray
+ * already gone. A tray whose last present render animated keeps its epoch, so it folds.
+ */
+function useInstantExitEpoch(present: boolean, animate: boolean): number {
+  const [seen, setSeen] = useState({ animated: animate, epoch: 0, present })
+
+  if (present !== seen.present || (present && animate !== seen.animated)) {
+    const instantExit = !present && !seen.animated
+    setSeen({ animated: present ? animate : seen.animated, epoch: seen.epoch + (instantExit ? 1 : 0), present })
   }
 
+  return seen.epoch
+}
+
+/**
+ * In flow in the dock column, directly above the composer. The dock is bottom-anchored, so the tray
+ * grows upward over the thread without needing to be positioned, and it shares the dock's left edge
+ * for free. Collapses to nothing when every status is empty.
+ *
+ * Only an agent output animates: the queue flashes in for a frame on every send, and animating that
+ * turned a blink into a ~400ms flicker. The exit reads `outputs` from the last render the tray was
+ * present in, so dismissing the last output folds it. Keyed by session: a chat switch is
+ * navigation, which never animates, so the tray of the chat you land on is simply there.
+ */
+function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {
+  const portal = usePortalShell()
+  const motionOff = useAnimationsDisabled()
+  const animate = portal && !motionOff && outputs
+  const present = sections.length > 0
+  const epoch = useInstantExitEpoch(present, animate)
+
+  return (
+    <AnimatePresence initial={false} key={`${sessionId ?? ''}:${epoch}`}>
+      {present && (
+        <motion.div
+          animate={{ height: 'auto', opacity: 1, transition: trayTransition('reveal', animate) }}
+          className="flex max-h-[40vh] min-h-0 flex-col overflow-hidden"
+          data-slot="composer-status-stack"
+          exit={{ height: 0, opacity: 0, transition: trayTransition('collapse', animate) }}
+          initial={animate ? { height: 0, opacity: 0 } : false}
+          key="tray"
+          onPointerDownCapture={() => blurComposerInput()}
+        >
+          <StatusTrayCard scrolledUp={scrolledUp} sections={sections} />
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}
+
+/**
+ * The card paints the shared --composer-fill (rest / scrolled / focused all
+ * match the composer surface by construction); on scroll we only ghost the
+ * CONTENT, since element opacity on the card would kill the blur. Rounded top,
+ * square bottom; the bottom border is TRANSPARENT: the composer surface's
+ * visible top border (which sits at a higher z) is the single shared seam, so
+ * the two read as one fused capsule.
+ */
+function StatusTrayCard({ scrolledUp, sections }: { scrolledUp: boolean; sections: { key: string; node: ReactNode }[] }) {
   return (
     <div
-      // In flow in the dock column, directly above the composer. The dock is
-      // bottom-anchored, so this grows upward over the thread without needing
-      // to be positioned — and it shares the dock's left edge for free.
-      className="flex max-h-[40vh] min-h-0 flex-col overflow-hidden"
-      data-slot="composer-status-stack"
-      onPointerDownCapture={() => blurComposerInput()}
+      className={cn(
+        composerDockCard('top'),
+        // Inset (mx-2) so the stack reads slightly narrower than the composer
+        // surface below it: the classic look. The redesign joins it edge to edge.
+        'mx-2 flex min-h-0 max-h-[inherit] shrink flex-col overflow-hidden rounded-b-none border-b border-b-transparent'
+      )}
     >
-      {/* The card paints the shared --composer-fill (rest / scrolled / focused
-          all match the composer surface by construction); on scroll we only
-          ghost the CONTENT — element opacity on the card would kill the blur.
-          Rounded top, square bottom; the bottom border is TRANSPARENT — the
-          composer surface's visible top border (which sits at a higher z) is the
-          single shared seam, so the two read as one fused capsule. */}
-      {sections.length > 0 && (
+      <div className="min-h-0 overflow-y-auto overscroll-y-contain" data-slot="status-stack-scroll">
         <div
           className={cn(
-            composerDockCard('top'),
-            // Inset (mx-2) so the stack reads slightly narrower than the composer
-            // surface below it — the original look.
-            'mx-2 flex min-h-0 max-h-[inherit] shrink flex-col overflow-hidden rounded-b-none border-b border-b-transparent'
+            'transition-opacity duration-200 ease-out',
+            scrolledUp
+              ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
+              : 'opacity-100'
           )}
+          data-slot="status-stack-content"
         >
-          <div className="min-h-0 overflow-y-auto overscroll-y-contain" data-slot="status-stack-scroll">
-            <div
-              className={cn(
-                'transition-opacity duration-200 ease-out',
-                scrolledUp
-                  ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
-                  : 'opacity-100'
-              )}
-              data-slot="status-stack-content"
-            >
-              {sections.map(section => (
-                <div data-slot="status-stack-section" key={section.key}>
-                  {section.node}
-                </div>
-              ))}
+          {sections.map(section => (
+            <div data-slot="status-stack-section" key={section.key}>
+              {section.node}
             </div>
-          </div>
+          ))}
         </div>
-      )}
+      </div>
     </div>
   )
 }

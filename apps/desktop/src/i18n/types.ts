@@ -24,9 +24,11 @@ import type { CronControlCopy } from './types_cron_control'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
+import type { GatewayAutostartCopy } from './types_gateway_autostart'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { GithubPrLinkCopy } from './types_github_pr'
 import type { InboxCopy } from './types_inbox'
+import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
 import type { ModelSettingsTranslations } from './types_model_settings'
@@ -106,11 +108,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   sharedMetrics: SharedMetricsTranslations
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
   sandbox: SandboxCopy
+  /** This computer's gateway login service: onboarding checkbox + Settings row. */
+  gatewayAutostart: GatewayAutostartCopy
   appTour: AppTourTranslations
   inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   githubPrLink: GithubPrLinkCopy
+  linearIssueLink: LinearIssueLinkCopy
   intro: {
     stock: Record<string, string[]>
     custom: (label: string) => string[]
@@ -2957,6 +2962,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyId: string
       export: string
       branchFrom: string
+      branchTag: (branch: string) => string
       rename: string
       archive: string
       unarchive: string
@@ -2965,6 +2971,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideTabBar: string
       openInNewTab: string
       openInSplit: string
+      alreadyOpen: string
+      openInNewTabAlreadyOpen: string
       copyIdFailed: string
       sessionActions: string
       sessionRunning: string
@@ -4181,6 +4189,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorSignInAgain: (provider: string) => string
       /** Free-tier refusals: opens the free sign-in dialog (signing in is free and lifts the refusal). */
       errorSignInFreeTier: string
+      errorConnectProvider: string
       /** Explains WHY the turn failed for an OAuth 401 — the raw body
        *  ("HTTP 401: User not found.") doesn't say "sign in again". */
       errorOauthExpired: (provider: string) => string
@@ -4426,6 +4435,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openImage: string
     downloadImage: string
     savingImage: string
+    previousImage: string
+    nextImage: string
     zoomIn: string
     zoomOut: string
     resetZoom: string

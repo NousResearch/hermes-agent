@@ -8,11 +8,14 @@ import {
   $agentPlugins,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus
+  $agentPluginsStatus,
+  type AgentPluginRow,
+  type GatewayRequest,
+  loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
-import { AddonsCollection, bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'
+import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -29,6 +32,10 @@ vi.mock('./use-config-field-save', () => ({
 }))
 
 const owner = { connectionId: 'homelab', profile: 'workbot' }
+
+/** The params of the first `plugins.manage` call with this action, if any. */
+const manageCall = (action: string) =>
+  request.mock.calls.find(([method, params]) => method === 'plugins.manage' && params?.action === action)?.[1]
 const setToolsetEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'kanban', ok: true }))
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
 
@@ -40,8 +47,11 @@ vi.mock('@/api/toolsets', async importOriginal => ({
   getToolsets: vi.fn(async () => []),
   setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
 }))
+const discoverRuntimePlugins = vi.fn(async () => undefined)
+
 vi.mock('@/contrib/runtime-loader', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  discoverRuntimePlugins: () => discoverRuntimePlugins(),
   uninstallDiskPlugin: (id: string) => uninstallDiskPlugin(id)
 }))
 
@@ -52,9 +62,11 @@ beforeEach(() => {
   $agentPluginsStatus.set('ready')
   $pluginRecords.set({})
   $pluginDecisions.set({})
-  request.mockClear()
+  request.mockReset()
+  request.mockImplementation(async () => ({ plugins: [] }))
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
+  discoverRuntimePlugins.mockClear()
 })
 
 afterEach(() => {
@@ -161,11 +173,11 @@ describe('collection page states', () => {
   })
 })
 
-describe('AddonsCollection desktop plugins', () => {
-  const renderAddons = () =>
+describe('PluginsCollection', () => {
+  const renderPlugins = () =>
     render(
       <MemoryRouter>
-        <AddonsCollection owner={owner} />
+        <PluginsCollection owner={owner} />
       </MemoryRouter>
     )
 
@@ -185,7 +197,7 @@ describe('AddonsCollection desktop plugins', () => {
       kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' }
     })
 
-    renderAddons()
+    renderPlugins()
 
     expect(screen.getByText('Runs in the app')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
@@ -202,7 +214,7 @@ describe('AddonsCollection desktop plugins', () => {
       { activate: () => undefined, deactivate: () => undefined }
     )
 
-    renderAddons()
+    renderPlugins()
     fireEvent.click(screen.getByRole('switch', { name: 'Kanban: Off' }))
 
     await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
@@ -220,7 +232,7 @@ describe('AddonsCollection desktop plugins', () => {
       }
     })
 
-    renderAddons()
+    renderPlugins()
     fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
 
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
@@ -229,5 +241,121 @@ describe('AddonsCollection desktop plugins', () => {
     settleConfirm(true)
 
     await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+  })
+
+  it('uninstalls and updates a user-installed agent plugin, never a bundled one', async () => {
+    $agentPlugins.set([
+      {
+        catalog_name: 'langfuse',
+        catalog_version: '2.0.0',
+        description: '',
+        key: 'langfuse',
+        name: 'Langfuse',
+        source: 'user',
+        status: 'enabled',
+        update_available: true,
+        version: '1'
+      },
+      { description: '', key: 'memory', name: 'Memory', source: 'bundled', status: 'enabled', version: '1' }
+    ])
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+
+    renderPlugins()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
+    expect(manageCall('remove')).toBeUndefined()
+
+    settleConfirm(true)
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
+  })
+
+  /** Load `plugins` as `workbot`'s list through the real store, so the page's request owns it. */
+  async function loadWorkbot(plugins: AgentPluginRow[]) {
+    $agentPlugins.set(plugins)
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+    await loadAgentPlugins(Object.assign(request, { ownerKey: '["homelab","workbot"]' }) as GatewayRequest, 'workbot')
+    request.mockClear()
+  }
+
+  const user = (key: string, name: string): AgentPluginRow => ({
+    description: '',
+    key,
+    name,
+    source: 'user',
+    status: 'enabled',
+    version: '1'
+  })
+
+  async function uninstall(name: string) {
+    fireEvent.click(screen.getAllByRole('button', { name: `Uninstall: ${name}` }).at(-1)!)
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
+    settleConfirm(true)
+  }
+
+  it('uninstalls the plugin the user picked when two installs share a name, and keeps the other', async () => {
+    await loadWorkbot([user('first/demo-review', 'demo-review'), user('second/demo-review', 'demo-review')])
+    renderPlugins()
+
+    await uninstall('demo-review')
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'second/demo-review' }))
+    await waitFor(() => expect($agentPlugins.get().map(row => row.key)).toEqual(['first/demo-review']))
+  })
+
+  // The app's desktop halves are copied from this machine's plugins folder: removing a plugin from an
+  // agent here refreshes them; an agent on another machine only reloads its list.
+  it.each([
+    ['this machine', 'local', 1],
+    ['another machine', 'homelab', 0]
+  ])('after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents', async (_where, connectionId, rescans) => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    await uninstall('Langfuse')
+
+    await waitFor(() => expect(manageCall('list')).toBeDefined())
+    expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
+  })
+
+  it('still refreshes the desktop halves when the user opens another agent mid-uninstall, without repainting its list', async () => {
+    await loadWorkbot([user('langfuse', 'Langfuse')])
+    let finishRemove: (value: unknown) => void = () => undefined
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'remove' ? new Promise(resolve => (finishRemove = resolve)) : { plugins: [] }
+    )
+    const page = render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId: 'local', profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    await uninstall('Langfuse')
+    await waitFor(() => expect(manageCall('remove')).toBeDefined())
+    page.unmount()
+
+    const research = Object.assign(
+      vi.fn(async () => ({ plugins: [user('exa', 'Exa')] })),
+      { ownerKey: '["homelab","research"]' }
+    ) as unknown as GatewayRequest
+    await loadAgentPlugins(research, 'research')
+    finishRemove({ ok: true })
+
+    await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(1))
+    expect(manageCall('list')).toBeUndefined()
+    expect($agentPlugins.get().map(row => row.key)).toEqual(['exa'])
   })
 })

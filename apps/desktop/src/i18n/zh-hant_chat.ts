@@ -490,6 +490,8 @@ export const zhHantChat = {
     openImage: '開啟圖片',
     downloadImage: '下載圖片',
     savingImage: '正在儲存圖片',
+    previousImage: '上一張圖片',
+    nextImage: '下一張圖片',
     zoomIn: '放大',
     zoomOut: '縮小',
     resetZoom: '重設縮放',

@@ -30,7 +30,12 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
 import { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 
-import { cloudMachineLink } from './cloud-machines-types'
+import {
+  cloudMachineLink,
+  type CloudMachineLink,
+  disconnectedCloudMachinesField,
+  normalizeDisconnectedCloudMachines
+} from './cloud-machines-types'
 import {
   hostLabelFromBaseUrl,
   modeIsRemoteLike,
@@ -172,6 +177,8 @@ export interface ConnectionRegistry {
   connections: RegistryConnection[]
   /** Entries preserved from a malformed load — absent when empty. */
   quarantined?: QuarantinedRegistryEntry[]
+  /** Cloud machines the user explicitly disconnected — skipped by auto-discovery until reconnected or signed out. */
+  disconnectedCloudMachines?: CloudMachineLink[]
 }
 
 // ── Labels and ids ──────────────────────────────────────────────────────────
@@ -799,6 +806,13 @@ export function rememberSshEnumeration(
   // An undialed ssh box, or a sleeping Hermes Cloud machine never enumerated yet.
   if ((kind === 'ssh' || kind === 'cloud') && enumeration.error === 'connect-on-demand') {
     return { profiles: ['default'], error: 'connect-on-demand' }
+  }
+
+  // A Hermes Cloud machine is the account's, listed by the portal: it never leaves the roster. One
+  // that could not be enumerated yet (its pass refused to this Nous login, a failed read) keeps its
+  // default agent with the reason, so the user's click is what retries and meets the sign-in prompt.
+  if (kind === 'cloud') {
+    return { profiles: ['default'], error: enumeration.error }
   }
 
   return enumeration
@@ -1502,7 +1516,8 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
     primary,
     launchMode: parsed.launchMode === 'last-used' ? 'last-used' : 'primary',
     lastUsed: connections.some(c => c.id === storedLastUsed) ? storedLastUsed : primary,
-    connections
+    connections,
+    ...disconnectedCloudMachinesField(parsed.disconnectedCloudMachines)
   }
 
   if (quarantined.length > 0) {
@@ -1699,12 +1714,18 @@ export function removeConnection(registry: ConnectionRegistry, id: string): Conn
   }
 
   const primary = registry.primary === id ? LOCAL_CONNECTION_ID : registry.primary
+  const link = cloudMachineLink(target)
+
+  const disconnectedCloudMachines = link
+    ? normalizeDisconnectedCloudMachines([...(registry.disconnectedCloudMachines || []), link])
+    : registry.disconnectedCloudMachines
 
   return {
     ...registry,
     primary,
     lastUsed: registry.lastUsed === id ? primary : registry.lastUsed,
-    connections: registry.connections.filter(c => c.id !== id)
+    connections: registry.connections.filter(c => c.id !== id),
+    ...(disconnectedCloudMachines?.length ? { disconnectedCloudMachines } : {})
   }
 }
 

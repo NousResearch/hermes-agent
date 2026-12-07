@@ -908,6 +908,14 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+:root[data-shell='portal'] .conn-section-note {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.3;
+}
+
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

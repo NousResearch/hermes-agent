@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { GatewayReauthRequiredError } from '@hermes/shared'
+import { cloudSignInIpcSentinel, GatewayReauthRequiredError, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
@@ -81,4 +81,34 @@ it('applies a saved startup reauth error on finishBootOverlay for foreground pri
   state.active = true
   reauth.sync()
   expect(state.failDesktopBoot).toHaveBeenCalledWith(WEBAPP_LAUNCH_REQUIRED)
+})
+
+// A Cloud machine as the window's primary: its refused Nous login (Desktop's IPC message) stops the
+// automatic redials as a sign-in verdict and shows the one Sign in again prompt, not a lost connection.
+it("latches a Cloud machine's refused Nous login on the primary and offers the Nous sign-in", async () => {
+  const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
+  const stop = listenForCloudSignIn()
+  const reauth = createPrimaryReauthState({
+    isBootCompleted: () => true,
+    isCancelled: () => false,
+    markBootCompleted: vi.fn()
+  })
+  let rejection: unknown
+
+  try {
+    unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+  } catch (error) {
+    rejection = error
+  }
+
+  const latched = reauth.recordFailure(rejection)
+
+  expect(latched).toMatchObject({ connectionId: 'owl', name: 'CloudSignInRequiredError' })
+  expect($notifications.get().map(n => [n.id, n.action?.label])).toEqual([['cloud-signin:owl', 'Sign in to Nous']])
+  // Parked: every automatic redial reads this verdict and stays off until the user's own open.
+  expect(reauth.getError()).toBeTruthy()
+  expect(reauth.getCauseError()).toBe(latched)
+  reauth.clear()
+  expect(reauth.getError()).toBeNull()
+  stop()
 })

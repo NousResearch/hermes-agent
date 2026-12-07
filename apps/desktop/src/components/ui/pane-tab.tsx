@@ -386,7 +386,6 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
 ) {
   const scrollerRef = React.useRef<HTMLDivElement | null>(null)
   const { overflow, scrollByDirection } = useTabStripOverflow(scrollerRef)
-  const overflows = overflow.left || overflow.right
 
   const bindList = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -426,10 +425,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       ) : null}
       <div
         aria-orientation="horizontal"
-        className={cn(
-          'flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          overflows && '[-webkit-app-region:no-drag]'
-        )}
+        className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-overflow-left={overflow.left || undefined}
         data-overflow-right={overflow.right || undefined}
         ref={bindList}

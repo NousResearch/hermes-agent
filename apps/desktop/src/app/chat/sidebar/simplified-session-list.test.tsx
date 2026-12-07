@@ -19,6 +19,7 @@ import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/sto
 import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
+import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
 import { SimplifiedSessionList } from './simplified-session-list'
@@ -28,21 +29,26 @@ const noop = () => {}
 // A real picker value (the row menu's Appearance submenu writes PROFILE_SWATCHES).
 const SWATCH = PROFILE_SWATCHES[0]
 
-function mount(sessions: SessionInfo[], activeSessionId: null | string = null) {
+function mount(sessions: SessionInfo[], activeSessionId: null | string = null, branchTags?: PortalWorktreeTags) {
   return render(
-    <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
-      <SimplifiedSessionList
-        activeSessionId={activeSessionId}
-        ambiguousIds={new Set()}
-        onArchiveSession={noop}
-        onBranchSession={noop}
-        onDeleteSession={noop}
-        onResumeSession={noop}
-        onUpdate={noop}
-        pinnedIds={new Set()}
-        sessions={sessions}
-      />
-    </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <SimplifiedSessionList
+            activeSessionId={activeSessionId}
+            ambiguousIds={new Set()}
+            branchTags={branchTags}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={sessions}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
   )
 }
 
@@ -231,7 +237,9 @@ describe('the settled row mark', () => {
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
-    expect(row.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('2 subagents')
+    expect(row.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      '2 subagents'
+    )
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 subagents' })).toBeTruthy()
   })
 })
@@ -310,7 +318,9 @@ describe('active running indicators (HADESK-284)', () => {
     const bgRow = rows.find(row => row.textContent?.includes('Background job chat'))!
 
     expect(waitRow.querySelector('.arc-border.arc-row')).toBeNull()
-    expect(waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')).not.toBeNull()
+    expect(
+      waitRow.querySelector('.portal-row-mark[data-state="needs-input"] .portal-indicator-dot--attention')
+    ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
     expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
@@ -323,8 +333,12 @@ describe('active running indicators (HADESK-284)', () => {
     expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
-    expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Needs input')
-    expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe('Background job')
+    expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      'Needs input'
+    )
+    expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
+      'Background job'
+    )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
     expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
   })

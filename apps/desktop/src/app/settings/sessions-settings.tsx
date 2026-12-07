@@ -21,6 +21,7 @@ import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { forgetSessionUnread } from '@/store/session-unread'
 import { usePortalShell } from '@/store/shell-variant'
 import { listEveryArchivedSession } from '@/store/sidebar-archive'
@@ -67,6 +68,10 @@ export function SessionsSettings({ subpage }: SessionsSettingsProps = {}) {
   return <ArchivedSessionsSettings includeDefaultDirectory={redesign || subpage === undefined} />
 }
 
+function archivedSessionKey(session: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>): string {
+  return `${(session.connection_id ?? '').trim()}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
+}
+
 function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
   const { t, locale } = useI18n()
   const pages = settingsPagesCopy(locale)
@@ -74,7 +79,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   const redesign = usePortalShell()
   const [sessions, setLocalSessions] = useState<SessionInfo[]>([])
   const [loading, setLoading] = useState(true)
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const archiveListId = useId()
 
@@ -96,11 +101,12 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
   const unarchive = useCallback(
     async (session: SessionInfo) => {
-      setBusyId(session.id)
+      const rowKey = archivedSessionKey(session)
+      setBusyKey(rowKey)
 
       try {
-        await setSessionArchived(session.id, false, session.profile)
-        setLocalSessions(prev => prev.filter(s => s.id !== session.id))
+        await setSessionArchived(session.id, false, sessionOwnerRouteFromRow(session) ?? session.profile)
+        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
         // Surface it again in the sidebar without waiting for a full refresh, and
         // lift any optimistic eviction so the grouped tree shows it again too.
         untombstoneSessions([session.id, session._lineage_root_id])
@@ -110,7 +116,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       } catch (err) {
         notifyError(err, s.unarchiveFailed)
       } finally {
-        setBusyId(null)
+        setBusyKey(null)
       }
     },
     [s]
@@ -128,10 +134,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         return
       }
 
-      setBusyId(session.id)
+      const rowKey = archivedSessionKey(session)
+      setBusyKey(rowKey)
 
       try {
-        await deleteSession(session.id, session.profile)
+        await deleteSession(session.id, sessionOwnerRouteFromRow(session) ?? session.profile)
         // Permanent delete bypasses removeSession, so retire the persisted
         // unread state here too rather than leaving it to rot.
         forgetSessionUnread([session.id, session._lineage_root_id], session.profile)
@@ -141,12 +148,12 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         // stored tip and the durable lineage root — the journal keys on the
         // stored id and the row may carry either.
         purgeInFlightTurnJournals([session.id, session._lineage_root_id])
-        setLocalSessions(prev => prev.filter(s => s.id !== session.id))
+        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
         triggerHaptic('warning')
       } catch (err) {
         notifyError(err, s.deleteFailed)
       } finally {
-        setBusyId(null)
+        setBusyKey(null)
       }
     },
     [s]
@@ -174,10 +181,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       <div className="grid gap-1">
         {sessions.map(session => {
           const label = pathLeaf(session.cwd)
-          const busy = busyId === session.id
+          const rowKey = archivedSessionKey(session)
+          const busy = busyKey === rowKey
 
           return (
-            <div className="scroll-mt-6 rounded-lg" id={`archived-session-${session.id}`} key={session.id}>
+            <div className="scroll-mt-6 rounded-lg" id={`archived-session-${session.id}`} key={rowKey}>
               <ListRow
                 action={
                   <div className="flex items-center gap-1.5">

@@ -98,6 +98,7 @@ import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
+import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 
@@ -626,11 +627,26 @@ const useErrorFailedAt = () =>
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-const SettingsLinkAction: FC<{ className: string; label: string; to: string }> = ({ className, label, to }) => {
+// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
+// settings scope last pointed at, so a key or account added here unblocks this chat.
+const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
+  className,
+  label,
+  scopeProfile,
+  to
+}) => {
   const navigate = useNavigate()
 
+  const open = () => {
+    if (scopeProfile) {
+      setSettingsScope(scopeProfile)
+    }
+
+    void navigate(to)
+  }
+
   return (
-    <button className={className} onClick={() => navigate(to)} type="button">
+    <button className={className} onClick={open} type="button">
       {label}
     </button>
   )
@@ -1172,9 +1188,14 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   ),
   retry_at_reset: ({ className, surface }) =>
     surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
-  update_api_key: ({ className, copy, inRouter, surface }) =>
+  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
     inRouter ? (
-      <SettingsLinkAction className={className} label={copy.errorUpdateApiKey} to={updateApiKeyRoute(surface)} />
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorUpdateApiKey}
+        scopeProfile={ownerProfile}
+        to={updateApiKeyRoute(surface)}
+      />
     ) : null,
   sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
     if (!isOAuthReauthSurface(surface)) {
@@ -1193,6 +1214,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     )
   },
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorConnectProvider}
+        scopeProfile={ownerProfile}
+        to={`${SETTINGS_ROUTE}?tab=providers`}
+      />
+    ) : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>

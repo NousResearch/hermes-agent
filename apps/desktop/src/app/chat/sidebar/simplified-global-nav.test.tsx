@@ -22,6 +22,13 @@ import {
 } from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
+import {
+  $updateApply,
+  $updateOverlayOpen,
+  $updateOverlayTarget,
+  $updateStatus,
+  resetUpdateApplyState
+} from '@/store/updates'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -42,6 +49,9 @@ afterEach(() => {
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
   selectRoutine(null)
+  $updateStatus.set(null)
+  resetUpdateApplyState()
+  $updateOverlayOpen.set(false)
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -811,5 +821,40 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')).toBeNull()
     expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
     fireEvent.pointerUp(window)
+  })
+})
+
+describe('the rail signals a waiting update (HADESK-329)', () => {
+  const updateRow = () => screen.getByRole('navigation').querySelector('[data-slot="global-nav-update"]')
+
+  it('adds no update row while the install is current', () => {
+    $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    mount('/')
+
+    expect(updateRow()).toBeNull()
+  })
+
+  it('shows "Update available" in the rail foot and opens the Updates window from it', () => {
+    $updateStatus.set({ behind: 3, supported: true, targetSha: 'abc123' })
+    mount('/')
+
+    const foot = screen.getByRole('navigation').querySelector('.portal-rail-foot') as HTMLElement
+    const row = within(foot).getByRole('button', { name: 'Update available' })
+    expect(row.querySelector('[data-slot="rail-alert"]')).toBeTruthy()
+
+    fireEvent.click(row)
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($updateOverlayTarget.get()).toBe('client')
+  })
+
+  it('names a staged update "Restart to update" and an install in progress by its stage', () => {
+    $updateStatus.set({ behind: 1, prestageStatus: 'ready', supported: true })
+    mount('/')
+    expect(screen.getByRole('button', { name: en.updates.restartToUpdate })).toBeTruthy()
+
+    act(() => $updateApply.set({ ...$updateApply.get(), applying: true, stage: 'fetch' }))
+    expect(screen.getByRole('button', { name: en.updates.stages.fetch })).toBeTruthy()
+    expect(updateRow()?.getAttribute('data-phase')).toBe('installing')
   })
 })

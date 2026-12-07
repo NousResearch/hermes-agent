@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import type * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib'
@@ -9,12 +10,17 @@ import { $sessions } from '@/store/session'
 
 import { ChatHeader } from './chat-header'
 
+const sessionActionsMenuProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
+
 vi.mock('./sidebar/session-actions-menu', async () => {
   const React = await import('react')
 
   return {
-    SessionActionsMenu: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    SessionActionsMenu: ({ children, ...props }: { children: React.ReactNode } & Record<string, unknown>) => {
+      sessionActionsMenuProps.current = props
+
+      return React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    }
   }
 })
 
@@ -37,6 +43,7 @@ describe('ChatHeader identity slot', () => {
   let dispose: (() => void) | undefined
 
   beforeEach(() => {
+    sessionActionsMenuProps.current = null
     $pinnedSessionIds.set([])
     $profiles.set([])
     $sessions.set([])
@@ -48,6 +55,15 @@ describe('ChatHeader identity slot', () => {
     cleanup()
     $sessions.set([])
     $profiles.set([])
+  })
+
+  it('opens the titlebar menu as a tab surface, so it never offers Open in new tab', () => {
+    $sessions.set([PLAIN_SESSION])
+
+    renderHeader('plain-session')
+
+    // The active chat IS a tab: the shared menu omits "Open in new tab" for this surface.
+    expect(sessionActionsMenuProps.current?.surface).toBe('tab')
   })
 
   it('replaces a claimed generic title with the contributed name and badge', () => {

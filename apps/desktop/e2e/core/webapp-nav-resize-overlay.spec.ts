@@ -169,7 +169,7 @@ async function verifyRoutineSheetAndDialogAboveHandle(page: Page): Promise<void>
     window.location.hash = '#/profiles'
   })
   await expect(page.locator('[data-overlay-surface][data-page-surface]')).toBeVisible()
-  const newAgent = page.getByRole('button', { exact: true, name: 'New agent' }).first()
+  const newAgent = page.getByRole('button', { exact: true, name: 'Create agent' }).first()
   await expect(newAgent).toBeVisible({ timeout: 20_000 })
   await newAgent.click()
   const dialogOverlay = page.locator('[data-slot="dialog-overlay"]')
@@ -186,13 +186,14 @@ async function verifyPopoversAndMenusAboveHandle(page: Page): Promise<void> {
   })
   await expect(page.locator('[data-overlay-surface][data-page-surface]')).toBeVisible()
 
-  // Settings rail popover: its own z-index (z-50 on Electron, inside z-60 host on Webapp) exceeds handle.
-  await page.locator('[data-slot="global-nav-settings"]').click()
-  const settingsMenu = page.locator('[data-slot="portal-settings-menu"]')
-  await expect(settingsMenu).toBeVisible()
+  // Notifications rail popover (Settings moved to a full-page home in #164762):
+  // its own z-index (z-50 on Electron, inside z-60 host on Webapp) exceeds handle.
+  await page.locator('[data-slot="global-nav"] [data-nav-spot="notifications"]').click()
+  const notificationsTray = page.locator('[data-slot="notification-tray"]')
+  await expect(notificationsTray).toBeVisible()
   const popoverOrder = await page.evaluate(() => {
     const handle = document.querySelector<HTMLElement>('[data-slot="global-nav-resize-handle"]')
-    const menu = document.querySelector<HTMLElement>('[data-slot="portal-settings-menu"]')
+    const menu = document.querySelector<HTMLElement>('[data-slot="notification-tray"]')
     return {
       handleZ: handle ? Number.parseInt(getComputedStyle(handle).zIndex, 10) : Number.NaN,
       menuZ: menu ? Number.parseInt(getComputedStyle(menu).zIndex, 10) : Number.NaN
@@ -200,7 +201,7 @@ async function verifyPopoversAndMenusAboveHandle(page: Page): Promise<void> {
   })
   expect(popoverOrder.handleZ).toBeLessThan(popoverOrder.menuZ)
   await page.keyboard.press('Escape')
-  await expect(settingsMenu).toHaveCount(0)
+  await expect(notificationsTray).toHaveCount(0)
 
   // Right-click ContextMenu on a rail item near the trailing edge opens right across the seam.
   const agentsButton = page.locator('[data-slot="global-nav"] [data-nav-spot="profiles"]')

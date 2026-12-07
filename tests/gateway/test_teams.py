@@ -1164,6 +1164,65 @@ class TestTeamsStandaloneSend:
         assert target not in adapter._observed_group_chats
 
     @pytest.mark.asyncio
+    async def test_revoked_before_delivery_clears_observation_and_does_not_send(self):
+        target = "19:authorized@thread.v2"
+        roster = [
+            SimpleNamespace(name="Jane Doe", aad_object_id="11111111-2222-3333-4444-555555555555", user_role="user"),
+            SimpleNamespace(name="John Doe", aad_object_id="22222222-3333-4444-5555-666666666666", user_role="user"),
+        ]
+        lookup = AsyncMock(return_value=SimpleNamespace(members=roster, continuation_token=None))
+        app = SimpleNamespace(api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)), send=AsyncMock())
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats[target] = "observer"
+        checks = iter([True, True, False])
+        adapter._is_sender_authorized = lambda *_: next(checks)
+
+        result = await adapter.send(
+            target, "[[teams-mention-name:Jane Doe]] and [[teams-mention-name:John Doe]]"
+        )
+
+        assert result.success is False
+        app.send.assert_not_awaited()
+        assert target not in adapter._observed_group_chats
+
+    @pytest.mark.asyncio
+    async def test_revocation_while_preparing_later_chunk_sends_nothing(self, monkeypatch):
+        target = "19:authorized@thread.v2"
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        lookup = AsyncMock(return_value=SimpleNamespace(
+            members=[SimpleNamespace(name="Jane Doe", aad_object_id=aad_id, user_role="user")],
+            continuation_token=None))
+        app = SimpleNamespace(api=SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup)),
+                              send=AsyncMock(return_value=SimpleNamespace(id="sent")))
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        adapter._observed_group_chats[target] = "observer"
+        authorized = True
+        checks = []
+        def is_authorized(*_):
+            checks.append(authorized)
+            return authorized
+        adapter._is_sender_authorized = is_authorized
+        original = _teams_mod._teams_message_payload
+        prepared = []
+        def payload(chunk):
+            nonlocal authorized
+            result = original(chunk)
+            prepared.append(result)
+            if len(prepared) == 2:
+                authorized = False
+            return result
+        monkeypatch.setattr(_teams_mod, "_teams_message_payload", payload)
+
+        result = await adapter.send(target, "[[teams-mention-name:Jane Doe]] " + "x" * 9000)
+
+        assert result.success is False
+        assert len(prepared) >= 2
+        app.send.assert_not_awaited()
+        assert target not in adapter._observed_group_chats
+
+    @pytest.mark.asyncio
     async def test_name_mention_is_group_target_scoped_and_fails_before_any_send(self, monkeypatch):
         target = "19:authorized@thread.v2"
         aad_id = "11111111-2222-3333-4444-555555555555"

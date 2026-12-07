@@ -855,6 +855,7 @@ class TeamsAdapter(BasePlatformAdapter):
         formatted = self.format_message(content)
         target = self._mention_lookup_chat_id()
         matches = list(_TEAMS_MENTION_NAME_TOKEN_RE.finditer(formatted))
+        observer_id = None
         if matches:
             if (not isinstance(target, str) or not target or not _TEAMS_CONV_ID_RE.fullmatch(target)
                     or chat_id != target or chat_id not in self._observed_group_chats):
@@ -877,24 +878,40 @@ class TeamsAdapter(BasePlatformAdapter):
             except Exception:  # health: allow BLE001 -- every SDK lookup failure must fail closed before delivery
                 self._observed_group_chats.pop(chat_id, None)
                 return SendResult(success=False, retryable=False, error="Teams mention resolution failed")
-        last_message_id = None
-        for chunk in self.truncate_message(formatted):
-            try:
+        # Resolve and construct every chunk before the logical multi-chunk send is authorized.
+        try:
+            prepared = []
+            for chunk in self.truncate_message(formatted):
                 mention_payload = _teams_message_payload(chunk)
                 if mention_payload.get("entities"):
                     from microsoft_teams.api import MessageActivityInput
-                    activity = MessageActivityInput(text=mention_payload["text"], text_format="markdown",
-                                                    entities=mention_payload["entities"], reply_to_id=reply_to)
-                    result = await self._app.send(chat_id, activity)
+                    action = ("send", MessageActivityInput(
+                        text=mention_payload["text"], text_format="markdown",
+                        entities=mention_payload["entities"], reply_to_id=reply_to))
                 elif reply_to and reply_to.isdigit() and reply_to != "0":
+                    action = ("reply", chunk)
+                else:
+                    action = ("send", chunk)
+                prepared.append(action)
+        except Exception as e:  # health: allow BLE001 -- preparation failures must fail before any chunk is delivered
+            return SendResult(success=False, error=describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS)) or str(e), retryable=True)
+
+        if matches and self._is_sender_authorized(observer_id, "group", chat_id) is not True:
+            self._observed_group_chats.pop(chat_id, None)
+            return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
+
+        last_message_id = None
+        for method, payload in prepared:
+            try:
+                if method == "reply":
                     try:
-                        result = await self._app.reply(chat_id, reply_to, chunk)
+                        result = await self._app.reply(chat_id, reply_to, payload)
                     except Exception as reply_err:
                         # Group chats 400 on threaded sends; the SDK has no typed HTTP errors → fall back on any.
                         logger.debug("Teams reply() failed, falling back to flat send: %s", reply_err)
-                        result = await self._app.send(chat_id, chunk)
+                        result = await self._app.send(chat_id, payload)
                 else:
-                    result = await self._app.send(chat_id, chunk)
+                    result = await self._app.send(chat_id, payload)
                 last_message_id = getattr(result, "id", None)
                 self._remember_sent(result)
             except Exception as e:  # the SDK's httpx client reads HTTPS_PROXY: the text may echo it

@@ -68,8 +68,13 @@ import {
 } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
 
+import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import {
+  newChatOpensNewTab,
+  newSessionSplitTarget,
+  startSimplifiedAgentSession
+} from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -102,6 +107,9 @@ interface ProjectRowProps {
   searching: boolean
   sessions: SessionInfo[]
   open: boolean
+  /** Create the project's New chat as its own tab when main already holds a chat (classic's
+   *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
+  onNewSessionSplit?: NewSessionSplitHandler
   renderChats: (sessions: SessionInfo[]) => ReactNode
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
@@ -127,7 +135,7 @@ interface PortalProjectMenuProps {
   onMove?: (delta: -1 | 1) => void
   onRequestDelete: () => void
   onRequestRename: () => void
-  onStartChat: () => void
+  onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   owner: AgentSidebarOwner
   project: PortalProject
 }
@@ -165,7 +173,7 @@ function PortalProjectMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onStartChat}>
+        <DropdownMenuItem onSelect={() => onStartChat()}>
           <Plus aria-hidden className="size-3.5" />
           {copy.newChat}
         </DropdownMenuItem>
@@ -348,7 +356,7 @@ interface ProjectChatsProps {
   loadOlderLabel: string
   newChatLabel: string
   onLoadOlder?: () => void
-  onStartChat: () => void
+  onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
   sessions: SessionInfo[]
@@ -447,6 +455,7 @@ function PortalProjectRow({
   renderChats,
   searching,
   sessions,
+  onNewSessionSplit,
   dragging = false,
   dropHover = false,
   moveDownDisabled = false,
@@ -494,12 +503,21 @@ function PortalProjectRow({
     }
   }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
 
-  const startChatInProject = () => {
+  const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
       backend: Boolean(project.backend)
     })
 
-    if (project.path) {
+    // Classic's rule: once main holds a chat, a project's New chat stacks a fresh tab instead of
+    // replacing it; ⌘/⌃-click always stacks (HADESK-437). The tab create claims the armed project
+    // so the chat still lands in this project.
+    if (newChatOpensNewTab(event) && onNewSessionSplit) {
+      onNewSessionSplit('center', {
+        ...(project.path ? { cwd: project.path } : {}),
+        ...newSessionSplitTarget(agent),
+        claimPendingProject: true
+      })
+    } else if (project.path) {
       requestStartWorkSession(project.path, undefined, {
         owner: {
           connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',
@@ -598,7 +616,7 @@ function PortalProjectRow({
                 className="portal-project-action-btn"
                 onClick={event => {
                   event.stopPropagation()
-                  startChatInProject()
+                  startChatInProject(event)
                 }}
                 size="icon-xs"
                 variant="ghost"
@@ -655,6 +673,8 @@ export interface PortalAgentProjectsProps {
   allAgentSessionIds: readonly string[]
   gatewayOpen: boolean
   onLoadOlderProject?: (projectId: string) => void
+  /** Create a new chat as its own tab (classic's occupied-"+" rule; ⌘/⌃ always). */
+  onNewSessionSplit?: NewSessionSplitHandler
   owner: AgentSidebarOwner
   projects: readonly PortalProject[]
   projectCounts?: ReadonlyMap<string, number>
@@ -674,6 +694,7 @@ export function PortalAgentProjects({
   allAgentSessionIds,
   gatewayOpen,
   onLoadOlderProject,
+  onNewSessionSplit,
   owner,
   projectCounts,
   projectFailed,
@@ -851,6 +872,7 @@ export function PortalAgentProjects({
               }
             }}
             onMove={order.onMove}
+            onNewSessionSplit={onNewSessionSplit}
             open={open}
             owner={owner}
             project={project}

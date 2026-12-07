@@ -41,13 +41,18 @@ import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } f
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
+import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
-import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import {
+  newChatOpensNewTab,
+  newSessionSplitTarget,
+  startSimplifiedAgentSession
+} from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
@@ -80,10 +85,12 @@ interface PortalAgentGroupsProps {
   newAgent: NewAgentOffer[]
   onNewAgent: (owner: AgentSettingsOwner) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
+  /** Create a new chat as its own tab (classic's occupied-"+" rule; ⌘/⌃-click always). */
+  onNewSessionSplit?: NewSessionSplitHandler
   scrollRef: RefObject<HTMLDivElement | null>
 }
 
-interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOpenAgent' | 'pending'> {
+interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
   agent: SimplifiedAgent
   selected: boolean
   open: boolean
@@ -152,6 +159,7 @@ function AgentCard({
   collapsedSessions,
   onToggle,
   onOpenAgent,
+  onNewSessionSplit,
   pending,
   order,
   children
@@ -239,10 +247,19 @@ function AgentCard({
             <Button
               aria-label={`${c.newChat}: ${agent.label}`}
               className="portal-agent-new"
-              onClick={() => {
+              onClick={event => {
                 clearPendingPortalProjectNewChat()
                 recordAction('session.new', 'click')
                 recordIaAction('ia.new_session.agent_row')
+
+                // Classic's rule: once main holds a chat, the card's "+" stacks a fresh tab
+                // instead of replacing it; ⌘/⌃-click always stacks (HADESK-437).
+                if (newChatOpensNewTab(event) && onNewSessionSplit) {
+                  onNewSessionSplit('center', newSessionSplitTarget(agent))
+
+                  return
+                }
+
                 startSimplifiedAgentSession(agent)
               }}
               size="icon-xs"
@@ -567,6 +584,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           (!props.filtering &&
             activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
         }
+        onNewSessionSplit={props.onNewSessionSplit}
         onOpenAgent={props.onOpenAgent}
         onToggle={props.onToggle}
         open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}

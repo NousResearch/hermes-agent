@@ -16,9 +16,17 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
-import { $profiles } from '@/store/profile'
-import { $connection, $gatewayState, $sessionProfilesTruncated, $sessionProfilesUsage } from '@/store/session'
+import * as profile from '@/store/profile'
+import {
+  $activeSessionId,
+  $connection,
+  $gatewayState,
+  $selectedStoredSessionId,
+  $sessionProfilesTruncated,
+  $sessionProfilesUsage
+} from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
@@ -66,6 +74,7 @@ const agent = (connectionId: string, profile: string, gateway: string): Simplifi
 const source = (connectionId: string) => ({ connectionId, reachable: true })
 const installed = (connectionId: string, profile: string) => ({ connectionId, profile })
 const onNewAgent = vi.fn()
+const onNewSessionSplit = vi.fn()
 
 /** Studio is this window's machine; Lab box is another. */
 function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
@@ -88,6 +97,7 @@ function mount(
             allSessions={[]}
             expanded={expanded}
             onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
             onToggle={onToggle}
@@ -119,6 +129,7 @@ function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
             allSessions={[]}
             expanded={expanded}
             onNewAgent={onNewAgent}
+            onNewSessionSplit={onNewSessionSplit}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -143,7 +154,13 @@ function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
 
 beforeEach(() => {
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   onNewAgent.mockReset()
+  onNewSessionSplit.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  vi.spyOn(profile, 'newSessionInAgent').mockImplementation(() => {})
+  vi.spyOn(profile, 'newSessionInProfile').mockImplementation(() => {})
   $gatewayState.set('open')
   $connection.set({ connectionId: 'studio' } as never)
   $fleetRoster.set({
@@ -154,12 +171,16 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
+  vi.restoreAllMocks()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
   $botMeta.set({})
   $lastRoster.set([])
   $fleetRoster.set(null)
   $portalAgentOrderByMachine.set({})
   $hiddenSidebarAgents.set([])
-  $profiles.set([])
+  profile.$profiles.set([])
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
@@ -177,6 +198,73 @@ it('gives every machine its own New agent, each for its own machine', () => {
 
   fireEvent.click(newAgentOn('Studio'))
   expect(onNewAgent).toHaveBeenLastCalledWith({ connectionId: 'studio', profile: 'default' })
+})
+
+it('takes the main chat from an agent + when main is empty', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('stacks an agent + into a new tab once main already holds a chat', () => {
+  $selectedStoredSessionId.set('open-chat')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+  previewInterfaceMode('simple')
+  $selectedStoredSessionId.set('open-chat')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('still stacks an agent + on a ⌘/⌃-click in Simple mode', () => {
+  previewInterfaceMode('simple')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { ctrlKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('always stacks an agent + into a new tab on a ⌘/⌃-click, even with an empty main', () => {
+  mount([agent('alpha', 'research', 'Alpha')])
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { ctrlKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+
+  cleanup()
+  onNewSessionSplit.mockReset()
+  mount([agent('alpha', 'research', 'Alpha')])
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { metaKey: true })
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
 })
 
 it('counts non-hidden listed agents on a folded machine, never its chats', () => {
@@ -251,7 +339,7 @@ it('passes over an agent the machine lists but does not serve', () => {
 
 it('reads this window’s own machine from its profile list where there is no roster', () => {
   $fleetRoster.set(null)
-  $profiles.set([{ name: 'default' }] as never)
+  profile.$profiles.set([{ name: 'default' }] as never)
   mount([agent('studio', 'default', 'Studio')])
 
   fireEvent.click(newAgentOn('Studio'))

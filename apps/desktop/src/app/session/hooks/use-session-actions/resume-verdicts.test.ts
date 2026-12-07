@@ -35,5 +35,13 @@ describe('busyChangedDuringResume (#70449 / #159809)', () => {
         { busy: true, turnLive: false, turnStartedAt: 10_000 }
       )
     ).toBe(true)
+
+    // New turn started mid-RPC on top of a stale-busy state (same turnStartedAt, new streamTurnId/streamId).
+    expect(
+      busyChangedDuringResume(
+        { busy: true, turnLive: true, turnStartedAt: 10_000, streamTurnId: 'turn-new', streamId: 's-new' },
+        { busy: true, turnLive: true, turnStartedAt: 10_000, streamTurnId: 'turn-old', streamId: 's-old' }
+      )
+    ).toBe(true)
   })
 })

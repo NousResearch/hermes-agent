@@ -225,6 +225,16 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        fork_after_row_id=(
+            fid
+            if isinstance(
+                fid := (config.get("_fork_after_row_id") if "_fork_after_row_id" in config else row.get("fork_after_row_id")),
+                int,
+            )
+            and not isinstance(fid, bool)
+            and fid >= 0
+            else None
+        ),
     )
 
 
@@ -268,6 +278,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
+        first_branch_message=row.get("first_branch_message") or None,
     )
 
 

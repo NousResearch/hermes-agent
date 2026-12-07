@@ -76,7 +76,11 @@ describe('ChatIdentityChip', () => {
     const chip = screen.getByTestId('chat-agent-chip')
     expect(chip.tagName).toBe('BUTTON')
     expect(screen.getByText('research')).toBeTruthy()
-    expect(container.querySelector('[data-slot="agent-orb"]')).toBeTruthy()
+    const orb = container.querySelector<HTMLElement>('[data-slot="agent-orb"]')
+    expect(orb).toBeTruthy()
+    expect(orb?.style.width).toBe('20px')
+    expect(orb?.style.height).toBe('20px')
+    expect(orb?.closest('[data-slot="chat-agent-chip-avatar"]')).toBeTruthy()
     expect(chip.hasAttribute('title')).toBe(false)
     expect(chip.hasAttribute('data-hermes-context-menu-trigger')).toBe(true)
     expect(chip.closest('header')).toBeNull()
@@ -236,7 +240,7 @@ describe('ChatIdentityChip', () => {
     renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
 
     expect(screen.getByText('Ada Lovelace')).toBeTruthy()
-    expect(screen.getByTestId('bot-badge')).toBeTruthy()
+    expect(screen.getByTestId('bot-badge').closest('[data-slot="chat-agent-chip-avatar"]')).toBeTruthy()
 
     fireEvent.click(screen.getByTestId('chat-agent-chip'))
 

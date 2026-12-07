@@ -54,7 +54,13 @@ import {
   startSimplifiedAgentSession
 } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
-import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
+import {
+  agentKey,
+  agentOwner,
+  agentRowKey,
+  type SimplifiedAgent,
+  type useSimplifiedAgents
+} from '../use-simplified-agents'
 
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
@@ -64,6 +70,7 @@ import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-col
 import { PortalDisclosure } from './portal-disclosure'
 import { PortalHiddenAgents } from './portal-hidden-agents'
 import { useCollapsedLiveSummary } from './portal-live-mark'
+import { useRevealWhenSelected } from './portal-reveal'
 import { PortalSectionHeader } from './portal-section-header'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
 
@@ -168,6 +175,7 @@ function AgentCard({
   const c = useHiddenAgentCopy()
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
+  const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
@@ -224,6 +232,7 @@ function AgentCard({
           onDragOver={order.onDragOver}
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
+          ref={headingRef}
         >
           <svg aria-hidden="true" className="portal-agent-outline">
             <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
@@ -312,11 +321,12 @@ function AgentCard({
 
 /** Listed agents per machine: hidden agents are not listed, so they do not count (HADESK-435). */
 function countListedAgents(agents: SimplifiedAgent[], hidden: ReadonlySet<string>) {
-  const counts = new Map<string | null, number>()
+  const counts = new Map<string, number>()
 
   for (const agent of agents) {
     if (!hidden.has(agentKey(agent))) {
-      counts.set(agent.connectionId, (counts.get(agent.connectionId) ?? 0) + 1)
+      const machineKey = machineOrderKey(agent.connectionId)
+      counts.set(machineKey, (counts.get(machineKey) ?? 0) + 1)
     }
   }
 
@@ -343,15 +353,20 @@ function moveAgentInMachine(machineKey: string, visibleKeys: string[], agent: Si
   }
 }
 
+interface MachineGroup {
+  agents: SimplifiedAgent[]
+  connectionId: null | string
+}
+
 /** Sort each machine's agents pinned-first and return the pinned agent keys. */
 function sortPinnedGroups(
-  groups: Map<string | null, SimplifiedAgent[]>,
+  groups: Map<string, MachineGroup>,
   roster: RosterRow[],
   botMeta: BotMetaSnapshot
 ): Set<string> {
   const pinned = new Set<string>()
 
-  for (const group of groups.values()) {
+  for (const { agents: group } of groups.values()) {
     if (group.length > 1) {
       // Resolve the same owner (including aliases) as the menu that writes the pin.
       for (const agent of group) {
@@ -478,7 +493,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     }
 
     const profile = agent.targetProfile || agent.profile
-    const listed = agent.connectionId === owner
+    const listed = machineOrderKey(agent.connectionId) === machineOrderKey(owner)
 
     return agentChatCount(
       chatsOf(agent).length,
@@ -506,10 +521,18 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // The collapsed row counts the machine's listed agents, never their chats.
   const listedAgentCounts = countListedAgents(agents, hidden)
 
-  const groups = new Map<string | null, SimplifiedAgent[]>()
+  // Group by canonical machine key so `null` and `'local'` never split "This device" into two
+  // headings or remount the card tree when the local owner settles.
+  const groups = new Map<string, MachineGroup>()
 
   for (const agent of agents) {
-    const group = groups.get(agent.connectionId) ?? []
+    const key = machineOrderKey(agent.connectionId)
+    const entry = groups.get(key) ?? { agents: [], connectionId: agent.connectionId }
+
+    if (entry.connectionId === null && agent.connectionId !== null) {
+      entry.connectionId = agent.connectionId
+    }
+
     const keep = query
       ? agentMatches(props.agents, agent, query)
       : props.filtering
@@ -517,10 +540,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         : !isHidden(agent)
 
     if (keep) {
-      group.push(agent)
+      entry.agents.push(agent)
     }
 
-    groups.set(agent.connectionId, group)
+    groups.set(key, entry)
   }
 
   const pinnedAgents = botMode ? sortPinnedGroups(groups, roster, botMeta) : new Set<string>()
@@ -528,13 +551,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // The machine order as rendered: the hook already applied the persisted
   // custom order, so inserting at an on-screen index keeps moves predictable. A machine whose agents
   // are all hidden renders no row, so it never takes a slot Move up / Move down can swap against.
-  const machineKeys = [
-    ...new Set(
-      [...groups.keys()]
-        .filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0)
-        .map(machineOrderKey)
-    )
-  ]
+  const machineKeys = [...groups.entries()]
+    .filter(([, entry]) => entry.agents.length > 0)
+    .map(([key]) => key)
 
   const moveMachine = (machineKey: string, delta: -1 | 1) => {
     const next = moveMachineOrder(machineKeys, machineKey, delta)
@@ -569,7 +588,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         children={() => (
           <>
             {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-            {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
+            {botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner) && (
+              <AgentScreenRow agent={agent} />
+            )}
             {props.renderSessions(chatsOf(agent), agent)}
           </>
         )}
@@ -577,7 +598,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         deviceOpen={deviceOpen}
         forcedOpen={Boolean(query) || Boolean(props.filtering)}
         hidden={isHidden(agent)}
-        key={agent.id}
+        key={agentRowKey(agent)}
         listed={
           collapsedSessions.length > 0 ||
           Boolean(props.hasMore?.(agent)) ||
@@ -645,17 +666,18 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
-        {[...groups].map(([connectionId, group]) => {
+        {[...groups].map(([machineKey, { connectionId, agents: group }]) => {
           // A machine with nothing to show keeps no orphan heading: every agent on it is hidden (or
           // the search/filter matched none), and Hidden agents below the list is the way back.
           if (!group.length) {
             return null
           }
 
-          const gatewayId = JSON.stringify(['gateway', connectionId])
-          const open = Boolean(query) || Boolean(props.filtering) || (props.expanded[gatewayId] ?? true)
-          const machine = props.newAgent.find(machine => machine.connectionId === connectionId)!
-          const machineKey = machineOrderKey(connectionId)
+          const gatewayId = JSON.stringify(['gateway', machineKey])
+          const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
+          const expandedOpen = props.expanded[gatewayId] ?? (legacyLocalId ? props.expanded[legacyLocalId] : undefined)
+          const open = Boolean(query) || Boolean(props.filtering) || (expandedOpen ?? true)
+          const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)
           const machineDragging = dragMachine === machineKey
           const machineDropHover = dragOverMachine === machineKey && !machineDragging
@@ -667,7 +689,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               data-open={open && group.length > 0}
               data-slot="gateway-group"
               draggable={armedMachine === machineKey}
-              key={gatewayId}
+              key={JSON.stringify(['gateway', machineKey])}
               onDragEnd={() => {
                 setArmedMachine(null)
                 setDragMachine(null)
@@ -721,7 +743,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               onPointerUp={() => setArmedMachine(current => (current === machineKey ? null : current))}
             >
               <SimplifiedGatewayHeader
-                agentCount={listedAgentCounts.get(connectionId) ?? 0}
+                agentCount={listedAgentCounts.get(machineKey) ?? 0}
                 machine={machine}
                 moveDownDisabled={machineIndex >= machineKeys.length - 1}
                 moveUpDisabled={machineIndex <= 0}

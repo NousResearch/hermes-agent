@@ -20,6 +20,7 @@ import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
+import { ContribRender } from '@/contrib/react/boundary'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -33,7 +34,9 @@ import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
+import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { openPreview } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
@@ -284,18 +287,28 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
   return { pending, toggle }
 }
 
-/** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
- *  needs the user, its routines with live enable switches, and the files it made. */
+/** The side panel's Overview pane (Figma M0/M1/M5/M6 & 3175:11109): the current chat's agent or
+ *  group chat, anything that needs the user, its routines/members, purpose, and the files it made. */
 export function OverviewPane() {
   if (!usePaneVisible()) {
     return null
   }
 
-  return <OverviewPaneContent />
+  return <OverviewPaneHost />
 }
 
+function OverviewPaneHost() {
+  const activeContribution = useStore($activeOverviewContribution)
+
+  if (activeContribution) {
+    return <ContribRender render={activeContribution.render} />
+  }
+
+  return <OverviewPaneContent />
+}
 function OverviewPaneContent() {
   const { t } = useI18n()
+  const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
   const agentLabel = useAgentLabel()
@@ -373,7 +386,13 @@ function OverviewPaneContent() {
   const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
 
   return (
-    <section aria-label="Overview" className="portal-overview">
+    <section
+      aria-label="Overview"
+      className="portal-overview"
+      // Simple mode draws no zone header above the overview-only side panel, so the pane gets a
+      // thin drag band at its top edge; Advanced already has the strip's drag band above it.
+      data-top-drag={advancedChrome ? undefined : ''}
+    >
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">

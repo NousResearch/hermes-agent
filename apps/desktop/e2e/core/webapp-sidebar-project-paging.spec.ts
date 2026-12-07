@@ -344,6 +344,7 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
     const legacySent: Array<{ method: string; params: Record<string, unknown> }> = []
     const legacyErrors: unknown[] = []
     const capIds = new Set<string>()
+    const helloIds = new Set<string>()
 
     await legacyPage.routeWebSocket(/\/api\/ws/, ws => {
       const serverWs = ws.connectToServer()
@@ -355,6 +356,8 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
               legacySent.push({ method: msg.method, params: msg.params ?? {} })
               if (msg.method === 'client.capabilities' && msg.id) {
                 capIds.add(String(msg.id))
+              } else if (msg.method === 'client.hello' && msg.id) {
+                helloIds.add(String(msg.id))
               }
             }
           } catch {
@@ -374,6 +377,14 @@ test('Webapp sidebar pages 25 chats per project with stable cursors, shelf prese
               const { project_sessions_paging: _stripped, ...rest } = msg.result
               ws.send(JSON.stringify({ ...msg, result: rest }))
               return
+            }
+            if (msg.id && helloIds.has(String(msg.id)) && msg.result) {
+              const capResult = msg.result.capabilities_result
+              if (capResult && typeof capResult === 'object') {
+                const { project_sessions_paging: _stripped, ...restCaps } = capResult as Record<string, unknown>
+                ws.send(JSON.stringify({ ...msg, result: { ...msg.result, capabilities_result: restCaps } }))
+                return
+              }
             }
           } catch {
             /* ignore */

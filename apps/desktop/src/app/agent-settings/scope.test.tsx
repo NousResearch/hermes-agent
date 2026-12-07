@@ -85,7 +85,7 @@ it('keeps canonical chat and recent sessions on their owner and removes them whe
       <AgentSettingsView onClose={onClose} owner={{ connectionId: 'alpha', profile: 'research' }} />
     </MemoryRouter>
   )
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open chat' })))
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Chat with agent' })))
   expect(openRosterBot).toHaveBeenCalledWith(
     expect.objectContaining({
       name: 'research',

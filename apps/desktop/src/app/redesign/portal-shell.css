@@ -1211,7 +1211,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 /* Default (Simple) mode quiet in-flow top strip above the chat scroller so the 32px right-sidebar
-   toggle never covers user message bubbles at rest or while scrolling (HADESK-296). */
+   toggle never covers user message bubbles at rest or while scrolling (HADESK-296). The row itself
+   is window-drag chrome; only the controls it carries carve themselves out (the chip host and the
+   32px toggles), so the whole empty band above the transcript moves the window. */
 :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
   display: flex;
   flex-shrink: 0;
@@ -1220,7 +1222,15 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   gap: var(--portal-space-tight);
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
-  -webkit-app-region: no-drag;
+  user-select: none;
+}
+
+/* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
+   it must not move the window through the band. */
+:root[data-shell='portal']:not([data-portal-sheet])
+  [data-tree-group][data-window-top]
+  > .portal-simple-panel-toggle-wrap {
+  -webkit-app-region: drag;
 }
 
 /* The chip host leads the band; the nav button follows it, and the pane button keeps the trailing
@@ -1256,6 +1266,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-secondary);
   cursor: pointer;
+  -webkit-app-region: no-drag;
   transition:
     background-color var(--portal-motion-fast) var(--portal-ease),
     color var(--portal-motion-fast) var(--portal-ease),

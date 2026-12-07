@@ -678,6 +678,25 @@ describe('explicit worktree dismissal', () => {
     await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
   })
 
+  it('offers Remove from sidebar on the dirty-worktree force prompt', async () => {
+    vi.mocked(removeWorktreePath).mockRejectedValueOnce(new Error('contains modified or untracked files'))
+    renderEnteredProjectWithLiveWorktree()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByText('Remove worktree…'))
+
+    // The first question's primary action starts the git remove…
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove worktree' }))
+
+    // …which the dirty worktree refuses, so the force prompt takes over and
+    // keeps the same "hide it instead" escape hatch.
+    expect(await screen.findByText('This worktree has changes.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from sidebar' }))
+
+    await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
+    expect($dismissedWorktreeIds.get()).toContain('/repo/.worktrees/feature')
+  })
+
   it('hides a live lane without removing the worktree and permits explicit restore', async () => {
     renderEnteredProjectWithLiveWorktree()
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })

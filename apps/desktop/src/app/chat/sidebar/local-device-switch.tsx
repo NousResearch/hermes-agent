@@ -1,7 +1,6 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
-import { useState } from 'react'
 
-import { FirstRunRemoteSetup } from '@/components/remote-setup/first-run'
+import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { useI18n } from '@/i18n'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
 import { confirm } from '@/store/confirm'
@@ -20,7 +19,6 @@ export interface LocalDeviceTarget {
  */
 export function useLocalDeviceSwitch() {
   const { t } = useI18n()
-  const [connectOpen, setConnectOpen] = useState(false)
 
   // The install gate lives in the shell-level confirm() host. This hook runs
   // from the sidebar's connection/profile pickers, which unmount at the narrow
@@ -51,13 +49,11 @@ export function useLocalDeviceSwitch() {
       description: t.profiles.fleet.installDeviceDesc,
       secondaryAction: {
         label: t.profiles.fleet.connectExistingInstead,
-        onClick: () => setConnectOpen(true)
+        onClick: () => $firstRunRemoteSetupOpen.set(true)
       },
       title: t.profiles.fleet.installDeviceTitle
     })
   }
 
-  const dialog = connectOpen ? <FirstRunRemoteSetup onBack={() => setConnectOpen(false)} /> : null
-
-  return { dialog, request }
+  return { request }
 }

@@ -15,7 +15,6 @@ import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { StartupOverlay } from '@/components/boot-failure-overlay'
-import { ConfirmHost } from '@/components/confirm-host'
 import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dialog'
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
@@ -25,6 +24,7 @@ import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
 import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
+import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
@@ -1461,8 +1461,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {/* Toasts above everything. */}
         <NotificationStack />
 
-        {/* Backs confirm() from @/store/confirm — renders only while one is open. */}
-        <ConfirmHost />
+        {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
+        <ShellModalHosts />
         <PreviewSigninsBoot />
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics

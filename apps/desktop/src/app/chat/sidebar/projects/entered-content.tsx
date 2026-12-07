@@ -303,6 +303,10 @@ function RepoFlatSection({
       confirmLabel: s.projects.forceRemove,
       description: s.projects.removeWorktreeDirty,
       destructive: true,
+      secondaryAction: {
+        label: s.projects.removeFromSidebar,
+        onClick: () => dismissWorktree(laneKey(group))
+      },
       title: `${s.projects.removeWorktree} "${group.label}"?`
     })
 

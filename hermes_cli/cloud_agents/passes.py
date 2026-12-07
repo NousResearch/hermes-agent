@@ -51,7 +51,12 @@ _minting: dict[tuple[str, str], threading.Lock] = {}
 
 
 class PassRefused(store.ConnectionStoreError):
-    """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway)."""
+    """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway).
+    *code* is the portal's refusal code when the portal refused (``insufficient_scope``...)."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 class MachineAsleep(PassRefused):
@@ -99,13 +104,14 @@ def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
-        machines.note_refusal(account_id, exc)
+        machines.note_refusal(account_id, exc, session)
         raise
     ttl = minted.get("expires_in")
     fresh = _Pass(minted["access_token"], time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
                   str(minted.get("scope") or ""))
     with _lock:
         _passes[key] = fresh
+    machines.no_pass.pop(account_id, None)  # this login is granted passes now
     return fresh
 
 
@@ -113,7 +119,7 @@ def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: s
     try:
         return _cached(session, account_id, machine_id, rejected).token
     except CloudAgentsError as exc:
-        raise PassRefused(str(exc)) from None
+        raise PassRefused(str(exc), exc.code) from None
 
 
 def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "") -> dict:
@@ -137,7 +143,7 @@ def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session
     except CloudAgentsError as exc:
         if exc.code == "unknown_account":
             return None
-        raise PassRefused(str(exc)) from None
+        raise PassRefused(str(exc), exc.code) from None
 
 
 def target(entry: dict, rejected_token: str = "", background: bool = False) -> Optional[tuple[str, dict[str, str]]]:

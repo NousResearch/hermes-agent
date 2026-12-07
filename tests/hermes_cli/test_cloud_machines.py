@@ -32,6 +32,7 @@ class _Portal(ThreadingHTTPServer):
     listings: dict   # bearer -> (status, body)
     seen: list
     delay: float     # seconds each listing (and machine-pass exchange) takes
+    exchange_refusal: tuple | None  # (status, body, headers) the machine-pass exchange answers instead
 
 
 @pytest.fixture
@@ -56,6 +57,8 @@ def portal():
             if path == "/api/oauth/token" and form.get("grant_type") == "refresh_token":
                 return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
                              "scope": "inference:invoke"}
+            if path == "/api/oauth/token" and server.exchange_refusal is not None:
+                return server.exchange_refusal
             if path == "/api/oauth/token":
                 time.sleep(server.delay)  # health: allow HX013 -- a slow exchange IS the case: mints overlap it
                 return 200, {"access_token": f"pass-{form['audience']}-{len(server.seen)}", "expires_in": 600}
@@ -63,9 +66,11 @@ def portal():
             time.sleep(server.delay)  # health: allow HX013 -- a listing that takes time IS the case: refreshes overlap it
             return server.listings.get(bearer, (401, {"error": "invalid_token"}))
 
-        def _send(self, status, body):
+        def _send(self, status, body, headers=None):
             data = json.dumps(body).encode()
             self.send_response(status)
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -75,7 +80,7 @@ def portal():
             pass
 
     server = _Portal(("127.0.0.1", 0), Handler)
-    server.listings, server.seen, server.delay = {}, [], 0.0
+    server.listings, server.seen, server.delay, server.exchange_refusal = {}, [], 0.0, None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server, f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
@@ -91,7 +96,7 @@ def gateway(tmp_path, monkeypatch, portal):
 
     # Process-lifetime caches of the gateway: each test is a fresh gateway.
     for cache in (machines._listings, machines._relisting, machines._landed, machines.no_exchange, machines.no_scope,
-                  accounts._install_orgs, passes._passes):
+                  machines.no_pass, accounts._install_orgs, passes._passes):
         cache.clear()
     home = tmp_path / "hermes"
     home.mkdir()
@@ -318,6 +323,31 @@ def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_sig
     assert entry["account"]["source"] == "install" and entry["state"] == "ready" and entry["errorCode"] is None
     assert entry["account"]["canConnect"] is True and entry["account"]["canCreate"] is True
     assert server.seen[-1]["auth"] == f"Bearer {fresh}"
+
+
+def test_a_login_the_portal_refuses_a_machine_pass_asks_to_sign_in_to_nous_again(gateway, portal):
+    """A login made before the Cloud consent lists fine but its pass exchange is refused (403, the
+    refusal named only in ``WWW-Authenticate``): the relay says sign in again, typed, and the
+    Machines card asks for it, until a new sign-in, whose pass then opens the machine."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    row = next(iter(_rows(home).values()))
+    server.exchange_refusal = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
+    with pytest.raises(relay.SignInRequired):
+        asyncio.run(relay.resolve_target(row["id"]))
+    [card] = _refresh(http).json()["accounts"]  # a successful listing is no proof of the scope
+    assert card["state"] == "ready" and card["errorCode"] == "cloud_scope_required"
+
+    fresh = _jwt({"sub": "user-1", "email": "me@example.test", "v": 2})
+    server.listings[fresh] = server.listings[INSTALL]
+    server.exchange_refusal = None
+    _install_login(home, fresh)
+    [card] = _refresh(http).json()["accounts"]
+    assert card["errorCode"] is None
+    assert asyncio.run(relay.resolve_target(row["id"])).bearer.startswith("pass-agent:m1")
 
 
 def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awake(gateway, portal):

@@ -21,7 +21,7 @@ import httpx
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_reach as reach
-from hermes_cli.cloud_agents.passes import MachineAsleep
+from hermes_cli.cloud_agents.passes import MachineAsleep, PassRefused
 from hermes_cli.gateway_connections_ssh_transport import SshReachError
 
 #: The socket that opens only with a ticket of its own (``web_session_sockets.HOST_TERMINAL_SOCKET``).
@@ -39,6 +39,16 @@ class Unreachable(LookupError):
 
 class Asleep(Unreachable):
     """A background request to a sleeping Hermes Cloud machine: not sent, so it is not woken."""
+
+
+class SignInRequired(Unreachable):
+    """The portal refused this install's Nous login a machine pass: only a new Nous sign-in helps
+    (a login made before the Cloud consent lacks the scope; an expired or team-less one)."""
+
+
+#: Portal refusal codes a new Nous sign-in answers (Desktop's ``MINT_REFUSALS`` sign-in set).
+_SIGN_IN_CODES = frozenset({"insufficient_scope", "cloud_scope_required", "portal_signin_required",
+                            "org_selection_required"})
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,10 @@ def _resolve(connection_id: str, rejected_token: str, background: bool) -> Optio
         return None
     except MachineAsleep as exc:
         raise Asleep(str(exc)) from exc
+    except PassRefused as exc:
+        if exc.code in _SIGN_IN_CODES:
+            raise SignInRequired(str(exc)) from exc
+        raise Unreachable(str(exc)) from exc
     except _REACH_ERRORS as exc:
         raise Unreachable(str(exc)) from exc
     if not any(k in headers for k in ("Authorization", reach.SESSION_TOKEN_HEADER)):

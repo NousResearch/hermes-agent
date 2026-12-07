@@ -31,6 +31,10 @@ export interface CloudMachinesCopy {
   /** The install login predates the Cloud scope (`errorCode: cloud_scope_required`). */
   signInAgain: string
   scopeRequiredHint: string
+  /** The button that starts the Nous sign-in (onboarding's Nous provider flow). */
+  signInNous: string
+  /** A user's open of a sleeping machine is waiting on its cold start. */
+  waking: (label: string) => string
   rowTeam: (team: string) => string
   removeAutoDesc: (label: string, team: string) => string
   /** The unified Hermes Cloud view under the Connection mode cards. */
@@ -99,6 +103,8 @@ const en: CloudMachinesCopy = {
   signInAgain: 'Sign in again',
   scopeRequiredHint:
     'This sign-in predates Hermes Cloud access. Sign in to Nous again (Providers settings, or `hermes auth login nous`) to open machines from this account.',
+  signInNous: 'Sign in to Nous',
+  waking: label => `Waking ${label}… this can take up to a minute.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” is removed from this app, but Hermes adds it back the next time it lists ${team}’s machines.`,
@@ -170,6 +176,8 @@ const de: CloudMachinesCopy = {
   signInAgain: 'Erneut anmelden',
   scopeRequiredHint:
     'Diese Anmeldung ist älter als der Hermes-Cloud-Zugriff. Melde dich erneut bei Nous an (Anbieter-Einstellungen oder `hermes auth login nous`), um Maschinen mit diesem Konto zu öffnen.',
+  signInNous: 'Bei Nous anmelden',
+  waking: label => `${label} wird aufgeweckt… das kann bis zu einer Minute dauern.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `„${label}“ wird aus dieser App entfernt, aber Hermes fügt es wieder hinzu, wenn es das nächste Mal die Maschinen von ${team} abruft.`,
@@ -247,6 +255,8 @@ const es: CloudMachinesCopy = {
   signInAgain: 'Volver a iniciar sesión',
   scopeRequiredHint:
     'Este inicio de sesión es anterior al acceso a Hermes Cloud. Vuelve a iniciar sesión en Nous (ajustes de Proveedores o `hermes auth login nous`) para abrir máquinas con esta cuenta.',
+  signInNous: 'Iniciar sesión en Nous',
+  waking: label => `Despertando ${label}… puede tardar hasta un minuto.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” se quita de esta app, pero Hermes la vuelve a añadir la próxima vez que liste las máquinas de ${team}.`,
@@ -324,6 +334,8 @@ const fr: CloudMachinesCopy = {
   signInAgain: 'Se reconnecter',
   scopeRequiredHint:
     'Cette connexion est antérieure à l’accès Hermes Cloud. Reconnectez-vous à Nous (réglages Fournisseurs, ou `hermes auth login nous`) pour ouvrir des machines avec ce compte.',
+  signInNous: 'Se connecter à Nous',
+  waking: label => `Réveil de ${label}… cela peut prendre jusqu’à une minute.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `« ${label} » est retirée de cette app, mais Hermes la rajoute la prochaine fois qu’il liste les machines de ${team}.`,
@@ -401,6 +413,8 @@ const ja: CloudMachinesCopy = {
   signInAgain: 'もう一度サインイン',
   scopeRequiredHint:
     'このサインインは Hermes Cloud へのアクセスより前のものです。このアカウントでマシンを開くには、Nous にもう一度サインインしてください（プロバイダー設定、または `hermes auth login nous`）。',
+  signInNous: 'Nous にサインイン',
+  waking: label => `${label} を起動しています… 最大 1 分かかることがあります。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `「${label}」はこのアプリから削除されますが、次に ${team} のマシンを一覧するときに Hermes が再び追加します。`,
@@ -475,6 +489,8 @@ const zh: CloudMachinesCopy = {
   signInAgain: '重新登录',
   scopeRequiredHint:
     '此登录早于 Hermes Cloud 访问权限。请重新登录 Nous（在提供商设置中，或运行 `hermes auth login nous`），以便用此账户打开机器。',
+  signInNous: '登录 Nous',
+  waking: label => `正在唤醒 ${label}… 最多可能需要一分钟。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) => `“${label}”会从此应用中移除，但 Hermes 下次列出 ${team} 的机器时会再次添加它。`,
   page: {
@@ -541,6 +557,8 @@ const zhHant: CloudMachinesCopy = {
   signInAgain: '重新登入',
   scopeRequiredHint:
     '此登入早於 Hermes Cloud 存取權限。請重新登入 Nous（在提供者設定中，或執行 `hermes auth login nous`），以便用此帳戶開啟機器。',
+  signInNous: '登入 Nous',
+  waking: label => `正在喚醒 ${label}… 最多可能需要一分鐘。`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) => `「${label}」會從此應用程式中移除，但 Hermes 下次列出 ${team} 的機器時會再次加入。`,
   page: {
@@ -608,6 +626,8 @@ const ru: CloudMachinesCopy = {
   signInAgain: 'Войти снова',
   scopeRequiredHint:
     'Этот вход сделан до появления доступа к Hermes Cloud. Войдите в Nous снова (настройки провайдеров или `hermes auth login nous`), чтобы открывать машины с этого аккаунта.',
+  signInNous: 'Войти в Nous',
+  waking: label => `Пробуждаем ${label}… это может занять до минуты.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `«${label}» будет удалена из приложения, но Hermes снова добавит её, когда в следующий раз получит список машин ${team}.`,
@@ -681,6 +701,8 @@ const ar: CloudMachinesCopy = {
   signInAgain: 'تسجيل الدخول مجددًا',
   scopeRequiredHint:
     'تسجيل الدخول هذا أقدم من صلاحية الوصول إلى Hermes Cloud. سجّل الدخول إلى Nous مجددًا (من إعدادات المزوّدين، أو `hermes auth login nous`) لفتح الأجهزة من هذا الحساب.',
+  signInNous: 'تسجيل الدخول إلى Nous',
+  waking: label => `جارٍ إيقاظ ${label}… قد يستغرق ذلك حتى دقيقة.`,
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `سيُزال «${label}» من هذا التطبيق، لكن Hermes يعيد إضافته في المرة التالية التي يسرد فيها أجهزة ${team}.`,

@@ -42,7 +42,7 @@ import {
   setDesktopBootStep
 } from '@/store/boot'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
-import { warnIfConfigIssues } from '@/store/config-issues-warning'
+import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
 import {
@@ -123,7 +123,6 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
 import {
   isPeerInstanceWindow,
   relayedWindowOwnerRoute,
@@ -1100,9 +1099,7 @@ export function useGatewayBoot({
         watchLocalRuntimeJobs()
         // A Docker/SSH terminal backend that fails its probe means shell
         // commands silently cannot run — say so once, with a way out.
-        void warnIfTerminalBackendUnavailable()
-        // config.yaml problems the gateway only printed to its own stderr.
-        void warnIfConfigIssues()
+        warnIfBackendNeedsAttention()
       } catch (err) {
         const mayPublishFailure =
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
@@ -1842,9 +1839,7 @@ export function useGatewayBoot({
         // A Docker/SSH terminal backend that fails its probe means shell
         // commands silently cannot run — say so once, with a way out. Cold
         // launch is the common path, so it must warn too, not only softSwitch.
-        void warnIfTerminalBackendUnavailable()
-        // config.yaml problems the gateway only printed to its own stderr.
-        void warnIfConfigIssues()
+        warnIfBackendNeedsAttention()
       } catch (err) {
         // A Cloud primary's refused Nous login: its one prompt, parked (no boot retry, no recovery
         // overlay, no automatic redial); the user's own open is what tries again.
@@ -1933,9 +1928,7 @@ export function useGatewayBoot({
         return
       }
 
-      void warnIfTerminalBackendUnavailable()
-      // config.yaml problems the gateway only printed to its own stderr.
-      void warnIfConfigIssues()
+      warnIfBackendNeedsAttention()
     }
 
     if (adoptedFromHmr) {

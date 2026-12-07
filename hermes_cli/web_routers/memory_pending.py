@@ -131,10 +131,10 @@ def _unreadable_item(rec: Any) -> dict:
 async def list_pending_memory(profile: Optional[str] = None):
     def _run():
         from approval import write_approval as wa
-        from tools.memory_tool import load_on_disk_store
+        from tools.memory_tool import load_local_review_store
 
         records = wa.list_pending(wa.MEMORY)
-        store, live = (load_on_disk_store(), {}) if records else (None, {})
+        store, live = (load_local_review_store(), {}) if records else (None, {})
         items = []
         for rec in records:
             try:
@@ -160,10 +160,10 @@ async def approve_pending_memory(
     def _run():
         from approval import write_approval as wa
         from hermes_cli.write_approval_commands import _apply_one
-        from tools.memory_tool import load_on_disk_store
+        from tools.memory_tool import load_local_review_store
 
         records = _pending_targets(target, selected_ids)
-        store = load_on_disk_store() if records else None
+        store = load_local_review_store() if records else None
         applied, failed, warnings = 0, [], []
         for rec in records:
             ok, message, result = _apply_one(wa.MEMORY, rec, store)

@@ -6,6 +6,8 @@ from and the entry it leaves behind, flags records whose pinned entry changed on
 profile. These tests pin that contract plus the profile isolation of the pending store.
 """
 
+import json
+
 import pytest
 
 from approval import write_approval as wa
@@ -486,3 +488,39 @@ def test_matched_entries_uses_clean_action_verbs():
     assert not any("patchs" in line for line in lines)
     assert _matched_entries({"action": "patch", "old_text": "a", "content": "b",
                              "matched_entry": "entry a"}) == ["patches entry: entry a"]
+
+
+# --- local review targets (memory.local_review_targets) -----------------------
+
+
+def test_approve_honours_local_review_targets_when_builtin_memory_is_disabled(client):
+    """The desktop dialog applies the same local review policy as /memory approve."""
+    config = _home() / "config.yaml"
+    config.write_text(json.dumps({"memory": {
+        "memory_enabled": False, "user_profile_enabled": False, "local_review_targets": ["user"]}}),
+        encoding="utf-8")
+    user_rec = _stage({"action": "add", "target": "user", "content": "Prefers terse replies"})
+    memory_rec = _stage({"action": "add", "target": "memory", "content": "Deploys go through make ship"})
+
+    r = client.post(f"/api/memory/pending/{user_rec['id']}/approve")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "applied": 1, "failed": [], "warnings": [], "remaining": 1}
+    assert _memory_path(target="user").read_text(encoding="utf-8") == "Prefers terse replies"
+
+    r = client.post(f"/api/memory/pending/{memory_rec['id']}/approve")
+    body = r.json()
+    assert body["ok"] is False and body["applied"] == 0, body
+    assert [f["id"] for f in body["failed"]] == [memory_rec["id"]]
+    assert "disabled" in body["failed"][0]["error"]
+    assert wa.get_pending(wa.MEMORY, memory_rec["id"])
+    assert not _memory_path(target="memory").exists()
+
+    # An empty list revokes local approval for the target again.
+    config.write_text(json.dumps({"memory": {
+        "memory_enabled": False, "user_profile_enabled": False, "local_review_targets": []}}),
+        encoding="utf-8")
+    revoked = _stage({"action": "add", "target": "user", "content": "Revoked approval stays staged"})
+    body = client.post(f"/api/memory/pending/{revoked['id']}/approve").json()
+    assert body["ok"] is False and body["applied"] == 0, body
+    assert wa.get_pending(wa.MEMORY, revoked["id"])
+    assert "Revoked approval" not in _memory_path(target="user").read_text(encoding="utf-8")

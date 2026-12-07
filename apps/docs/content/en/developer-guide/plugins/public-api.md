@@ -265,3 +265,5 @@ with a name allows that one name only.
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
 | `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |
+| `approval.write_approval` | `stage_write` | user-guide/features/memory.md § memory.local_review_targets (a plugin stages a note for local owner review) |
+| `approval.write_approval` | `MEMORY` | user-guide/features/memory.md § memory.local_review_targets (a plugin stages a note for local owner review) |

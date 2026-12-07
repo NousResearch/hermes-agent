@@ -225,7 +225,8 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
     return conn
 
 
-_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+_RETRYABLE_STATUSES = {500, 502, 503, 504}
+_DOWNLOAD_RETRYABLE_STATUSES = _RETRYABLE_STATUSES | {408, 429, 520, 521, 522, 523, 524}
 _DOWNLOAD_SINGLE_READ_TIMEOUT = 60.0
 _CANCEL_POLL_INTERVAL = 0.25
 
@@ -301,6 +302,8 @@ class _BudgetedSocketReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer) -> int | None:
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
         if not _ACTIVE_CANCELS.get():
             self._sock.settimeout(_effective_timeout(self._timeout))
             return self._raw.readinto(buffer)
@@ -316,7 +319,8 @@ class _BudgetedSocketReader(io.RawIOBase):
                     raise TimeoutError("timed out")
             self._sock.settimeout(min(_effective_timeout(idle_remaining), _CANCEL_POLL_INTERVAL))
             try:
-                return self._raw.readinto(buffer)
+                # Poll the socket directly: SocketIO poisons itself permanently after its first timeout.
+                return self._sock.recv_into(buffer)
             except TimeoutError:
                 if _is_cancelled():
                     raise _DownloadCancelled()
@@ -325,6 +329,8 @@ class _BudgetedSocketReader(io.RawIOBase):
                     raise TimeoutError("R2 request time budget exhausted") from None
                 if idle_deadline is not None and idle_deadline <= time.monotonic():
                     raise
+            except BlockingIOError:
+                return None
 
     def close(self) -> None:
         self._raw.close()
@@ -431,8 +437,18 @@ def stream_file(path: str, chunk_size: int = 1024 * 1024) -> Iterable[bytes]:
 
 
 def file_sha256(path: str | bytes | os.PathLike[str]) -> str:
+    if not _ACTIVE_CANCELS.get():
+        with open(path, "rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+        while chunk := handle.read(4 * 1024 * 1024):
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            digest.update(chunk)
+    if _is_cancelled():
+        raise _DownloadCancelled()
+    return digest.hexdigest()
 
 
 def verify_remote_artifact(
@@ -596,7 +612,7 @@ def _download_single(
             # fetch again; a stored object that really differs fails the same way three times.
             retryable_error = error
         except R2RequestError as error:
-            if error.status not in _RETRYABLE_STATUSES:
+            if error.status not in _DOWNLOAD_RETRYABLE_STATUSES:
                 raise
             retryable_error = error
         except (OSError, http.client.HTTPException) as error:

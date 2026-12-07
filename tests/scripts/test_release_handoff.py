@@ -523,3 +523,65 @@ def test_fetch_cancels_unbudgeted_trickling_single_stream_sibling_on_failure(tmp
         assert not [p for p in dest.iterdir() if p.name.startswith(".")]
     finally:
         close()
+
+
+def test_fetch_completes_in_one_request_when_headers_and_body_pause_past_cancel_poll(tmp_path, monkeypatch, request):
+    import threading
+    from tests.scripts.test_release_r2 import _stalling_tcp_server
+
+    request.getfixturevalue("r2_server")
+    commit, tag = "a" * 40, "v1.2.3"
+    built = tmp_path / "built"
+    built.mkdir()
+    body = b"paused-but-healthy-payload" * 40
+    (built / "a-paused.msix").write_bytes(body)
+    (built / "b-fast.msix").write_bytes(b"fast-sibling")
+    handoff.stage(tag, commit, "win32-x64", built, ["*.msix"])
+
+    pause_s = r2._CANCEL_POLL_INTERVAL + 0.15
+    hits = [0]
+    lock = threading.Lock()
+
+    def pause_then_send(conn, release):
+        with lock:
+            hits[0] += 1
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        # Pause past one cancel poll before headers and again mid-body; must succeed on attempt 1.
+        if release.wait(pause_s):
+            return
+        half = len(body) // 2
+        header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        try:
+            conn.sendall(header + body[:half])
+            if release.wait(pause_s):
+                return
+            conn.sendall(body[half:])
+        except OSError:
+            return
+
+    port, _accepted, close = _stalling_tcp_server(pause_then_send)
+    real_connection = r2._connection
+
+    def route_paused(url, timeout):
+        if url.endswith("/a-paused.msix"):
+            return real_connection(
+                f"http://127.0.0.1:{port}/hermes-releases/releases/tag/{tag}/a-paused.msix",
+                timeout,
+            )
+        return real_connection(url, timeout)
+
+    monkeypatch.setattr(r2, "_connection", route_paused)
+    dest = tmp_path / "downloaded"
+    try:
+        handoff.fetch(tag, commit, ["win32-x64"], dest, ["*.msix"])
+        assert hits[0] == 1
+        assert (dest / "a-paused.msix").read_bytes() == body
+        assert (dest / "b-fast.msix").read_bytes() == b"fast-sibling"
+        assert (dest / "handoff-win32-x64.json").is_file()
+    finally:
+        close()

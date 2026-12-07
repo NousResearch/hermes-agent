@@ -128,17 +128,15 @@ def _fetch_chunk_zero(
     object_attempt: int,
     part_timeout: float,
     part_idle_timeout: float,
-    cancel: threading.Event | None = None,
 ) -> tuple[BinaryIO, Path] | None:
     """Probe bytes 0..part_size-1. Returns None on HTTP 200 so caller delegates to single-GET."""
     from . import r2
 
-    chunk_len = min(part_size, expected_size)
-    end = chunk_len - 1
+    end = part_size - 1
     range_header = f"bytes=0-{end}"
     write_lock = threading.Lock()
     for attempt in range(1, DOWNLOAD_PART_ATTEMPTS + 1):
-        if r2._is_cancelled(cancel):
+        if r2._is_cancelled():
             raise _DownloadCancelled()
         fresh = not (object_attempt == 1 and attempt == 1)
         output: BinaryIO | None = None
@@ -148,7 +146,7 @@ def _fetch_chunk_zero(
         try:
             # Acquire a process-wide slot before entering the per-part budget so queueing never
             # burns transfer time, and keep conn.close() inside the slot scope.
-            with _RANGED_SLOTS.slot(cancel), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+            with _RANGED_SLOTS.slot(), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                 conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
                 response: http.client.HTTPResponse | None = None
                 try:
@@ -170,8 +168,7 @@ def _fetch_chunk_zero(
                     temporary = Path(handle.name)
                     handle.truncate(expected_size)
                     _stream_range_into(
-                        response, handle, write_lock, start=0, expected_len=chunk_len,
-                        path=parsed_path, cancel=cancel,
+                        response, handle, write_lock, start=0, expected_len=part_size, path=parsed_path,
                     )
                     succeeded = True
                     return handle, temporary
@@ -180,7 +177,7 @@ def _fetch_chunk_zero(
         except _DownloadCancelled:
             raise
         except r2.R2RequestError as error:
-            if error.status not in r2._RETRYABLE_STATUSES:
+            if error.status not in r2._DOWNLOAD_RETRYABLE_STATUSES:
                 raise
             retryable_error = error
         except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
@@ -191,7 +188,7 @@ def _fetch_chunk_zero(
                     output.close()
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-        if r2._is_cancelled(cancel):
+        if r2._is_cancelled():
             raise _DownloadCancelled()
         if attempt == DOWNLOAD_PART_ATTEMPTS:
             raise retryable_error
@@ -200,8 +197,8 @@ def _fetch_chunk_zero(
             f"  ! {parsed_path} {range_header} attempt {attempt}/{DOWNLOAD_PART_ATTEMPTS} failed "
             f"({type(retryable_error).__name__}: {retryable_error}); retrying in {delay:.0f}s"
         )
-        if not r2._retry_sleep(delay, cancel=cancel):
-            if r2._is_cancelled(cancel):
+        if not r2._retry_sleep(delay):
+            if r2._is_cancelled():
                 raise _DownloadCancelled()
             raise retryable_error
     raise RuntimeError("unreachable")
@@ -254,7 +251,7 @@ def _fetch_part(
             except _DownloadCancelled:
                 raise
             except r2.R2RequestError as error:
-                if error.status not in r2._RETRYABLE_STATUSES:
+                if error.status not in r2._DOWNLOAD_RETRYABLE_STATUSES:
                     raise
                 retryable_error = error
             except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
@@ -292,8 +289,6 @@ def _download_remaining_parts(
     parent_cancels: tuple[threading.Event, ...] = (),
 ) -> None:
     offsets = range(part_size, expected_size, part_size)
-    if not offsets:
-        return
     write_lock = threading.Lock()
     cancel = threading.Event()
     pool = ThreadPoolExecutor(max_workers=min(max_workers, len(offsets)))

@@ -113,6 +113,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         item_id=((("channel", "id"),), (("ts",),)),
         summary={
             "from": (("username",), ("user",)),
+            "user_id": (("user",),),
             "channel": (("channel", "name"),),
             "text": (("text",),),
         },

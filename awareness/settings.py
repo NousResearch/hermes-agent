@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, time
-from typing import Any, Optional
+from typing import Any, Iterable
 
 from hermes_cli import config_defaults_awareness as defaults
 
@@ -72,9 +72,10 @@ class AwarenessSettings:
             return self.quiet_start <= clock < self.quiet_end
         return clock >= self.quiet_start or clock < self.quiet_end
 
-    def is_important(self, sender: Optional[str]) -> bool:
-        text = str(sender or "").lower()
-        return bool(text) and any(entry in text for entry in self.important_senders)
+    def is_important(self, sender_ids: Iterable[str]) -> bool:
+        """Exact, case-insensitive match of a parsed sender address or Slack user id; never a substring
+        or a display name (a sender writes those themselves)."""
+        return bool(set(self.important_senders) & {str(s).lower() for s in sender_ids})
 
     def digest_schedule(self) -> str:
         """The cron expression of the daily digest job."""

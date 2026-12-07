@@ -26,6 +26,7 @@ AWARENESS_DEFAULTS = {
     "max_triage_calls_per_day": MAX_TRIAGE_CALLS_PER_DAY,
     "digest_at": DIGEST_AT,
     "quiet_hours": {"start": QUIET_START, "end": QUIET_END},
-    # Senders (email addresses or names, case-insensitive) whose needs_now items skip quiet hours.
+    # Senders whose needs_now items skip quiet hours: exact email addresses or Slack user ids
+    # (case-insensitive). Display names never match: a sender writes their own.
     "important_senders": [],
 }

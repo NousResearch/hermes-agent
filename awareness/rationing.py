@@ -35,7 +35,7 @@ def _triaged(item: QueuedChange) -> datetime:
 def plan_wake(pending: Sequence[QueuedChange], *, now: datetime, settings: AwarenessSettings,
               wakes_today: int) -> WakePlan:
     quiet = settings.in_quiet_hours(now)
-    due = [item for item in pending if not quiet or settings.is_important(item.sender)]
+    due = [item for item in pending if not quiet or settings.is_important(item.sender_ids)]
     if not due:
         return WakePlan(waiting=len(pending))
     if now - min(_triaged(item) for item in due) < timedelta(minutes=settings.window_minutes):

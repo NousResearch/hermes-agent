@@ -108,3 +108,22 @@ def test_a_flood_costs_at_most_the_triage_call_limits(monkeypatch, wakes):
         pipeline.run_awareness_tick(now=now)
     assert len(calls) == 3  # the day's limit, however much more mail arrives
     assert queue.list_in_states(ChangeState.new, ChangeState.drained) == []
+
+
+def test_important_senders_match_the_address_never_the_display_name():
+    night = datetime(2026, 12, 7, 23, 30, tzinfo=UTC)
+    settings = AwarenessSettings.parse({"important_senders": ["Boss@Example.com", "U024BE7LH"], "window_minutes": 0,
+                                        "quiet_hours": {"start": "22:00", "end": "07:00"}})
+
+    def item(item_id: str, **summary: str) -> QueuedChange:
+        return QueuedChange(account="gmail", app="gmail", item_id=item_id, kind="email", summary=summary,
+                            received_at=night.isoformat(), source=ChangeSource.pull, state=ChangeState.wake,
+                            triaged_at=night.isoformat())
+
+    crafted = [item("a", **{"from": '"boss@example.com" <mallory@evil.example>'}),
+               item("b", **{"from": "Boss <boss@example.com.evil.example>"}),
+               item("c", **{"from": "boss@example.com via Mallory <mallory@evil.example>"}),
+               item("d", **{"from": "U024BE7LH", "user_id": "U999"})]
+    assert plan_wake(crafted, now=night, settings=settings, wakes_today=0).wake == ()
+    real = [item("e", **{"from": "The Boss <BOSS@example.com>"}), item("f", user_id="u024be7lh")]
+    assert [i.item_id for i in plan_wake(real, now=night, settings=settings, wakes_today=0).wake] == ["e", "f"]

@@ -13,6 +13,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from email.utils import parseaddr
 from enum import Enum
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
@@ -98,6 +99,20 @@ class QueuedChange:
     @property
     def sender(self) -> str:
         return self.summary.get("from") or self.summary.get("organizer") or self.summary.get("user") or ""
+
+    @property
+    def sender_ids(self) -> frozenset[str]:
+        """What identifies the sender for ``awareness.important_senders``: the parsed email address of
+        the sender or organizer, and a Slack user id. Never a display name: anyone can write one."""
+        ids: set[str] = set()
+        for raw in (self.summary.get("from"), self.summary.get("organizer")):
+            address = parseaddr(str(raw or ""))[1].strip().lower()
+            if address.count("@") == 1 and " " not in address:
+                ids.add(address)
+        user_id = str(self.summary.get("user_id") or "").strip().lower()
+        if user_id:
+            ids.add(user_id)
+        return frozenset(ids)
 
     @property
     def title(self) -> str:

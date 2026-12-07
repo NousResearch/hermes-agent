@@ -111,8 +111,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
 2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10), so a burst of
    20 emails is one wake, not 20.
 3. **Quiet hours.** During `awareness.quiet_hours` (default 22:00 to 07:00, your profile's timezone)
-   `needs_now` items keep waiting until the hours end, unless the sender matches an entry in
-   `awareness.important_senders`.
+   `needs_now` items keep waiting until the hours end, unless the sender is in
+   `awareness.important_senders`: an exact email address (the address in `From`, or a calendar
+   organizer's) or a Slack user id, case-insensitive. Display names never match, since a sender
+   writes their own (`"boss@example.com" <someone@else.example>` is not `boss@example.com`).
 4. **A daily cap.** At most `awareness.max_wakes_per_day` wakes (default 12) per local day. Past it,
    due items go to the digest, which says how many the cap held back.
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
@@ -143,7 +145,7 @@ awareness:
   max_triage_calls_per_day: 48   # per local day; the rest goes to the digest unsorted
   digest_at: "08:00"          # local time of the daily digest
   quiet_hours: {start: "22:00", end: "07:00"}   # equal start and end = no quiet hours
-  important_senders: []       # e.g. ["boss@example.com", "School"]: skip quiet hours
+  important_senders: []       # e.g. ["boss@example.com", "U024BE7LH"]: skip quiet hours
 auxiliary:
   awareness:                  # the triage + digest model (provider "auto" = your main model)
     provider: auto

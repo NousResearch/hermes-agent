@@ -18,8 +18,6 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
-import { cloudSignInRefusalOf } from '@/lib/browser-transport'
-import { announceCloudSignIn, cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
@@ -53,12 +51,14 @@ import {
   ACTIVE_GATEWAY_OPEN_WAIT_MS,
   clearSecondaryLivenessReprobe,
   clearTimer,
+  dialRoute,
   isLegacySecondary,
+  isOpen,
   joinedDialOpened,
   parksUntilSignIn,
   type Secondary
 } from '@/store/gateway-socket-entry'
-import { dismissNotification, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setConnection, setGatewayState } from '@/store/session'
@@ -75,22 +75,6 @@ export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 // handleGatewayEvent, so background sessions keep painting. Single-profile users
 // only ever have the primary, so their path is byte-for-byte unchanged.
 
-/** A dial's failure, with a Cloud machine's refused Nous login as the one typed refusal both shells
- *  share (Desktop's arrives as an IPC message); the user's own open (`userOpen`) offers its prompt. */
-function typedCloudSignInRefusal(error: unknown, userOpen: boolean): unknown {
-  const refusal = cloudSignInRefusalOf(error)
-
-  if (!refusal) {
-    return error
-  }
-
-  if (userOpen && !refusal.announced) {
-    announceCloudSignIn(refusal)
-  }
-
-  return refusal
-}
-
 const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
 
 // Dial intent callers attach to a user-initiated open. The canonical
@@ -99,10 +83,6 @@ const normKey = (profile: string | null | undefined): string => (profile ?? '').
 // Settings scopes and session creation pass so an explicit user gesture stays
 // distinguishable from ambient hydration at the call site.
 export type SpawnPriority = 'foreground' | 'background'
-
-// Read connection state through a call so TS control-flow analysis doesn't
-// narrow the getter to a constant across guards (it genuinely changes).
-const isOpen = (gateway: HermesGateway | null): boolean => gateway?.connectionState === 'open'
 
 // ── Secondary (pool) backends ──────────────────────────────────────────────
 // All mutable singletons live in one HMR-stable container (gateway-registry-state.ts).
@@ -619,11 +599,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const conn =
       entry.connectionId && desktop.getConnectionFor
         ? await withTimeout(
-            desktop
-              .getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
-              .catch(error => {
-                throw typedCloudSignInRefusal(error, wake)
-              }),
+            dialRoute(desktop.getConnectionFor, entry, wake),
             SOURCE_SWITCH_DIAL_TIMEOUT_MS,
             `Timed out connecting to profile "${entry.profile}"`
           )
@@ -663,11 +639,6 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     }
 
     entry.lastOpenedAt = Date.now()
-
-    if (entry.connectionId) {
-      dismissNotification(cloudSignInNoticeId(entry.connectionId))
-    }
-
     // A fresh socket owes nothing to a previous socket's missed pings.
     entry.livenessProbeFailures = 0
     clearSecondaryLivenessReprobe(entry)

@@ -366,6 +366,40 @@ class TestRateLimit:
         )
         assert good.status_code == 429
 
+    def test_loopback_login_is_never_rate_limited(self, pw_provider):
+        # This host's own fleet (MCP servers, CLI tools) shares the loopback
+        # bucket; the dashboard must never throttle local agents. A public
+        # peer on the same listener still gets the per-IP budget below.
+        clear_providers()
+        register_provider(pw_provider)
+        _reset_password_rate_limit()
+        prev = getattr(web_server.app.state, "auth_required", None)
+        web_server.app.state.auth_required = True
+        try:
+            local = TestClient(
+                web_server.app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)
+            )
+            for _ in range(25):
+                resp = local.post(
+                    "/auth/password-login",
+                    json={"provider": "testpw", "username": "admin", "password": "WRONG"},
+                )
+                assert resp.status_code == 401  # never 429, however many attempts
+            remote = TestClient(
+                web_server.app, base_url="http://example.test", client=("203.0.113.7", 50001)
+            )
+            last = None
+            for _ in range(15):
+                last = remote.post(
+                    "/auth/password-login",
+                    json={"provider": "testpw", "username": "admin", "password": "WRONG"},
+                )
+            assert last.status_code == 429  # public peers still throttled per-IP
+        finally:
+            clear_providers()
+            _reset_password_rate_limit()
+            web_server.app.state.auth_required = prev
+
     @pytest.mark.parametrize(
         "peer, forwarded_suffix",
         [("203.0.113.9", ""), ("127.0.0.1", ", 203.0.113.9"),

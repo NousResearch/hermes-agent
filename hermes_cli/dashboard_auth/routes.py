@@ -19,6 +19,7 @@ allowlists the public ones.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -507,6 +508,17 @@ async def auth_callback(
 _PW_RATE_MAX_ATTEMPTS = 10
 _PW_RATE_WINDOW_SEC = 60.0
 _PW_RATE_MAX_BUCKETS = 4096
+# Loopback peers (this host's own agents, MCP servers, CLI tools) share one bucket and are
+# trusted: the listener is not publicly reachable, so the fleet must never rate-limit itself.
+# A publicly exposed listener still throttles every non-loopback peer per-IP as before.
+_PW_RATE_LOOPBACK_EXEMPT = True
+
+
+def _is_loopback_ip(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return False
 _pw_attempts: OrderedDict[str, deque[float]] = OrderedDict()
 _pw_attempts_lock = threading.Lock()
 
@@ -530,6 +542,8 @@ def _password_rate_limited(ip: str) -> bool:
     now = time.monotonic()
     cutoff = now - _PW_RATE_WINDOW_SEC
     with _pw_attempts_lock:
+        if _PW_RATE_LOOPBACK_EXEMPT and _is_loopback_ip(ip or ""):
+            return False  # local fleet traffic: never throttle ourselves
         key = ip or "_unknown_"
         max_buckets = max(1, int(_PW_RATE_MAX_BUCKETS))
         if key not in _pw_attempts and len(_pw_attempts) >= max_buckets:

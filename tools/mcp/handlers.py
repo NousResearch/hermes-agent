@@ -684,6 +684,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
+        if (refusal := read_only_refusal(server_name, tool_name, trust_only=True)) is not None:
+            return refusal
         booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:

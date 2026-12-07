@@ -89,9 +89,15 @@ def read_only_call() -> Generator[None, None, None]:
         _READ_ONLY_CALL.reset(token)
 
 
-def read_only_refusal(server_name: str, tool_name: str) -> Optional[str]:
-    """The refusal for a read-only-only call to a tool the connected server does not mark read-only."""
-    if not _READ_ONLY_CALL.get() or classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY:
+def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False) -> Optional[str]:
+    """The refusal for a read-only-only call to a tool the server does not mark read-only, else None.
+    ``trust_only`` decides from the server's configured trust alone (no session needed), so an untrusted
+    server is refused before the trust gate asks for an approval that cannot make the call read-only."""
+    if not _READ_ONLY_CALL.get():
+        return None
+    allowed = (not _untrusted(server_name) if trust_only
+               else classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY)
+    if allowed:
         return None
     return tool_error(f"{server_name} {tool_name} is not marked read-only (no readOnlyHint: true, or the server is "
                       "trust: untrusted); only read-only tools run here.", **{READ_ONLY_REFUSED: True})

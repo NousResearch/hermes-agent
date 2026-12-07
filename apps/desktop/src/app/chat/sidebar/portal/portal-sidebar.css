@@ -1362,9 +1362,9 @@ button.portal-section-title:hover {
   vector-effect: non-scaling-stroke;
 }
 
-/* The SVG rule replaces the card's inset rule while it is painted: one 1px border, never two. */
+/* The SVG rule replaces the card's own rule while it is painted: one 1px border, never two. */
 .portal-sidebar [data-slot='agent-heading'][data-outline-visible] {
-  box-shadow: var(--portal-sidebar-agent-shadow);
+  outline-color: transparent;
 }
 
 /* The open card clears this inline pair when it settles; the animation itself owns them. */
@@ -1397,9 +1397,11 @@ button.portal-section-title:hover {
     var(--portal-sidebar-agent-pad-block) var(--portal-sidebar-agent-pad-start);
   border-radius: var(--portal-sidebar-agent-radius);
   background: var(--portal-agent-card-ground);
-  box-shadow:
-    inset 0 0 0 1px var(--portal-agent-card-rule),
-    var(--portal-sidebar-agent-shadow);
+  box-shadow: var(--portal-sidebar-agent-shadow);
+  /* The card's 1px rule (HADESK-554) is an inset outline: outlines paint above the card's content,
+     where an inset box-shadow paints under the CRT texture's ::before and vanishes. */
+  outline: 1px solid var(--portal-agent-card-rule);
+  outline-offset: -1px;
 }
 
 /* The CRT texture (Nous / Wallpaper / CRT / Dark, 16292:15600) dodges into the card's fill at
@@ -1751,7 +1753,8 @@ button.portal-section-title:hover {
     transition:
       background-color var(--portal-motion-fast) var(--portal-ease),
       box-shadow var(--portal-motion-fast) var(--portal-ease),
-      color var(--portal-motion-fast) var(--portal-ease);
+      color var(--portal-motion-fast) var(--portal-ease),
+      outline-color var(--portal-motion-fast) var(--portal-ease);
   }
 }
 

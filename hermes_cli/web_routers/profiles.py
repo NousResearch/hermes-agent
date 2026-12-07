@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -467,6 +468,33 @@ def _csv_list(value: Optional[str]) -> list[str]:
     return [s.strip() for s in (value or "").split(",") if s.strip()]
 
 
+@dataclass(frozen=True)
+class _ListRowFilter:
+    """Row predicates a client would otherwise apply over EVERY page (#165272): Desktop's History
+    search (``search`` in a row's title, first-message preview or id, case-insensitive) and its
+    clean-up dry run (``active_before``: last activity before that epoch; ``max_messages``). While
+    one is set the profile is read once and matched here, ``total`` counts the matches, and the
+    archived view is a predicate (a pinned back-fill row outside it is not a match)."""
+
+    archived: str
+    search: str = ""
+    active_before: Optional[float] = None
+    max_messages: Optional[int] = None
+
+    @property
+    def active(self) -> bool:
+        return bool(self.search) or self.active_before is not None or self.max_messages is not None
+
+    def matches(self, row: dict[str, Any]) -> bool:
+        if self.archived != "include" and bool(row.get("archived")) != (self.archived == "only"):
+            return False
+        haystack = f"{row.get('title') or ''}\n{row.get('preview') or ''}\n{row.get('id') or ''}".lower()
+        last_active = row.get("last_active") or row.get("started_at") or 0
+        return ((not self.search or self.search in haystack)
+                and (self.active_before is None or 0 < last_active < self.active_before)
+                and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages))
+
+
 @sessions_router.get("/api/profiles/sessions")
 def get_profiles_sessions(
     request: Request,
@@ -475,11 +503,13 @@ def get_profiles_sessions(
     # over-fetches ``limit + offset``.
     limit: int = Query(20, ge=0, le=500), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "recent", profile: str = "all",
-    source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False):
+    source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
+    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0)):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
-    projection as ``/api/sessions``.
+    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` filter
+    rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -504,6 +534,8 @@ def get_profiles_sessions(
     # Otherwise page 3 of a 577-row profile is permanently empty even though ``total``
     # reports the remaining rows.
     per_profile = limit + offset
+    row_filter = _ListRowFilter(archived=archived, search=(search or "").strip().lower(),
+                                active_before=active_before, max_messages=max_messages)
 
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
@@ -516,9 +548,15 @@ def get_profiles_sessions(
                 exclude_sources=filters["exclude_sources"])
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
             rows = _session_rows(
-                store, limit=per_profile, offset=0, order_by_last_active=order == "recent",
+                store, limit=None if row_filter.active else per_profile, offset=0,
+                order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
+            if row_filter.active:
+                rows = [row for row in rows if row_filter.matches(row)]
+                totals[name] = len(rows)
+                merged.extend(_tag_rows(rows, name, now))
+                return
             sources_in = [filters["source"]] if filters["source"] else (filters["sources"] or [])
             totals[name] = store.sessions.count_sessions(SessionCountQuery(
                 sources=tuple(sources_in) or None, exclude_sources=tuple(exclude or ()),
@@ -529,7 +567,7 @@ def get_profiles_sessions(
 
     sort_key = "last_active" if order == "recent" else "started_at"
     merged.sort(key=lambda s: s.get(sort_key) or s.get("started_at") or 0, reverse=True)
-    if archived == "only":
+    if archived == "only" and not row_filter.active:
         # Pinned live chats back-fill this view, but cannot consume positions
         # in its archived-only cursor (whose total counts only archived rows).
         window = _pinned_window([s for s in merged if s.get("archived")], offset, limit)
@@ -547,7 +585,8 @@ def get_profiles_sessions(
         request,
         {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
          "limit": limit, "offset": offset, "errors": errors,
-         "storage": _corrupt_profile_stores(targets)})
+         "storage": _corrupt_profile_stores(targets),
+         **({"search": row_filter.search} if row_filter.search else {})})
 
 
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)

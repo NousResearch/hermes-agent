@@ -14,9 +14,10 @@ import type * as HistoryData from './history-data'
 import { deleteHistorySelection, mutateHistorySession, previewHistoryCleanup } from './history-data'
 import { HistoryCleanupDialog } from './history-dialogs'
 
-const { requests, pageMessageCount } = vi.hoisted(() => ({
-  requests: [] as { offset: number; filters: HistoryData.HistoryFilters }[],
-  pageMessageCount: { value: 0 }
+const { requests, pageMessageCount, serverSearch } = vi.hoisted(() => ({
+  requests: [] as { offset: number; filters: HistoryData.HistoryFilters; search?: string }[],
+  pageMessageCount: { value: 0 },
+  serverSearch: { value: false }
 }))
 vi.mock('../open-session', () => ({ openSession: vi.fn() }))
 vi.mock('./history-data', async importOriginal => ({
@@ -25,8 +26,26 @@ vi.mock('./history-data', async importOriginal => ({
   previewHistoryCleanup: vi.fn(),
   deleteHistorySelection: vi.fn(),
   mutateHistorySession: vi.fn(),
-  getHistoryPage: async (_owner: unknown, filters: HistoryData.HistoryFilters, offset = 0) => {
-    requests.push({ filters, offset })
+  getHistoryPage: async (
+    _owner: unknown,
+    filters: HistoryData.HistoryFilters,
+    offset = 0,
+    scope: HistoryData.HistoryPageScope = {}
+  ) => {
+    requests.push({ filters, offset, search: scope.search })
+
+    if (serverSearch.value && scope.search) {
+      const search = scope.search.toLowerCase()
+      const id = Number(search.replace(/\D/g, ''))
+
+      return {
+        limit: 25,
+        offset,
+        total: 1,
+        search,
+        sessions: [makeSessionInfo({ id: `history-${id}`, title: `History entry ${id}`, source: 'desktop' })]
+      }
+    }
 
     if (filters.archived === 'only') {
       return {
@@ -89,6 +108,7 @@ afterEach(() => {
   $activeGatewayProfile.set('default')
   requests.length = 0
   pageMessageCount.value = 0
+  serverSearch.value = false
   vi.mocked(openSession).mockReset()
   vi.mocked(previewHistoryCleanup).mockReset()
   vi.mocked(deleteHistorySelection).mockReset()
@@ -136,6 +156,21 @@ it('searches the remaining pages instead of calling a loaded-subset miss empty h
   await screen.findByText('History entry 500', {}, { timeout: 15_000 })
   expect(screen.queryByText('History entry 24')).toBeNull()
 }, 20_000)
+
+it('asks the server for a search once instead of reading every page when it matches server-side', async () => {
+  serverSearch.value = true
+  renderHistory()
+  await screen.findByText('History entry 24')
+  fireEvent.change(screen.getByRole('textbox', { name: /Search .* chats/ }), {
+    target: { value: 'History entry 500' }
+  })
+  await screen.findByText('History entry 500')
+  expect(screen.queryByText('History entry 24')).toBeNull()
+  expect(requests).toEqual([
+    expect.objectContaining({ offset: 0, search: '' }),
+    expect.objectContaining({ offset: 0, search: 'History entry 500' })
+  ])
+})
 
 it('filters with Show instead of the old chips, without exposing canonical chats', async () => {
   renderHistory()

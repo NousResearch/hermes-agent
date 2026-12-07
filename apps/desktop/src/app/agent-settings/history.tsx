@@ -1,10 +1,11 @@
 import './history.css'
 
-import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type InfiniteData, keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
+import { useDebounced } from '@/app/hooks/use-debounced'
 import { ActionsMenu, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -100,11 +101,16 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
 
   const historyKey = [...agentSettingsKey(owner), 'history']
 
+  // The server matches the search (#165272); typing narrows the loaded rows at once, and the
+  // settled term asks for its matches, keeping the last answer on screen meanwhile.
+  const searched = useDebounced(search.trim(), 250)
+
   const recent = useInfiniteQuery({
-    queryKey: [...historyKey, filters.source, filters.archived],
+    queryKey: [...historyKey, filters.source, filters.archived, searched],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => getHistoryPage(owner, filters, pageParam),
-    getNextPageParam: nextHistoryOffset
+    queryFn: ({ pageParam }) => getHistoryPage(owner, filters, pageParam, { search: searched }),
+    getNextPageParam: nextHistoryOffset,
+    placeholderData: keepPreviousData
   })
 
   const running = useQuery({
@@ -122,13 +128,15 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
   )
 
   const selectedRows = rows.filter(row => selected.has(row.id))
-  const { hasNextPage, isFetching, isError, fetchNextPage } = recent
+  const { hasNextPage, isFetching, isError, fetchNextPage, isPlaceholderData } = recent
+  // A server that predates server-side search answers every row; only then does a search walk the pages.
+  const unsearched = Boolean(searched) && recent.data !== undefined && recent.data.pages[0]?.search === undefined
 
   useEffect(() => {
-    if (search.trim() && hasNextPage && !isFetching && !isError && !busy) {
+    if (unsearched && hasNextPage && !isFetching && !isError && !isPlaceholderData && !busy) {
       void fetchNextPage()
     }
-  }, [search, hasNextPage, isFetching, isError, fetchNextPage, busy, recent.data?.pages.length])
+  }, [unsearched, hasNextPage, isFetching, isError, isPlaceholderData, fetchNextPage, busy, recent.data?.pages.length])
 
   // Enter Select puts focus on the first checkbox; Esc leaves the mode entirely.
   useEffect(() => {
@@ -269,7 +277,8 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
     void client.invalidateQueries({ queryKey: [...agentSettingsKey(owner), 'recent'] })
   }
 
-  const empty = rows.filter(row => row.message_count === 0).length
+  // The clean-up this line opens never deletes a pinned chat, so it never counts one.
+  const empty = rows.filter(row => row.message_count === 0 && !row.pinned).length
   const toggleSelection = (row: SessionInfo) =>
     setSelected(previous => {
       const next = new Set(previous)

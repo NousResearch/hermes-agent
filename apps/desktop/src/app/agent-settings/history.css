@@ -514,9 +514,11 @@
   max-width: none;
   max-height: calc(100dvh - var(--titlebar-height));
   transform: none;
-  /* Flush to the window edge: a docked full-bleed sheet, never a floating card. */
+  /* Flush to the window edge: a docked full-bleed sheet, never a floating card, so it casts none of
+     the floating dialog's shadow either; its leading 1px rule is its only edge. */
   border-radius: 0;
   border-width: 0 0 0 1px;
+  box-shadow: none;
 }
 :root[data-shell='portal'] .agent-history-cleanup-dialog[data-slot='dialog-content'] {
   width: min(640px, calc(100vw - 32px));

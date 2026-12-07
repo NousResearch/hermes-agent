@@ -1,5 +1,8 @@
 """A cron run whose every tool call was refused is booked as a failure (#135544)."""
 import json
+import sys
+import types
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -47,7 +50,6 @@ def test_only_an_all_refused_turn_fails_the_run(outcomes, answer, refused):
 
 def test_a_refused_run_keeps_its_token_usage_in_the_audit_row(tmp_path, monkeypatch, cron_owner):
     """The refusal verdict fails the run after the model answered; the tokens it spent stay booked."""
-    import run_agent
     from cron.jobs import create_job
 
     home = tmp_path / ".hermes"
@@ -63,7 +65,12 @@ def test_a_refused_run_keeps_its_token_usage_in_the_audit_row(tmp_path, monkeypa
         def run_conversation(self, *args, **kwargs):
             return refused
 
-    monkeypatch.setattr(run_agent, "AIAgent", Agent)
+    monkeypatch.setitem(sys.modules, "run_agent", types.SimpleNamespace(AIAgent=Agent))
+    monkeypatch.setitem(
+        sys.modules,
+        "gateway.run",
+        types.SimpleNamespace(_profile_runtime_scope=lambda *_args, **_kwargs: nullcontext()),
+    )
     monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider",
                         lambda **kwargs: {"provider": "openai", "api_key": "fixture"})
     ok, _output, _final, error = s.run_job(create_job(prompt="tidy the repo", schedule="0 8 * * *"))

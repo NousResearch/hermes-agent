@@ -1235,14 +1235,11 @@ def _utcnow_iso_ms() -> str:
 
 
 def _write_usage_audit(record: dict) -> None:
-    """Append one JSONL line to cron/usage_audit.jsonl. NEVER raises — a logger bug must not
-    break cron jobs (the whole write is inside one try)."""
+    """Append through the common locked JSONL writer; telemetry never breaks a cron fire."""
     try:
-        path = _usage_audit_path()
-        _ensure_cron_dir(path.parent)
-        line = json.dumps(record, ensure_ascii=False)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        from agent.usage_audit import append_usage_audit
+
+        append_usage_audit(_usage_audit_path(), record)
     except Exception as e:
         logger.warning("usage_audit write failed: %s", e)
 
@@ -2386,6 +2383,8 @@ def _write_usage_suppression(job: dict, job_id: str, reason: str) -> None:
         "ts": _utcnow_iso_ms(),
         "entry_type": "suppression",
         "job_id": job_id,
+        "fire_id": job.get("execution_id"),
+        "attribution": "none",
         "provider": "none",
         "model": None,
         "auth_mode": "none",
@@ -2430,7 +2429,10 @@ class _FireAudit:
             if credential_id
             else "unavailable"
         )
-        provider = safe_provider(getattr(self.agent, "provider", None))
+        non_attributable_moa_aggregate = bool(
+            getattr(self.agent, "_usage_audit_has_moa_aggregate", False))
+        provider = None if non_attributable_moa_aggregate else safe_provider(
+            getattr(self.agent, "provider", None))
         auth_type = str(
             getattr(pool_entry, "auth_type", "")
             or getattr(pool_entry, "auth_mode", "")
@@ -2444,6 +2446,7 @@ class _FireAudit:
         outcome = "unavailable" if error_code == 429 else ("failed" if error else "success")
         _write_usage_audit({
             "entry_type": "fire_summary",
+            "attribution": "non_attributable_moa_aggregate" if non_attributable_moa_aggregate else "route",
             "provider": provider,
             "auth_mode": auth_mode,
             "credential_label": credential_label,
@@ -2461,7 +2464,7 @@ class _FireAudit:
             "total_tokens": result.get("total_tokens"),
             "response_silent": bool(result.get("response_silent")),
             "deliver_target": self.job.get("deliver"),
-            "model": self.model or None,
+            "model": None if non_attributable_moa_aggregate else (getattr(self.agent, "model", None) or self.model or None),
             "duration_ms": int((time.monotonic() - self.t_start) * 1000),
             "error": ("rate_limited" if error_code == 429 else ("failed" if error else None))})
 
@@ -2537,6 +2540,7 @@ def run_job(
         agent._usage_audit_job_id = job_id
         agent._usage_audit_job_name = job_name
         _audit = _FireAudit(job, job_id, model, agent)
+        agent._usage_audit_fire_id = _audit.fire_id
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,

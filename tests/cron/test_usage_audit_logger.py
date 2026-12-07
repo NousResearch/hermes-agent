@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -90,6 +91,16 @@ class TestWriteUsageAudit:
         assert target.exists() and target.is_dir()
         assert (target / "usage_audit.jsonl").exists()
 
+    def test_repairs_existing_audit_file_to_owner_only_permissions(self, tmp_hermes_home):
+        path = scheduler._usage_audit_path()
+        path.parent.mkdir(parents=True)
+        path.write_text("old\n", encoding="utf-8")
+        path.chmod(0o644)
+
+        scheduler._write_usage_audit({"i": 1})
+
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
     def test_appends_multiple_records(self, tmp_hermes_home):
         scheduler._write_usage_audit({"i": 1})
         scheduler._write_usage_audit({"i": 2})
@@ -102,3 +113,34 @@ class TestWriteUsageAudit:
         scheduler._write_usage_audit({"job_id": "한글", "model": "gemma"})
         text = scheduler._usage_audit_path().read_text(encoding="utf-8")
         assert "한글" in text
+
+
+def test_fire_summary_preserves_error_and_correlates_with_its_invocations(tmp_hermes_home, monkeypatch):
+    """Errors remain diagnostically useful and the stable fire id joins summary/invocation rows."""
+    from types import SimpleNamespace
+
+    agent = SimpleNamespace(
+        provider="openai",
+        model="gpt-test",
+        auth_mode="api_key",
+        _credential_pool=None,
+        _credential_pool_entry_id=None,
+        _fallback_activated=False,
+        _primary_runtime={},
+    )
+    audit = scheduler._FireAudit({"id": "job-1", "name": "Secret job name", "prompt": "secret prompt"},
+                                 "job-1", "gpt-test", agent)
+    agent._usage_audit_job_id = "job-1"
+    agent._usage_audit_fire_id = audit.fire_id
+    from agent import usage_audit
+    monkeypatch.setattr(usage_audit, "_usage_audit_path", scheduler._usage_audit_path)
+    usage_audit.write_invocation_audit(agent, prompt_tokens=2, completion_tokens=3, total_tokens=5)
+    audit.write({"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}, "HTTP 429: quota exhausted")
+
+    rows = _read_jsonl(scheduler._usage_audit_path())
+    invocation, row = rows
+    assert {invocation["fire_id"], row["fire_id"]} == {agent._usage_audit_fire_id}
+    assert row["error"] == "HTTP 429: quota exhausted"
+    assert row["error_code"] == 429
+    assert "Secret job name" not in scheduler._usage_audit_path().read_text(encoding="utf-8")
+    assert "secret prompt" not in scheduler._usage_audit_path().read_text(encoding="utf-8")

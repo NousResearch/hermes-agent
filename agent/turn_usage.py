@@ -103,14 +103,17 @@ def _loop_mod():
 def _fold_moa_usage(agent, canonical_usage):
     """MoA: fold advisor fan-out usage into REPORTED token counts (only aggregator usage is
     returned, so advisor spend would be invisible) and flush the full-turn trace when
-    ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost)``."""
+    ``moa.save_traces`` is on. Returns ``(client, canonical_usage, advisor_cost,
+    has_folded_advisor_usage)``."""
     _moa_ref_cost = None
+    _has_folded_advisor_usage = False
     _moa_client = getattr(agent, "client", None)
     if _moa_client is not None and hasattr(_moa_client, "consume_reference_usage"):
         try:
             _ref_usage, _moa_ref_cost = _moa_client.consume_reference_usage()
             if _ref_usage is not None:
                 canonical_usage = canonical_usage + _ref_usage
+                _has_folded_advisor_usage = True
         except Exception as _moa_acct_exc:  # pragma: no cover - defensive
             logger.debug("MoA reference usage accounting failed: %s", _moa_acct_exc)
     if _moa_client is not None and hasattr(_moa_client, "consume_and_save_trace"):
@@ -122,7 +125,7 @@ def _fold_moa_usage(agent, canonical_usage):
             )
         except Exception as _moa_trace_exc:  # pragma: no cover - defensive
             logger.debug("MoA trace flush failed: %s", _moa_trace_exc)
-    return _moa_client, canonical_usage, _moa_ref_cost
+    return _moa_client, canonical_usage, _moa_ref_cost, _has_folded_advisor_usage
 
 
 def _with_declared_write_tier(usage: Any, event: Any) -> Any:
@@ -175,7 +178,8 @@ def record_response_usage(
     # Aggregator-only usage kept for pricing: advisor tokens are priced at each advisor's
     # OWN model rate and added as dollars below.
     aggregator_usage = canonical_usage
-    _moa_client, canonical_usage, _moa_ref_cost = _fold_moa_usage(agent, canonical_usage)
+    _moa_client, canonical_usage, _moa_ref_cost, _has_folded_moa_advisor_usage = _fold_moa_usage(
+        agent, canonical_usage)
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens
@@ -197,61 +201,19 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
-    # Per-call attribution must happen here, before a later turn rotates the
-    # credential/provider and makes fire-level totals ambiguous.
-    from cron.scheduler import _utcnow_iso_ms, _write_usage_audit
-
-    def _audit_id(value, fallback="unknown"):
-        text = str(value or "").strip()
-        return text if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", text) else fallback
-
-    def _safe_provider(value):
-        text = str(value or "").strip().casefold()
-        allowed = {
-            "openai-codex", "anthropic", "claude-oauth", "openai",
-            "deepseek", "openrouter", "local", "nous",
-        }
-        return text if text in allowed else "unknown"
-
-    _pool = getattr(agent, "_credential_pool", None)
-    _credential_id = getattr(agent, "_credential_pool_entry_id", None)
+    # Per-call attribution happens before a later turn rotates the credential/provider.
+    # It is telemetry-only: a local audit failure cannot invalidate a received response.
     try:
-        _entries = _pool.entries() if _pool is not None and callable(getattr(_pool, "entries", None)) else []
-        _entry = next((entry for entry in _entries if entry.id == _credential_id), None)
-    except Exception as _audit_exc:
-        logger.warning("usage_audit credential lookup failed: %s", type(_audit_exc).__name__)
-        _entry = None
-    _credential_label = (
-        "credential-" + uuid.uuid5(uuid.NAMESPACE_URL, str(_credential_id)).hex[:12]
-        if _credential_id else "unavailable"
-    )
-    _auth_type = str(
-        getattr(_entry, "auth_type", "")
-        or getattr(_entry, "auth_mode", "")
-        or getattr(agent, "auth_mode", "")
-    ).casefold()
-    _auth_mode = "oauth" if "oauth" in _auth_type else ("api_key" if _auth_type else "unknown")
-    _fallback_used = bool(getattr(agent, "_fallback_activated", False))
-    _primary = getattr(agent, "_primary_runtime", None) or {}
-    _write_usage_audit({
-        "ts": _utcnow_iso_ms(),
-        "entry_type": "invocation",
-        "job_id": _audit_id(getattr(agent, "_usage_audit_job_id", None)),
-        "job_name": str(getattr(agent, "_usage_audit_job_name", ""))[:160],
-        "provider": _safe_provider(getattr(agent, "provider", None)),
-        "auth_mode": _auth_mode,
-        "model": _audit_id(getattr(agent, "model", None)),
-        "credential_label": _credential_label,
-        "routing_step": "fallback" if _fallback_used else "primary",
-        "fallback_from": _safe_provider(_primary.get("provider")) if _fallback_used else None,
-        "fallback_route": _safe_provider(getattr(agent, "provider", None)) if _fallback_used else None,
-        "decision": "executed",
-        "decision_reason": "provider_fallback" if _fallback_used else "primary_route",
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-        "outcome": "success",
-    })
+        from agent import usage_audit
+        usage_audit.write_invocation_audit(
+            agent,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            non_attributable_moa_aggregate=_has_folded_moa_advisor_usage,
+        )
+    except Exception as audit_exc:
+        logger.warning("usage_audit invocation failed: %s", audit_exc)
 
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.
@@ -291,6 +253,10 @@ def record_response_usage(
 
     # Stash canonical usage for on_turn_complete(); keep the latest call's.
     agent._last_turn_usage = dict(usage_dict)
+    if _has_folded_moa_advisor_usage:
+        # The cron fire summary receives folded turn totals, so it must not assign them
+        # to the virtual aggregator route either.
+        agent._usage_audit_has_moa_aggregate = True
     # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
     # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
     agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)

@@ -55,12 +55,19 @@ export async function redialParkedCloudWindowMachine(): Promise<void> {
   const deadline = Date.now() + CLOUD_WAKE_TIMEOUT_MS
 
   const reach = async () => {
-    while ($gatewayState.get() !== 'open' && !cloudSignInRefusedHere(row.id) && Date.now() < deadline) {
+    // The user moving the window to another machine ends this ask: it never reaches the new one.
+    const stillHere = () => windowCloudRow()?.id === row.id
+
+    while (stillHere() && $gatewayState.get() !== 'open' && !cloudSignInRefusedHere(row.id) && Date.now() < deadline) {
       if ($gatewayState.get() !== 'connecting') {
         await reconnectGateway()
       }
 
       await settledWithin(deadline - Date.now())
+
+      if (!stillHere()) {
+        return
+      }
 
       const failure = cloudDialFailure(row.id)
 

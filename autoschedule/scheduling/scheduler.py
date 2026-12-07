@@ -158,7 +158,11 @@ class AutoScheduleScheduler:
         last_planning = 0
 
         while self._running and not self._shutdown_event.is_set():
-            now = time.time()
+            # Both interval comparisons measure elapsed time, never a
+            # stamp: an NTP step backwards would read the interval
+            # negative and defer discovery/planning until wall-clock
+            # caught up. monotonic cannot step.
+            now = time.monotonic()
 
             # Check if scan is due
             if now - last_scan >= self.config.scan_interval_minutes * 60:

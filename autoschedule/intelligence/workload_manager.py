@@ -43,7 +43,9 @@ class WorkloadManager:
         self._jobs: dict[str, ScheduledJob] = {}
         self._project_job_counts: dict[str, int] = {}
         self._lock = threading.RLock()
-        self._last_rebalance = time.time()
+        # Monotonic reading: the pair with rebalance_workload()'s `now`
+        # measures an interval, and time.time() can step backwards.
+        self._last_rebalance = time.monotonic()
 
     def register_agent(self, agent: AgentProfile) -> None:
         """Register an agent."""
@@ -230,7 +232,8 @@ class WorkloadManager:
     def rebalance_workload(self) -> dict[str, Any]:
         """Rebalance workload across agents."""
         with self._lock:
-            now = time.time()
+            # Measured interval (too soon / due), not a stored instant.
+            now = time.monotonic()
             if (
                 now - self._last_rebalance
                 < self.config.workload_rebalance_interval_seconds

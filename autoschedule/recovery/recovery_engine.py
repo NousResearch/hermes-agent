@@ -227,7 +227,9 @@ class RecoveryEngine:
 
         cb = self._circuit_breakers[key]
         cb["count"] += 1
-        cb["last_failure"] = datetime.now()
+        # Internal state, read back only as an elapsed interval by
+        # is_circuit_open: monotonic at both ends.
+        cb["last_failure"] = time.monotonic()
 
         if cb["count"] >= self.config.circuit_breaker_threshold:
             cb["open"] = True
@@ -242,7 +244,7 @@ class RecoveryEngine:
 
         # Check if timeout has passed
         if cb["last_failure"]:
-            elapsed = (datetime.now() - cb["last_failure"]).total_seconds()
+            elapsed = time.monotonic() - cb["last_failure"]
             if elapsed > self.config.circuit_breaker_timeout_seconds:
                 cb["open"] = False
                 cb["count"] = 0

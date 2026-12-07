@@ -6,7 +6,7 @@ guard the live queue depends on when a job keeps failing.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import time
 
 from autoschedule.models import (
     ExecutionPlan,
@@ -184,10 +184,12 @@ def test_open_circuit_breaker_closes_after_timeout():
     assert engine.is_circuit_open("project_1", FC.PROVIDER_FAILURE) is True
 
     # Simulate the timeout having passed by rewinding the recorded failure.
+    # MEASURED: last_failure is a monotonic READING — an internal interval
+    # base read back only by is_circuit_open's elapsed check, never a display
+    # stamp — so the rewind rewinds that base. A wall-clock datetime here no
+    # longer composes with the elapsed computation.
     key = "project_1:provider_failure"
-    engine._circuit_breakers[key]["last_failure"] = datetime.now() - timedelta(
-        seconds=301
-    )
+    engine._circuit_breakers[key]["last_failure"] = time.monotonic() - 301
 
     assert engine.is_circuit_open("project_1", FC.PROVIDER_FAILURE) is False
 

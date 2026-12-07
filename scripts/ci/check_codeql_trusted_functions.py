@@ -115,6 +115,11 @@ def _find(tree: ast.Module, name: str) -> ast.stmt | None:
     return None
 
 
+def _char_col(line: str, byte_col: int) -> int:
+    """The character index of an AST column, which counts UTF-8 bytes."""
+    return len(line.encode("utf-8")[:byte_col].decode("utf-8", errors="ignore"))
+
+
 def code_hash(source: str, name: str) -> str | None:
     """sha256 of ``name``'s code in ``source``: no docstring, comments or blank lines.
 
@@ -124,11 +129,9 @@ def code_hash(source: str, name: str) -> str | None:
     if node is None:
         return None
     first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
-    skip: set[int] = set()
     body = getattr(node, "body", None)
-    if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
-            and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-        skip.update(range(body[0].lineno, (body[0].end_lineno or body[0].lineno) + 1))
+    doc = body[0] if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+        and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str) else None
     comment_at = {
         token.start[0]: token.start[1]
         for token in tokenize.generate_tokens(io.StringIO(source).readline)
@@ -136,11 +139,16 @@ def code_hash(source: str, name: str) -> str | None:
     }
     kept = []
     for number, line in enumerate(source.splitlines()[first - 1:node.end_lineno], start=first):
-        if number in comment_at:
-            line = line[:comment_at[number]]
-        if number in skip or not line.strip():
+        text = line[:comment_at[number]] if number in comment_at else line
+        if doc is not None and doc.lineno <= number <= (doc.end_lineno or doc.lineno):
+            # Drop only the docstring's own span: code sharing its first or last line
+            # (``"""doc"""; return value``) still runs, so it stays in the hash.
+            start = _char_col(line, doc.col_offset) if number == doc.lineno else 0
+            end = _char_col(line, doc.end_col_offset or 0) if number == doc.end_lineno else len(line)
+            text = text[:start] + text[end:]
+        if not text.strip():
             continue
-        kept.append(line.rstrip())
+        kept.append(text.rstrip())
     return hashlib.sha256("\n".join(kept).encode("utf-8")).hexdigest()
 
 

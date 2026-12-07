@@ -150,7 +150,7 @@ def check(name):
 
 
 def test_pin_hash_ignores_comments_docstrings_and_blank_lines() -> None:
-    edited = SOURCE.replace('"""Validate a name."""', '"""Validate.\n\n    Longer text.\n    """') \
+    edited = SOURCE.replace('"""Validate a name."""', '"""Validate ünïcode.\n\n    Longer text.\n    """') \
         .replace("    # reject anything else\n", "").replace("\n    return name", "    return name") \
         .replace("  # anchored", "")
     assert pins.code_hash(SOURCE, "check") == pins.code_hash(edited, "check")
@@ -162,10 +162,17 @@ def test_pin_hash_ignores_comments_docstrings_and_blank_lines() -> None:
     ("        raise ValueError(name)\n", "        pass\n", "check"),
     ("@decorator\n", "", "check"),
     (r"^[a-z]+$", r"[a-z]+", "PATTERN"),
+    # Code that shares a line with the docstring runs; only the docstring itself is ignored.
+    ('"""Validate a name."""', '"""Validate a name."""; return name', "check"),
 ])
 def test_pin_hash_changes_when_the_code_does(old: str, new: str, name: str) -> None:
     assert old in SOURCE
     assert pins.code_hash(SOURCE, name) != pins.code_hash(SOURCE.replace(old, new), name)
+
+
+def test_pin_hash_keeps_a_one_line_function_around_its_docstring() -> None:
+    assert pins.code_hash('def g(x): "Doc."; return x\n', "g") != pins.code_hash('def g(x): "Doc."; return 1\n', "g")
+    assert pins.code_hash('def g(x): "Doc."; return x\n', "g") == pins.code_hash('def g(x): "Other."; return x\n', "g")
 
 
 def test_pin_check_reports_changed_and_missing_then_update_repins(tmp_path: Path, capsys) -> None:

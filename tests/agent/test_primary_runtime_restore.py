@@ -635,6 +635,37 @@ class TestTryRecoverPrimaryTransport:
         error = _make_wrapped_transport_error(getattr(httpx, inner), timeout=inner.endswith("Timeout"))
         assert rebuild_primary_before_fallback(agent, error) is rebuild
 
+    @pytest.mark.parametrize("fallback_activates,rebuilt,action", [(True, 0, "break"), (False, 1, "continue")])
+    def test_deferred_rebuild_still_runs_when_no_fallback_activates(self, fallback_activates, rebuilt, action):
+        """A connect failure defers the rebuild to the pending chain, but when every entry is skipped
+        (credentials cooling down) the primary's one rebuild-and-retry is still owed."""
+        import httpx
+        from types import SimpleNamespace
+        from agent.error_classifier import ClassifiedError, FailoverReason
+        from agent.turn_api_error import settle_unrecovered_error
+
+        calls = []
+        agent = MagicMock(log_prefix="", _fallback_index=0, _fallback_activated=False)
+        agent._has_pending_fallback.return_value = True
+        agent._try_activate_fallback.return_value = fallback_activates
+        agent._try_recover_primary_transport.side_effect = lambda *a, **k: calls.append(1) or True
+        retry = SimpleNamespace(primary_recovery_attempted=False, has_retried_429=False,
+                                restart_with_redirected_messages=False)
+        classified = ClassifiedError(reason=FailoverReason.timeout, retryable=True)
+        with patch("agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt), \
+                patch("agent.turn_recovery_autorecover.auto_recover_after_exhaustion", lambda *a, **k: None), \
+                patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), \
+                patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"terminal": True}):
+            verdict = settle_unrecovered_error(
+                agent, api_error=_make_wrapped_transport_error(httpx.ConnectError), classified=classified,
+                _retry=retry, status_code=None, error_msg="Connection error.", is_context_length_error=False,
+                is_rate_limited=False, _is_zai_coding_overload=False, _provider="custom", _base="http://127.0.0.1:9/v1",
+                _model="m", messages=[], api_messages=[], api_kwargs={}, active_system_prompt="",
+                conversation_history=None, approx_tokens=10, retry_count=3, max_retries=3, compression_attempts=0,
+                api_call_count=1,
+            )
+        assert (len(calls), verdict.action) == (rebuilt, action)
+
 
 # =============================================================================
 # Integration: restore_primary_runtime called from run_conversation

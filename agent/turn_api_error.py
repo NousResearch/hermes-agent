@@ -271,6 +271,20 @@ def rebuild_primary_before_fallback(agent: Any, api_error: BaseException) -> boo
     return True
 
 
+def _rebuild_primary_once(agent: Any, api_error: Any, _retry: Any, retry_count: int, max_retries: int) -> bool:
+    """Rebuild the primary client once per API call block; True opens a fresh attempt cycle."""
+    if _retry.primary_recovery_attempted or not agent._try_recover_primary_transport(
+        api_error, retry_count=retry_count, max_retries=max_retries,
+    ):
+        return False
+    _retry.primary_recovery_attempted = True
+    # Fresh attempt cycle: re-open fallback state so a follow-on 429 can still activate fallback_providers.
+    _retry.has_retried_429 = False
+    agent._fallback_index = 0
+    agent._fallback_activated = False
+    return True
+
+
 @dataclass
 class UnrecoveredErrorVerdict:
     """``action``: ``"continue"`` (retry), ``"break"`` (fallback armed / redirect pending) or
@@ -399,20 +413,12 @@ def settle_unrecovered_error(
                     agent.log_prefix, retry_count)
         retry_count = max_retries
     if retry_count >= max_retries:
-        # Before fallback, rebuild the primary client once per API call block for
-        # transient transport errors (stale pool, TCP reset).
-        if not _retry.primary_recovery_attempted and rebuild_primary_before_fallback(
-            agent, api_error,
-        ) and agent._try_recover_primary_transport(
-            api_error, retry_count=retry_count, max_retries=max_retries,
-        ):
-            _retry.primary_recovery_attempted = True
+        # Before fallback, rebuild the primary client once per API call block for transient
+        # transport errors (stale pool, TCP reset). A socket that never opened defers the rebuild
+        # behind a pending fallback chain; it is still owed when no fallback activates.
+        defer_rebuild = not _retry.primary_recovery_attempted and not rebuild_primary_before_fallback(agent, api_error)
+        if not defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
             retry_count = 0
-            # Fresh attempt cycle: re-open fallback state so a follow-on 429 can still
-            # activate fallback_providers.
-            _retry.has_retried_429 = False
-            agent._fallback_index = 0
-            agent._fallback_activated = False
             return _verdict("continue")
         if not _hook_declines_fallback:
             if agent._has_pending_fallback():
@@ -424,6 +430,9 @@ def settle_unrecovered_error(
                 active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
+        if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
+            retry_count = 0
+            return _verdict("continue")
         # Fallback first (above); only with nothing left to move to does the bounded auto-recovery
         # ladder park the turn on a transient outage instead of ending it (#85426, #107307).
         from agent.turn_recovery_autorecover import auto_recover_after_exhaustion

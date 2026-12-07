@@ -637,6 +637,7 @@ export function PluginActions({
   const d = t.settings.plugins
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const owner = useSettingsOwner()
   const gatewayState = useStore($gatewayState)
   const scope = profileParam(profile)
   const auto = useStore($pluginAutoUpdate)
@@ -738,7 +739,7 @@ export function PluginActions({
             <DropdownMenuItem
               onSelect={() => {
                 triggerHaptic('selection')
-                void rescanAll(requestGateway, scope)
+                void rescanAll(requestGateway, scope, owner)
               }}
             >
               <RefreshCw className="size-3.5" />
@@ -780,7 +781,7 @@ export function PluginActions({
           aria-label={d.rescan}
           onClick={() => {
             triggerHaptic('selection')
-            void rescanAll(requestGateway, scope)
+            void rescanAll(requestGateway, scope, owner)
           }}
           size="icon-xs"
           variant="ghost"
@@ -931,11 +932,11 @@ export const PluginsTab = memo(function PluginsTab({
     (row: AgentPluginRow) => {
       void runPluginUpdate(requestGateway, row, scope, p).then(outcome => {
         if (outcome.kind === 'applied') {
-          void rescanAll(requestGateway, scope)
+          void rescanAll(requestGateway, scope, owner)
         }
       })
     },
-    [p, requestGateway, scope]
+    [owner, p, requestGateway, scope]
   )
 
   const installedEntries = useMemo(() => {
@@ -994,8 +995,8 @@ export const PluginsTab = memo(function PluginsTab({
 
   const handleAgentRemove = useCallback(
     (row: AgentPluginRow, desktop: null | PluginRecord) =>
-      void runAgentPluginUninstall(requestGateway, row, desktop, scope, label, p),
-    [label, p, requestGateway, scope]
+      void runAgentPluginUninstall(requestGateway, row, desktop, { owner, scope, scopeLabel: label }, p),
+    [label, owner, p, requestGateway, scope]
   )
 
   const handleDesktopRemove = useCallback(

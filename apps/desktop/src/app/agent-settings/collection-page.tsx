@@ -678,7 +678,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     const row = rowFor(item)
 
     if (row && (await runPluginUpdate(request, row, owner.profile, p)).kind === 'applied') {
-      await rescanAll(request, owner.profile)
+      await rescanAll(request, owner.profile, owner)
     }
   }
 
@@ -692,7 +692,13 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     // A unified package's desktop half goes with its agent half; its folder grants follow.
     const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
 
-    void runAgentPluginUninstall(request, row, desktop, owner.profile, defaultAgentDisplayName(owner.profile), p)
+    void runAgentPluginUninstall(
+      request,
+      row,
+      desktop,
+      { owner, scope: owner.profile, scopeLabel: defaultAgentDisplayName(owner.profile) },
+      p
+    )
   }
 
   function removeDesktop(item: CollectionItem) {

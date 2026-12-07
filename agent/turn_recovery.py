@@ -624,7 +624,7 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
 
     levels = rejection_listed_efforts(str(api_error))
     clamped = clamp_config_to_levels(sent, levels)
-    if clamped is not sent:
+    if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
         return

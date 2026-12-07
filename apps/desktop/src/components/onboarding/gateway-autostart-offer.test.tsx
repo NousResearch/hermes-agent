@@ -8,6 +8,7 @@ import { $connection } from '@/store/session'
 import {
   GatewayAutostartCheckbox,
   isLocalGatewayTarget,
+  resetGatewayAutostartOffer,
   shouldOfferGatewayAutostart,
   useGatewayAutostartOffer
 } from './gateway-autostart-offer'
@@ -22,6 +23,7 @@ const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceSt
   available: true,
   backend: 'launchd',
   installed: false,
+  enabled: false,
   choice: null,
   managed: false,
   reason: null,
@@ -31,7 +33,9 @@ const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceSt
 function bridge(initial: GatewayServiceStatus) {
   const api = {
     get: vi.fn(async () => initial),
-    set: vi.fn(async (enabled: boolean) => status({ installed: enabled, choice: enabled ? 'install' : 'decline' })),
+    set: vi.fn(async (enabled: boolean) =>
+      status({ installed: enabled, enabled, choice: enabled ? 'install' : 'decline' })
+    ),
     onChanged: vi.fn(() => () => undefined)
   }
 
@@ -71,6 +75,7 @@ afterEach(() => {
   cleanup()
   window.hermesDesktop = original
   $connection.set(null)
+  resetGatewayAutostartOffer()
   vi.clearAllMocks()
 })
 
@@ -100,6 +105,7 @@ test('an unchecked box records the decline on finish', async () => {
 
 test.each([
   ['already installed', status({ installed: true })],
+  ['already enabled', status({ installed: true, enabled: true })],
   ['choice already recorded', status({ choice: 'decline' })],
   ['unavailable here', status({ available: false, reason: 'container' })]
 ])('never asks or overwrites when %s', async (_label, initial) => {
@@ -150,6 +156,7 @@ test('local-target and offer predicates fail closed', () => {
   expect(isLocalGatewayTarget({ mode: 'local', connectionId: 'a' }, 'b')).toBe(false)
   expect(shouldOfferGatewayAutostart(null)).toBe(false)
   expect(shouldOfferGatewayAutostart(status())).toBe(true)
+  expect(shouldOfferGatewayAutostart(status({ enabled: true }))).toBe(false)
 })
 
 test('hides the offer immediately when onChanged reports a settled choice from another screen', async () => {
@@ -176,5 +183,72 @@ test('hides the offer immediately when onChanged reports a settled choice from a
 
   await waitFor(() => expect(screen.queryByRole('switch', { name: copy.title })).toBeNull())
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+  expect(api.set).not.toHaveBeenCalled()
+})
+
+/** A bridge whose reads settle by hand and whose onChanged listeners the test can fire. */
+function controlledBridge() {
+  const reads: Array<(next: GatewayServiceStatus) => void> = []
+  const listeners = new Set<(next: GatewayServiceStatus) => void>()
+
+  const api = {
+    get: vi.fn(() => new Promise<GatewayServiceStatus>(resolve => reads.push(resolve))),
+    set: vi.fn(async (enabled: boolean) =>
+      status({ installed: enabled, enabled, choice: enabled ? 'install' : 'decline' })
+    ),
+    onChanged: vi.fn((listener: (next: GatewayServiceStatus) => void) => {
+      listeners.add(listener)
+
+      return () => {
+        listeners.delete(listener)
+      }
+    })
+  }
+
+  window.hermesDesktop = { ...original, gatewayService: api }
+
+  return { api, emit: (next: GatewayServiceStatus) => listeners.forEach(listener => listener(next)), reads }
+}
+
+test('an unchecked choice survives a switch to another onboarding panel', async () => {
+  const api = bridge(status())
+  const first = render(<Harness />)
+
+  fireEvent.click(await screen.findByRole('switch', { name: copy.title }))
+  first.unmount()
+
+  render(<Harness />)
+  const box = await screen.findByRole('switch', { name: copy.title })
+  expect(box.getAttribute('aria-checked')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+  await waitFor(() => expect(api.set).toHaveBeenCalledWith(false))
+  expect(api.set).toHaveBeenCalledTimes(1)
+})
+
+test('finishing before the first status read settles still applies the choice once it resolves', async () => {
+  const { api, reads } = controlledBridge()
+  render(<Harness />)
+
+  await waitFor(() => expect(reads).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+  expect(finished).toHaveBeenCalledTimes(1)
+  expect(api.set).not.toHaveBeenCalled()
+
+  await act(async () => reads[0](status()))
+  await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
+})
+
+test('a late status read never reopens a choice a newer onChanged settled', async () => {
+  const { api, emit, reads } = controlledBridge()
+  render(<Harness />)
+
+  await waitFor(() => expect(reads).toHaveLength(1))
+  act(() => emit(status({ choice: 'decline' })))
+  await act(async () => reads[0](status()))
+
+  expect(screen.queryByRole('switch', { name: copy.title })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+  await act(async () => undefined)
   expect(api.set).not.toHaveBeenCalled()
 })

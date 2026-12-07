@@ -1,8 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { atom } from 'nanostores'
+import { useCallback, useEffect, useId } from 'react'
 
 import { Switch } from '@/components/ui/switch'
-import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import type { GatewayServiceBridge, GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
@@ -21,74 +22,152 @@ export function isLocalGatewayTarget(
   return !connectionId || !connection.connectionId || connection.connectionId === connectionId
 }
 
-/** Offer the login service only on a first decision: an install or a recorded choice is never re-asked. */
+/** Offer the login service only on a first decision: an enabled or installed service, or a recorded
+ *  choice, is never re-asked. */
 export const shouldOfferGatewayAutostart = (status: GatewayServiceStatus | null | undefined): boolean =>
-  Boolean(status?.available && !status.installed && status.choice === null)
+  Boolean(status?.available && !status.enabled && !status.installed && status.choice === null)
+
+/** Onboarding's one pending startup choice. It outlives any single panel, so switching provider flows
+ *  (guide -> provider -> confirm, free tier -> other providers -> confirm) keeps what the user picked. */
+export const $gatewayAutostartOffer = atom<{ keepRunning: boolean; status: GatewayServiceStatus | null }>({
+  keepRunning: true,
+  status: null
+})
+
+// Every status write takes a revision, so a slow get() never overwrites a newer onChanged result.
+let revision = 0
+let pendingRead: Promise<void> | null = null
+let applying = false
+let attached = 0
+let detachBridge: (() => void) | null = null
+
+// apply() is never awaited by navigation; this only bounds how long a finished onboarding waits on a read.
+const PENDING_READ_LIMIT_MS = 30_000
+
+function writeStatus(status: GatewayServiceStatus | null) {
+  revision += 1
+  $gatewayAutostartOffer.set({ ...$gatewayAutostartOffer.get(), status })
+}
+
+function readStatus(bridge: GatewayServiceBridge): Promise<void> {
+  const version = ++revision
+
+  const read = bridge
+    .get()
+    .then(
+      status => status,
+      () => null
+    )
+    .then(status => {
+      if (revision === version) {
+        writeStatus(status)
+      }
+    })
+    .finally(() => {
+      if (pendingRead === read) {
+        pendingRead = null
+      }
+    })
+
+  pendingRead = read
+
+  return read
+}
+
+function attachBridge(bridge: GatewayServiceBridge) {
+  attached += 1
+
+  if (attached === 1) {
+    detachBridge = bridge.onChanged(writeStatus)
+  }
+
+  void readStatus(bridge)
+
+  return () => {
+    attached -= 1
+
+    if (attached === 0) {
+      detachBridge?.()
+      detachBridge = null
+    }
+  }
+}
+
+export function setGatewayAutostartKeepRunning(keepRunning: boolean) {
+  $gatewayAutostartOffer.set({ ...$gatewayAutostartOffer.get(), keepRunning })
+}
+
+/** Back to a fresh, pre-checked offer (a new onboarding run, or tests). */
+export function resetGatewayAutostartOffer() {
+  revision += 1
+  pendingRead = null
+  applying = false
+  $gatewayAutostartOffer.set({ keepRunning: true, status: null })
+}
+
+/** Applies the pending choice once. A completion that beats the first status read waits (bounded) for
+ *  it, then applies only if the offer stands. Best-effort: it never throws. */
+async function applyGatewayAutostart(bridge: GatewayServiceBridge, failedCopy: string) {
+  if (applying) {
+    return
+  }
+
+  applying = true
+
+  try {
+    if (pendingRead) {
+      await Promise.race([pendingRead, new Promise(resolve => setTimeout(resolve, PENDING_READ_LIMIT_MS))])
+    }
+
+    const { keepRunning, status } = $gatewayAutostartOffer.get()
+
+    if (!shouldOfferGatewayAutostart(status)) {
+      return
+    }
+
+    writeStatus(await bridge.set(keepRunning))
+    // The choice is settled; the next onboarding run starts from a fresh, pre-checked offer.
+    setGatewayAutostartKeepRunning(true)
+  } catch (error) {
+    notifyError(error, failedCopy)
+  } finally {
+    applying = false
+  }
+}
 
 /** Onboarding's pre-checked "keep running" choice. `apply` is best-effort and never throws, so
  *  finishing onboarding can never be held up or blocked by the login service. */
 export function useGatewayAutostartOffer(connectionId?: null | string) {
   const { t } = useI18n()
   const connection = useStore($connection)
+  const { keepRunning, status } = useStore($gatewayAutostartOffer)
   const local = isLocalGatewayTarget(connection, connectionId)
-  const [offered, setOffered] = useState(false)
-  const [keepRunning, setKeepRunning] = useState(true)
-  const applied = useRef(false)
   const failedCopy = t.gatewayAutostart.applyFailed
 
   useEffect(() => {
     const bridge = window.hermesDesktop?.gatewayService
 
     if (!local || !bridge) {
-      setOffered(false)
-
       return
     }
 
-    let cancelled = false
-
-    const unsubscribe = bridge.onChanged(next => {
-      if (!cancelled) {
-        setOffered(shouldOfferGatewayAutostart(next))
-      }
-    })
-
-    void bridge
-      .get()
-      .then(status => {
-        if (!cancelled) {
-          setOffered(shouldOfferGatewayAutostart(status))
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setOffered(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-      unsubscribe()
-    }
+    return attachBridge(bridge)
   }, [local])
 
   const apply = useCallback(async () => {
     const bridge = window.hermesDesktop?.gatewayService
 
-    if (!offered || !local || !bridge || applied.current) {
-      return
+    if (local && bridge) {
+      await applyGatewayAutostart(bridge, failedCopy)
     }
+  }, [failedCopy, local])
 
-    applied.current = true
-
-    try {
-      await bridge.set(keepRunning)
-    } catch (error) {
-      notifyError(error, failedCopy)
-    }
-  }, [failedCopy, keepRunning, local, offered])
-
-  return { apply, keepRunning, offered, setKeepRunning }
+  return {
+    apply,
+    keepRunning,
+    offered: local && shouldOfferGatewayAutostart(status),
+    setKeepRunning: setGatewayAutostartKeepRunning
+  }
 }
 
 export function GatewayAutostartCheckbox({

@@ -8,6 +8,8 @@ import { $connection } from '@/store/session'
 import { makeOAuthProvider } from '@/test/oauth-provider'
 import type { OAuthProvider } from '@/types/hermes'
 
+import { resetGatewayAutostartOffer } from './gateway-autostart-offer'
+
 import { ApiKeyForm, FreeTierReadyPanel, Picker } from '.'
 
 function setProviders(providers: OAuthProvider[]) {
@@ -182,6 +184,7 @@ describe('FreeTierReadyPanel gateway autostart', () => {
     available: true,
     backend: 'launchd',
     installed: false,
+    enabled: false,
     choice: null,
     managed: false,
     reason: null
@@ -190,6 +193,36 @@ describe('FreeTierReadyPanel gateway autostart', () => {
   afterEach(() => {
     window.hermesDesktop = originalDesktop
     $connection.set(null)
+    resetGatewayAutostartOffer()
+  })
+
+  it('applies the choice when Begin is clicked before the first status read settles', async () => {
+    $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+    let settleRead!: (status: GatewayServiceStatus) => void
+    const api = {
+      get: vi.fn(() => new Promise<GatewayServiceStatus>(resolve => (settleRead = resolve))),
+      set: vi.fn(async (enabled: boolean) => ({
+        ...baseStatus,
+        installed: enabled,
+        enabled,
+        choice: 'install' as const
+      })),
+      onChanged: vi.fn(() => () => undefined)
+    }
+    window.hermesDesktop = { ...originalDesktop, gatewayService: api }
+
+    const onDismiss = vi.fn(async (after?: () => void) => {
+      after?.()
+    })
+
+    const view = render(<FreeTierReadyPanel connectionId="local" leaving={false} onDismiss={onDismiss} />)
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))
+    view.unmount()
+    expect(api.set).not.toHaveBeenCalled()
+
+    settleRead(baseStatus)
+    await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
   })
 
   it('offers the pre-checked autostart checkbox on local gateways and applies it on Begin', async () => {
@@ -199,6 +232,7 @@ describe('FreeTierReadyPanel gateway autostart', () => {
       set: vi.fn(async (enabled: boolean) => ({
         ...baseStatus,
         installed: enabled,
+        enabled,
         choice: enabled ? ('install' as const) : ('decline' as const)
       })),
       onChanged: vi.fn(() => () => undefined)

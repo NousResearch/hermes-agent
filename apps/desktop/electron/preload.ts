@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
+import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -452,12 +453,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     get: () => ipcRenderer.invoke('hermes:gateway-service:get'),
     set: enabled => ipcRenderer.invoke('hermes:gateway-service:set', enabled),
     onChanged: callback => {
-      const listener = (_event, status) => callback(status)
+      const listener = (_event: unknown, status: GatewayServiceStatus) => callback(status)
       ipcRenderer.on('hermes:gateway-service:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:gateway-service:changed', listener)
     }
-  },
+  } satisfies GatewayServiceBridge,
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
   onF12Shortcut: callback => {

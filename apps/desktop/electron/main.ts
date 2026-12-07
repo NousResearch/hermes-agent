@@ -277,7 +277,7 @@ import type {
 } from './gateway-file-download'
 import { finalizeGatewayDownload, gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
 import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway-file-download-transport'
-import { createGatewayService, gatewayServiceRunner, registerGatewayServiceIpc } from './gateway-service'
+import { createGatewayService, gatewayServiceRunner, registerGatewayServiceIpc, windowTargetsLocalGateway } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
 import { probeGatewayWebSocket } from './gateway-ws-probe'
@@ -11553,7 +11553,7 @@ const minimizeToTray = createMinimizeToTray({
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
-registerGatewayServiceIpc(createGatewayService({ log: rememberLog, run: gatewayServiceRunner({ resolveBackend: async args => { const backend = await resolveHermesBackend(args); return backend.bootstrap ? null : backend }, cwd: resolveHermesCwd, home: HERMES_HOME, parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }) }) }))
+registerGatewayServiceIpc(createGatewayService({ log: rememberLog, run: gatewayServiceRunner({ resolveBackend: async args => { const backend = await resolveHermesBackend(args); return backend.bootstrap ? null : backend }, cwd: resolveHermesCwd, home: HERMES_HOME, parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }) }) }), id => windowTargetsLocalGateway(windowConnectionRoutes.get(id), profile => resolveDesktopRemoteRoute({ config: readDesktopConnectionConfig(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, profile: profile ?? primaryProfileKey(), registry: readDesktopConnectionsRegistry() })))
 
 function focusWindow(win) {
   if (!win || win.isDestroyed()) {

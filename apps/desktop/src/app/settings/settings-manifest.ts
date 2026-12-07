@@ -1,3 +1,4 @@
+import { isLocalGatewayTarget } from '@/components/onboarding/gateway-autostart-offer'
 import type { Translations } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
@@ -5,6 +6,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
+import { $connection } from '@/store/session'
 import { $portalShell, PORTAL_SHELL_RELEASE_ENABLED } from '@/store/shell-variant'
 import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 
@@ -44,6 +46,10 @@ export const NATIVE_CONTROL_OFFERED = {
   /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
   themeMarketplace: nativeControl(() => !isBrowserHostedDesktop())
 }
+
+// Same gate as the row itself (`useGatewayAutostartShown`): a remote window never gets a hit for it.
+const gatewayAutostartSearchable = () =>
+  Boolean(window.hermesDesktop?.gatewayService) && isLocalGatewayTarget($connection.get())
 
 type AppearanceCopy = Translations['settings']['appearance']
 type TitledKey = { [K in keyof AppearanceCopy]: K extends `${infer Base}Title` ? Base : never }[keyof AppearanceCopy]
@@ -454,7 +460,7 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({ label: t.settings.gateway.diagnostics, description: t.settings.gateway.diagnosticsDesc })
     },
     gatewayAutostart: {
-      available: portal => !portal && Boolean(window.hermesDesktop?.gatewayService),
+      available: portal => !portal && gatewayAutostartSearchable(),
       subpage: 'connection',
       keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
       copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
@@ -462,7 +468,7 @@ export const SETTINGS_MANIFEST = {
   },
   system: {
     gatewayAutostart: {
-      available: portal => portal && Boolean(window.hermesDesktop?.gatewayService),
+      available: portal => portal && gatewayAutostartSearchable(),
       keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
       copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
     }

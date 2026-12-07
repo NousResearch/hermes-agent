@@ -137,6 +137,7 @@ it('renders Startup between Status and Troubleshooting on local native installs'
         available: true,
         backend: 'launchd' as const,
         installed: true,
+        enabled: true,
         choice: 'install' as const,
         managed: false,
         reason: null

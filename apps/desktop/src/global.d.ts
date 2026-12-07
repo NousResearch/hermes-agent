@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
@@ -485,12 +486,7 @@ declare global {
         set: (on: boolean) => Promise<{ enabled: boolean; available: boolean }>
         onChanged: (callback: (status: { enabled: boolean; available: boolean }) => void) => () => void
       }
-      /** This computer's gateway login service. Local only: never call it for a remote or cloud route. */
-      gatewayService?: {
-        get: () => Promise<GatewayServiceStatus>
-        set: (enabled: boolean) => Promise<GatewayServiceStatus>
-        onChanged: (callback: (status: GatewayServiceStatus) => void) => () => void
-      }
+      gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
       onF12Shortcut?: (
@@ -1228,17 +1224,6 @@ export interface PreviewSigninsResult {
   error?: string
 }
 
-/** `hermes gateway service-status --json` (apps/desktop/electron/gateway-service.ts). */
-export interface GatewayServiceStatus {
-  available: boolean
-  backend: 'launchd' | 'systemd' | 'windows' | null
-  installed: boolean
-  choice: 'decline' | 'install' | null
-  managed: boolean
-  /** Why `available` is false: container, managed, termux, unsupported or alias_unavailable. */
-  reason: string | null
-}
-
 export interface HermesConnection {
   baseUrl: string
   customWindowControls?: boolean
@@ -1753,6 +1738,7 @@ export interface DesktopBootProgress {
 }
 
 /** What holds the install while the boot is blocked: one definition, shared with the main process. */
+export type { GatewayServiceBridge, GatewayServiceStatus } from '../electron/gateway-service-types'
 export type { UpdateHoldWire } from '../electron/update-hold-types'
 
 // First-launch install ("bootstrap") event types -- emitted by

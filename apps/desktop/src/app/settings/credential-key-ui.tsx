@@ -3,7 +3,7 @@ import { type ChangeEvent, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { translateNow, useI18n } from '@/i18n'
-import { ChevronDown, ExternalLink, Loader2, Save, Trash2 } from '@/lib/icons'
+import { ChevronDown, ExternalLink, Eye, EyeOff, Loader2, Save, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -43,11 +43,13 @@ export const credentialPlaceholder = (key: string, info: EnvVarInfo, label: stri
 // A single credential field: a set key shows as a filled read-only input
 // (redacted value) that edits in place on click. Save appears once typed; a set
 // key also offers Remove, and Esc cancels without closing the overlay.
+// `revealable` adds an eye toggle that swaps the mask for the stored value.
 export function KeyField({
   expanded = false,
   info,
   placeholder,
   removeControl = true,
+  revealable = false,
   rowProps,
   varKey,
   editKey = varKey
@@ -63,6 +65,7 @@ export function KeyField({
    * one trash icon instead of two.
    */
   removeControl?: boolean
+  revealable?: boolean
   rowProps: KeyRowProps
   varKey: string
 }) {
@@ -93,11 +96,13 @@ export function KeyField({
 
   if (info.is_set && !editing) {
     return (
-      <Input
+      <StoredKeyValue
         className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE, 'cursor-pointer text-muted-foreground')}
-        onFocus={startEdit}
-        readOnly
-        value={masked}
+        masked={masked}
+        onEdit={startEdit}
+        revealable={revealable}
+        rowProps={rowProps}
+        varKey={varKey}
       />
     )
   }
@@ -144,6 +149,59 @@ export function KeyField({
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** A stored key at rest: the mask (or, once revealed, the value) that edits in place on focus. */
+function StoredKeyValue({
+  className,
+  masked,
+  onEdit,
+  revealable,
+  rowProps,
+  varKey
+}: {
+  className: string
+  masked: string
+  onEdit: () => void
+  revealable: boolean
+  rowProps: KeyRowProps
+  varKey: string
+}) {
+  const { t } = useI18n()
+  const revealedValue = revealable ? rowProps.revealed[varKey] : undefined
+  // A revealed value stays put on focus so it can be selected and copied; Hide returns the
+  // field to its click-to-replace mask.
+  const stored = (
+    <Input
+      className={className}
+      onFocus={revealedValue === undefined ? onEdit : undefined}
+      readOnly
+      value={revealedValue ?? masked}
+    />
+  )
+
+  if (!revealable) {
+    return stored
+  }
+
+  const shown = revealedValue !== undefined
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+      {stored}
+      <Button
+        aria-label={shown ? t.settings.envActions.hideValue : t.settings.envActions.revealValue}
+        aria-pressed={shown}
+        className="text-muted-foreground"
+        onClick={() => rowProps.onReveal(varKey)}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        {shown ? <EyeOff /> : <Eye />}
+      </Button>
     </div>
   )
 }
@@ -253,6 +311,7 @@ export function CredentialKeyCard({
             expanded={expanded}
             info={info}
             placeholder={placeholder}
+            revealable
             rowProps={rowProps}
             varKey={varKey}
           />

@@ -44,6 +44,7 @@ def test_request_body_byte_cap_compresses(message, status, body):
     "tools[0].description content length exceeds maximum allowed",
     "response body size exceeds the maximum allowed",
     "response body exceeds 50331648 bytes",
+    "response: body exceeds 50331648 bytes",
     "request size parameter page_size exceeds the maximum of 100",
     # Token cap in byte wording (GitHub Models / Azure AI Inference, code tokens_limit_reached).
     "Request body too large for gpt-4.1 model. Max size: 8000 tokens.",

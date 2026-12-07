@@ -111,13 +111,15 @@ describe('resolveRemoteOauthTicket', () => {
     expect(ambiguous).toBeInstanceOf(Error)
     expect(http500).toBeInstanceOf(Error)
 
-    if (!(
-      timeout instanceof Error &&
-      refused instanceof Error &&
-      dns instanceof Error &&
-      ambiguous instanceof Error &&
-      http500 instanceof Error
-    )) {
+    if (
+      !(
+        timeout instanceof Error &&
+        refused instanceof Error &&
+        dns instanceof Error &&
+        ambiguous instanceof Error &&
+        http500 instanceof Error
+      )
+    ) {
       throw new Error('Expected transport rejections')
     }
 
@@ -145,12 +147,16 @@ describe('resolveRemoteOauthTicket', () => {
   it("hands a Cloud machine's refused Nous login back as itself, never as the remote gateway's OAuth copy", async () => {
     const refusal = cloudSignInRequiredError('night-owl', 'insufficient_scope', 'Token lacks cloud_agents:manage')
 
-    const error = await resolveRemoteOauthTicket('https://m1.cloud.example.test', {}, {
-      hasNativeSession: () => false,
-      mintGatewayWsTicket: async () => {
-        throw refusal
+    const error = await resolveRemoteOauthTicket(
+      'https://m1.cloud.example.test',
+      {},
+      {
+        hasNativeSession: () => false,
+        mintGatewayWsTicket: async () => {
+          throw refusal
+        }
       }
-    }).catch((e: unknown) => e)
+    ).catch((e: unknown) => e)
 
     expect(error).toBe(refusal)
     expect((error as Error).message).not.toContain(oauthTicketFailureAuthMessage(false))

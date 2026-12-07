@@ -301,27 +301,30 @@ test.each([
   ['insufficient_scope', 403],
   ['cloud_scope_required', 502],
   ['org_selection_required', 502]
-])('a local gateway %s (%i) token refusal surfaces as cloud_signin_required and clears the bearer', async (code, status) => {
-  let failNext = false
-  const h = harness({
-    tokenError: () =>
-      failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
-  })
+])(
+  'a local gateway %s (%i) token refusal surfaces as cloud_signin_required and clears the bearer',
+  async (code, status) => {
+    let failNext = false
+    const h = harness({
+      tokenError: () =>
+        failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
+    })
 
-  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+    await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
 
-  failNext = true
-  const error = await h.coordinator
-    .ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })
-    .catch((e: unknown) => e)
+    failNext = true
+    const error = await h.coordinator
+      .ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })
+      .catch((e: unknown) => e)
 
-  expect(isCloudLoginRequired(error)).toBe(true)
-  const body = JSON.parse((error as Error).message.slice((error as Error).message.indexOf('{')))
-  expect(body).toMatchObject({ error: 'cloud_signin_required', connection_id: 'night-owl', reason: code })
-  expect(h.store.has(URL_A)).toBe(false)
-  // A first exchange with nothing stored says the same, never "not signed in".
-  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
-})
+    expect(isCloudLoginRequired(error)).toBe(true)
+    const body = JSON.parse((error as Error).message.slice((error as Error).message.indexOf('{')))
+    expect(body).toMatchObject({ error: 'cloud_signin_required', connection_id: 'night-owl', reason: code })
+    expect(h.store.has(URL_A)).toBe(false)
+    // A first exchange with nothing stored says the same, never "not signed in".
+    await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  }
+)
 
 test('a local gateway slow_down (429) token refusal stays transient with the gateway backoff', async () => {
   const h = harness({

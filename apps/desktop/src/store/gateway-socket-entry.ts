@@ -25,7 +25,7 @@ export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
 
 /** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
  *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
-export const parksUntilSignIn = (error: unknown) =>
+export const parksUntilSignIn = (error: unknown): error is Error =>
   isGatewayReauthRequired(error) || cloudSignInRefusalOf(error) !== null
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */

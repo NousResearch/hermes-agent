@@ -1,21 +1,17 @@
-"""Where a ``device="user"`` call goes: the route protocol, grants and the two registries.
+"""Where a ``device="user"`` call goes: the route protocol, its grants, the environment registry.
 
 A **route** is the gateway's handle on one session's user device (``gateway/user_device_bridge.py``):
-its descriptor, whether its connection is live, and one ``device.*`` request round trip. A turn
-binds its task key to the route for the turn's length (:func:`bind_turn_route`); a ``device="user"``
-call made under that key (or a delegated child aliased to it) finds the route, and the device
-environment it runs in is keyed by :func:`device_env_key`, which the ``device`` terminal backend
-reads back (:func:`route_for_env_key`) when it builds the environment.
-
-Keys are profile-qualified like the terminal's own (``tools.terminal_tool._qualify_task_key``): one
-process serves many profiles, and two profiles' identical task ids never share a route.
+its descriptor, whether its connection is live, and one ``device.*`` request round trip. The
+``device`` terminal backend reads the route of the environment it builds back by that environment's
+(already qualified) key (:func:`route_for_env_key`); the turn and environment bindings, which need
+the terminal's key rules, are ``tools.user_device.binding``.
 """
 from __future__ import annotations
 
 import contextvars
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
 
 class DeviceRequestError(Exception):
@@ -82,60 +78,17 @@ class DeviceRoute(Protocol):
 # The grant the current tool call carries on each ``device.exec`` (set by ``dispatch``).
 current_grant: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("user_device_grant", default=None)
 
-_lock = threading.Lock()
-_turn_routes: dict[str, DeviceRoute] = {}
+_registry_lock = threading.Lock()
 _env_routes: dict[str, DeviceRoute] = {}
 
 
-def _qualify(key: str) -> str:
-    from tools.terminal_tool import _qualify_task_key
-    return _qualify_task_key(key)
-
-
-def bind_turn_route(task_id: str, route: DeviceRoute) -> tuple:
-    """Route *task_id*'s ``device="user"`` calls to *route*; returns the token to unbind with."""
-    key = _qualify(str(task_id))
-    with _lock:
-        _turn_routes[key] = route
-    return key, route
-
-
-def unbind_turn_route(token: Optional[tuple]) -> None:
-    """Drop a turn's binding unless a newer turn of the same task already replaced it."""
-    if not token:
-        return
-    key, route = token
-    with _lock:
-        if _turn_routes.get(key) is route:
-            _turn_routes.pop(key, None)
-
-
-def route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
-    """The route bound to *task_id*, else to the parent it is a delegated child of."""
-    if not task_id:
-        return None
-    from tools.terminal_tool import _resolve_container_alias
-    with _lock:
-        for key in dict.fromkeys((task_id, _resolve_container_alias(task_id))):
-            route = _turn_routes.get(_qualify(key))
-            if route is not None:
-                return route
-    return None
-
-
-def device_env_key(route: DeviceRoute, task_id: str) -> str:
-    """The task id a ``device="user"`` call runs under: one device environment per (device,
-    chat), its own shell state and cwd, never the agent machine's environment."""
-    from tools.terminal_tool import _resolve_container_alias
-    return f"user-device:{route.descriptor.get('device_id')}:{_resolve_container_alias(task_id)}"
-
-
-def register_env_route(env_task_id: str, route: DeviceRoute) -> None:
-    with _lock:
-        _env_routes[_qualify(env_task_id)] = route
+def set_env_route(env_key: str, route: DeviceRoute) -> None:
+    """Bind the device environment keyed *env_key* (qualified) to *route*."""
+    with _registry_lock:
+        _env_routes[env_key] = route
 
 
 def route_for_env_key(env_key: str) -> Optional[DeviceRoute]:
     """The route the device environment keyed *env_key* (already qualified) talks to."""
-    with _lock:
+    with _registry_lock:
         return _env_routes.get(env_key)

@@ -10,6 +10,7 @@ import subprocess
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import serves_routed_profile
+from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
 from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
@@ -278,7 +279,6 @@ def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
 
 
 def _build_device_env(*, cwd, timeout, task_id, **_):
-    from terminal_backends.device import build_device_environment
     return build_device_environment(cwd=cwd, timeout=timeout, task_id=task_id)
 
 

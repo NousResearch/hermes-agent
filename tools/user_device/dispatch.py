@@ -16,9 +16,10 @@ from typing import Any, Callable
 
 from tools.context import is_interrupted
 from tools.registry import tool_error
+from tools.terminal_tool import register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import device_tool_names
-from tools.user_device.routes import (
-    DeviceRequestError, current_grant, device_env_key, register_env_route, route_for_task)
+from tools.user_device.binding import device_env_key, register_env_route, route_for_task
+from tools.user_device.routes import DeviceRequestError, current_grant
 
 NOT_CONNECTED_ERROR = (
     "The user's computer is not connected right now: the Hermes Desktop app with \"Execution on this "
@@ -108,7 +109,6 @@ def _authorize(route, name: str, args: dict, tool_call_id) -> tuple[str, bool]:
 
 def _ensure_device_env(route, env_task: str) -> None:
     """Key *env_task* to the ``device`` backend (once: a later registration would reset its cd)."""
-    from tools.terminal_tool import register_task_env_overrides, resolve_task_overrides
     register_env_route(env_task, route)
     if resolve_task_overrides(env_task).get("env_type") != "device":
         register_task_env_overrides(env_task, {"env_type": "device", "cwd": str(route.descriptor.get("cwd") or "")})

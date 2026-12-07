@@ -376,6 +376,40 @@ async def test_background_process_on_the_device_is_polled_and_killed_through_it(
 
 
 @pytest.mark.asyncio
+async def test_a_background_process_survives_the_app_forgetting_grants_and_a_connection_blip(device_chat, tmp_path):
+    """A poll the app refused (it restarted and forgot the grant) or could not take (the connection dropped for
+    a moment) never reached the process: it is not an exit. The poller asks for a fresh grant and keeps going."""
+    from gateway import user_device_bridge
+    from tests.waiting import wait_until
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    marker = tmp_path / "bg2.pid"
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": f"echo $$ > {marker}; sleep 60", "background": True, "device": "user"})
+        process_id = started["session_id"]
+        await asyncio.to_thread(wait_until, lambda: marker.exists() and marker.read_text().strip(), timeout=10,
+                                what="the background job started")
+        authorizes = len(chat.client.requests("device.authorize"))
+        chat.client.grants.clear()  # the app restarted: every grant it minted is gone
+        chat.client.closed = True  # ...and the connection is down for a few polls
+        await asyncio.sleep(5)  # health: allow HX013 -- the outage must span several poller ticks
+        chat.client.closed = False
+        await asyncio.to_thread(wait_until, lambda: len(chat.client.requests("device.authorize")) > authorizes,
+                                timeout=15, what="a fresh grant asked for the polls")
+        await asyncio.sleep(2.5)  # health: allow HX013 -- one more tick on the fresh grant
+        poll = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": process_id})
+        assert poll.get("status") == "running", poll
+        os.kill(int(marker.read_text()), 0)
+        killed = await asyncio.to_thread(_call, chat, "process_manage", {"action": "kill", "session_id": process_id})
+        assert killed.get("status") == "killed", killed
+    finally:
+        user_device_bridge.release_turn(token)
+        chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.asyncio
 async def test_sticky_device_follows_the_setting_not_the_connection(device_chat, tmp_path):
     """The session keeps its device across a disconnect (same fingerprint, so a notification turn
     builds the same agent) and an Ask/Always change. Off withdraws it without changing the agent (same

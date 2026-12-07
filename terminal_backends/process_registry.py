@@ -40,7 +40,8 @@ from terminal_backends.process_registry_output_log import ProcessOutputLogMixin,
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
-from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
+from terminal_backends.process_registry_env_log import (
+    fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
 from tools.process_registry_stdin import send_pty_eof, write_pty
@@ -1012,16 +1013,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         One ``execute()`` per tick: the read command also reports the process
         status (see ``log_delta_command``). Sandboxes rate-limit exec starts."""
         q = shlex.quote
-        # Byte offset already read from the log (bytes, not chars: the shell counts bytes).
-        prev_output_bytes = 0
+        prev_output_bytes = 0  # byte offset already read from the log (bytes, not chars: the shell counts bytes)
         while not session.exited:
             time.sleep(2)
             try:
-                # Read only the bytes written since the last poll, plus the process status.
-                raw = env.execute(  # absolute paths only: "/" survives the job deleting its cwd
-                    log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path)),
-                    cwd="/", timeout=10).get("output", "")
-                reply = parse_log_delta_reply(raw)
+                result = env.execute(  # new bytes + status; absolute paths: "/" survives the job deleting its cwd
+                    log_delta_command(q(log_path), prev_output_bytes, q(pid_path), q(exit_path)), cwd="/", timeout=10)
+                if unreachable_tick(env, result, session):  # the poll never reached the process: not an exit
+                    continue
+                reply = parse_log_delta_reply(result.get("output", ""))
                 delta = reply.delta if reply else ""
                 if reply:
                     if reply.offset < prev_output_bytes:  # log rotated/truncated: what we hold no longer lines up

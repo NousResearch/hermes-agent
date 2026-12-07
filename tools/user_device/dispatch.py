@@ -19,7 +19,7 @@ from tools.registry import tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import device_tool_names
 from tools.user_device.binding import device_env_key, register_env_route, route_for_task
-from tools.user_device.routes import DeviceRequestError, current_grant
+from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
 NOT_CONNECTED_ERROR = (
     "The user's computer is not connected right now: the Hermes Desktop app with \"Execution on this "
@@ -146,12 +146,14 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         grant, once = _authorize(route, name, args, tool_call_id)
     except _Refused as refused:
         return refused.result
-    token = current_grant.set(grant)
+    held = CallGrant(grant)
+    token = current_call.set(held)
     keep = once and name == "terminal" and bool(args.get("background"))
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
-        current_grant.reset(token)
+        held.active = False
+        current_call.reset(token)
         if keep:
             route.grants.keep_for_background(grant)
         elif once:

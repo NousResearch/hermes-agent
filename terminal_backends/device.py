@@ -16,7 +16,8 @@ import uuid
 
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.environment_output import _ThreadedProcessHandle
-from tools.user_device.routes import DeviceRequestError, DeviceRoute, current_grant, route_for_env_key
+from tools.user_device.routes import (
+    NOT_RUN_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
 
 _EXEC_GRACE_S = 30
 _CANCEL_TIMEOUT_S = 10
@@ -45,27 +46,37 @@ class DeviceEnvironment(BaseEnvironment):
         exec_id = uuid.uuid4().hex
         stopped = threading.Event()
         # Read on the calling thread: the handle's worker thread does not inherit the call's context.
-        grant = current_grant.get() or route.grants.standing()
+        call = current_call.get()
+        call_grant = call.current() if call is not None else None
+        # Outside a tool call (a background command's poll) a grant the app forgot is asked for again.
+        renew = (lambda: None) if call_grant else (lambda: renew_standing_grant(route))
         timeout_s = max(1, min(int(timeout or self.timeout), _MAX_TIMEOUT_S))
-        params = {"device_id": device_id, "exec_id": exec_id, "grant": grant or "", "command": cmd_string,
-                  "login": bool(login), "timeout_s": timeout_s}
+        params = {"device_id": device_id, "exec_id": exec_id, "command": cmd_string, "login": bool(login),
+                  "timeout_s": timeout_s}
         if stdin_data is not None:
             params["stdin"] = stdin_data
 
         def exec_fn() -> tuple[str, int]:
-            if not grant:
-                return "[the user's computer has not allowed this action]", _NOT_RUN_EXIT
-            try:
-                answer = route.request("device.exec", params, timeout=timeout_s + _EXEC_GRACE_S,
-                                       cancelled=stopped.is_set)
-            except DeviceRequestError as exc:
-                if exc.code == 4403:
-                    route.grants.drop(grant)
-                return f"[the user's computer did not run this: {exc.message}]", _NOT_RUN_EXIT
-            output = str(answer.get("output") or "")
-            if answer.get("truncated"):
-                output = "[earlier output was cut by the Hermes Desktop app]\n" + output
-            return output, int(answer.get("exit_code", 1))
+            grant = call_grant or route.grants.standing()
+            for last in (False, True):
+                grant = grant or renew()
+                if not grant:
+                    return f"{NOT_RUN_PREFIX}: it has not allowed this action]", _NOT_RUN_EXIT
+                try:
+                    answer = route.request("device.exec", {**params, "grant": grant}, timeout=timeout_s + _EXEC_GRACE_S,
+                                           cancelled=stopped.is_set)
+                except DeviceRequestError as exc:
+                    if exc.code == 4403:
+                        route.grants.drop(grant)  # the app forgot it (a restart, a setting change)
+                        grant = None
+                        if not last:
+                            continue  # ask once more
+                    return f"{NOT_RUN_PREFIX}: {exc.message}]", _NOT_RUN_EXIT
+                output = str(answer.get("output") or "")
+                if answer.get("truncated"):
+                    output = "[earlier output was cut by the Hermes Desktop app]\n" + output
+                return output, int(answer.get("exit_code", 1))
+            return f"{NOT_RUN_PREFIX}]", _NOT_RUN_EXIT
 
         def cancel() -> None:
             stopped.set()
@@ -75,6 +86,13 @@ class DeviceEnvironment(BaseEnvironment):
                 pass  # gone with its connection, or already finished
 
         return _ThreadedProcessHandle(exec_fn, cancel_fn=cancel)
+
+    @staticmethod
+    def not_run(result: dict) -> bool:
+        """True when an ``execute`` result is the app's refusal (or no answer), not the command's own output:
+        a background poll that got it never reached the process (``process_registry_env_log.unreachable_tick``)."""
+        return result.get("returncode") == _NOT_RUN_EXIT and str(result.get("output") or "").lstrip().startswith(
+            NOT_RUN_PREFIX)
 
     def cleanup(self):
         """Nothing to stop on this side: the app owns its processes and kills them with the chat."""

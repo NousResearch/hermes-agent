@@ -20,11 +20,11 @@ package is what the tools and the agent need, with no gateway import.
 """
 from tools.user_device.descriptor import (
     DEVICE_TOOL_NAMES, current_build_device, device_fingerprint, device_tool_names, user_device_build_scope)
-from tools.user_device.routes import DeviceRequestError, DeviceRoute, GrantBook, current_grant, route_for_env_key
+from tools.user_device.routes import DeviceRequestError, DeviceRoute, GrantBook, current_call, route_for_env_key
 from tools.user_device.schema import apply_device_parameter
 
 __all__ = [
     "DEVICE_TOOL_NAMES", "DeviceRequestError", "DeviceRoute", "GrantBook", "apply_device_parameter",
-    "current_build_device", "current_grant", "device_fingerprint", "device_tool_names", "route_for_env_key",
+    "current_build_device", "current_call", "device_fingerprint", "device_tool_names", "route_for_env_key",
     "user_device_build_scope",
 ]

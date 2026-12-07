@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.patch_parser import PatchShape, patch_shape
 from tools.registry import tool_error
@@ -159,12 +160,15 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         return fresh
     held = CallGrant(grant, reauthorize)
     token = current_call.set(held)
-    keep = once and name == "terminal" and bool(args.get("background"))
+    running_before = process_registry.snapshot_running_ids(env_task)
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
         held.active = False
         current_call.reset(token)
+        # A process the call left running (background=true, or a trailing `&` the terminal promoted) is polled
+        # and killed later under the call's grant: keep it, whatever the arguments said.
+        keep = bool(process_registry.snapshot_running_ids(env_task) - running_before)
         for used in ([grant] if once else []) + renewed:
             if keep:
                 route.grants.keep_for_background(used)

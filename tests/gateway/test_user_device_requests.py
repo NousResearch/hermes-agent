@@ -134,3 +134,23 @@ async def test_the_consent_card_shows_a_v4a_patch_sent_without_mode(device_chat,
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_promoted_background_job_keeps_its_once_grant(device_chat, tmp_path):
+    """A trailing `&` the terminal runs as a background job (no background flag) keeps the Allow-once grant its
+    polls and kill need, instead of releasing it when the starting call returns."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        started = await asyncio.to_thread(_call, chat, "terminal", {"command": "sleep 30 &", "device": "user"})
+        assert started.get("session_id"), started
+        assert chat.client.released == []  # the grant is still the job's
+        poll = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": started["session_id"]})
+        assert poll.get("status") == "running", poll
+        killed = await asyncio.to_thread(_call, chat, "process_manage", {"action": "kill", "session_id": started["session_id"]})
+        assert killed.get("status") == "killed", killed
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

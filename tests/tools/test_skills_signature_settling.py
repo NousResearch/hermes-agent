@@ -1,0 +1,104 @@
+"""Settling, exclusion, cycle-safety, and inode-dedup contracts for skill tree signatures.
+
+Regression tests for #163930 and #165447:
+- Non-skill files (images, logs, temp artifacts) and excluded directories (``__pycache__``,
+  ``.git``, ``.locks``) inside a skills tree must not perturb ``_skills_scan_signature``.
+- Symlink cycles inside a skills root must terminate without revisiting ancestor inodes.
+- ``root_signature_memo`` must walk symlinked aliases of the same physical skills root once.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+import tools.skills_tool as st
+
+
+def _make_skill(root, name, body="Do the thing."):
+    skill_dir = root / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(
+        f"---\nname: {name}\ndescription: Description for {name}.\n---\n\n{body}\n",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+def test_non_skill_file_and_excluded_dir_churn_do_not_move_signature(tmp_path):
+    """Writing non-skill artifacts or creating excluded dirs must not invalidate the signature,
+    while adding/editing a real skill still moves it."""
+    skills = tmp_path / "skills"
+    skill_dir = _make_skill(skills / "cat", "alpha")
+
+    baseline = st._skills_scan_signature([skills], set())
+
+    # Non-skill files inside the skill and category dirs + explicit dir mtime bumps.
+    (skill_dir / "preview.png").write_bytes(b"\x89PNG\r\n")
+    (skill_dir / "debug.log").write_text("noise\n", encoding="utf-8")
+    (skills / "cat" / ".DS_Store").write_bytes(b"junk")
+    os.utime(skill_dir, ns=(10**18, 10**18))
+    os.utime(skills / "cat", ns=(10**18, 10**18))
+
+    # Excluded dirs (__pycache__, .git, .locks) created and populated.
+    for excluded in ("__pycache__", ".git", ".locks"):
+        d = skill_dir / excluded
+        d.mkdir()
+        (d / "artifact").write_text("volatile", encoding="utf-8")
+
+    after_noise = st._skills_scan_signature([skills], set())
+    assert after_noise == baseline
+
+    # Editing SKILL.md or installing a new skill MUST move the signature.
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nExtra step.\n", encoding="utf-8")
+    after_edit = st._skills_scan_signature([skills], set())
+    assert after_edit != baseline
+
+    _make_skill(skills / "cat", "beta")
+    after_install = st._skills_scan_signature([skills], set())
+    assert after_install != after_edit
+
+
+def test_symlink_cycle_in_skills_tree_terminates_without_revisiting_ancestors(tmp_path):
+    """A symlink pointing back to an ancestor directory must not be re-walked to max depth."""
+    root = tmp_path / "skills"
+    child = root / "nested"
+    child.mkdir(parents=True)
+    try:
+        (child / "loop").symlink_to(root, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    sig: list = []
+    st._dir_tree_signature(str(root), sig)
+
+    # Only root and root/nested should be visited — never root/nested/loop -> root -> ...
+    assert len(sig) == 2
+
+
+def test_root_signature_memo_deduplicates_symlinked_root_aliases(tmp_path, monkeypatch):
+    """Two scopes referencing the same physical skills root via a symlink walk it only once."""
+    real_root = tmp_path / "shared_skills"
+    _make_skill(real_root, "alpha")
+    alias_root = tmp_path / "profile_skills"
+    try:
+        alias_root.symlink_to(real_root, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    walked: list[str] = []
+    original = st._dir_tree_signature
+
+    def counting(path, sig, depth=st._SIGNATURE_MAX_DEPTH):
+        walked.append(str(path))
+        return original(path, sig, depth)
+
+    monkeypatch.setattr(st, "_dir_tree_signature", counting)
+
+    with st.root_signature_memo():
+        st._skills_scan_signature([real_root, alias_root], set())
+
+    assert len(walked) == 1

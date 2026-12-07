@@ -44,7 +44,7 @@ import {
   PortalPanelMoreMenu,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
-import { isConversationPane, isPortalSidePanelZone } from './portal-zone-stripless'
+import { classifyPortalZone, isConversationPane } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
   const portal = usePortalShell()
@@ -85,11 +85,17 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
-  const conversation = usePortalConversation(options.active)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
-  const sidePanel = portal && isPortalSidePanelZone(node, tree)
+  const zoneKind = portal
+    ? classifyPortalZone(node, {
+        active: options.active,
+        headerVeto: paneChrome(options.paneFor(options.active)).headerVeto,
+        tree,
+        workspaceIsPage: page
+      })
+    : 'standard'
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {
@@ -109,7 +115,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       }
     })
 
-  if (portal && options.active === 'sessions') {
+  if (zoneKind === 'sessions') {
     return {
       conversationBar: false,
       conversationHeader: null,
@@ -119,7 +125,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
-  if (sidePanel) {
+  if (zoneKind === 'side-panel') {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)
     return {
@@ -143,7 +149,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
-  if (conversation && !node.minimized) {
+  if (zoneKind === 'conversation') {
     if (!advanced) {
       return {
         conversationBar: false,
@@ -182,21 +188,31 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
-  if (
-    shouldShowCompactWorkspacePageNav({
-      active: options.active,
-      compact,
-      minimized: node.minimized,
-      page,
-      pageHasNavToggle,
-      pathname,
-      portal
-    })
-  ) {
+  if (zoneKind === 'page') {
+    if (
+      shouldShowCompactWorkspacePageNav({
+        active: options.active,
+        compact,
+        minimized: node.minimized,
+        page,
+        pageHasNavToggle,
+        pathname,
+        portal
+      })
+    ) {
+      return {
+        conversationBar: false,
+        conversationHeader: null,
+        headerLeading: <PortalCompactPageNavToggle />,
+        stripless: true,
+        stripVisible: strip
+      }
+    }
+
     return {
       conversationBar: false,
       conversationHeader: null,
-      headerLeading: <PortalCompactPageNavToggle />,
+      stripless: true,
       stripVisible: strip
     }
   }

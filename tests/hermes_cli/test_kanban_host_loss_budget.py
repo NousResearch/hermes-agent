@@ -239,9 +239,14 @@ def _cap_completed_resets(board, monkeypatch):
 def _cap_unblock_resets(board, monkeypatch):
     _lose(board, "t", 3, last_trips=True)
     assert board.state("t")["status"] == "blocked"
+    # Older losses and the unblock sit in earlier seconds, so only the bound separates them.
+    board.conn.execute("UPDATE task_runs SET ended_at = ended_at - 20 WHERE task_id = 't'")
+    board.conn.commit()
     assert kb.unblock_task(board.conn, "t")
-    _lose(board, "t", 1)
-    assert board.state("t")["status"] == "ready"
+    board.conn.execute("UPDATE task_events SET created_at = created_at - 10 WHERE task_id = 't' AND kind = 'unblocked'")
+    board.conn.commit()
+    _lose(board, "t", 3, last_trips=True)  # losses after the unblock still count: the 3rd trips again
+    assert board.state("t")["status"] == "blocked"
 
 
 def _owner_crash(board, monkeypatch):

@@ -236,7 +236,7 @@ def owner_stop_cause(conn, task_id, claim_lock):
 
 
 # Consecutive noted host losses (since the last unblock) that still park a card: a card whose own
-# work keeps restarting its gateway loses its owner every time. The same bound as the protocol-violation
+# work keeps restarting its gateway loses its owner every time. The same value as the protocol-violation
 # streak (``kanban_db_dispatch._PROTOCOL_VIOLATION_FAILURE_LIMIT``). Per-task ``max_retries`` does not
 # override it: that limits the card's own failures, and a loss the owner caused is not one.
 _HOST_LOSS_LIMIT = 3

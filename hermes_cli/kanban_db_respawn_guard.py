@@ -53,7 +53,7 @@ def check_respawn_guard(
     Called per ready/review row before any claim attempt. Priority order:
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
     refused — no restart-safe scope — or a crash/reclaim the owner noted as a
-    planned gateway stop, within the cooldown; never counted),
+    planned gateway stop, within the cooldown; not counted below the host-loss cap),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never

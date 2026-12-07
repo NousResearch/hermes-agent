@@ -1252,4 +1252,66 @@ describe('saved SSH machines in the Webapp', () => {
     expect(page2.sessions[100]).toMatchObject({ connection_id: 'mini', id: 'mini-arch-0' })
     expect(page2.sessions[104]).toMatchObject({ connection_id: 'mini', id: 'mini-arch-4' })
   })
+
+  it('pages legacy /api/sessions fallback at <=100 rows per request and preserves pinned backfill', async () => {
+    const legacyRows = Array.from({ length: 135 }, (_, index) => ({
+      archived: false,
+      id: `legacy-${index}`,
+      last_active: 3000 - index,
+      pinned: index === 134,
+      profile: 'default'
+    }))
+    const legacyLimits: number[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          return json({ sessions: [{ id: 'local-0', last_active: 4000, profile: 'default' }], total: 1 })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+          return json({ detail: 'Not Found' }, 404)
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/sessions') {
+          const limit = Number(url.searchParams.get('limit') || 20)
+          const offset = Number(url.searchParams.get('offset') || 0)
+          legacyLimits.push(limit)
+
+          if (limit > 100) {
+            return json({ detail: 'limit must be <= 100' }, 422)
+          }
+
+          const window = legacyRows.slice(offset, offset + limit)
+          // Legacy `/api/sessions` backfills aged-out pinned rows past the window.
+          const pinnedBackfill = legacyRows.slice(offset + limit).filter(row => row.pinned)
+
+          return json({
+            sessions: [...window, ...pinnedBackfill],
+            total: legacyRows.length
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const result = await desktop.api<{
+      sessions: Array<{ connection_id?: string; id: string }>
+      uncovered_connections?: string[]
+    }>({
+      path: '/api/profiles/sessions?limit=500&offset=0&order=recent&profile=all'
+    })
+
+    expect(legacyLimits).toEqual([100, 35])
+    expect(result.uncovered_connections).toEqual([])
+    expect(result.sessions.filter(row => row.connection_id === 'mini')).toHaveLength(135)
+    expect(result.sessions.some(row => row.connection_id === 'mini' && row.id === 'legacy-134')).toBe(true)
+  })
 })

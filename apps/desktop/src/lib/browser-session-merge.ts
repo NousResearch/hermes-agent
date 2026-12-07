@@ -18,6 +18,8 @@ import {
 const RELAYED_SESSION_LIST_TIMEOUT_MS = 10_000
 /** Backend FastAPI page cap for `/api/profiles/sessions` (`le=500`). */
 const AGGREGATE_SESSION_PAGE_LIMIT = 500
+/** Backend FastAPI page cap for legacy `/api/sessions` (`le=100`). */
+const LEGACY_SESSION_PAGE_LIMIT = 100
 
 type SessionRecord = Record<string, unknown>
 
@@ -159,32 +161,55 @@ function mergeSlice(
   }
 }
 
-async function fetchRelayedSliceFallback(
+async function fetchLegacySessionsPrefix(
   bootstrap: BrowserBootstrap,
-  params: URLSearchParams,
+  searchParams: URLSearchParams,
   timeoutMs: number
 ): Promise<SessionSlicePayload> {
-  try {
-    return await browserApi<SessionSlicePayload>(bootstrap, {
-      method: 'GET',
-      passive: true,
-      path: `/api/profiles/sessions?${params}`,
-      timeoutMs
-    })
-  } catch (error) {
-    if (!isNotFoundApiError(error)) {
-      throw error
-    }
+  const legacy = new URLSearchParams(searchParams)
+  legacy.delete('profile')
+  const limit = Math.max(1, Number(legacy.get('limit')) || 20)
+  const offset = Math.max(0, Number(legacy.get('offset')) || 0)
+  const prefixLimit = offset + limit
 
-    const legacy = new URLSearchParams(params)
-    legacy.delete('profile')
-
+  if (offset === 0 && limit <= LEGACY_SESSION_PAGE_LIMIT) {
     return browserApi<SessionSlicePayload>(bootstrap, {
       method: 'GET',
       passive: true,
       path: `/api/sessions?${legacy}`,
       timeoutMs
     })
+  }
+
+  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, pagePath =>
+    browserApi<SessionSlicePayload>(bootstrap, {
+      method: 'GET',
+      passive: true,
+      path: pagePath,
+      timeoutMs
+    })
+  )
+}
+
+async function fetchRelayedSliceFallback(
+  bootstrap: BrowserBootstrap,
+  params: URLSearchParams,
+  timeoutMs: number
+): Promise<SessionSlicePayload> {
+  try {
+    return (await fetchGatewayAggregatePage(
+      bootstrap,
+      { method: 'GET', path: `/api/profiles/sessions?${params}` },
+      '/api/profiles/sessions',
+      params,
+      { passive: true, timeoutMs }
+    )) as SessionSlicePayload
+  } catch (error) {
+    if (!isNotFoundApiError(error)) {
+      throw error
+    }
+
+    return fetchLegacySessionsPrefix(bootstrap, params, timeoutMs)
   }
 }
 
@@ -395,15 +420,7 @@ async function fetchSecondarySessions(
       return { cron, errors: [], messaging, recents }
     }
 
-    const legacy = new URLSearchParams(searchParams)
-    legacy.delete('profile')
-
-    return browserApi(bootstrap, {
-      method: 'GET',
-      passive: true,
-      path: `/api/sessions?${legacy}`,
-      timeoutMs
-    })
+    return fetchLegacySessionsPrefix(bootstrap, searchParams, timeoutMs)
   }
 }
 

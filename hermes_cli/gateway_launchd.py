@@ -700,7 +700,8 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
     if not force_unit_path and not definition_belongs_to_home(plist_path, _gw().get_hermes_home(), "overwrite"):
         sys.exit(1)
     # Loading the plist starts the gateway (RunAtLoad), so a no-start install writes it without
-    # loading it. A gateway that launchd already runs is still reloaded; this install did not start it.
+    # loading it. If launchd already runs the gateway, a plain no-start install without --force or
+    # --force-unit-path leaves that job running without reloading it (and avoids bootout below).
     load = start_now or _gw()._launchctl_label_supervising_process(label)
     # A forced reinstall over a live job must remember the incumbent before bootstrap starts.
     # _launchctl_bootstrap() handles EIO by booting the stale label out and retrying once, but

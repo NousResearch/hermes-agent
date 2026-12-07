@@ -136,7 +136,9 @@ remap_hermes_uid() {
     if [ -d "$original_home" ] && [ ! -L "$original_home" ] && \
        [ "$(stat -c %u "$original_home" 2>/dev/null)" = "$old_uid" ]; then
         echo "[stage2] Re-owning $original_home files from UID $old_uid to $new_uid (first boot with this UID)"
-        find "$original_home" -xdev -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null || \
+        # -depth: the top-level dir, the marker this check reads, is re-owned last, so a boot
+        # stopped mid-walk leaves it on the old UID and the next boot finishes the walk.
+        find "$original_home" -xdev -depth -user "$old_uid" -exec chown -h "$new_uid" {} + 2>/dev/null || \
             echo "[stage2] Warning: re-owning files under $original_home failed (rootless container?) — continuing"
     fi
 }

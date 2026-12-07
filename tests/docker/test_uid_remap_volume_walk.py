@@ -22,6 +22,11 @@ _OWNERS = ("stat -c '%n %u' /opt/data /opt/data/config.yaml /opt/data/projects/n
 def volume() -> Iterator[str]:
     name = f"hermes-test-uid-walk-{uuid.uuid4().hex[:10]}"
     yield name
+    # A timed-out `docker run` leaves its container running with the volume mounted: remove those first.
+    users = subprocess.run(["docker", "ps", "-aq", "--filter", f"volume={name}"],
+                           capture_output=True, text=True, timeout=30, check=False).stdout.split()
+    if users:
+        subprocess.run(["docker", "rm", "-f", "-v", *users], capture_output=True, timeout=60, check=False)
     subprocess.run(["docker", "volume", "rm", "-f", name], capture_output=True, timeout=60, check=False)
 
 

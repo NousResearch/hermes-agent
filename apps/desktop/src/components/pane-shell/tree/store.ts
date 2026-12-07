@@ -1341,12 +1341,17 @@ export const $sessionTileEdgeHover = computed(
     dragging === SESSION_TILE_DRAG && ((hint?.pos !== undefined && hint.pos !== 'center') || hint?.stack !== undefined)
 )
 
-function adoptMissingPanes(target: LayoutNode, source: LayoutNode, skip?: ReadonlySet<string>): LayoutNode {
+function adoptMissingPanes(
+  target: LayoutNode,
+  source: LayoutNode,
+  skip?: ReadonlySet<string>,
+  preserveSingleGroup = false
+): LayoutNode {
   const panes = registry.getArea('panes')
   const hintOf = (paneId: string) => panes.find(c => c.id === paneId)?.data as AdoptPaneHint | undefined
   const mainId = panes.find(c => hintOf(c.id)?.placement === 'main')?.id ?? 'workspace'
 
-  return adoptMissingPanesFromSource(target, source, hintOf, skip, mainId)
+  return adoptMissingPanesFromSource(target, source, hintOf, skip, { mainPaneId: mainId, preserveSingleGroup })
 }
 
 /**
@@ -1731,7 +1736,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
   // a layout hands pane placement back to the app (auto-docking resumes).
   clearAllPaneSizeOverrides()
   $userPlacedPanes.set(new Set())
-  commit(previous ? adoptMissingPanes(tree, previous) : tree)
+  commit(previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree)
   markActivePreset(presetId)
 
   // A preset says what is ON SCREEN. Every toggle-gated pane it places opens

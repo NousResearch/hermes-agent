@@ -216,6 +216,10 @@ class SimplexAdapter(BasePlatformAdapter):
         # a finished file, in either order, and each file must reach the agent exactly once.
         self._delivered_file_ids: OrderedDict[str, None] = OrderedDict()
         self._max_delivered_files = 500
+        # Transfer keys whose caption the wait timeout already delivered text-only: a late
+        # completion then delivers just the attachment instead of replaying the caption.
+        self._timed_out_file_ids: OrderedDict[str, None] = OrderedDict()
+        self._max_timed_out_files = 500
         self._file_wait_seconds = _FILE_WAIT_SECONDS
         self._pending_responses: dict[str, asyncio.Future] = {}  # awaited command replies
         self._corr_counter = 0
@@ -273,6 +277,7 @@ class SimplexAdapter(BasePlatformAdapter):
         self._pending_file_timeouts.clear()
         self._pending_file_transfers.clear()
         self._requested_files.clear()
+        self._timed_out_file_ids.clear()
         self._mark_disconnected()
         logger.info("SimpleX: disconnected")
 
@@ -436,6 +441,9 @@ class SimplexAdapter(BasePlatformAdapter):
             logger.warning("SimpleX: fileId=%s never completed and carried no text; dropping", file_id)
             return
         logger.warning("SimpleX: fileId=%s never completed; delivering text without attachment", file_id)
+        self._timed_out_file_ids[key] = None
+        while len(self._timed_out_file_ids) > self._max_timed_out_files:
+            self._timed_out_file_ids.popitem(last=False)
         pending["_hermes_deliver_without_file"] = True
         await self._safe_handle_chat_item(pending, "SimpleX: error delivering deferred file message")
 
@@ -483,6 +491,9 @@ class SimplexAdapter(BasePlatformAdapter):
         item_data.setdefault("file", {})["fileSource"] = {"filePath": file_path}
         item["chatItem"] = item_data
         item["_hermes_file_complete"] = True
+        if key in self._timed_out_file_ids:
+            del self._timed_out_file_ids[key]
+            item["_hermes_attachment_only"] = True  # caption already delivered by the wait timeout
         logger.info("SimpleX: file %s received, delivering", file_id)
         await self._safe_handle_chat_item(item, "SimpleX: error processing deferred file message")
 
@@ -559,6 +570,8 @@ class SimplexAdapter(BasePlatformAdapter):
             return
         msg_type_str = msg_content.get("type", "") if isinstance(msg_content, dict) else ""
         text = msg_content.get("text", "") if msg_type_str in _TEXT_BEARING_TYPES else ""
+        if chat_item.get("_hermes_attachment_only"):
+            text = ""
         if not text and msg_type_str not in ("image", "file", "voice"):
             return
         is_group = chat_type == "group"

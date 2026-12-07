@@ -40,8 +40,7 @@ export function handOffWheelAtEdge(box: HTMLElement, event: WheelEvent): void {
     return
   }
 
-  const atEdge =
-    event.deltaY > 0 ? box.scrollTop + box.clientHeight >= box.scrollHeight - 1 : box.scrollTop <= 0
+  const atEdge = event.deltaY > 0 ? box.scrollTop + box.clientHeight >= box.scrollHeight - 1 : box.scrollTop <= 0
 
   const page = atEdge ? verticalScrollParent(box) : null
 

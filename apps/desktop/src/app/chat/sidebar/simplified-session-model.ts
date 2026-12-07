@@ -37,25 +37,26 @@ export function simplifiedPins(
     }
   }
 
-  return rows
-    .filter(row => {
-      const override = pinOverride?.(row)
+  return (
+    rows
+      .filter(row => {
+        const override = pinOverride?.(row)
 
-      if (override !== undefined) {
-        return override
-      }
+        if (override !== undefined) {
+          return override
+        }
 
-      const local = rankById.has(sessionPinId(row)) && !ambiguous.has(row.id)
+        const local = rankById.has(sessionPinId(row)) && !ambiguous.has(row.id)
 
-      if (pending.has(row.id) || pending.has(sessionPinId(row))) {
-        return local
-      }
+        if (pending.has(row.id) || pending.has(sessionPinId(row))) {
+          return local
+        }
 
-      return row.pinned === true || (row.pinned === undefined && local)
-    })
-    // `pinIds.length` is the sentinel that keeps every unpinned row after every pinned one.
-    .sort(
-      (a, b) =>
-        (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
-    )
+        return row.pinned === true || (row.pinned === undefined && local)
+      })
+      // `pinIds.length` is the sentinel that keeps every unpinned row after every pinned one.
+      .sort(
+        (a, b) => (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
+      )
+  )
 }

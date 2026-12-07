@@ -88,9 +88,7 @@ describe('Appearance overview', () => {
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
     }
-    const textSizeRow = container.ownerDocument.getElementById(
-      settingElementId(SETTING_IDS.appearance.chatTextScale)
-    )!
+    const textSizeRow = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
     for (const scale of [90, 100, 110, 125, 150, 175] as const) {
       fireEvent.click(within(textSizeRow).getByRole('button', { name: `${scale}%` }))
       expect($chatTextScale.get()).toBe(scale)

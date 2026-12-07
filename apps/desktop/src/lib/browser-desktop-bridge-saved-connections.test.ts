@@ -1809,4 +1809,66 @@ describe('saved SSH machines in the Webapp', () => {
     expect(result.sessions.filter(row => row.connection_id === 'mini')).toHaveLength(135)
     expect(result.sessions.some(row => row.connection_id === 'mini' && row.id === 'legacy-134')).toBe(true)
   })
+
+  it('keeps relayed secondary pop-out session lists isolated from Hub and other gateways', async () => {
+    const requests: RecordedRequest[] = []
+    window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL, init?: RequestInit) => {
+          recorded(requests, url, init)
+
+          if (url.pathname === '/hermes/api/gateway-connections') {
+            return json(registryWith([MINI]))
+          }
+
+          if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+            return json({
+              cron: { sessions: [] },
+              errors: [],
+              messaging: { sessions: [], total: 0 },
+              recents: {
+                profile_totals: { default: 1 },
+                sessions: [{ id: 'hub-1', last_active: 2000, profile: 'default' }],
+                total: 1
+              }
+            })
+          }
+
+          if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+            return json({
+              cron: { sessions: [] },
+              errors: [],
+              messaging: { sessions: [], total: 0 },
+              recents: {
+                profile_totals: { default: 1 },
+                sessions: [{ id: 'mini-1', last_active: 1000, profile: 'default' }],
+                total: 1
+              }
+            })
+          }
+
+          return json({})
+        })
+      )
+
+      const desktop = install()
+      const sidebar = await desktop.api<{
+        recents: { sessions: Array<{ connection_id?: string; id: string }> }
+      }>({
+        connectionId: 'mini',
+        path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+      })
+
+      expect(sidebar.recents.sessions).toEqual([
+        expect.objectContaining({ connection_id: 'mini', id: 'mini-1', profile: 'default' })
+      ])
+      expect(requests.some(req => req.path === '/hermes/api/profiles/sessions/sidebar')).toBe(false)
+      expect(requests.some(req => req.path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar')).toBe(true)
+    } finally {
+      window.history.replaceState(null, '', '/hermes/')
+    }
+  })
 })

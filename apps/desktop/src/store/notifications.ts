@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
@@ -8,7 +10,10 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 
-import { decodeSshGatewayAttachIpcMessage, sshGatewayAttachErrorKind } from '../../../shared/src/ssh-gateway-attach-errors'
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
@@ -419,6 +424,14 @@ export function notifyError(
   fallback: string,
   options: { action?: NotificationAction; id?: string } = {}
 ): string {
+  // A refused Nous login stands as its sign-in prompt (Desktop's arrives as an IPC message, the
+  // Webapp's typed): the toast is that prompt, never a second one beside it.
+  const refusal = offerCloudSignInRefusal(error)
+
+  if (refusal?.announced) {
+    return cloudSignInNoticeId(refusal.connectionId)
+  }
+
   const readable = readableError(error, fallback)
   logErrorToDesktopLog(error, fallback)
 

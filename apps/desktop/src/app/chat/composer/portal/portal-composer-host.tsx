@@ -20,6 +20,8 @@ interface PortalComposerHostProps {
   canSubmit: boolean
   cardWaiting: boolean
   cancelDictation: () => void
+  /** True while an IME owns the editor; the Portal placeholder must stand down. */
+  composing: boolean
   conversation: {
     levelStore: ReadableAtom<number>
     muted: boolean
@@ -70,6 +72,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       canSteer={props.canSteer}
       canSubmit={props.canSubmit}
       cardWaiting={props.cardWaiting}
+      composing={props.composing}
       conversation={{
         active: props.conversationActive,
         levelStore: props.conversation.levelStore,

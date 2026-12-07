@@ -25,11 +25,11 @@ import {
   cloudAgentAccessLostError,
   cloudDiscoveryUnavailableError,
   cloudExchangeRateLimitedError,
-  cloudLoginRequiredError
+  cloudSignInRequiredError,
+  isCloudSignInRequired
 } from './cloud-auth-errors'
 import type { NativeTokenSet } from './native-oauth'
 import { parseAgentTokenResponse } from './portal-oauth'
-import { shellMessages } from './shell-wording'
 
 export interface LocalGatewayRequest {
   method: string
@@ -42,6 +42,8 @@ export type LocalGatewayCall = (path: string, request: LocalGatewayRequest) => P
 export interface CloudRowIds {
   accountId: string
   machineId: string
+  /** The saved row's id: a sign-in refusal names it, as the Webapp relay's does. */
+  connectionId?: string
 }
 
 export interface GatewayCloudMachinesDeps {
@@ -52,6 +54,8 @@ export interface GatewayCloudMachinesDeps {
   normalizeBaseUrl: (url: string) => string
   nowMs?: () => number
   log?: (line: string) => void
+  /** True while no user asked for the request (roster polling): a refused login is not re-asked. */
+  background?: () => boolean
 }
 
 interface ListedMachine {
@@ -94,21 +98,21 @@ function parseMachine(raw: any): ListedMachine | null {
   }
 }
 
-/** The local gateway's token-route refusal codes (it never answers 401): sign in again, or access lost. */
-const MINT_REFUSALS: Record<string, (cause: unknown) => Error> = {
-  portal_signin_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
-  exchange_unsupported: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
-  insufficient_scope: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
-  cloud_scope_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
-  org_selection_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
-  invalid_grant: cause => cloudAgentAccessLostError(cause),
-  invalid_target: cause => cloudAgentAccessLostError(cause),
-  unknown_account: cause => cloudAgentAccessLostError(cause)
-}
+/** The local gateway's token-route refusal codes (it never answers 401): a new Nous sign-in (typed
+ *  as the relay's `cloud_signin_required` with the code as its reason), or access lost. */
+const SIGN_IN_REFUSALS = new Set([
+  'portal_signin_required',
+  'exchange_unsupported',
+  'insufficient_scope',
+  'cloud_scope_required',
+  'org_selection_required'
+])
+
+const ACCESS_LOST_REFUSALS = new Set(['invalid_grant', 'invalid_target', 'unknown_account'])
 
 /** A token-route failure as the coordinator classifies it: auth rejections clear the bearer and
  *  stop retrying; a 429 stays transient with the gateway's backoff. */
-function classifyGatewayMintError(error: unknown): unknown {
+function classifyGatewayMintError(error: unknown, ids: CloudRowIds): unknown {
   const body = readJsonErrorBody(error)
   const detail =
     body?.detail && typeof body.detail === 'object' && !Array.isArray(body.detail)
@@ -123,7 +127,13 @@ function classifyGatewayMintError(error: unknown): unknown {
     )
   }
 
-  return Object.hasOwn(MINT_REFUSALS, code) ? MINT_REFUSALS[code](error) : error
+  if (SIGN_IN_REFUSALS.has(code)) {
+    const message = typeof detail?.message === 'string' ? detail.message : ''
+
+    return cloudSignInRequiredError(ids.connectionId ?? '', code, message, error)
+  }
+
+  return ACCESS_LOST_REFUSALS.has(code) ? cloudAgentAccessLostError(error) : error
 }
 
 /** The CloudMachinesSnapshot fields this module reads; an account never listed is left out. */
@@ -152,6 +162,8 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
+  /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
+  const refusedLogins = new Map<string, unknown>()
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
@@ -235,14 +247,32 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       throw cloudDiscoveryUnavailableError()
     }
 
+    // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
+    // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
+    // Keyed by the whole binding: the same machine reassigned to another account or row is a new ask.
+    const binding = JSON.stringify([ids.accountId, machineId, ids.connectionId ?? ''])
+    const parked = refusedLogins.get(binding)
+
+    if (parked && deps.background?.()) {
+      throw parked
+    }
+
     const path = `/api/cloud/agents/${encodeURIComponent(machineId)}/token?account=${encodeURIComponent(ids.accountId)}`
     let body: any
 
     try {
       body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
     } catch (error) {
-      throw classifyGatewayMintError(error)
+      const classified = classifyGatewayMintError(error, ids)
+
+      if (isCloudSignInRequired(classified)) {
+        refusedLogins.set(binding, classified)
+      }
+
+      throw classified
     }
+
+    refusedLogins.delete(binding)
 
     return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
   }

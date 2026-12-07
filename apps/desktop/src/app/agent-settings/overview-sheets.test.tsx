@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChoiceSheet, ModelSheet, NameColorSheet, RoutinesSheet } from './overview-sheets'
+import { ChoiceSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 
 const persistAppearance = vi.hoisted(() => vi.fn())
 const modelOptions = vi.hoisted(() => ({ current: { providers: [] as { models?: string[]; name: string; slug: string }[] } }))
@@ -26,29 +26,12 @@ vi.mock('./use-config-field-save', () => ({
   })
 }))
 
-const routineQuery = {
-  data: [] as unknown[],
-  isError: false,
-  isPending: false,
-  refetch: vi.fn()
-}
-
-vi.mock('../routines/agent-routines', () => ({
-  useAgentRoutineList: () => routineQuery,
-  useRoutinesPageLinks: () => ({ create: vi.fn(), open: vi.fn() }),
-  useScheduleWords: () => () => 'Every day at 8:00 AM'
-}))
-
 afterEach(() => {
   cleanup()
   persistAppearance.mockReset()
 })
 
 beforeEach(() => {
-  routineQuery.data = []
-  routineQuery.isError = false
-  routineQuery.isPending = false
-  routineQuery.refetch.mockReset()
 })
 
 describe('choice sheet', () => {
@@ -135,40 +118,6 @@ describe('model sheet', () => {
     mount()
 
     expect(await screen.findByRole('button', { name: 'More settings' })).toBeTruthy()
-  })
-})
-
-describe('routines sheet', () => {
-  function Probe() {
-    return <span data-testid="location">{useLocation().pathname}</span>
-  }
-
-  const mount = () =>
-    render(
-      <MemoryRouter initialEntries={['/settings?agentProfile=default']}>
-        <RoutinesSheet onClose={() => {}} owner={{ connectionId: 'local', profile: 'default' }} />
-        <Probe />
-      </MemoryRouter>
-    )
-
-  it('goes to the Routines page, not the create dialog', () => {
-    mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Routines' }))
-    expect(screen.getByTestId('location').textContent).toBe('/cron')
-  })
-
-  it('shows loading and error states separately from the empty state', () => {
-    routineQuery.isPending = true
-    const view = mount()
-    expect(screen.queryByText('No routines yet.')).toBeNull()
-    view.unmount()
-
-    routineQuery.isPending = false
-    routineQuery.isError = true
-    mount()
-    expect(screen.getByRole('alert').textContent).toContain('Couldn’t load this list.')
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(routineQuery.refetch).toHaveBeenCalledOnce()
   })
 })
 

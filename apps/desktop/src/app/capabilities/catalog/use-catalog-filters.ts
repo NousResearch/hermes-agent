@@ -33,7 +33,26 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
   }, [])
 
   const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
-  const toggleCategory = useCallback((value: string | null) => toggleFacet('categories', value), [toggleFacet])
+  // A category row may fold several raw feed keys (case/slug duplicates); it
+  // toggles them as one unit. `null` clears the whole facet.
+  const toggleCategory = useCallback(
+    (value: string | readonly string[] | null) =>
+      update(current => {
+        if (value === null) {
+          return { ...current, categories: [] }
+        }
+
+        const values = typeof value === 'string' ? [value] : value
+        const selected = new Set(current.categories)
+        const allSelected = values.every(item => selected.has(item))
+        const categories = allSelected
+          ? current.categories.filter(item => !values.includes(item))
+          : [...current.categories, ...values.filter(item => !selected.has(item))]
+
+        return { ...current, categories }
+      }),
+    [update]
+  )
   const toggleTag = useCallback((value: string | null) => toggleFacet('tags', value), [toggleFacet])
   const toggleInstalled = useCallback(
     () => update(current => ({ ...current, installedOnly: !current.installedOnly })),
@@ -43,9 +62,11 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
     [update]
   )
-  // Cards and "See all" drill into one category rather than toggling it.
+  // Cards and "See all" drill into one category rather than toggling it. A merged skills
+  // category arrives as every raw key it folds, so the drill's chip reads checked.
   const chooseCategory = useCallback(
-    (value: string) => update(current => ({ ...current, categories: [value], tags: [] })),
+    (value: string | readonly string[]) =>
+      update(current => ({ ...current, categories: typeof value === 'string' ? [value] : [...value], tags: [] })),
     [update]
   )
   const clear = useCallback(() => update(() => EMPTY_FACETS), [update])

@@ -60,6 +60,13 @@ async def start_cloud_agent(agent_id: str, request: Request, account: Optional[s
     return JSONResponse(body, status_code=status)
 
 
+@router.post("/api/cloud/agents/{agent_id}/connect")
+async def connect_cloud_agent(agent_id: str, request: Request, account: Optional[str] = None):
+    state = request.app.state
+    return await _cloud(lambda: cloud_agents.connect_agent(
+        cloud_agents.checked_agent_id(agent_id), account, own_identity(state)))
+
+
 @router.post("/api/cloud/agents/{agent_id}/token")
 async def mint_cloud_agent_token(agent_id: str, response: Response, account: Optional[str] = None,
                                  body: Optional[CloudAgentTokenRequest] = None):

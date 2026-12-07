@@ -16,6 +16,8 @@ export interface PortalComposerProps {
   canSteer: boolean
   canSubmit: boolean
   cardWaiting?: boolean
+  /** True while an IME owns the editor: its uncommitted preedit must not be covered. */
+  composing: boolean
   conversation: PortalConversation
   dictation: PortalDictation
   disabled: boolean

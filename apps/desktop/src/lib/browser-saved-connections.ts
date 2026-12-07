@@ -157,6 +157,8 @@ export function registryChanges(
 export interface BrowserSavedConnections {
   /** A saved connection this page reaches through its gateway, or undefined (`local` included). */
   gateway: (connectionId: null | string | undefined) => DesktopRegistryConnection | undefined
+  /** Cached non-local saved connections from the last snapshot, or null before the first list read. */
+  cachedGateways: () => DesktopRegistryConnection[] | null
   /** The saved connections other than this machine's own, read fresh. */
   gateways: () => Promise<DesktopRegistryConnection[]>
   /** The bootstrap a request for *connectionId* rides: the serving gateway's, or its relay's. */
@@ -430,6 +432,7 @@ export function createBrowserSavedConnections({
 
   return {
     bootstrapFor,
+    cachedGateways: () => (snapshot ? snapshot.connections.filter(row => row.kind !== 'local') : null),
     connection,
     connections,
     gateway,

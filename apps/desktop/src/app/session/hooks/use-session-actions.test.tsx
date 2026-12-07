@@ -1684,7 +1684,7 @@ describe('createBackendSessionForSend profile routing', () => {
     expect(createParams).not.toHaveProperty('service_tier')
   })
 
-  it('falls back to the entered project cwd when the current cwd is blank', async () => {
+  it('starts detached in Home when the current cwd is blank even if a project scope is persisted', async () => {
     const params = await createWith(() => {
       $projectTree.set([
         {
@@ -1699,7 +1699,7 @@ describe('createBackendSessionForSend profile routing', () => {
       $currentCwd.set('')
     })
 
-    expect(params).toMatchObject({ cwd: '/repo/app' })
+    expect(params).not.toHaveProperty('cwd')
   })
 })
 

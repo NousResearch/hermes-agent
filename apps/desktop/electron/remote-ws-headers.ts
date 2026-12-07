@@ -12,7 +12,8 @@ export interface RegistryGatewayWsConnection {
 
 interface RegistryGatewayWsUrlDependencies {
   ensureBackend: (connectionId: unknown, profile: unknown) => Promise<RegistryGatewayWsConnection>
-  mintTicket: (baseUrl: string, headers?: Record<string, string>) => Promise<string>
+  /** *wake*: the user's own open of a Hermes Cloud machine, which waits out its cold start. */
+  mintTicket: (baseUrl: string, headers?: Record<string, string>, wake?: boolean) => Promise<string>
   buildTicketUrl: (baseUrl: string, ticket: string) => string
   rememberHeaders: (wsUrl: string, headers?: Record<string, string>) => void
 }
@@ -225,12 +226,12 @@ export function applyRemoteRequestHeaders(
 
 export function createRegistryGatewayWsUrlHandler(dependencies: RegistryGatewayWsUrlDependencies) {
   return async (payload: unknown): Promise<string> => {
-    const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+    const { connectionId, profile, wake } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
     const connection = await dependencies.ensureBackend(connectionId, profile)
     let wsUrl = connection.wsUrl
 
     if (connection.authMode === 'oauth') {
-      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers)
+      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers, wake === true)
       wsUrl = dependencies.buildTicketUrl(connection.baseUrl, ticket)
     }
 

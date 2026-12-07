@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { isReauthRequiredError } from './backend-health'
+import { cloudSignInRequiredError } from './cloud-auth-errors'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 import { resolveRemoteOauthTicket, rosterSourceEnumerationTimeoutMs } from './remote-oauth-ticket'
 
@@ -139,5 +140,19 @@ describe('resolveRemoteOauthTicket', () => {
       expect(isReauthRequiredError(err)).toBe(false)
       expect((err as Error & { needsOauthLogin?: boolean }).needsOauthLogin).toBeUndefined()
     }
+  })
+
+  it("hands a Cloud machine's refused Nous login back as itself, never as the remote gateway's OAuth copy", async () => {
+    const refusal = cloudSignInRequiredError('night-owl', 'insufficient_scope', 'Token lacks cloud_agents:manage')
+
+    const error = await resolveRemoteOauthTicket('https://m1.cloud.example.test', {}, {
+      hasNativeSession: () => false,
+      mintGatewayWsTicket: async () => {
+        throw refusal
+      }
+    }).catch((e: unknown) => e)
+
+    expect(error).toBe(refusal)
+    expect((error as Error).message).not.toContain(oauthTicketFailureAuthMessage(false))
   })
 })

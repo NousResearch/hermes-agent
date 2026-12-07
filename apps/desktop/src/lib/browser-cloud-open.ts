@@ -3,9 +3,8 @@ import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
-import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { cloudSignInAnswered } from '@/lib/cloud-signin'
 import { dismissNotification, notify } from '@/store/notifications'
-import { startCloudNousSignIn } from '@/store/onboarding'
 
 /**
  * A user's open of a Hermes Cloud machine from the Webapp, before its socket is dialed: one relayed
@@ -23,26 +22,6 @@ export const CLOUD_WAKE_TIMEOUT_MS = 120_000
 const WAKING_NOTICE_AFTER_MS = 1_500
 
 const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
-
-/** The sign-in prompt for a refused Nous login (one per machine; a repeat replaces it). Its button
- *  starts the sign-in and retires the prompt; the machine's next good answer retires it too. */
-export function offerNousSignIn(refusal: CloudSignInRequiredError) {
-  const id = cloudSignInNoticeId(refusal.connectionId)
-
-  notify({
-    action: {
-      label: copy().signInNous,
-      onClick: () => {
-        dismissNotification(id)
-        startCloudNousSignIn()
-      }
-    },
-    id,
-    kind: 'warning',
-    message: refusal.message,
-    title: copy().signInAgain
-  })
-}
 
 /** What the open must stop on: a refused Nous login, or this page's own sign-in gate. Anything
  *  else (a timeout, a relay error) is left to the dial, which reports it as it always has. */
@@ -86,7 +65,7 @@ async function reachOnce(relays: BrowserSavedConnections, connectionId: string, 
 
   try {
     await browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
-    dismissNotification(cloudSignInNoticeId(connectionId))
+    cloudSignInAnswered(connectionId)
   } catch (error) {
     if (stopsTheOpen(error)) {
       throw error

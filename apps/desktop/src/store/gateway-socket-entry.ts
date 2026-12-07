@@ -2,7 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import type { HermesGateway } from '@/hermes'
-import { CloudSignInRequiredError } from '@/lib/browser-transport'
+import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -26,7 +26,7 @@ export const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
 /** A refusal only a sign-in answers (the gateway's own, or a Cloud machine's refused Nous login):
  *  it parks the scope until the user's next open, so focus, wake and backoff never redial it. */
 export const parksUntilSignIn = (error: unknown) =>
-  isGatewayReauthRequired(error) || error instanceof CloudSignInRequiredError
+  isGatewayReauthRequired(error) || cloudSignInRefusalOf(error) !== null
 
 /** One secondary (pool) socket the gateway registry (store/gateway.ts) keeps. */
 export interface Secondary {

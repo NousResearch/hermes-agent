@@ -56,7 +56,9 @@ import {
   parksUntilSignIn,
   type Secondary
 } from '@/store/gateway-socket-entry'
-import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { dismissNotification, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { cloudSignInRefusalOf } from '@/lib/browser-transport'
+import { announceCloudSignIn, cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setConnection, setGatewayState } from '@/store/session'
@@ -72,6 +74,22 @@ export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 // socket per *other* profile that has live work. Every socket feeds the same
 // handleGatewayEvent, so background sessions keep painting. Single-profile users
 // only ever have the primary, so their path is byte-for-byte unchanged.
+
+/** A dial's failure, with a Cloud machine's refused Nous login as the one typed refusal both shells
+ *  share (Desktop's arrives as an IPC message); the user's own open (`userOpen`) offers its prompt. */
+function typedCloudSignInRefusal(error: unknown, userOpen: boolean): unknown {
+  const refusal = cloudSignInRefusalOf(error)
+
+  if (!refusal) {
+    return error
+  }
+
+  if (userOpen && !refusal.announced) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
+}
 
 const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
 
@@ -601,7 +619,11 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const conn =
       entry.connectionId && desktop.getConnectionFor
         ? await withTimeout(
-            desktop.getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) }),
+            desktop
+              .getConnectionFor({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+              .catch(error => {
+                throw typedCloudSignInRefusal(error, wake)
+              }),
             SOURCE_SWITCH_DIAL_TIMEOUT_MS,
             `Timed out connecting to profile "${entry.profile}"`
           )
@@ -641,6 +663,11 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     }
 
     entry.lastOpenedAt = Date.now()
+
+    if (entry.connectionId) {
+      dismissNotification(cloudSignInNoticeId(entry.connectionId))
+    }
+
     // A fresh socket owes nothing to a previous socket's missed pings.
     entry.livenessProbeFailures = 0
     clearSecondaryLivenessReprobe(entry)

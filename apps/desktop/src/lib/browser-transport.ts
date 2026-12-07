@@ -58,12 +58,11 @@ export class CloudSignInRequiredError extends BrowserApiError {
   }
 }
 
-/** The typed refusal *text* is, or null; a user's request (*announce*) offers the sign-in prompt. */
-function cloudSignInRefusal(status: number, text: string, announce: boolean): CloudSignInRequiredError | null {
-  if (status !== 409) {
-    return null
-  }
+const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+const CLOUD_SIGNIN_BODY = /\{"error": ?"cloud_signin_required"/
 
+/** The refusal a `cloud_signin_required` body names, or null for any other body. */
+function refusalFromBody(text: string): CloudSignInRequiredError | null {
   let parsed: { connection_id?: unknown; error?: unknown; reason?: unknown } | null
 
   try {
@@ -72,17 +71,38 @@ function cloudSignInRefusal(status: number, text: string, announce: boolean): Cl
     return null
   }
 
-  if (parsed?.error !== 'cloud_signin_required' || typeof parsed.connection_id !== 'string') {
+  if (parsed?.error !== CLOUD_SIGNIN_REQUIRED || typeof parsed.connection_id !== 'string') {
     return null
   }
 
-  const refusal = new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+  return new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+}
 
-  if (announce) {
+/** The typed refusal *text* is, or null; a user's request (*announce*) offers the sign-in prompt. */
+function cloudSignInRefusal(status: number, text: string, announce: boolean): CloudSignInRequiredError | null {
+  const refusal = status === 409 ? refusalFromBody(text) : null
+
+  if (refusal && announce) {
     announceCloudSignIn(refusal)
   }
 
   return refusal
+}
+
+/**
+ * The one reader of a refused Nous login, for both shells: the typed error itself (the Webapp's
+ * relay answer), or an error whose message carries the same `cloud_signin_required` body (Desktop's
+ * main process raises it there; an IPC rejection keeps only the message). Null for anything else.
+ */
+export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError | null {
+  if (error instanceof CloudSignInRequiredError) {
+    return error
+  }
+
+  const message = error instanceof Error ? error.message : ''
+  const start = message.search(CLOUD_SIGNIN_BODY)
+
+  return start < 0 ? null : refusalFromBody(message.slice(start))
 }
 
 export class BrowserTimeoutError extends Error {

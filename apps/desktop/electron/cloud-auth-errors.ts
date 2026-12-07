@@ -50,6 +50,36 @@ export function cloudLoginRequiredError(message: string, cause?: unknown): Cloud
   return error
 }
 
+/**
+ * The local gateway will not mint a Cloud machine's pass for this Hermes's Nous login (a login made
+ * before the Cloud consent, an expired one, one without a team): only a new Nous sign-in helps. It
+ * stays a needsCloudLogin verdict for main's classifiers, and its message is the Webapp relay's 409
+ * body (`cloud_signin_required`, the row's id, the portal's `reason`), so the renderer reads the
+ * refusal through the one parser both shells share (lib/cloud-signin.ts) whichever side raised it.
+ */
+export const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+
+export type CloudSignInRequiredError = CloudLoginRequiredError & { cloudSignInRequired: true }
+
+export function cloudSignInRequiredError(
+  connectionId: string,
+  reason: string,
+  detail: string,
+  cause?: unknown
+): CloudSignInRequiredError {
+  const body = { error: CLOUD_SIGNIN_REQUIRED, connection_id: connectionId, detail, reason }
+  const error = cloudLoginRequiredError(`409: ${JSON.stringify(body)}`, cause) as CloudSignInRequiredError
+  error.cloudSignInRequired = true
+
+  return error
+}
+
+export function isCloudSignInRequired(error: unknown): error is CloudSignInRequiredError {
+  return Boolean(
+    error && typeof error === 'object' && (error as { cloudSignInRequired?: unknown }).cloudSignInRequired === true
+  )
+}
+
 export function cloudAgentAccessLostError(cause?: unknown): CloudAgentAccessLostError {
   const error = new Error(CLOUD_AGENT_ACCESS_LOST_MESSAGE) as CloudAgentAccessLostError
   error.cloudAgentAccessLost = true

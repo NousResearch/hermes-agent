@@ -20,7 +20,7 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
-import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
+import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -30,6 +30,7 @@ import {
   isMissingConnectionError,
   isMissingProfileError,
   isStalledDialError,
+  noteSecondaryCloudOutcome,
   recordDialFailure,
   recordSecondaryDisconnect,
   SECONDARY_STALLED_DIAL_BUDGET
@@ -663,7 +664,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
   try {
     await pending
-    noteCloudRowDialOutcome(entry.connectionId, null)
+    noteSecondaryCloudOutcome(entry, null)
   } catch (error) {
     if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
@@ -673,7 +674,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
     // Parked here, where every dial lands, so not even the first scheduled redial runs; so is a
     // Cloud machine's real failure (stopped), recorded for every surface to read.
-    if (noteCloudRowDialOutcome(entry.connectionId, error) || parksUntilOpen(error)) {
+    if (noteSecondaryCloudOutcome(entry, error) || parksUntilOpen(error)) {
       entry.wantOpen = false
       clearTimer(entry)
     }
@@ -1928,16 +1929,15 @@ function probeSecondaryLiveness(entry: Secondary): void {
 // signals can force sockets that still report open to retire before redialing.
 export function reconnectSecondaryGateways({ forceOpenSockets = false }: { forceOpenSockets?: boolean } = {}): void {
   for (const entry of g.secondaries.values()) {
-    // A backend main retired for a foreground open stays parked: redialing it
-    // from a focus/wake nudge would queue a background spawn for the slot the
-    // retirement just freed. Its tile still shows; the next click re-arms it.
-    if (g.reauthFailures.has(entry.scope)) {
+    // A backend main retired for a foreground open stays parked: redialing it from a focus/wake
+    // nudge would queue a background spawn for the slot the retirement just freed; so does a Cloud
+    // machine whose dial met a real failure (stopped). The next click re-arms either.
+    if (g.reauthFailures.has(entry.scope) || cloudDialFailure(entry.connectionId)) {
       continue
     }
 
-    // A parked entry (stall budget spent) is still pinned by its surface, or
-    // the pruner would have removed it. This nudge is an explicit recovery
-    // signal (online / focus / wake), so it re-arms with a fresh budget.
+    // A parked entry (stall budget spent) is still pinned by its surface, or the pruner would have
+    // removed it. This nudge is an explicit recovery signal (online / focus / wake): a fresh budget.
     rearmSecondary(entry)
 
     if (isOpen(entry.gateway)) {

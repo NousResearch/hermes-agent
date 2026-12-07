@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest'
 
-import { notePrimaryDialOutcome, parkCloudPrimaryBoot } from '@/app/gateway/hooks/cloud-primary'
+import {
+  notePrimaryDialOutcome,
+  parkCloudPrimaryBoot,
+  retryUnlessWaitingOnUser
+} from '@/app/gateway/hooks/cloud-primary'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { machineRowFacts, machineState } from '@/store/machine-status'
+import { machineState } from '@/store/machine-status'
 import { $connection } from '@/store/session'
 
 // "Always Connected" covers a Cloud machine that is asleep or waiting on a sign-in, never a real
@@ -47,13 +51,16 @@ it("parks only a Cloud primary's cold start; a real failure keeps its reason and
   }
 
   // The user's own dial met a real failure: the machine reads as failed, not Connected.
-  notePrimaryDialOutcome(new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'))
+  notePrimaryDialOutcome(
+    new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'),
+    'night-owl'
+  )
   const failed = Boolean($cloudDialFailures.get()['night-owl'])
   expect(failed).toBe(true)
   expect(machineState('night-owl', true, 'closed', null, { cloud: true, failed })).toBe('closed')
   expect(machineState('night-owl', false, 'idle', null, { cloud: true, failed })).toBe('error')
   // Its cold start (or a good dial) clears it: asleep is Connected again.
-  notePrimaryDialOutcome(new Error('Timed out connecting to Hermes backend after 8000ms'))
+  notePrimaryDialOutcome(new Error('Timed out connecting to Hermes backend after 8000ms'), 'night-owl')
   expect($cloudDialFailures.get()['night-owl']).toBeUndefined()
   expect(machineState('night-owl', true, 'closed', null, { cloud: true, failed: false })).toBe('open')
 })
@@ -64,26 +71,30 @@ it("a stale route's failure is never recorded against the current machine", () =
   cloudPrimary()
   notePrimaryDialOutcome(
     new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'),
-    false
+    null
   )
   expect($cloudDialFailures.get()['night-owl']).toBeUndefined()
 })
 
-// A secondary Cloud machine the user switched to (the window's primary is this device) that is
-// stopped reads failed in the sidebar too, not Connected.
-it("a stopped secondary Cloud machine's failure is kept, so it never reads Connected", () => {
+// A primary attempt's answer belongs to the Cloud row THAT attempt dialed (captured at its start),
+// never to a Cloud secondary the user brought to the foreground meanwhile.
+it("a primary attempt's failure lands on the row it dialed, not the foreground secondary", () => {
   $connectionsRegistry.set({
     connections: [
-      { id: 'local', kind: 'local', label: 'This device' },
-      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' }
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' },
+      { cloudAccountId: 'acct', cloudMachineId: 'm2', id: 'lark', kind: 'remote', label: 'Lark' }
     ],
-    primary: 'local'
+    primary: 'night-owl'
   } as never)
-  $connection.set({ connectionId: 'night-owl' } as never)
-  notePrimaryDialOutcome(new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'))
-  const facts = machineRowFacts('night-owl', $connectionsRegistry.get(), $cloudDialFailures.get())
-  expect(facts.failed).toBe(true)
-  expect(machineState('night-owl', true, 'closed', null, facts)).toBe('closed')
-  expect(machineState('night-owl', false, 'idle', null, facts)).toBe('error')
+  $connection.set({ connectionId: 'lark' } as never)
+  notePrimaryDialOutcome(
+    new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'),
+    'night-owl'
+  )
+
+  expect($cloudDialFailures.get()['night-owl']).toMatch(/is stopped/)
+  expect($cloudDialFailures.get().lark).toBeUndefined()
+  expect(retryUnlessWaitingOnUser('backoff', 'lark')).toBe('backoff')
+  expect(retryUnlessWaitingOnUser('backoff', 'night-owl')).toBe('none')
   $connection.set(null)
 })

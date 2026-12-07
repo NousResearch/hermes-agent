@@ -331,7 +331,7 @@ def test_fetch_partial_failure_cancels_queued_siblings_and_cleans_temps(tmp_path
     pool = r2_multipart._RangedSlotPool(1)
     monkeypatch.setattr(r2_multipart, "DOWNLOAD_PART_SIZE", 1024)
     monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", pool)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     part_queued = threading.Event()
     real_wait = pool._cond.wait
@@ -399,7 +399,7 @@ def test_fetch_rejects_sha256_mismatch_in_concurrent_batch_without_writing_recei
     corrupt_bytes = corrupt_orig[:-1] + bytes([corrupt_orig[-1] ^ 0xFF])
     server.store[prefix + "corrupt.msix"] = (corrupt_bytes, '"bad"')
     monkeypatch.setattr(r2_multipart, "DOWNLOAD_PART_SIZE", 1024)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     dest = tmp_path / "downloaded"
     dest.mkdir()
@@ -435,7 +435,7 @@ def test_fetch_propagates_outer_time_budget_to_concurrent_file_workers(tmp_path,
         return real_connection(url, timeout)
 
     monkeypatch.setattr(r2, "_connection", slow_for_second)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     dest = tmp_path / "downloaded"
     try:
         started = time.monotonic()

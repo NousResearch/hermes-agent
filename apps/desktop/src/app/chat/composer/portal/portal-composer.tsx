@@ -25,7 +25,6 @@ import { usePortalAnnouncements } from './use-portal-announcements'
 import { usePortalComposerGrown } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
-
 /** Pure view flags, kept out of the component so its branch count stays flat. */
 function composerView(state: {
   attachments: number
@@ -154,9 +153,7 @@ export function PortalComposer(props: PortalComposerProps) {
           <span className="truncate">{queued.displayText || queued.text}</span>
         </div>
       )}
-      {view.showAttachments && (
-        <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />
-      )}
+      {view.showAttachments && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />}
       {/* The dictation strip IS the card's row: `+` and the tool lane stand down (Yuna's
           prototype hides `.add` and `.tools` in both dictating modes). */}
       {!dictating && (
@@ -192,7 +189,14 @@ export function PortalComposer(props: PortalComposerProps) {
             </div>
           )}
           <div className="portal-composer-voice" data-slot="portal-composer-voice">
-            <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+            <PortalMicButton
+              disabled={disabled}
+              onDictate={() => {
+                setTouched(true)
+                onDictate()
+              }}
+              status={dictation.status}
+            />
             <PortalVoiceOptionsMenu
               autoSpeak={autoSpeak}
               disabled={disabled}

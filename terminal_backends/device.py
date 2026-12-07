@@ -48,8 +48,9 @@ class DeviceEnvironment(BaseEnvironment):
         # Read on the calling thread: the handle's worker thread does not inherit the call's context.
         call = current_call.get()
         call_grant = call.current() if call is not None else None
-        # Outside a tool call (a background command's poll) a grant the app forgot is asked for again.
-        renew = (lambda: None) if call_grant else (lambda: renew_standing_grant(route))
+        # A grant the app forgot (it restarted) is asked for again: by the call itself, or outside any call (a
+        # background command's poll) as the route's standing grant.
+        renew = call.reauthorize if call is not None and call_grant else (lambda: renew_standing_grant(route))
         timeout_s = max(1, min(int(timeout or self.timeout), _MAX_TIMEOUT_S))
         params = {"device_id": device_id, "exec_id": exec_id, "command": cmd_string, "login": bool(login),
                   "timeout_s": timeout_s}

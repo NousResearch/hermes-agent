@@ -202,6 +202,13 @@ describe('ChatIdentityChip', () => {
     expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
   })
 
+  it('marks the floating chip apart from the Simple-mode band placement', () => {
+    renderChip()
+
+    const anchor = screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')
+    expect(anchor?.getAttribute('data-placement')).toBe('floating')
+  })
+
   it('mounts into the Simple-mode band host on the left of the panel toggle', () => {
     const host = window.document.createElement('div')
     host.id = simpleChatChipHostId('window')

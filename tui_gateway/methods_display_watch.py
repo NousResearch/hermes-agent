@@ -78,27 +78,43 @@ def _notify_agents_of_screen_change(profile_key: str, payload: dict) -> None:
             logger.debug("could not stage Bot Screen note on session %s", sid, exc_info=True)
 
 
+def _home_poll_scope(home: Path):
+    """The runtime scope a poll for ``home`` runs under: that profile's home, secrets and terminal
+    policy, so its screen is reached with its own login and forwarded secrets (#143816). Before
+    multiplexing starts, the launch home takes the gateway's launch scope, which binds no terminal
+    policy yet: polling must not freeze the live launch env early. The launch home is the pinned
+    one, as in every routed-profile decision: a host may mirror a served home into HERMES_HOME."""
+    from agent.runtime_scope import bind_profile_scope
+    from agent.secret_scope import is_multiplex_active
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+    if not is_multiplex_active() and hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home()):
+        return _session_profile_runtime_scope(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            {"profile_home": None}, hydrate_secrets=False)
+    return bind_profile_scope(home, hydrate_secrets=False)
+
+
 def _poll_runtime_files() -> None:
     """Broadcast ``display.status`` when a home's screen started/stopped outside this process — a
     file move (start/stop by the CLI or gateway) or the launcher dying without touching its files
     (Xvnc crash: env and launcher.pid stay put, only the pid stops being live)."""
-    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+    from hermes_constants import hermes_home_key
     from bots.desktop import runtime as _bd_runtime
     for home in _watched_lease_homes():
         key = hermes_home_key(home)
         sd = home / "bot-desktop"
-        token = set_hermes_home_override(home)
         try:
-            mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), _bd_runtime._launcher_pid() is not None)
-            first = key not in _runtime_marks
-            if _runtime_marks.get(key) == mark:
-                continue
-            _runtime_marks[key] = mark
-            if first:  # seeding: display.status carries the current state
-                continue
-            payload = _display_snapshot()
-        finally:
-            reset_hermes_home_override(token)
+            with _home_poll_scope(home):
+                mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), _bd_runtime._launcher_pid() is not None)
+                if _runtime_marks.get(key) == mark:
+                    continue
+                if key not in _runtime_marks:  # seeding: display.status carries the current state
+                    _runtime_marks[key] = mark
+                    continue
+                payload = _display_snapshot()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        except Exception:  # one profile's refused scope or failed snapshot must not stall the others
+            logger.debug("display status poll failed for %s", home, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            continue
+        _runtime_marks[key] = mark  # only once the snapshot is taken, so a failed one is retried
         _broadcast_global_event("display.status", payload)
         _notify_agents_of_screen_change(key, payload)
 
@@ -114,14 +130,13 @@ def _poll_idle_screens() -> None:
     if time.monotonic() - _last_idle_check < _IDLE_CHECK_S:
         return
     _last_idle_check = time.monotonic()
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from bots.desktop import runtime as _bd_runtime
     for home in _watched_lease_homes():
-        token = set_hermes_home_override(home)
         try:
-            _bd_runtime.stop_if_idle()
-        finally:
-            reset_hermes_home_override(token)
+            with _home_poll_scope(home):
+                _bd_runtime.stop_if_idle()
+        except Exception:  # as in _poll_runtime_files
+            logger.debug("idle-stop check failed for %s", home, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _poll_lease_files() -> None:

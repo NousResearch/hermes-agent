@@ -1,46 +1,26 @@
 import { getSession } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
-import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
-  $portalNonExplicitShelfSessions,
   agentPortalProjectsFor,
   capturePortalSyncEpoch,
   clearLegacyPortalSessionProjectEntries,
-  DETACHED_PORTAL_PROJECT,
   isPortalOwnerRegistered,
   isPortalSyncCurrent,
-  ownerSupportsProjectMembership,
   type PortalLocalProjectReads,
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey
 } from '@/store/portal-projects'
-import {
-  $portalCarriedSessions,
-  $portalDetachedSessionIds,
-  $portalNoProjectPreviewSessions,
-  forgetPortalDetachedSessions,
-  hydrateCarriedPortalSession,
-  localFiledSessionIdsForProject,
-  persistedPortalDetachedIdsFor,
-  visiblePortalCarriedRows
-} from '@/store/portal-projects-carried'
-import {
-  captureMembershipWriteEpoch,
-  keepLandedPortalMemberships,
-  scopeForPortalOwner,
-  sessionRowMatchesPortalOwner
-} from '@/store/portal-projects-sync'
+import { scopeForPortalOwner, sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import {
-  $removedSessionIds,
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
   tombstoneRowIds
 } from '@/store/session-removal'
-import { $archivedSessions } from '@/store/sidebar-archive'
 
 // Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
 // The backend cannot list a local-only project (its membership is the local filing), so the filed
@@ -53,6 +33,7 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
 
 const inFlight = new Map<string, Promise<void>>()
+const pendingLocalRecheck = new Set<string>()
 /** Failed lookups awaiting their next try, by `failureKeyFor`: how many failed and when the next may run. */
 const transientFailures = new Map<string, { failures: number; retryAt: number }>()
 const retryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
@@ -125,6 +106,14 @@ function ownerRow(row: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
   }
 }
 
+function callGetSession(id: string, scope: ReturnType<typeof scopeForPortalOwner>): Promise<SessionInfo> {
+  try {
+    return Promise.resolve(getSession(id, scope))
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
+
 /** Only a not-found answer proves the chat is gone; anything else may answer on a later try. */
 function isGoneLookup(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
@@ -190,7 +179,13 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   const existing = inFlight.get(key)
 
   if (existing) {
-    return existing
+    pendingLocalRecheck.add(key)
+
+    return existing.then(() => {
+      if (pendingLocalRecheck.delete(key)) {
+        return fetchLocalPortalProjectSessions(owner, projectId)
+      }
+    })
   }
 
   const previous = $portalLocalProjectSessions.get()[key]
@@ -225,7 +220,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
     }
   })
 
-  const job = Promise.allSettled(missing.map(id => getSession(id, scopeForPortalOwner(owner))))
+  const job = Promise.allSettled(missing.map(id => callGetSession(id, scopeForPortalOwner(owner))))
     .then(results => {
       if (!isPortalSyncCurrent(owner, syncEpoch)) {
         return
@@ -301,208 +296,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   return job
 }
 
-const detachedInFlight = new Map<string, Promise<void>>()
-const detachedSettled = new Map<string, { epoch: string; ids: Set<string> }>()
-const detachedTransientFailures = new Map<string, { failures: number; retryAt: number }>()
-const detachedRetryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
-
-const detachedFailureKey = (ownerKey: string, sessionId: string) => `${ownerKey}\0${sessionId}`
-
-function scheduleDetachedRetry(owner: AgentSidebarOwner, ownerKey: string): void {
-  const prefix = detachedFailureKey(ownerKey, '')
-  const now = Date.now()
-  let next = Number.POSITIVE_INFINITY
-
-  for (const [failureKey, { retryAt }] of detachedTransientFailures) {
-    if (failureKey.startsWith(prefix) && retryAt > now) {
-      next = Math.min(next, retryAt)
-    }
-  }
-
-  const pending = detachedRetryTimers.get(ownerKey)
-
-  if (next === Number.POSITIVE_INFINITY || (pending && pending.at <= next)) {
-    return
-  }
-
-  if (pending) {
-    clearTimeout(pending.timer)
-  }
-
-  const timer = setTimeout(() => {
-    detachedRetryTimers.delete(ownerKey)
-    void (detachedInFlight.get(ownerKey) ?? Promise.resolve()).then(() => fetchDetachedPortalSessions(owner))
-  }, next - now)
-
-  detachedRetryTimers.set(ownerKey, { at: next, timer })
-}
-
-function settledDetachedIdsFor(ownerKey: string, epoch: string): Set<string> {
-  const entry = detachedSettled.get(ownerKey)
-
-  if (entry && entry.epoch === epoch) {
-    return entry.ids
-  }
-
-  const ids = new Set<string>()
-  detachedSettled.set(ownerKey, { epoch, ids })
-
-  return ids
-}
-
-function detachedCandidatesFor(owner: AgentSidebarOwner, loaded: readonly SessionInfo[]): string[] {
-  const persisted = persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)
-  const legacy = ownerSupportsProjectMembership(owner, loaded)
-    ? []
-    : localFiledSessionIdsForProject(
-        agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject,
-        DETACHED_PORTAL_PROJECT
-      )
-
-  return [...new Set([...persisted, ...legacy])]
-}
-
-function applyDetachedLookupResult(params: {
-  detachedId: string
-  fetchMembershipEpoch: number
-  forgetIds: string[]
-  owner: AgentSidebarOwner
-  ownerKey: string
-  result: PromiseSettledResult<SessionInfo>
-  settled: Set<string>
-  tombstones: ReturnType<typeof captureSessionTombstoneGenerations>
-}): void {
-  const { detachedId, fetchMembershipEpoch, forgetIds, owner, ownerKey, result, settled, tombstones } = params
-  const failureKey = detachedFailureKey(ownerKey, detachedId)
-
-  if (result.status === 'fulfilled' && result.value?.id) {
-    const hasBackendProjectId = Object.hasOwn(result.value, 'project_id')
-    const [row] = keepLandedPortalMemberships([ownerRow(result.value, owner)], fetchMembershipEpoch)
-    const removed = row.archived || row.hidden || tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id))
-
-    if (removed) {
-      forgetIds.push(detachedId)
-    } else if (hasBackendProjectId) {
-      if (row.project_id === DETACHED_PORTAL_PROJECT) {
-        hydrateCarriedPortalSession(owner, detachedId, row, tombstones)
-      } else {
-        forgetIds.push(detachedId)
-      }
-    } else if (
-      agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[detachedId] === DETACHED_PORTAL_PROJECT
-    ) {
-      hydrateCarriedPortalSession(owner, detachedId, row, tombstones)
-    } else {
-      forgetIds.push(detachedId)
-    }
-  } else if (result.status === 'rejected' && !isGoneLookup(result.reason)) {
-    const failures = (detachedTransientFailures.get(failureKey)?.failures ?? 0) + 1
-
-    if (failures <= RETRY_DELAYS_MS.length) {
-      detachedTransientFailures.set(failureKey, { failures, retryAt: Date.now() + RETRY_DELAYS_MS[failures - 1] })
-
-      return
-    }
-  } else {
-    forgetIds.push(detachedId)
-  }
-
-  detachedTransientFailures.delete(failureKey)
-  settled.add(detachedId)
-}
-
-/** Revalidate persisted older detached chats that fell outside both `$sessions` and `projects.tree`'s
- *  `__no_project__` preview window (or legacy `sessionProject[id] === ""` detaches) via `getSession`.
- *  Confirmed deletions, archives, and backend re-filings drop cleanly without resurrecting stale rows. */
-export function fetchDetachedPortalSessions(owner: AgentSidebarOwner): Promise<void> {
-  if (!isPortalOwnerRegistered(owner)) {
-    return Promise.resolve()
-  }
-
-  const ownerKey = agentSidebarKey(owner)
-  const existing = detachedInFlight.get(ownerKey)
-
-  if (existing) {
-    return existing
-  }
-
-  const syncEpoch = capturePortalSyncEpoch(owner)
-  const epochKey = `${syncEpoch.connectionEpoch}:${syncEpoch.ownerEpoch}`
-  const settled = settledDetachedIdsFor(ownerKey, epochKey)
-  const loaded = $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
-  const knownRows = [
-    ...loaded,
-    ...($portalNoProjectPreviewSessions.get()[ownerKey] ?? []),
-    ...($portalNonExplicitShelfSessions.get()[ownerKey] ?? []),
-    ...visiblePortalCarriedRows($portalCarriedSessions.get()).filter(row => sessionRowMatchesPortalOwner(row, owner))
-  ]
-  const removedNow = $removedSessionIds.get()
-  const archivedRows = $archivedSessions.get()
-  const now = Date.now()
-
-  const missing = detachedCandidatesFor(owner, loaded).filter(
-    id =>
-      !settled.has(id) &&
-      !removedNow.has(id) &&
-      (detachedTransientFailures.get(detachedFailureKey(ownerKey, id))?.retryAt ?? 0) <= now &&
-      !knownRows.some(row => sessionMatchesStoredId(row, id)) &&
-      !archivedRows.some(row => sessionMatchesStoredId(row, id))
-  )
-
-  if (missing.length === 0) {
-    scheduleDetachedRetry(owner, ownerKey)
-
-    return Promise.resolve()
-  }
-
-  const tombstones = captureSessionTombstoneGenerations()
-  const fetchMembershipEpoch = captureMembershipWriteEpoch()
-
-  const job = Promise.allSettled(missing.map(id => getSession(id, scopeForPortalOwner(owner))))
-    .then(results => {
-      if (!isPortalSyncCurrent(owner, syncEpoch)) {
-        return
-      }
-
-      const activeSettled = settledDetachedIdsFor(ownerKey, epochKey)
-      const forgetIds: string[] = []
-
-      results.forEach((result, index) => {
-        applyDetachedLookupResult({
-          detachedId: missing[index],
-          fetchMembershipEpoch,
-          forgetIds,
-          owner,
-          ownerKey,
-          result,
-          settled: activeSettled,
-          tombstones
-        })
-      })
-
-      if (forgetIds.length > 0) {
-        forgetPortalDetachedSessions(owner, forgetIds)
-      }
-
-      scheduleDetachedRetry(owner, ownerKey)
-    })
-    .finally(() => {
-      detachedInFlight.delete(ownerKey)
-    })
-
-  detachedInFlight.set(ownerKey, job)
-
-  return job
-}
-
-/** Clear in-memory detached-lookup settlement and retries (test helper). */
-export function resetDetachedPortalSessionHydration(): void {
-  for (const { timer } of detachedRetryTimers.values()) {
-    clearTimeout(timer)
-  }
-
-  detachedRetryTimers.clear()
-  detachedTransientFailures.clear()
-  detachedSettled.clear()
-  detachedInFlight.clear()
+/** Clear pending local-project recheck state (test helper). */
+export function resetLocalPortalProjectHydration(): void {
+  pendingLocalRecheck.clear()
 }

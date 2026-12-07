@@ -11,7 +11,7 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 
-const MAX_PERSISTED_DETACHED_PER_OWNER = 50
+export const MAX_PERSISTED_DETACHED_PER_OWNER = 50
 
 interface CarriedPortalSession {
   agent: string
@@ -311,7 +311,9 @@ export function carryPortalSession(
   const key = findCarriedKey(current, owner, sessionId)
   const entry = current[key]
 
-  if (projectId !== '') {
+  if (projectId === '') {
+    rememberPortalDetachedSession(owner, sessionId)
+  } else {
     forgetPortalDetachedSessions(owner, [sessionId, ...(entry ? tombstoneRowIds(entry.row) : [])])
   }
 
@@ -323,10 +325,6 @@ export function carryPortalSession(
     }
 
     return
-  }
-
-  if (projectId === '') {
-    rememberPortalDetachedSession(owner, sessionId)
   }
 
   const row = entry?.row ?? source.hydrated

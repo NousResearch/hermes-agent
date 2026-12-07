@@ -160,6 +160,36 @@ def test_reader_reports_terminal_run_outcome(temp_board):
     assert kanban_stop.board_handoff_already_recorded(crashed) is False
 
 
+def test_nudge_when_board_run_crashed(temp_board, monkeypatch):
+    """A run that died without a handoff keeps today's nudge, end to end."""
+    kb, kbc = temp_board
+    with kbc.connect_closing() as conn:
+        crashed = kb.create_task(conn, title="crashed", assignee="worker")
+        kb.claim_task(conn, crashed)
+        kb._end_run(conn, crashed, outcome="crashed", status="crashed", error="boom")
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", crashed)
+    monkeypatch.delenv("HERMES_KANBAN_STOP_NUDGE", raising=False)
+
+    assert kanban_stop.board_handoff_already_recorded(crashed) is False
+    nudge = build_kanban_stop_nudge(messages=PRUNED_MESSAGES, attempts=0)
+    assert nudge is not None and crashed in nudge
+
+
+def test_nudge_when_board_run_has_no_outcome_yet(temp_board, monkeypatch):
+    """A claimed run still in flight (``outcome`` NULL) is not a handoff."""
+    kb, kbc = temp_board
+    with kbc.connect_closing() as conn:
+        running = kb.create_task(conn, title="running", assignee="worker")
+        kb.claim_task(conn, running)
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", running)
+    monkeypatch.delenv("HERMES_KANBAN_STOP_NUDGE", raising=False)
+
+    assert kanban_stop.board_handoff_already_recorded(running) is False
+    assert build_kanban_stop_nudge(messages=PRUNED_MESSAGES, attempts=0) is not None
+
+
 def test_reader_false_for_unknown_task(temp_board):
     assert kanban_stop.board_handoff_already_recorded(TASK_ID) is False
 

@@ -48,6 +48,8 @@ class GatewayPluginRewireMixin:
             if loop is None or loop.is_closed():
                 return
             loop.call_soon_threadsafe(self._rewire_plugin_handlers, profile_name, profile_home)
+            # A plugin that registers a platform the profile configures starts its adapter now.
+            loop.call_soon_threadsafe(self._schedule_platform_reconcile, profile_name, "plugin-loaded")
 
         subs[scope] = manager.on_plugin_loaded(_on_loaded)
 
@@ -141,8 +143,8 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
 
     def _reconcile() -> None:
-        from tools.mcp_oauth import suppress_interactive_oauth
-        from tools.mcp_tool_discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.oauth import suppress_interactive_oauth
+        from tools.mcp.discovery import reconcile_mcp_servers_with_config
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():

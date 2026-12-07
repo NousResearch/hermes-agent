@@ -11,6 +11,8 @@ import subprocess
 import pytest
 from datetime import UTC
 
+from tests.scripts.test_release_r2 import r2_server
+
 
 def _claims(*rows):
     return [dict(version=version, state=state, autopublish=autopublish)
@@ -601,6 +603,7 @@ def test_the_store_release_joins_the_pass_after_the_aliases_move(monkeypatch):
         channel_releases, "advance_stable",
         lambda env, record, root: (head.append(record["version"]),
                                    events.append(("feed", record["version"]))))
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: head[-1])
     monkeypatch.setattr(
         docker, "promote_stable",
         lambda claim_tag, digest, release_tag: events.append(("aliases", claim_tag, release_tag)))
@@ -650,7 +653,11 @@ def test_store_release_recovers_after_alias_movement_without_rewinding_channels(
         return release_from_env(environment, candidate, run=api)
 
     monkeypatch.setattr(channel_releases, "advance_stable", advance)
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: head[0])
     monkeypatch.setattr(docker, "promote_stable", interrupt_after_aliases)
+    # The interrupted promotion had already moved the aliases.
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
     monkeypatch.setattr(store, "release_from_env", release_store)
     with pytest.raises(KeyboardInterrupt, match="after aliases moved"):
         sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _key: manifest)
@@ -686,6 +693,8 @@ def test_store_reconciliation_finds_the_newest_matching_published_submission(mon
     tags, releases, run = _sequencer_fixture("0.21.5", "0.21.6", manifest_digest=None)
     for version, raw in zip(("0.21.5", "0.21.6"), manifests.values()):
         tags[f"v{version}"][2]["candidateManifestSha256"] = hashlib.sha256(raw).hexdigest()
+    # 0.21.6's advance finished: its candidate pointer names it.
+    manifests["releases/stable/release-candidates.json"] = manifests["releases/tag/rc.1-v0.21.6/release-candidates.json"]
     for row in releases:
         row.update(draft=False, published_at="2026-09-22T01:00:00Z")
     api = _Api(files=[newest_file if pending_is_latest else STORE_FILE])
@@ -700,6 +709,9 @@ def test_store_reconciliation_finds_the_newest_matching_published_submission(mon
     monkeypatch.setattr(store, "release_from_env", release_store)
     monkeypatch.setattr(channel_releases, "advance_stable",
                         lambda *_args: pytest.fail("Store reconciliation moved the desktop head"))
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: "0.21.6")
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
     monkeypatch.setattr(docker, "promote_stable",
                         lambda *_args: pytest.fail("Store reconciliation moved the Docker aliases"))
     env = {"GITHUB_REPOSITORY": "example/project", "MS_STORE_PRODUCT_ID": "9NTEST",
@@ -711,6 +723,182 @@ def test_store_reconciliation_finds_the_newest_matching_published_submission(mon
     assert seen == ([(newest_file, "immediate")] if pending_is_latest else
                     [(newest_file, "superseded"), (STORE_FILE, "immediate")])
     assert api.mode == "Immediate" and api.commits == 1
+
+
+def _registry(monkeypatch, images: dict[str, str]) -> dict[str, str]:
+    """A fake image registry behind docker._inspect: tag -> digest, a missing tag fails like the CLI."""
+    from scripts.releases import docker
+
+    def inspect(reference, _run):
+        tag = reference.removeprefix(f"{docker.IMAGE}:")
+        if tag not in images:
+            raise subprocess.CalledProcessError(1, ["docker", "buildx", "imagetools", "inspect", reference])
+        return images[tag]
+
+    monkeypatch.setattr(docker, "_inspect", inspect)
+    return images
+
+
+SLIM, DESKTOP, OLD = "sha256:" + "b" * 64, "sha256:" + "c" * 64, "sha256:" + "9" * 64
+
+
+def _unfinished_head_fixture(monkeypatch, pointer, *, slim=None, desktop=None):
+    """0.21.5 is public and the protected desktop head, but its advance stopped after the head moved:
+    publish_release writes the candidate pointer last, then the slim and the desktop Docker aliases."""
+    from hermes_cli.release_channels import ChannelError
+    from scripts.releases import channel_releases, docker, store
+
+    archived = json.dumps({"tag": "v0.21.5", "packages": []}).encode()
+    tags, releases, run = _sequencer_fixture("0.21.5", manifest_digest=hashlib.sha256(archived).hexdigest(),
+                                             docker_digest=SLIM)
+    for row in releases:
+        row.update(draft=False, published_at="2026-09-22T01:00:00Z")
+    objects = {"releases/tag/rc.1-v0.21.5/release-candidates.json": archived}
+    if pointer is not None:
+        objects["releases/stable/release-candidates.json"] = archived if pointer == "current" else pointer
+
+    def read_archive(key):
+        if key not in objects:
+            raise ChannelError(f"Release archive object is unavailable: {key}")
+        return objects[key]
+
+    images = _registry(monkeypatch, {"rc.1-v0.21.5": SLIM, "rc.1-v0.21.5-desktop": DESKTOP})
+    images.update({alias: digest for alias, digest in (("stable", slim), ("stable-desktop", desktop)) if digest})
+    events = []
+
+    def advance(_env, record, _root):
+        events.append(("feed", record["version"]))
+        objects["releases/stable/release-candidates.json"] = archived
+
+    def promote(claim_tag, moved, release_tag):
+        events.append(("aliases", claim_tag, release_tag))
+        images.update({"stable": moved, "stable-desktop": images[f"{claim_tag}-desktop"]})
+
+    monkeypatch.setattr(channel_releases, "advance_stable", advance)
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: "0.21.5")
+    monkeypatch.setattr(docker, "promote_stable", promote)
+    monkeypatch.setattr(store, "release_from_env", lambda *_a: None)
+    return tags, run, read_archive, events
+
+
+@pytest.mark.parametrize("pointer,slim,desktop", [
+    (b'{"tag":"v0.21.4"}\n', OLD, OLD),  # the pointer write failed, so the aliases never moved
+    (None, OLD, OLD),                    # the first bundled release's pointer write failed
+    ("current", OLD, OLD),               # the pointer landed but its read-back or the slim promotion failed
+    ("current", SLIM, OLD),              # the slim aliases moved and the desktop ones failed
+])
+def test_a_head_whose_advance_stopped_after_the_head_moved_finishes_it(monkeypatch, pointer, slim, desktop):
+    """The head already names 0.21.5, so plan() alone would call it done; its pointer (the source
+    channel's update target) or its Docker aliases never moved. The pass advances it again."""
+    from scripts.releases import sequencer
+
+    _tags, run, read_archive, events = _unfinished_head_fixture(monkeypatch, pointer, slim=slim, desktop=desktop)
+    env = {"GITHUB_REPOSITORY": "example/project"}
+
+    assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.5", read_archive=read_archive) == [
+        {"advance": "0.21.5"}]
+    assert events == [("feed", "0.21.5"), ("aliases", "rc.1-v0.21.5", "v0.21.5")]
+    assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.5", read_archive=read_archive) == []
+    assert len(events) == 2
+
+
+def test_an_unreadable_attempt_desktop_image_does_not_abort_the_pass(monkeypatch):
+    """Pointer and slim alias are current; the recovery check of stable-desktop then needs the
+    attempt's -desktop image, and a registry error there proves nothing about the promotion.
+    The pass carries on (here with nothing to do) instead of failing before it can plan."""
+    from scripts.releases import docker, sequencer
+
+    _tags, run, read_archive, events = _unfinished_head_fixture(monkeypatch, "current", slim=SLIM, desktop=OLD)
+    registry = docker._inspect
+
+    def inspect(reference, run_):
+        if reference == f"{docker.IMAGE}:rc.1-v0.21.5-desktop":
+            raise subprocess.CalledProcessError(1, ["docker", "buildx", "imagetools", "inspect", reference])
+        return registry(reference, run_)
+
+    monkeypatch.setattr(docker, "_inspect", inspect)
+
+    assert sequencer.reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run, read_head=lambda: "0.21.5",
+                               read_archive=read_archive) == []
+    assert events == []
+
+
+def test_an_unfinished_head_under_a_newer_release_repeats_only_its_desktop_advance(monkeypatch):
+    """A newer release already moved the aliases; repeating 0.21.5's whole advance would move them back."""
+    from scripts.releases import sequencer
+
+    _tags, run, read_archive, events = _unfinished_head_fixture(monkeypatch, b'{"tag":"v0.21.4"}\n')
+    env = {"GITHUB_REPOSITORY": "example/project"}
+
+    assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.6", read_archive=read_archive) == [
+        {"finish": "0.21.5"}]
+    assert events == [("feed", "0.21.5")]
+    assert sequencer.reconcile(env, run=run, read_head=lambda: "0.21.6", read_archive=read_archive) == []
+    assert events == [("feed", "0.21.5")]
+
+
+@pytest.mark.parametrize("pointer_current", [True, False])
+@pytest.mark.parametrize("failed_probes", [1, 2])
+def test_a_registry_error_never_rolls_the_aliases_back_to_the_desktop_head(monkeypatch, pointer_current,
+                                                                          failed_probes):
+    """A newer Docker-only 0.21.6 owns the aliases. The first alias probe fails, so the channel head
+    falls back to the desktop head 0.21.5; the recovery probe then sees 0.21.6's digest (that
+    release's, not a sign 0.21.5's promotion stopped) or fails too (owner unknown). A stale 0.21.5
+    pointer still gets its desktop advance, without the Docker promotion that would move the
+    aliases back."""
+    from hermes_cli.release_channels import ChannelError
+    from scripts.releases import channel_releases, docker, sequencer, store
+
+    archived = json.dumps({"tag": "v0.21.5", "packages": []}).encode()
+    tags, releases, run = _sequencer_fixture(
+        "0.21.5", "0.21.6", manifest_digest=hashlib.sha256(archived).hexdigest(), docker_digest=SLIM)
+    newer = "sha256:" + "e" * 64
+    claim = tags["rc.1-v0.21.6"][2]
+    claim.pop("skipBundles"), claim.pop("skipTests")
+    claim["lanes"] = ["docker"]
+    tags["v0.21.6"][2].update(dockerManifestDigest=newer, candidateManifestSha256=None)  # builds no bundle
+    for row in releases:
+        row.update(draft=False, published_at="2026-09-22T01:00:00Z")
+    objects = {"releases/tag/rc.1-v0.21.5/release-candidates.json": archived}
+    if pointer_current:
+        objects["releases/stable/release-candidates.json"] = archived
+
+    def read_archive(key):
+        if key not in objects:
+            raise ChannelError(f"Release archive object is unavailable: {key}")
+        return objects[key]
+
+    _registry(monkeypatch, {"rc.1-v0.21.5": SLIM, "rc.1-v0.21.5-desktop": DESKTOP, "rc.1-v0.21.6": newer,
+                            "stable-desktop": "sha256:" + "f" * 64})
+    probes = []
+
+    def inspect(reference, run_):
+        if reference.endswith(":stable"):
+            probes.append(reference)
+            if len(probes) <= failed_probes:
+                raise subprocess.CalledProcessError(1, ["docker"])
+            return newer
+        return registry_inspect(reference, run_)
+
+    registry_inspect = docker._inspect
+    monkeypatch.setattr(docker, "_inspect", inspect)
+    events = []
+
+    def advance(_env, record, _root):
+        events.append(("feed", record["version"]))
+        objects["releases/stable/release-candidates.json"] = archived
+
+    monkeypatch.setattr(channel_releases, "advance_stable", advance)
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: "0.21.5")
+    monkeypatch.setattr(docker, "promote_stable",
+                        lambda claim_tag, _digest, _release_tag: events.append(("aliases", claim_tag)))
+    monkeypatch.setattr(store, "release_from_env", lambda *_a: None)
+
+    steps = sequencer.reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run, read_archive=read_archive)
+
+    assert steps == ([] if pointer_current else [{"finish": "0.21.5"}]) + [{"advance": "0.21.6"}]
+    assert events == ([] if pointer_current else [("feed", "0.21.5")]) + [("aliases", "rc.1-v0.21.6")]
+    assert len(probes) > failed_probes
 
 
 def test_a_publish_that_died_before_the_retarget_is_repaired():
@@ -877,3 +1065,170 @@ def test_main_prints_only_the_steps_on_stdout_and_annotates_a_failure(monkeypatc
     assert captured.out == ""
     assert ("::error title=Stable sequencer failed::ValueError: "
             "Stable protected head did not reach the planned version") in captured.err
+
+
+def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp_path, r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import channel_releases, docker, lanes as lane_set, linux, sequencer, store
+    from tests.scripts.test_release_linux import _stage_both_arches_via_handoff
+
+    version = "0.23.6"
+    tag = f"v{version}"
+    archive = f"rc.1-{tag}"
+    commit = "a" * 40
+    manifest_bytes = json.dumps({"tag": tag, "packages": []}).encode()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+
+    _tags, _releases, run = _sequencer_fixture(
+        version,
+        manifest_digest=manifest_digest,
+        final_tags=False,
+        lanes=lane_set.select(with_=["linux"]),
+    )
+    # Stage Linux handoffs and cross-run smoke evidence under rc.1-v0.23.6 (for commit 'a'*40).
+    monkeypatch.setattr("tests.scripts.test_release_linux.COMMIT", commit)
+    _stage_both_arches_via_handoff(tmp_path, tag, archive=archive)
+    rec = linux.record_evidence_from_env({
+        "RELEASE_TAG": tag, "RELEASE_ARCHIVE_TAG": archive, "RELEASE_COMMIT": commit,
+        "LINUX_X64_STAGED": "true", "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true", "LINUX_ARM64_SMOKE_PASSED": "true",
+    })
+    assert rec["recorded"] is True
+
+    head = ["0.23.5"]
+    monkeypatch.setattr(channel_releases, "advance_stable", lambda _env, record, _dir: head.__setitem__(0, record["version"]))
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: head[0])
+    monkeypatch.setattr(docker, "promote_stable", lambda *_args: None)
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
+    monkeypatch.setattr(store, "release_from_env", lambda *_args: "noop")
+
+    # 1. Held green rehearsal (no-op sequencer pass): ZERO stable Linux feed writes.
+    r2_server.requests.clear()
+    env = {"GITHUB_REPOSITORY": "example/project"}
+    assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
+    assert "releases/linux/stable/stable-linux.yml" not in r2_server.store
+    assert r2_server.requests == []
+
+    # 2. Explicit promotion of v0.23.6: publishes both releases/linux/stable/ feeds.
+    env_promote = {"GITHUB_REPOSITORY": "example/project", "REQUESTED_VERSION": version}
+    steps = sequencer.reconcile(env_promote, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes)
+    assert steps == [{"flip": version}, {"advance": version}]
+    assert "releases/linux/stable/stable-linux.yml" in r2_server.store
+    assert "releases/linux/stable/stable-linux-arm64.yml" in r2_server.store
+
+    # 3. Diagnostic failure in Linux reconciliation warns without failing or rolling back sequencer.
+    monkeypatch.setattr(linux, "publish_stable_record", lambda _rec: (_ for _ in ()).throw(ValueError("simulated R2 outage")))
+    capsys.readouterr()
+    assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
+    assert "::warning title=Linux AppImage feeds::ValueError: simulated R2 outage" in capsys.readouterr().err
+
+
+def _linux_record(archive="rc.1-v0.23.6"):
+    return {"state": "published", "lanes": frozenset({"linux"}), "version": "0.23.6",
+            "tag": "v0.23.6", "claim_tag": archive, "commit": "a" * 40}
+
+
+def test_reconcile_linux_warns_when_a_truncated_r2_read_outlasts_the_retries(r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, r2, sequencer
+    from tests.scripts.test_release_r2 import _R2StubHandler
+
+    record = _linux_record()
+    key = linux.evidence_key(record["claim_tag"])
+    r2_server.store[key] = (b'{"schema":1}\n', '"receipt"')
+    send = _R2StubHandler._send
+
+    def truncated(handler, status, body, headers=None):
+        if handler._key() != key:
+            return send(handler, status, body, headers)
+        handler.send_response(status)
+        handler.send_header("Content-Length", str(len(body) + 64))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    monkeypatch.setattr(_R2StubHandler, "_send", truncated)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    sequencer._reconcile_linux([record])
+
+    assert [path for method, path, _ in r2_server.requests if method == "GET"] == [f"/hermes-releases/{key}"] * 3
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+
+
+def test_reconcile_linux_warns_when_the_smoke_receipt_is_missing(r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+
+    record = _linux_record()
+    sequencer._reconcile_linux([record])
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (f"::warning title=Linux AppImage feeds::missing staged Linux smoke evidence receipt at "
+            f"{linux.evidence_key(record['claim_tag'])}") in captured.err
+    assert [method for method, _path, _ in r2_server.requests] == ["GET"]
+
+
+def test_reconcile_linux_warns_when_the_live_feed_is_not_yaml(tmp_path, r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+    from tests.scripts.test_release_linux import COMMIT, _stage_both_arches_via_handoff
+
+    record = {**_linux_record(), "commit": COMMIT}
+    _stage_both_arches_via_handoff(tmp_path, record["tag"], archive=record["claim_tag"])
+    evidence = {arch: linux.ArchEvidence(arch=arch, claim_tag=record["claim_tag"], commit=COMMIT,
+                                         staged=True, smoke_passed=True) for arch in linux.ARCHES}
+    assert linux.record_evidence(tag=record["tag"], commit=COMMIT, arch_evidence=evidence,
+                                 archive=record["claim_tag"])["recorded"] is True
+    live = linux.linux_feed_spec("stable", "x64")["key"]
+    r2_server.store[live] = (b"version: [0.23.5\n", '"live"')
+    r2_server.requests.clear()
+    capsys.readouterr()
+
+    sequencer._reconcile_linux([record])
+
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+    assert r2_server.store[live] == (b"version: [0.23.5\n", '"live"')
+    assert [path for method, path, _ in r2_server.requests if method == "PUT"] == []
+
+
+def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, capsys):
+    import time
+    from scripts.releases import channel_releases, r2, sequencer
+    from tests.scripts.test_release_r2 import _stalling_tcp_server
+
+    port, _accepted, close = _stalling_tcp_server()
+    monkeypatch.setenv("CLOUDFLARE_R2_ACCOUNT_ID", "loopback")
+    monkeypatch.setenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "test-inert")
+    monkeypatch.setenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "test-inert")
+    monkeypatch.setenv("CLOUDFLARE_R2_BUCKET", "hermes-releases")
+    monkeypatch.setattr(r2, "s3_endpoint", lambda _acct: f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(sequencer, "RECONCILE_R2_BUDGET_SECONDS", 0.25)
+    monkeypatch.setattr(sequencer, "RECONCILE_R2_REQUEST_TIMEOUT", 0.08)
+
+    try:
+        # 1. Stalled Linux receipt GET warns cleanly inside the budget instead of stalling 600s x 3.
+        start = time.monotonic()
+        sequencer._reconcile_linux([_linux_record()])
+        assert time.monotonic() - start < 5.0
+        err = capsys.readouterr().err
+        assert "::warning title=Linux AppImage feeds::TimeoutError:" in err
+
+        # 2. Stalled Store archive manifest GET warns cleanly inside the same budget.
+        store_record = {
+            **_linux_record(),
+            "lanes": frozenset({"windows-store"}),
+            "candidate_manifest_sha256": "0" * 64,
+        }
+        start = time.monotonic()
+        sequencer._reconcile_store({}, [store_record], channel_releases.read_archive_bytes)
+        assert time.monotonic() - start < 5.0
+        err = capsys.readouterr().err
+        assert "::warning title=Microsoft Store::" in err
+
+        # 3. Non-timeout R2RequestError during Store archive read also warns instead of crashing.
+        def _fail_r2(key: str) -> bytes:
+            raise r2.R2RequestError("GET", f"/{key}", 502, "bad gateway")
+
+        sequencer._reconcile_store({}, [store_record], _fail_r2)
+        err = capsys.readouterr().err
+        assert "::warning title=Microsoft Store::R2 GET /" in err and "-> 502: bad gateway." in err
+    finally:
+        close()

@@ -305,7 +305,7 @@ Hermes 在启动时发现 MCP 服务器，并将其工具注册到普通工具�
 
 ### 动态工具发现
 
-MCP 服务器可以在运行时通过发送 `notifications/tools/list_changed` 通知，告知 Hermes 其可用工具发生了变化。Hermes 收到该通知后，会自动重新获取服务器的工具列表并更新注册表——无需手动执行 `/reload-mcp`。
+MCP 服务器可以在运行时通过发送 `notifications/tools/list_changed` 通知，告知 Hermes 其可用工具发生了变化。Hermes 收到该通知后，会自动重新获取服务器的工具列表并更新注册表——无需手动执行 `/reload mcp`。
 
 这对于能力动态变化的 MCP 服务器非常有用（例如，加载新数据库 schema 时添加工具，或服务下线时移除工具）。
 
@@ -316,7 +316,7 @@ MCP 服务器可以在运行时通过发送 `notifications/tools/list_changed` �
 如果你修改了 MCP 配置，请使用：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 这会从配置重新加载 MCP 服务器并刷新可用工具列表。对于服务器主动推送的运行时工具变更，请参阅上方的[动态工具发现](#dynamic-tool-discovery)。

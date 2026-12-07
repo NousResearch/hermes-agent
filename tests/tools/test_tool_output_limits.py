@@ -1,4 +1,4 @@
-"""Tests for tools.tool_output_limits.
+"""Tests for tools.results.
 
 Covers:
 1. Default values when no config is provided.
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import tool_output_limits as tol
+from tools import results as tol
 
 
 @pytest.fixture(autouse=True)

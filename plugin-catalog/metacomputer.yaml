@@ -1,0 +1,19 @@
+name: metacomputer
+title: metacomputer
+repo: https://github.com/metavert-io/metacomputer
+sha: 3436982c25d54377d4a08ebf41cec36c21f5f3b1
+subdir: agent-plugin
+version: "0.7.1"
+description: "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac or another Mac you own, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent). The Agent Plugins v1 package (plugin.json, mcp.json and skills/): the metacomputer and cua-driver skills and an MCP server whose launcher runs the metacomputer installed on the Mac (nothing else; it says how to install when there's none). Disclosure — the MCP server only launches the metacomputer tool you install separately from its own repository (its installer downloads about 1.5 GB, uses Homebrew, adds its MCP server and skills to every coding agent it finds, including the active Hermes profile, and updates only when you run `metacomputer update`); that tool runs desktop VMs on your Mac or in a cloud you choose, with public internet access, and can pay with cards from its vault (without asking within your caps when you set a card to `pay: agent`), run Claude Code inside the VM with a token from its vault, and send events to Slack, ntfy, a SIEM or OpenTelemetry when you set those up."
+maintainer: metavert-io
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/metavert-io/metacomputer/blob/main/docs/hermes.md
+readme: true
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

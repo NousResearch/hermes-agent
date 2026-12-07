@@ -1152,7 +1152,7 @@ it('names the Bot behind each pending action and shows what an approval would al
       approval: { request_id: 'r-clean', command: 'rm -rf build', description: 'Clear the build folder', choices: ['once', 'deny'] } },
     { kind: 'approval', member_id: 'qa', task_id: 'vague', execution_generation: 1, request_id: 'r-vague',
       approval: { description: 'Use a tool', choices: ['once', 'deny'] } },
-    // A plugin `approve` rule (tools/approval.py request_tool_approval): a tool label and the plugin's words.
+    // A plugin `approve` rule (approval/gate.py request_tool_approval): a tool label and the plugin's words.
     { kind: 'approval', member_id: 'guard', task_id: 'pwd', execution_generation: 4, request_id: 'r-pwd',
       approval: { request_id: 'r-pwd', command: '<terminal> (plugin approval rule)', description: 'Approve running pwd', choices: ['once'] } },
     { kind: 'retry', member_id: 'qa', task_id: 'late', execution_generation: 2 }

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from utils import fast_safe_load
+from hermes_constants import hermes_home_key
 
 from plugins.config_backends import remote as remote_pkg
 from plugins.config_backends.remote import backend as backend_mod
@@ -1127,7 +1128,7 @@ def test_child_for_another_profile_keeps_the_remote_deployment(plane, monkeypatc
     import sys
 
     from hermes_cli.env_loader import load_hermes_dotenv
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
     _drop_process_deployment(plane, monkeypatch, tmp_path)
     env = remote_env(plane)
     (plane.home / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()))
@@ -1406,7 +1407,7 @@ def test_routed_hydration_refuses_a_source_that_supplies_a_protected_name(profil
             with _config_profile_scope("routed"):
                 pass
         assert env_loader.get_secret_source_values(named) == {}
-        assert str(named.resolve()) not in env_loader._APPLIED_HOMES
+        assert hermes_home_key(named) not in env_loader._APPLIED_HOMES
         assert "HERMES_PORTAL_BASE_URL" not in env_loader._SOURCE_SUPPLIED_NAMES
         assert "HERMES_PORTAL_BASE_URL" not in os.environ
 

@@ -1,11 +1,336 @@
-"""Multipart transport for release files larger than a single upload part."""
+"""Multipart upload and parallel ranged download transport for large release files."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 import hashlib
 import http.client
-from typing import Iterable
+from pathlib import Path
+import tempfile
+import threading
+from typing import BinaryIO, Callable, Iterable
+from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
+
+DOWNLOAD_PART_SIZE = 64 * 1024 * 1024
+DOWNLOAD_MAX_WORKERS = 6
+DOWNLOAD_PART_TIMEOUT = 180.0
+DOWNLOAD_PART_IDLE_TIMEOUT = 60.0
+
+
+class _DownloadCancelled(Exception):
+    """Internal signal telling sibling download workers to stop after a fatal error."""
+
+
+class _RangedSlotPool:
+    """Process-wide cap on live ranged HTTP connections that honors cancel and outer time budgets."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._active = 0
+        self._cond = threading.Condition()
+
+    def wake(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    @contextmanager
+    def slot(self, cancel: threading.Event | None = None):
+        from . import r2
+
+        with self._cond:
+            while self._active >= self._limit:
+                if cancel is not None and cancel.is_set():
+                    raise _DownloadCancelled()
+                budget = r2._ACTIVE_BUDGET.get()
+                if budget is not None:
+                    remaining = budget.deadline - r2.time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("R2 request time budget exhausted")
+                    self._cond.wait(timeout=remaining)
+                else:
+                    self._cond.wait()
+            if cancel is not None and cancel.is_set():
+                raise _DownloadCancelled()
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active -= 1
+                self._cond.notify()
+
+
+_RANGED_SLOTS = _RangedSlotPool(DOWNLOAD_MAX_WORKERS)
+
+
+def _close_inside_slot(conn: http.client.HTTPConnection, response: http.client.HTTPResponse | None) -> None:
+    """Close a ranged request's socket before its slot is released.
+
+    A ``Connection: close`` response owns the socket once ``getresponse()`` returns, so
+    ``conn.close()`` alone leaves an unread body (a 200 fallback probe, an error status) open
+    until the response is garbage-collected, after the slot has gone to another worker."""
+    if response is not None:
+        response.close()
+    conn.close()
+
+
+def _validate_content_range(header: str | None, start: int, end: int, total: int, path: str) -> None:
+    from . import r2
+
+    expected = f"bytes {start}-{end}/{total}"
+    if header is None or header.strip() != expected:
+        raise r2._TransferMismatch(
+            f"Unexpected Content-Range for {path}: got {header!r}, expected {expected!r}"
+        )
+
+
+def _stream_range_into(
+    response: http.client.HTTPResponse,
+    output: BinaryIO,
+    write_lock: threading.Lock,
+    *,
+    start: int,
+    expected_len: int,
+    path: str,
+    cancel: threading.Event | None = None,
+) -> None:
+    from . import r2
+
+    write_pos = start
+    received = 0
+    while chunk := response.read(1024 * 1024):
+        if cancel is not None and cancel.is_set():
+            raise _DownloadCancelled()
+        received += len(chunk)
+        if received > expected_len:
+            raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}")
+        with write_lock:
+            output.seek(write_pos)
+            output.write(chunk)
+        write_pos += len(chunk)
+    if received != expected_len:
+        raise r2._TransferMismatch(f"Ranged part truncated: {path}")
+
+
+def _fetch_chunk_zero(
+    url: str,
+    parsed_path: str,
+    file: Path,
+    request_headers: Callable[..., dict[str, str]],
+    *,
+    expected_size: int,
+    part_size: int,
+    object_attempt: int,
+    part_timeout: float,
+    part_idle_timeout: float,
+) -> tuple[BinaryIO, Path] | None:
+    """Probe bytes 0..part_size-1. Returns None on HTTP 200 so caller delegates to single-GET."""
+    from . import r2
+
+    end = part_size - 1
+    range_header = f"bytes=0-{end}"
+    write_lock = threading.Lock()
+    for attempt in range(1, 4):
+        fresh = not (object_attempt == 1 and attempt == 1)
+        output: BinaryIO | None = None
+        temporary: Path | None = None
+        succeeded = False
+        retryable_error: BaseException | None = None
+        try:
+            # Acquire a process-wide slot before entering the per-part budget so queueing never
+            # burns transfer time, and keep conn.close() inside the slot scope.
+            with _RANGED_SLOTS.slot(), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+                conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
+                response: http.client.HTTPResponse | None = None
+                try:
+                    conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=fresh))
+                    response = conn.getresponse()
+                    if response.status == 200:
+                        return None
+                    if response.status != 206:
+                        raise r2.R2RequestError("GET", parsed_path, response.status)
+                    _validate_content_range(response.getheader("Content-Range"), 0, end, expected_size, parsed_path)
+                    handle = tempfile.NamedTemporaryFile(
+                        mode="w+b", dir=file.parent, prefix=f".{file.name}.", delete=False
+                    )
+                    output = handle
+                    temporary = Path(handle.name)
+                    output.truncate(expected_size)
+                    _stream_range_into(
+                        response, output, write_lock, start=0, expected_len=part_size, path=parsed_path
+                    )
+                    succeeded = True
+                    return output, temporary
+                finally:
+                    _close_inside_slot(conn, response)
+        except r2.R2RequestError as error:
+            if error.status not in r2._RETRYABLE_STATUSES:
+                raise
+            retryable_error = error
+        except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
+            retryable_error = error
+        finally:
+            if not succeeded:
+                if output is not None:
+                    output.close()
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+        if attempt == 3 or not r2._retry_sleep(float(attempt)):
+            raise retryable_error
+    raise RuntimeError("unreachable")
+
+
+def _fetch_part(
+    url: str,
+    parsed_path: str,
+    output: BinaryIO,
+    write_lock: threading.Lock,
+    request_headers: Callable[..., dict[str, str]],
+    *,
+    start: int,
+    end: int,
+    expected_size: int,
+    cancel: threading.Event,
+    parent_budget: object,
+    part_timeout: float,
+    part_idle_timeout: float,
+) -> None:
+    from . import r2
+
+    range_header = f"bytes={start}-{end}"
+    expected_len = end - start + 1
+    token = r2._ACTIVE_BUDGET.set(parent_budget)
+    try:
+        for attempt in range(1, 4):
+            if cancel.is_set():
+                raise _DownloadCancelled()
+            retryable_error: BaseException | None = None
+            try:
+                with _RANGED_SLOTS.slot(cancel), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+                    conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
+                    response: http.client.HTTPResponse | None = None
+                    try:
+                        conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=True))
+                        response = conn.getresponse()
+                        if response.status != 206:
+                            raise r2.R2RequestError("GET", parsed_path, response.status, "Expected 206 Partial Content")
+                        _validate_content_range(response.getheader("Content-Range"), start, end, expected_size, parsed_path)
+                        _stream_range_into(
+                            response, output, write_lock, start=start, expected_len=expected_len,
+                            path=parsed_path, cancel=cancel,
+                        )
+                        return
+                    finally:
+                        _close_inside_slot(conn, response)
+            except _DownloadCancelled:
+                raise
+            except r2.R2RequestError as error:
+                if error.status not in r2._RETRYABLE_STATUSES:
+                    raise
+                retryable_error = error
+            except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
+                retryable_error = error
+            if cancel.is_set():
+                raise _DownloadCancelled()
+            if attempt == 3 or not r2._retry_sleep(float(attempt)):
+                raise retryable_error
+    finally:
+        r2._ACTIVE_BUDGET.reset(token)
+
+
+def _download_remaining_parts(
+    url: str,
+    parsed_path: str,
+    output: BinaryIO,
+    request_headers: Callable[..., dict[str, str]],
+    *,
+    expected_size: int,
+    part_size: int,
+    max_workers: int,
+    parent_budget: object,
+    part_timeout: float,
+    part_idle_timeout: float,
+) -> None:
+    offsets = range(part_size, expected_size, part_size)
+    write_lock = threading.Lock()
+    cancel = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = [
+            pool.submit(
+                _fetch_part, url, parsed_path, output, write_lock, request_headers,
+                start=offset, end=min(offset + part_size - 1, expected_size - 1),
+                expected_size=expected_size, cancel=cancel, parent_budget=parent_budget,
+                part_timeout=part_timeout, part_idle_timeout=part_idle_timeout,
+            )
+            for offset in offsets
+        ]
+        for future in as_completed(futures):
+            future.result()
+    except BaseException:
+        cancel.set()
+        _RANGED_SLOTS.wake()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+
+
+def download_file(
+    url: str,
+    file: Path,
+    request_headers: Callable[..., dict[str, str]],
+    *,
+    expected_size: int,
+    expected_sha256: str,
+    part_size: int = DOWNLOAD_PART_SIZE,
+    max_workers: int = DOWNLOAD_MAX_WORKERS,
+    part_timeout: float = DOWNLOAD_PART_TIMEOUT,
+    part_idle_timeout: float = DOWNLOAD_PART_IDLE_TIMEOUT,
+) -> bool:
+    """Download a large object via parallel 206 ranges.
+
+    Returns False if chunk 0 received HTTP 200 (server ignored Range) so the caller can
+    delegate directly to un-ranged single-GET outside the per-part time budget.
+    """
+    from . import r2
+
+    if part_size <= 0 or max_workers <= 0:
+        raise ValueError("Download part_size and max_workers must be positive")
+    parsed_path = urlparse(url).path
+    parent_budget = r2._ACTIVE_BUDGET.get()
+    for object_attempt in range(1, 4):
+        probe = _fetch_chunk_zero(
+            url, parsed_path, file, request_headers,
+            expected_size=expected_size, part_size=part_size, object_attempt=object_attempt,
+            part_timeout=part_timeout, part_idle_timeout=part_idle_timeout,
+        )
+        if probe is None:
+            return False
+        output: BinaryIO | None = probe[0]
+        temporary: Path | None = probe[1]
+        try:
+            _download_remaining_parts(
+                url, parsed_path, output, request_headers,
+                expected_size=expected_size, part_size=part_size, max_workers=max_workers,
+                parent_budget=parent_budget, part_timeout=part_timeout, part_idle_timeout=part_idle_timeout,
+            )
+            output.close()
+            output = None
+            if temporary.stat().st_size == expected_size and r2.file_sha256(str(temporary)) == expected_sha256:
+                temporary.replace(file)
+                temporary = None
+                return True
+        finally:
+            if output is not None:
+                output.close()
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        # Whole-object right-length corruption cannot be detected until assembly completes.
+        if object_attempt == 3 or not r2._retry_sleep(float(object_attempt)):
+            raise r2._TransferMismatch(f"Artifact checksum mismatch: {parsed_path}")
+    return True
 
 
 def _file_range(path: str, offset: int, size: int) -> Iterable[bytes]:

@@ -4,12 +4,12 @@
  * Pure, electron-free OpenSSH ControlMaster connection manager for Desktop SSH
  * remote mode. Uses the system `ssh` client (not a JS SSH library) so it
  * inherits ~/.ssh/config, the agent, jump hosts (ProxyJump), and hardware keys
- * for free — the same rationale as tools/environments/ssh.py.
+ * for free — the same rationale as terminal_backends/ssh.py.
  *
  * No `import 'electron'` so it is unit-testable without Electron. main.ts
  * wires it into the electron-coupled lifecycle.
  *
- * Conventions mirrored from tools/environments/ssh.py:
+ * Conventions mirrored from terminal_backends/ssh.py:
  *   - ControlMaster=auto + ControlPersist so one TCP/auth handshake is reused
  *     across exec/forward operations.
  *   - Hashed control-socket filename under a short tmpdir to stay under the
@@ -42,6 +42,35 @@ import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-con
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
 const DEFAULT_FORWARD_TIMEOUT_MS = 15_000
+// Ceiling for configured budgets, matching backend-probes.ts: a typo can't
+// hang boot for minutes, and 120s absorbs even lossy cold links.
+const MAX_SSH_BUDGET_TIMEOUT_MS = 120_000
+
+/**
+ * Turn a `desktop.ssh_connect_timeout` / `desktop.ssh_forward_timeout` value
+ * from config.yaml (whole seconds) into a budget in ms. The connect budget is
+ * passed to ssh as `-o ConnectTimeout` on the command line, so the user's SSH
+ * config file cannot raise it (#132508): these keys are the only knob.
+ *
+ * Strict on purpose. Only a positive whole number counts; `45s`, `1.5`, `0`
+ * and anything else return undefined so the caller keeps the default instead
+ * of booting with a budget shorter than the one that was already too short.
+ */
+function resolveSshBudgetMs(raw: unknown): number | undefined {
+  const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : ''
+
+  if (!/^\d+$/.test(text)) {
+    return undefined
+  }
+
+  const seconds = Number(text)
+
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+    return undefined
+  }
+
+  return Math.min(seconds * 1000, MAX_SSH_BUDGET_TIMEOUT_MS)
+}
 
 // Remote-side watchdog for probe commands, in seconds. runSsh SIGKILLs the
 // LOCAL ssh child on timeout, but the remote command keeps running as an
@@ -1421,6 +1450,7 @@ export {
   pickLocalPort,
   redactSecrets,
   REMOTE_PROBE_TIMEOUT_SECS,
+  resolveSshBudgetMs,
   runSsh,
   SSH_ERROR,
   SshConnection,

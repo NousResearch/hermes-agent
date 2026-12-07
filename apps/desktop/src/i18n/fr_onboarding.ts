@@ -85,6 +85,8 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   waitingAuthorize: 'En attente de votre autorisation...',
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
+  qwenOAuthDiscontinued:
+    'La connexion OAuth de Qwen a été abandonnée. Exécutez cette commande dans un terminal, choisissez un fournisseur Qwen avec clé API, puis revenez et choisissez « Je me suis connecté » :',
   signedIn: 'Je me suis connecté',
   deviceCodeOpened: provider => `Nous avons ouvert ${provider} dans votre navigateur. Entrez ce code là-bas :`,
   reopenVerification: 'Rouvrir la page de vérification',

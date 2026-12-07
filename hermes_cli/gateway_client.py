@@ -34,6 +34,10 @@ EVENT_STALL_TIMEOUT = 30
 # queue's only consumer). Bounded: past either cap the reader waits for the consumer again.
 EVENT_OVERFLOW_FRAMES = 16384
 EVENT_OVERFLOW_BYTES = 8 * 1024 * 1024
+# The largest frame a client socket accepts. A ``session.resume`` answer carries the whole history,
+# so this bounds long Bot Chats: any dial that can receive a resume must pass it (``connect_gateway``
+# and ``tui_gateway.owner_forward.connect_owner`` both read it, so the two paths cannot drift).
+DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
 def gateway_ws_target(endpoint, ticket):
@@ -66,25 +70,36 @@ class GatewayRPCError(GatewayClientError):
         self.code = code
         self.data = data or {}
 
+    @property
+    def unknown_method(self) -> bool:
+        """The owner has no such method (it predates this client): ``-32601``, or only the reason
+        name from an owner that sends no code."""
+        return self.code == -32601 or str(self) == "unknown_method"
+
 
 def _bounded_reason(value):
     return value if isinstance(value, str) and value.replace("_", "").isalnum() and len(value) <= 80 else None
+
+
+#: What ``error.data`` keeps: strings up to this long, lists and key counts up to ``ERROR_DATA_ITEMS``.
+ERROR_DATA_TEXT, ERROR_DATA_ITEMS = 200, 16
 
 
 def _bounded_error_data(data):
     """At most 16 short keys whose values are bool/int/None, short strings or short lists of them;
     anything else (nested objects, raw remote diagnostics) is dropped, never forwarded."""
     def scalar(value):
-        return value is None or isinstance(value, (bool, int)) or (isinstance(value, str) and len(value) <= 200)
+        return value is None or isinstance(value, (bool, int)) or (
+            isinstance(value, str) and len(value) <= ERROR_DATA_TEXT)
     if not isinstance(data, dict):
         return {}
     out = {}
     for key, value in data.items():
-        if len(out) >= 16 or not isinstance(key, str) or len(key) > 64:
+        if len(out) >= ERROR_DATA_ITEMS or not isinstance(key, str) or len(key) > 64:
             continue
         if scalar(value):
             out[key] = value
-        elif isinstance(value, list) and len(value) <= 16 and all(scalar(item) for item in value):
+        elif isinstance(value, list) and len(value) <= ERROR_DATA_ITEMS and all(scalar(item) for item in value):
             out[key] = list(value)
     return out
 
@@ -316,7 +331,7 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 1024):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
@@ -327,7 +342,8 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
     owner also refuses the socket when the wait opens between discovery and the dial."""
     from websockets.asyncio.client import connect
     from hermes_constants import get_hermes_home
-    from hermes_cli.gateway_runtime import attachable, ensure_gateway_runtime, gateway_profile_home
+    from hermes_cli.gateway_runtime import (attachable, ensure_gateway_runtime, gateway_profile_home,
+                                           run_elsewhere_verdict)
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
     from urllib.parse import urlsplit
 
@@ -344,10 +360,11 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
         url = remote
     else:
         # A per-task overlay home is served by the profile its symlinked lock names (#138949).
+        refused = run_elsewhere_verdict(get_hermes_home())  # as given: resolving may lead out of the root
         home = gateway_profile_home(get_hermes_home())
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:

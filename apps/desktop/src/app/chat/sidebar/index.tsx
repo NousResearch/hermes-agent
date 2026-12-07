@@ -278,8 +278,10 @@ export function mergeSearchResults(
     // so a loaded row from another profile that happens to share its id is a different chat and
     // must not stand in for the hit's actions (HADESK-608).
     const servedProfile = match.profile?.trim()
+    // An omitted profile on the loaded row means `default`, never "any profile": otherwise a hit
+    // served by `research` would render the default profile's same-id chat and its actions.
     const loadedOwnsHit =
-      !servedProfile || !loaded?.profile || normalizeProfileKey(loaded.profile) === normalizeProfileKey(servedProfile)
+      !loaded || !servedProfile || normalizeProfileKey(loaded.profile) === normalizeProfileKey(servedProfile)
     out.set(match.session_id, (loadedOwnsHit ? loaded : undefined) ?? searchResultToSession(match))
   }
 

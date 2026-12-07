@@ -46,7 +46,7 @@ import { messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey, sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
@@ -232,7 +232,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 ...(showArchived ? archivedCandidates : allCandidates)
                   .filter(matches)
                   .map(row => withReportedActivity(row, search.reportedActivity))
-              ].map(row => [sessionRowKey(row), row])
+              ].map(row => [sessionOwnerKey(row), row])
             ).values()
           ]
         : restingPool,

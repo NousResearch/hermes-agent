@@ -1,14 +1,14 @@
 import type { SessionInfo } from '@/hermes'
 import { sessionPinId } from '@/store/session'
 
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey } from './simplified-session-identity'
 
 export function ambiguousSessionIds(rows: readonly SessionInfo[]): Set<string> {
   const seen = new Map<string, string>()
   const ambiguous = new Set<string>()
 
   for (const row of rows) {
-    const ownerKey = sessionRowKey(row)
+    const ownerKey = sessionOwnerKey(row)
 
     if (seen.has(row.id) && seen.get(row.id) !== ownerKey) {
       ambiguous.add(row.id)

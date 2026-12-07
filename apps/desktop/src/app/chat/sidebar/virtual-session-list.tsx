@@ -50,8 +50,8 @@ export interface VirtualSessionListProps {
   /** `session` is the clicked row: its `archived` flag is what the menu
    *  showed, so it decides Archive vs Unarchive. */
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
-  onBranchSession?: (sessionId: string, profile?: string) => void
-  onDeleteSession: (sessionId: string) => void
+  onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
+  onDeleteSession: (sessionId: string, session?: SessionInfo) => void
   onResumeSession: (sessionId: string, session?: SessionInfo) => void
   onTogglePin: (sessionId: string) => void
   onToggleUnread: (sessionId: string) => void

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
@@ -95,7 +96,19 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       [...retained.values(), ...writes.values()]
         .filter(pin => !removed.has(pin.row.id) && !pinRowWasRemoved(pin))
         .map(pin => pin.row)
-        .filter(row => row.connection_id || owner === null),
+        .filter(row => {
+          if (row.connection_id || owner === null) {
+            return true
+          }
+
+          // An untagged row is this machine while the window's ambient request is local (or bare):
+          // keep the search-only local hit in Pinned instead of dropping it when the search clears
+          // (HADESK-608). A non-local request connection means the bare row answers that remote
+          // backend, not this one, so it stays out.
+          const requestConnection = ambientOwnerConnectionId()
+
+          return owner === 'local' && (!requestConnection || requestConnection === 'local')
+        }),
     [writes, retained, owner, removed]
   )
 

@@ -1243,38 +1243,88 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('keeps owner-qualified actions on both sides of a search-only stored-ID collision', async () => {
-    const branch = vi.fn()
+  it('withholds actions for a genuine search-only twin and restores the loaded row when search clears', async () => {
     vi.spyOn(apiClient, 'hermesApi')
       .mockResolvedValueOnce({ results: [] })
       .mockResolvedValue({
         results: [{ session_id: 'regular', title: 'Other owner chat', snippet: 'other', session_started: 1 }]
       })
-    mount({ onBranchSession: branch })
+    mount()
     searchFor('other')
     await screen.findByText('Other owner chat')
 
-    // The research-only hit shares a stored id with the loaded default chat, yet still names its
-    // own owner: it keeps the … and right-click menus (HADESK-608).
-    expect(screen.getByRole('button', { name: 'Session actions: Other owner chat' })).toBeTruthy()
+    // The research-only hit shares a stored id with the loaded default chat: two real owners, so the
+    // bare-id verbs stand down rather than risk mutating the wrong profile's twin.
+    expect(screen.queryByRole('button', { name: 'Session actions: Other owner chat' })).toBeNull()
     fireEvent.contextMenu(screen.getByText('Other owner chat'))
-    const menu = await screen.findByRole('menu')
-    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
 
     fireEvent.click(screen.getByText('Other owner chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'research' }))
 
-    fireEvent.contextMenu(screen.getByText('Other owner chat'))
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Branch' }))
-    // Branch (and every other verb) rides the hit's own owner, never the loaded default twin.
-    expect(branch).toHaveBeenCalledWith(
-      'regular',
-      'research',
-      expect.objectContaining({ id: 'regular', profile: 'research' })
-    )
-
     searchFor('')
     expect(screen.getByRole('button', { name: 'Session actions: Regular chat' })).toBeTruthy()
+  })
+
+  it('treats an untagged ambient row and its `local`-tagged copy as one owner, not a twin', async () => {
+    // The loaded list may stamp local as `local` while the search hit arrives bare; the same chat
+    // must not look like its own twin and lose its menus (HADESK-608).
+    $sessions.set([
+      makeSessionInfo({ connection_id: 'local', id: 'ambient-local', profile: 'default', title: 'Ambient local chat' })
+    ])
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { profile: 'default', session_id: 'ambient-local', snippet: 'ambient', session_started: 1, title: 'Ambient local chat' }
+      ]
+    })
+    mount()
+    searchFor('ambient')
+    await screen.findByText('Ambient local chat')
+
+    // One row: the hit collapses onto the loaded chat despite the two owner spellings.
+    expect(screen.getAllByText('Ambient local chat')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Session actions: Ambient local chat' })).toBeTruthy()
+    fireEvent.contextMenu(screen.getByText('Ambient local chat'))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    searchFor('')
+    expect(screen.getByRole('button', { name: 'Session actions: Ambient local chat' })).toBeTruthy()
+  })
+
+  it('still withholds actions when a search hit is a genuine same-ID twin on another machine', async () => {
+    $sessions.set([makeSessionInfo({ id: 'twin-chat', profile: 'default', title: 'Twin chat' })])
+    $fleetRoster.set({
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'remote-b', kind: 'remote', label: 'Beta', reachable: true }],
+      agents: [
+        {
+          connectionId: 'remote-b',
+          connectionKind: 'remote',
+          connectionLabel: 'Beta',
+          profile: 'research',
+          handle: 'research'
+        }
+      ]
+    })
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
+      // Only the remote machine has this id; the local scopes see nothing.
+      results:
+        request.connectionId === 'remote-b'
+          ? [{ profile: 'research', session_id: 'twin-chat', snippet: 'twin', session_started: 1, title: 'Twin chat' }]
+          : []
+    }))
+    const { container } = mount()
+    searchFor('twin')
+    // The loaded row matches instantly; wait for the remote hit to land as the second row.
+    await waitFor(() => expect(screen.getAllByText('Twin chat')).toHaveLength(2))
+
+    // The local loaded row and the remote-only hit are different chats that share an id.
+    expect(screen.queryAllByRole('button', { name: 'Session actions: Twin chat' })).toHaveLength(0)
+    expect(container.querySelectorAll('.portal-session-item[data-actions]')).toHaveLength(0)
+
+    searchFor('')
+    expect(screen.getAllByRole('button', { name: 'Session actions: Twin chat' })).toHaveLength(1)
   })
 
   it('gives an older FTS-only hit its full menu and routes each verb through the serving owner', async () => {

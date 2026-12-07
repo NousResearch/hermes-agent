@@ -2125,6 +2125,7 @@ cli:
     normalized_model: "Normalized model '{old}' to '{new}' for {provider}."
     stripped_provider_prefix: "Stripped provider prefix from '{old}'; using '{new}' for {provider}."
     restored_from_session: "Model restored from session: {model}"
+    restore_failed_ambient: "⚠️ Could not restore this session on {provider} ({model}): no credentials resolved for it. Staying on the current route ({ambient_provider}/{ambient_model}); re-authenticate with `hermes auth add {provider}` or pick another model with /model."
     # openai_runtime sub-command
     could_not_load_config: "❌ could not load config: {error}"
     tip_reset_new_session: "Tip: `/reset` starts a new session immediately."

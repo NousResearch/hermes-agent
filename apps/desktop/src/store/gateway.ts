@@ -20,6 +20,7 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -547,12 +548,11 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   }
 
   const dial = (async () => {
-    // A secondary can be reopened directly by the next routed user action,
-    // without passing through reconnectSecondary(). Its previous backend may
-    // have been respawned, so every stored→runtime binding for this exact scope
-    // is process-local stale state. Invalidate BEFORE connect publishes `open`:
-    // otherwise an eager route effect / submit can send the old runtime id in
-    // the narrow window between the new socket opening and post-connect cleanup.
+    // A secondary can be reopened directly by the next routed user action, without passing through
+    // reconnectSecondary(). Its previous backend may have been respawned, so every stored→runtime
+    // binding for this exact scope is process-local stale state. Invalidate BEFORE connect publishes
+    // `open`: otherwise an eager route effect / submit can send the old runtime id in the narrow
+    // window between the new socket opening and post-connect cleanup.
     //
     // Dynamic import keeps the existing session-states → gateway module cycle
     // open. Awaiting it is intentional: correctness at the generation boundary
@@ -585,14 +585,12 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       }
     }
 
-    // Registry-scoped entries dial through getConnectionFor when the bridge has
-    // it. Local/legacy entries retain the existing getConnection path. Both are
-    // IPC round-trips into the main process with no timeout of their own
-    // (#93454) — a wedged main-process round-trip otherwise hangs this await
-    // forever, latching entry.connectPromise so every routed action against
-    // this secondary (SSH terminal, messaging DELETE, session send, …) never
-    // settles either. Bound the same way use-gateway-boot.ts bounds the
-    // primary's equivalent awaits.
+    // Registry-scoped entries dial through getConnectionFor when the bridge has it. Local/legacy
+    // entries retain the existing getConnection path. Both are IPC round-trips into the main process
+    // with no timeout of their own (#93454): a wedged main-process round-trip otherwise hangs this
+    // await forever, latching entry.connectPromise so every routed action against this secondary
+    // (SSH terminal, messaging DELETE, session send, …) never settles either. Bound the same way
+    // use-gateway-boot.ts bounds the primary's equivalent awaits.
     //
     // Registry routes (including pooled conn:local entries) get the source-switch
     // budget for bring-up. Legacy pooled profiles keep the reconnect-class budget.
@@ -665,6 +663,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
   try {
     await pending
+    noteCloudRowDialOutcome(entry.connectionId, null)
   } catch (error) {
     if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
@@ -672,8 +671,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       clearTimer(entry)
     }
 
-    // Parked here, where every dial lands, so not even the first scheduled redial runs.
-    if (parksUntilOpen(error)) {
+    // Parked here, where every dial lands, so not even the first scheduled redial runs; so is a
+    // Cloud machine's real failure (stopped), recorded for every surface to read.
+    if (noteCloudRowDialOutcome(entry.connectionId, error) || parksUntilOpen(error)) {
       entry.wantOpen = false
       clearTimer(entry)
     }

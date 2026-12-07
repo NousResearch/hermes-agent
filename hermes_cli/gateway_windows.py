@@ -1409,12 +1409,10 @@ def _print_next_steps() -> None:
     print(f"  type {_hermes_home()}\\logs\\gateway.log       # View logs")
 
 
-def uninstall() -> None:
-    """Remove both the Scheduled Task and the Startup-folder fallback, if present."""
+def uninstall() -> bool:
+    """Remove the Scheduled Task and Startup-folder fallback. False: the task stays registered."""
     _assert_windows()
-    task_name = get_task_name()
-    script_path = get_task_script_path()
-
+    task_name, script_path = get_task_name(), get_task_script_path()
     scheduled_task_removed = False
     if is_task_registered():
         code, _out, err = _exec_schtasks(["/Delete", "/F", "/TN", task_name])
@@ -1431,7 +1429,7 @@ def uninstall() -> None:
                 if _launch_elevated_gateway_command("uninstall"):
                     print("✓ Launched elevated Hermes gateway uninstall prompt.")
                     print("  Approve the Windows UAC prompt, then run: hermes gateway status")
-                    return
+                    return True
                 print("⚠ Elevated uninstall prompt was unavailable or cancelled.")
             else:
                 print("  Skipped elevation. Scheduled Task was not removed.")
@@ -1452,9 +1450,10 @@ def uninstall() -> None:
     from hermes_cli.gateway_windows_legacy import remove_legacy_launchers
     remove_legacy_launchers()
 
-    if is_task_registered() and not scheduled_task_removed:
+    lingering = not scheduled_task_removed and is_task_registered()
+    if lingering:  # login start is still on: `gateway uninstall` / --decline exit 1, full uninstall goes on
         print(f"⚠ Scheduled Task still registered: {task_name}")
-        sys.exit(1)  # login start is still on: callers (and --decline) must not read success
+    return not lingering
 
 
 # ── Status / start / stop / restart

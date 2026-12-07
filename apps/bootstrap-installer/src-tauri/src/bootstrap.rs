@@ -50,7 +50,7 @@ pub struct StartBootstrapArgs {
     /// Optional override for HERMES_HOME. Tests use this; production
     /// almost always falls back to the OS default.
     pub hermes_home: Option<String>,
-    /// The welcome screen's "Keep Hermes running in the background" box
+    /// The welcome screen's "Run Hermes in the background at login" box
     /// (checked by default). Decides the gateway stage's service flag.
     #[serde(default = "default_true")]
     pub install_gateway_service: bool,

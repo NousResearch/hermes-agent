@@ -468,6 +468,89 @@ def test_launchd_startup_off_then_on_keeps_the_live_gateway(tmp_path, monkeypatc
     assert setup_service.service_enabled("launchd") is True
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_launchd_reinstall_leaves_a_disabled_label_alone_unless_login_start_is_asked(tmp_path, monkeypatch, opt_in):
+    """A plain reinstall or repair (setup, wizard, migrate) keeps a label disabled outside Hermes
+    disabled; only the explicit ``--start-on-login`` opt-in runs ``launchctl enable``."""
+    import subprocess
+
+    from hermes_cli import gateway_launchd
+
+    label = "ai.hermes.gateway"
+    plist = tmp_path / "LaunchAgents" / f"{label}.plist"
+    ran = []
+    monkeypatch.setattr(gateway, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gateway, "get_launchd_label", lambda: label)
+    monkeypatch.setattr(gateway, "_launchctl_label_supervising_process", lambda _label: True)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *a, **k: ran.append(cmd) or SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    plist.parent.mkdir()
+    plist.write_text(gateway.generate_launchd_plist(), encoding="utf-8")
+    gateway_launchd.launchd_install(force=False, start_now=False, enable_on_startup=opt_in)
+    enables = [cmd for cmd in ran if cmd[:2] == ["launchctl", "enable"]]
+    assert enables == ([["launchctl", "enable", f"gui/{os.getuid()}/{label}"]] if opt_in else [])
+    assert not any(cmd[:2] in (["launchctl", "bootout"], ["launchctl", "bootstrap"]) for cmd in ran)
+
+
+@pytest.mark.platforms("linux")
+def test_service_status_fails_loudly_when_the_enabled_probe_times_out(supervisor, monkeypatch, capsys):
+    """A unit that exists but whose ``systemctl is-enabled`` times out is unknown, not Off: exit 1
+    so Desktop offers Retry instead of a false ``installed:false, enabled:false``."""
+    import subprocess
+    from argparse import Namespace
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    real = gateway._run_systemctl
+
+    def hanging(args, *a, **k):
+        if "is-enabled" in args:
+            raise subprocess.TimeoutExpired(args, k.get("timeout", 10))
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", hanging)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "error"
+
+
+@pytest.mark.platforms("posix")
+def test_launchd_enabled_probe_failure_is_not_reported_as_on(tmp_path, monkeypatch):
+    import subprocess
+
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    monkeypatch.setattr(gateway, "get_launchd_plist_path", lambda: plist)
+
+    def hanging(cmd, *a, **k):
+        raise subprocess.TimeoutExpired(cmd, k.get("timeout", 10))
+
+    monkeypatch.setattr(subprocess, "run", hanging)
+    with pytest.raises(subprocess.TimeoutExpired):
+        setup_service.service_enabled("launchd")
+
+
+def test_keep_running_checks_only_the_scope_it_disabled_and_refuses_inside_the_gateway(monkeypatch):
+    """With user and system units both present, turning off the user unit succeeds even while the
+    system unit stays enabled; from inside the gateway process it refuses like ``uninstall``."""
+    from argparse import Namespace
+    from gateway import systemd_scope
+
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda **kw: "systemd")
+    monkeypatch.setattr(gateway, "_systemd_scope_preamble", lambda verb, system, **k: system)
+    monkeypatch.setattr(gateway, "get_systemd_unit_path", lambda system=False: Path("/nonexistent/hermes.service"))
+    monkeypatch.setattr(setup_service, "_systemd_unit_enabled", lambda gw, system: system)
+    setup_service.disable_login_service(Namespace(system=False))
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
+    with pytest.raises(SystemExit) as exc:
+        setup_service.disable_login_service(Namespace(system=False))
+    assert exc.value.code == 1
+
+
 @pytest.mark.platforms("linux")
 def test_uninstall_decline_is_not_saved_when_login_start_stays_on(supervisor, monkeypatch):
     from argparse import Namespace

@@ -80,22 +80,27 @@ def with_service_choice(cmd_gateway):
 def disable_login_service(args) -> None:
     """``gateway uninstall --keep-running``: turn off login start; the live gateway keeps running.
     systemd disables the unit (no stop), launchd drops the plist (no bootout), Windows removes the
-    Scheduled Task and Startup launcher (neither stops the gateway). Exits 1 if login start stays on."""
+    Scheduled Task and Startup launcher (neither stops the gateway). Exits 1 if login start stays on
+    for the scope it targeted (systemd checks only that scope, never the other one)."""
     from hermes_cli import gateway as gw
 
+    gw._refuse_from_inside_gateway("uninstall", "the gateway from modifying its own service")
     backend = None if gw._service_mgmt_blocked() else gw._service_backend()
+    still_on = False
     if backend == "systemd":
         system = gw._systemd_scope_preamble("uninstall", getattr(args, "system", False), require_installed=False)
         if gw.get_systemd_unit_path(system=system).exists():
             if not gw._systemd_unit_belongs_to_current_home(system):
                 raise SystemExit(1)
             gw._run_systemctl(["disable", gw.get_service_name()], system=system, check=False, timeout=30)
+        still_on = _systemd_unit_enabled(gw, system)
     elif backend == "launchd":
         gw.gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
         gw.get_launchd_plist_path().unlink(missing_ok=True)
+        still_on = service_enabled(backend)
     elif backend == "windows":
-        gw._gw_windows().uninstall()
-    if service_enabled(backend):
+        still_on = gw._gw_windows().uninstall() is False or service_enabled(backend)
+    if still_on:
         gw.print_error("Could not turn off start at login; the gateway service is still enabled.")
         raise SystemExit(1)
     print("✓ Start at login is off. A running gateway keeps running until it stops.")
@@ -113,26 +118,25 @@ def _systemd_unit_enabled(gw, system: bool) -> bool:
 
 
 def _launchd_login_enabled(gw) -> bool:
-    """The plist exists and ``launchctl print-disabled`` does not mark its label disabled."""
+    """The plist exists and ``launchctl print-disabled`` does not mark its label disabled. A probe
+    that times out or cannot run raises: an unknown state is never reported as on or off."""
     import os
     import subprocess
 
     if not gw.get_launchd_plist_path().exists():
         return False
     domain = f"gui/{os.getuid()}"  # windows-footgun: ok — launchd only, never reached on Windows
-    try:
-        out = subprocess.run(["launchctl", "print-disabled", domain], capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=10, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # no probe: an existing plist loads at login
+    out = subprocess.run(["launchctl", "print-disabled", domain], capture_output=True,
+                         text=True, encoding="utf-8", errors="replace", timeout=10, check=False).stdout
     label = f'"{gw.get_launchd_label()}"'
     line = next((ln for ln in out.splitlines() if label in ln), "")
     return not ("=> disabled" in line or "=> true" in line)
 
 
 def service_enabled(backend: str | None) -> bool:
-    """Login start is actually on: an enabled systemd unit, an enabled launchd plist, or a
-    Windows Scheduled Task / Startup launcher. An installed but disabled unit is False."""
+    """Login start is actually on: an enabled systemd unit (either scope), a launchd plist whose
+    label is not ``launchctl disable``d, or a Windows Scheduled Task / Startup launcher. An
+    installed but disabled unit is False; a probe that fails (timeout, OSError) raises."""
     from hermes_cli import gateway as gw
 
     if backend == "systemd":
@@ -214,7 +218,8 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
 
 
 def record_installed_choice(backend: str | None, args) -> None:
-    """Record ``install`` after ``gateway install`` only when login start actually landed."""
+    """Record ``install`` after ``gateway install`` once a service is installed; with
+    ``--start-on-login`` only when login start is actually on (an install left disabled records nothing)."""
     from hermes_cli import gateway as gw
 
     if backend is None or not gw._is_service_installed():
@@ -357,12 +362,10 @@ def service_status() -> dict:
 
     reason = service_unavailable_reason()
     backend = gw._service_backend()
-    try:
-        installed = backend is not None and gw._is_service_installed()
-        enabled = installed and service_enabled(backend)
-    except Exception:
-        logger.debug("service install probe failed", exc_info=True)
-        installed = enabled = False
+    # Probe failures (a timed-out systemctl, a missing launchctl) propagate: the CLI boundary turns
+    # them into exit 1, so Desktop offers Retry instead of showing a false "Off".
+    installed = backend is not None and gw._is_service_installed()
+    enabled = installed and service_enabled(backend)
     choice = _recorded_choice()
     return {"available": reason is None, "backend": backend, "installed": bool(installed),
             "enabled": bool(enabled),

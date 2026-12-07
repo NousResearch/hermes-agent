@@ -128,9 +128,6 @@ did not select it. In release mode a skipped required job **fails** the gate
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
-- `codeql-canaries.yml` on a fork PR gets a read-only token: the canary check
-  still runs and gates, but the advisory comparison with main's alert counts
-  cannot read the alerts API, so it warns and skips.
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
 

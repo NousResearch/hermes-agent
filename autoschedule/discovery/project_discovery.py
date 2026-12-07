@@ -520,7 +520,12 @@ class ProjectDiscoveryEngine:
 
     def scan_project_incremental(self, project: Project) -> ScanResult:
         """Perform incremental scan of a project for changes."""
-        start_time = time.time()
+        # Monotonic, not wall-clock: this duration is RETURNED to the caller.
+        # `time.time()` loses sub-microsecond resolution at the current epoch
+        # (75% of consecutive samples measured identical, so a fast path rounded
+        # to exactly 0.0) and steps BACKWARDS under NTP, which produced negative
+        # durations. `time.monotonic()` has neither property.
+        start_time = time.monotonic()
         config = load_autoschedule_config()
 
         # Find matching project config
@@ -536,8 +541,12 @@ class ProjectDiscoveryEngine:
         if not project_config:
             return ScanResult(project=project, errors=["No config found for project"])
 
-        # Re-scan and detect changes
-        new_project = self._scan_project(project_config)
+        # Route through _discover_project, NOT _scan_project directly: the cache
+        # window (scan_interval_minutes) lives in _discover_project, and this
+        # method is named incremental. Calling _scan_project directly made every
+        # call a FULL rescan AND left the engine's cache cold, so the two scan
+        # paths in this module kept separate knowledge of the same project.
+        new_project = self._discover_project(project_config)
         if not new_project:
             return ScanResult(project=project, errors=["Scan failed"])
 
@@ -550,7 +559,7 @@ class ProjectDiscoveryEngine:
         project.health = new_project.health
         project.metadata.update(new_project.metadata)
 
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
         return ScanResult(
             project=project, tasks_found=len(changes), duration_seconds=duration
         )

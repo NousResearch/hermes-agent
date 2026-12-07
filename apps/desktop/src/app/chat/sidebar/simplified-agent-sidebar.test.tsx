@@ -290,6 +290,36 @@ describe('Portal sidebar', () => {
     expect(screen.queryByText('Carried local chat')).toBeNull()
   })
 
+  it('does not list a __no_project__ preview chat of this machine under a remote one', () => {
+    $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+
+    const olderLocal = makeSessionInfo({
+      id: 'preview-local',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Local loose preview'
+    })
+    const olderRemote = makeSessionInfo({
+      connection_id: 'remote-b',
+      id: 'preview-remote',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Remote loose preview'
+    })
+
+    setPortalNoProjectPreviewSessions({ connectionId: null, profile: 'default' }, [olderLocal])
+    setPortalNoProjectPreviewSessions({ connectionId: 'remote-b', profile: 'default' }, [olderRemote])
+    mount()
+
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.getByText('Remote loose preview')).toBeTruthy()
+    expect(screen.queryByText('Local loose preview')).toBeNull()
+  })
+
   it('mounts the one Worktree dialog, so ⌘⇧B and the git row open it in the redesign', async () => {
     mount()
     expect(screen.queryByRole('dialog')).toBeNull()

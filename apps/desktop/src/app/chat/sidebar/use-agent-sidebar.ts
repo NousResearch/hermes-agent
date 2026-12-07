@@ -20,6 +20,7 @@ import {
   $portalCarriedSessions,
   $portalNoProjectPreviewSessions,
   sidebarPortalCarriedRows,
+  sidebarPortalNoProjectPreviewRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
@@ -160,17 +161,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
     }
 
-    const noProjectPreviewRows: SessionInfo[] = []
-
-    for (const rows of Object.values(portalNoProjectPreview)) {
-      if (rows.length) {
-        for (const row of rows) {
-          if (shelfRowAllowed(row)) {
-            noProjectPreviewRows.push(row)
-          }
-        }
-      }
-    }
+    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner).filter(
+      shelfRowAllowed
+    )
 
     // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)

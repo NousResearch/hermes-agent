@@ -437,6 +437,29 @@ export function sidebarPortalCarriedRows(
     .map(entry => entry.row)
 }
 
+/** The `__no_project__` preview rows the agent sidebar lists while `servingConnection` serves it.
+ *  Mirrors `sidebarPortalCarriedRows`: a local preview row without `connection_id` would otherwise
+ *  resolve to the remote serving connection after switching machines. */
+export function sidebarPortalNoProjectPreviewRows(
+  previews: Readonly<Record<string, SessionInfo[]>>,
+  servingConnection: null | string
+): SessionInfo[] {
+  const out: SessionInfo[] = []
+
+  for (const [agent, rows] of Object.entries(previews)) {
+    for (const row of rows) {
+      if (
+        agentSidebarKey({ connectionId: row.connection_id || servingConnection, profile: row.profile || 'default' }) ===
+        agent
+      ) {
+        out.push(row)
+      }
+    }
+  }
+
+  return out
+}
+
 /** A carried chat's membership is this window's newest confirmed one, so a pin overlay's snapshot of
  *  that chat (taken before the move) keeps its pin state but takes the carried `project_id`. */
 export function withPortalCarriedMembership(

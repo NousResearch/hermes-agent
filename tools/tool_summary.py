@@ -6,6 +6,9 @@ import json
 import re
 from typing import Any
 
+from tools.budget_config import BudgetConfig
+from tools.results import maybe_persist_tool_result
+
 _MAX_SUMMARY_CHARS = 400
 _PYTEST_HEADER = "short test summary info"
 _PYTEST_OUTCOME_RE = re.compile(
@@ -128,3 +131,35 @@ def summarize(tool_name: str, content: str, args: dict | None = None) -> str | N
     if not isinstance(payload, dict):
         return None
     return _summarize_search(payload) or _summarize_json(payload, content)
+
+
+def persist_with_summary(
+    content: str,
+    tool_name: str,
+    tool_use_id: str,
+    args: dict,
+    env,
+    config: BudgetConfig,
+) -> str:
+    """Persist ``content`` and prepend a recognized summary to the retained preview."""
+    persisted = maybe_persist_tool_result(
+        content=content,
+        tool_name=tool_name,
+        tool_use_id=tool_use_id,
+        env=env,
+        config=config,
+    )
+    if persisted == content:
+        return persisted
+    summary = summarize(tool_name, content, args)
+    if summary is None:
+        return persisted
+
+    preview_label = "Preview (first "
+    label_start = persisted.find(preview_label)
+    if label_start >= 0:
+        preview_start = persisted.find("\n", label_start)
+        if preview_start >= 0:
+            preview_start += 1
+            return f"{persisted[:preview_start]}{summary}\n\n{persisted[preview_start:]}"
+    return f"{summary}\n\n{persisted}"

@@ -177,15 +177,16 @@ def test_summary_is_bounded_and_selected_lines_come_from_output():
 
 
 def test_none_summary_preserves_persisted_result_byte_for_byte(monkeypatch):
-    from agent import tool_executor
+    from tools import tool_summary
+    from tools.results import DEFAULT_BUDGET
 
     persisted = "<persisted-output>\nPreview (first 7 chars):\nraw text\n</persisted-output>"
-    monkeypatch.setattr(tool_executor, "maybe_persist_tool_result", lambda **_kwargs: persisted)
-    monkeypatch.setattr(tool_executor, "summarize", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(tool_summary, "maybe_persist_tool_result", lambda **_kwargs: persisted)
+    monkeypatch.setattr(tool_summary, "summarize", lambda *_args, **_kwargs: None)
 
-    result = tool_executor._persist_tool_result_with_summary(
+    result = tool_summary.persist_with_summary(
         content="raw text", tool_name="terminal", tool_use_id="call-1", args={}, env=None,
-        config=tool_executor.DEFAULT_BUDGET,
+        config=DEFAULT_BUDGET,
     )
 
     assert result == persisted
@@ -193,15 +194,16 @@ def test_none_summary_preserves_persisted_result_byte_for_byte(monkeypatch):
 
 
 def test_summary_is_prepended_without_replacing_preview(monkeypatch):
-    from agent import tool_executor
+    from tools import tool_summary
+    from tools.results import DEFAULT_BUDGET
 
     persisted = "<persisted-output>\nPreview (first 7 chars):\nraw text\n</persisted-output>"
-    monkeypatch.setattr(tool_executor, "maybe_persist_tool_result", lambda **_kwargs: persisted)
-    monkeypatch.setattr(tool_executor, "summarize", lambda *_args, **_kwargs: "1 failed")
+    monkeypatch.setattr(tool_summary, "maybe_persist_tool_result", lambda **_kwargs: persisted)
+    monkeypatch.setattr(tool_summary, "summarize", lambda *_args, **_kwargs: "1 failed")
 
-    result = tool_executor._persist_tool_result_with_summary(
+    result = tool_summary.persist_with_summary(
         content="raw text", tool_name="terminal", tool_use_id="call-1", args={}, env=None,
-        config=tool_executor.DEFAULT_BUDGET,
+        config=DEFAULT_BUDGET,
     )
 
     assert result.index("1 failed") < result.index("raw text")

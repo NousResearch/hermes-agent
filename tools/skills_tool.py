@@ -867,6 +867,37 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _ensure_skill_deps(frontmatter: dict) -> str | None:
+    """Ensure each declared ``deps:`` pm package is installed; return a remedy note on failure.
+
+    Loading the skill IS the activation moment: ensure each declared pm package now so the
+    skill's commands work when the model runs them. Failure never blocks the skill content —
+    the note carries the remedy.
+    """
+    declared_deps = frontmatter.get("deps") or []
+    if isinstance(declared_deps, str):
+        declared_deps = [declared_deps]
+    if not isinstance(declared_deps, list) or not declared_deps:
+        return None
+    failed_deps = []
+    for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
+        try:
+            import pm  # health: allow PLC0415 -- pm is an optional tool-manager extra; the lazy import keeps skill loading independent of pm availability
+
+            pm.ensure(dep)
+        except Exception as exc:  # health: allow BLE001 -- the failure text IS the deps_note remedy; an install failure must never block skill content
+            failed_deps.append(f"{dep}: {exc}")
+    if not failed_deps:
+        return None
+    return (
+        "Tool dependencies could not be installed — "
+        + "; ".join(failed_deps)
+        + ". Run `hermes pm install "
+        + " ".join(str(d) for d in declared_deps)
+        + "` and reload."
+    )
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, section: str | None = None,
@@ -938,32 +969,7 @@ def skill_view(
         is_toc = section is None and len(content) > _SKILL_TOC_MAX_CHARS and bool(document["sections"])
         rendered_content = selected_content if not preprocess or is_toc else _preprocess_skill(
             selected_content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
-        # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
-        # Loading the skill IS the activation moment: ensure each declared
-        # pm package now so the skill's commands work when the model runs
-        # them. Failure never blocks the skill content — the note carries
-        # the remedy.
-        deps_note = None
-        declared_deps = frontmatter.get("deps") or []
-        if isinstance(declared_deps, str):
-            declared_deps = [declared_deps]
-        if isinstance(declared_deps, list) and declared_deps:
-            failed_deps = []
-            for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
-                try:
-                    import pm
-
-                    pm.ensure(dep)
-                except Exception as exc:
-                    failed_deps.append(f"{dep}: {exc}")
-            if failed_deps:
-                deps_note = (
-                    "Tool dependencies could not be installed — "
-                    + "; ".join(failed_deps)
-                    + ". Run `hermes pm install "
-                    + " ".join(str(d) for d in declared_deps)
-                    + "` and reload."
-                )
+        deps_note = _ensure_skill_deps(frontmatter)
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),

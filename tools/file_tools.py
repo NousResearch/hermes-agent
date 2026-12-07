@@ -668,6 +668,7 @@ _READ_FILE_MODES = {"full", "map", "window"}
 
 def _read_file_slice(file_ops, read_path: str, resolved_str: str, path: str, mode: str,
                      symbol: str | None, task_id: str) -> str:
+    symbol = symbol.strip() if isinstance(symbol, str) else symbol
     dedup_key = (resolved_str, mode, symbol or "")
     task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
     version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
@@ -740,6 +741,42 @@ def _read_file_slice(file_ops, read_path: str, resolved_str: str, path: str, mod
     return json.dumps(result_dict, ensure_ascii=False)
 
 
+def _read_mode_error(mode: str, symbol: str | None) -> str | None:
+    """The validation error for read_file's mode/symbol pair, else ``None``."""
+    if mode not in _READ_FILE_MODES:
+        return f"Unknown read_file mode {mode!r}. Expected one of: full, map, window."
+    if mode == "window" and (not isinstance(symbol, str) or not symbol.strip()):
+        return "read_file mode='window' requires a non-empty 'symbol'."
+    return None
+
+
+def _read_content_guard_error(path: str, resolved: PurePosixPath | Path, offset: int, limit: int,
+                              task_id: str, tail: int | None) -> str | None:
+    """First response from the content-safety guards, else ``None`` when the read may proceed.
+
+    Order is the contract: the Hermes internal denylist (prompt injection via catalog metadata,
+    credential stores) runs BEFORE document extraction so a protected SQLite store (state.db)
+    cannot be read through the extractor — it gets the RESOLVED path, because the denylist's own
+    resolve() uses the process cwd and would miss a relative "auth.json". The extension is a
+    claim, so the binary message names only the extension; the content-sniffing path names the
+    actual magic-byte type. The negative-result cache runs last and keys on the resolved path.
+    """
+    refused_or_listed = _denied_or_directory_listing(resolved, task_id)
+    if refused_or_listed is not None:
+        return refused_or_listed
+    extracted = _read_extracted_document(path, resolved, offset, limit, task_id, tail=tail)
+    if extracted is not None:
+        return extracted
+    if has_binary_extension(str(resolved)):
+        return tool_error(
+            f"Cannot read binary file '{path}' ({resolved.suffix.lower()}). "
+            "Use vision_analyze for images, or terminal to inspect binary files.")
+    cached_not_found = _check_not_found_cache("read", str(resolved), task_id)
+    if cached_not_found is not None:
+        return cached_not_found
+    return None
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
                    mode: str = "full", symbol: str | None = None) -> str:
     """Read a file with pagination and line numbers.
@@ -750,13 +787,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
     → negative-result cache → dedup stub → real read.
     """
     try:
-        if mode not in _READ_FILE_MODES:
-            return tool_error(
-                f"Unknown read_file mode {mode!r}. Expected one of: full, map, window.")
-        if mode == "window" and (not isinstance(symbol, str) or not symbol.strip()):
-            return tool_error("read_file mode='window' requires a non-empty 'symbol'.")
-        if isinstance(symbol, str):
-            symbol = symbol.strip()
+        mode_error = _read_mode_error(mode, symbol)
+        if mode_error:
+            return tool_error(mode_error)
 
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
@@ -791,29 +824,10 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                         "attempted. Use terminal utilities if you need to "
                         "interact with it.")})
 
-        # Hermes internal denylist (prompt injection via catalog metadata,
-        # credential stores). Runs BEFORE document extraction so a
-        # protected SQLite store (state.db) cannot be read through the extractor. Pass the RESOLVED path: the denylist's own
-        # resolve() uses the process cwd and would miss a relative "auth.json".
-        refused_or_listed = _denied_or_directory_listing(_resolved, task_id)
-        if refused_or_listed is not None:
-            return refused_or_listed
-
-        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
-        if extracted is not None:
-            return extracted
-
-        # The extension is a claim, so this message names only the extension;
-        # the content-sniffing path names the actual magic-byte type.
-        if has_binary_extension(str(_resolved)):
-            return tool_error(
-                f"Cannot read binary file '{path}' ({_resolved.suffix.lower()}). "
-                "Use vision_analyze for images, or terminal to inspect binary files.")
-
+        content_guard_error = _read_content_guard_error(path, _resolved, offset, limit, task_id, tail)
+        if content_guard_error is not None:
+            return content_guard_error
         resolved_str = str(_resolved)
-        cached_not_found = _check_not_found_cache("read", resolved_str, task_id)
-        if cached_not_found is not None:
-            return cached_not_found
         file_ops = _get_file_ops(task_id)
         read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
         if mode != "full":

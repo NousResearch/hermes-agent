@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from hermes_cli.config import load_config_readonly
 from tools.registry import registry
+
+logger = logging.getLogger(__name__)
 
 # Never overridden; read_file=inf prevents infinite persist->read->persist loops.
 PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
@@ -85,11 +89,10 @@ def configured_budget() -> BudgetConfig:
     back to the exact historical ``DEFAULT_BUDGET`` object.
     """
     try:
-        from hermes_cli.config import load_config_readonly
-
         data = load_config_readonly()
         block = data.get("tool_budget") if isinstance(data, dict) else None
     except Exception:
+        logger.debug("tool_budget config unreadable; using defaults", exc_info=True)
         return DEFAULT_BUDGET
     if not isinstance(block, dict):
         return DEFAULT_BUDGET

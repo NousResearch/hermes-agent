@@ -320,6 +320,46 @@ it('reaches the intercepted destination when Discard changes is chosen', async (
   window.history.replaceState(null, '', '/')
 })
 
+it('keeps asking for a dirty draft while a second agent page mounts and unmounts (HADESK-474)', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Draft under a docked page' }
+  })
+
+  // A docked Settings tile renders its own agent page beside the dirty one.
+  const docked = mount('/settings?agentProfile=default&connection=beta')
+  await waitFor(() => expect(screen.getAllByRole('navigation', { name: en.simplifiedAgents.agents })).toHaveLength(2))
+  docked.unmount()
+
+  const before = window.location.href
+  await act(async () => {
+    window.history.pushState(null, '', '#/profiles')
+  })
+
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('Leave without saving?')).toBeTruthy()
+  expect(window.location.href).toBe(before)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+  expect(((await screen.findByRole('textbox', { name: 'Instructions editor' })) as HTMLTextAreaElement).value).toBe(
+    'Draft under a docked page'
+  )
+  window.history.replaceState(null, '', '/')
+})
+
+it('leaves without asking once the draft is typed back to the saved instructions', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  const editor = await screen.findByRole('textbox', { name: 'Instructions editor' })
+  fireEvent.change(editor, { target: { value: 'Owner instructions, edited' } })
+  fireEvent.change(editor, { target: { value: 'Owner instructions' } })
+
+  expect((screen.getByRole('button', { name: en.profiles.saveSoul }) as HTMLButtonElement).disabled).toBe(true)
+  const breadcrumb = screen.getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/profiles'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

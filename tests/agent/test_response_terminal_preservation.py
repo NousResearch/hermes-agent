@@ -118,7 +118,7 @@ def test_error_exit_before_classification_has_a_terminal(monkeypatch, exit_kind)
             return True, 'sys'
         return False, 'sys'
     monkeypatch.setattr(turn_api_error, 'recover_before_classification', recovery)
-    monkeypatch.setattr('tools.interpreter_shutdown.interpreter_shutting_down', lambda error: True)
+    monkeypatch.setattr('agent.interpreter_shutdown.interpreter_shutting_down', lambda error: True)
     verdict = turn_api_error.handle_api_error(
         agent, api_error=RuntimeError('fixture error'), _retry=TurnRetryState(),
         thinking_spinner=None, messages=[], api_messages=[], api_kwargs={'model':'fake-model'},

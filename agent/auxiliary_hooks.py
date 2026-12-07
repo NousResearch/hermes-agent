@@ -248,12 +248,12 @@ def run_with_aux_hooks(
     try:
         with request_scope(hooks.base if hooks is not None else dict(metadata, aux_task=aux_task, provider=provider, model=model)):
             response = call()
+        if hooks is not None and hooks.streaming and _has_hook("auxiliary_stream_end"):
+            response = observe_aux_stream(response, hooks.base, _fire)
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         raise
     finish_aux_call_hooks(hooks, response=response)
-    if hooks is not None and hooks.streaming and _has_hook("auxiliary_stream_end"):
-        response = observe_aux_stream(response, hooks.base, _fire)
     return response
 
 

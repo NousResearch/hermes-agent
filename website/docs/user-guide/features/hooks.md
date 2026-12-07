@@ -1840,12 +1840,6 @@ Fires for a failed provider attempt with status/retry timing, an `error` object,
 
 Interrupts and redirected attempts also dispatch this terminal hook. Early request rebuilds and interpreter-exit errors retain their original request identity; a protocol fallback does not relabel the failed attempt with the replacement API mode. Each main-attempt begin resets a bounded terminal-dispatch claim shared by the post and error paths, so a recovery failure cannot emit a second terminal for an already-observed response. A new begin permits a new terminal even when retry identifiers are reused. This is dispatch deduplication, not a delivery guarantee or a provider invoice.
 
-### Auxiliary-call observer hooks
-
-#### `pre_auxiliary_call` / `post_auxiliary_call`
-
-Auxiliary LLM calls — session titling, context compression, MoA advisors and the aggregator, vision, approval classification, memory and other side tasks — run outside the main tool-calling loop and do **not** fire `pre_api_request` / `post_api_request` (those stay turn-scoped, so a trace-per-turn plugin never sees side traffic by accident). Subscribe to `pre_auxiliary_call` / `post_auxiliary_call` instead: they fire once per auxiliary relay attempt (outer retries and fallbacks included; SDK-internal retries are separate HTTP attempts) with the same payload shape plus `aux_task` (the task name, e.g. `title_generation`, `compression`, `moa_aggregator`, `vision`, `plugin_side_question` for a plugin's [`ctx.side_question`](../../developer-guide/plugin-llm-access.md#asking-the-sessions-own-agent-ctxside_question), which also carries the asking plugin's `plugin_id`). `session_id` / `task_id` / `turn_id` are the parent turn's when the call runs under one, empty otherwise; `api_request_id` (`aux-…`) is shared by every attempt of one logical call and `retry_count` distinguishes them. Both are observer-only and fail-open: a raising or timed-out callback is logged and the auxiliary task proceeds. `post_auxiliary_call` carries `error` / `error_type` when the attempt raised and `streaming: True` (with `usage`/`response` `None`) when the response is handed back as a stream.
-
 ### HTTP-attempt and auxiliary-stream observers
 
 `http_attempt_start`, `http_attempt_headers`, `http_attempt_end` and
@@ -1898,6 +1892,12 @@ provider app-server subprocesses and other transports are not observed by this
 factory hook; HTTP-library retries entirely inside one transport dispatch are
 not separate observations. Hooks expose no new storage, retention, pricing,
 usage-field availability guarantee or complete execution-surface coverage.
+
+### Auxiliary-call observer hooks
+
+#### `pre_auxiliary_call` / `post_auxiliary_call`
+
+Auxiliary LLM calls — session titling, context compression, MoA advisors and the aggregator, vision, approval classification, memory and other side tasks — run outside the main tool-calling loop and do **not** fire `pre_api_request` / `post_api_request` (those stay turn-scoped, so a trace-per-turn plugin never sees side traffic by accident). Subscribe to `pre_auxiliary_call` / `post_auxiliary_call` instead: they fire once per physical provider attempt (retries and fallbacks included) with the same payload shape plus `aux_task` (the task name, e.g. `title_generation`, `compression`, `moa_aggregator`, `vision`, `plugin_side_question` for a plugin's [`ctx.side_question`](../../developer-guide/plugin-llm-access.md#asking-the-sessions-own-agent-ctxside_question), which also carries the asking plugin's `plugin_id`). `session_id` / `task_id` / `turn_id` are the parent turn's when the call runs under one, empty otherwise; `api_request_id` (`aux-…`) is shared by every attempt of one logical call and `retry_count` distinguishes them. Both are observer-only and fail-open: a raising or timed-out callback is logged and the auxiliary task proceeds. `post_auxiliary_call` carries `error` / `error_type` when the attempt raised and `streaming: True` (with `usage`/`response` `None`) when the response is handed back as a stream.
 
 ### `on_skill_lifecycle`
 

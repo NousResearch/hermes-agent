@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Dict, Optional
 
 from agent.i18n import t
+from persistence.core.errors import PERSISTENCE_ERROR_CAUSES
 from agent.tool_dispatch_helpers import (
     _extract_error_preview, _extract_file_mutation_targets, _extract_landed_file_mutation_paths
 )
@@ -299,8 +300,6 @@ def is_turn_explainer_reply(reply: Any, turn_exit_reason: Optional[str] = None, 
         return False
     fmt = formatter or TurnExplainersMixin._format_turn_completion_explanation
     model_forms = ({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {})
-    from persistence.core.errors import PERSISTENCE_ERROR_CAUSES
-
     for reason in ((turn_exit_reason,) if turn_exit_reason else _explainer_reasons()):
         for cause in (None, *PERSISTENCE_ERROR_CAUSES):
             for kwargs in model_forms:

@@ -100,3 +100,14 @@ def test_responses_reads_the_declaration_of_the_endpoint_it_calls(tmp_path):
     for base_url, wired in (("http://127.0.0.1:8082/v1", "medium"), ("http://127.0.0.1:8081/v1", "low")):
         params = {"provider": "custom", "base_url": base_url, "reasoning_config": medium}
         assert _resolve_reasoning(MODEL, params) == (wired, True), base_url
+
+
+def test_session_reports_the_clamped_default_it_sends(tmp_path):
+    """An unset effort goes out as the clamped default, so session info must say so: otherwise the
+    Desktop pill reads "Med" while ``low`` is sent. Unset on a verbatim route stays unannotated."""
+    from gateway.session_local import effort_fields
+
+    _write_config(tmp_path, DECLARED_WITHOUT_MEDIUM)
+    assert effort_fields(None, "", MODEL, "custom", BASE_URL)["reasoning_effort_wire"] == "low"
+    _write_config(tmp_path, UNDECLARED)
+    assert effort_fields(None, "", MODEL, "custom", BASE_URL)["reasoning_effort_wire"] == ""

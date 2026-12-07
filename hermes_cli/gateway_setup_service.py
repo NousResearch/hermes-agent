@@ -77,18 +77,20 @@ def with_service_choice(cmd_gateway):
                 return
             record_service_choice("decline")
             backend = None if gw._service_mgmt_blocked() else gw._service_backend()
-            still_on = False
-            if backend is not None:
-                try:
-                    still_on = service_enabled(backend)
-                except _PROBE_ERRORS:
-                    still_on = False
-            if still_on:
+            still_on = (
+                _probe_login_enabled(
+                    gw, backend,
+                    warning="Gateway service choice saved as declined, but could not confirm whether an existing login service is still enabled",
+                )
+                if backend is not None
+                else False
+            )
+            if still_on is True:
                 print(
                     "✓ Gateway service choice saved as declined; your existing login service stays on "
                     "(turn it off with: hermes gateway uninstall --keep-running)."
                 )
-            else:
+            elif still_on is False:
                 print("✓ Gateway service declined. Install it any time: hermes gateway install")
             return
         keep_running = args.gateway_command == "uninstall" and getattr(args, "keep_running", False)

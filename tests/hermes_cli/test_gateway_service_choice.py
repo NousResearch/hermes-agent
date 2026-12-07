@@ -985,6 +985,33 @@ def test_install_decline_says_existing_enabled_service_stays_on(supervisor, caps
 
 
 @pytest.mark.platforms("linux")
+def test_install_decline_warns_when_existing_service_probe_fails(supervisor, monkeypatch, capsys):
+    """If probing existing login state fails during ``install --decline``, save ``decline``
+    and warn via ``_probe_login_enabled`` instead of printing the plain no-service message."""
+    from argparse import Namespace
+    import subprocess
+
+    _profile, _calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    capsys.readouterr()
+
+    real = gateway._run_systemctl
+
+    def timeout_on_is_enabled(args, *a, **k):
+        if "is-enabled" in args:
+            raise subprocess.TimeoutExpired(args, 10)
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", timeout_on_is_enabled)
+    args = _parse(["gateway", "install", "--decline"], gateway._cmd_install)
+    args.func(args)
+    out = capsys.readouterr().out
+    assert "could not confirm whether an existing login service is still enabled" in out
+    assert "Gateway service declined. Install it any time" not in out
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+
+
+@pytest.mark.platforms("linux")
 def test_unreadable_config_does_not_silently_drop_saved_decline_or_fake_null_status(supervisor, capsys):
     """A corrupt config.yaml must not turn into ``choice: null`` (which would make ``--if-missing``
     ignore a saved decline or make Desktop onboarding re-offer)."""

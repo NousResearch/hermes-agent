@@ -336,8 +336,10 @@ export function historyRunning(row: SessionInfo, running: Set<string>): boolean 
   )
 }
 
-/** A clean-up candidate. Never a pinned chat: pinned is the keep flag, so no criteria select it (the
- *  per-row re-check before each delete refuses a chat pinned after the preview, too). */
+/** A clean-up candidate. Never a pinned chat: pinned is the keep flag, so no criteria select it. The row
+ *  carries only its own pin; the clean-up delete itself (`keep_pinned`) refuses, in the server's delete
+ *  transaction, when any record it would remove is pinned (an earlier segment, a delegate child, a pin
+ *  set after the preview). */
 export function cleanupMatches(row: SessionInfo, criteria: CleanupCriteria, now: number): boolean {
   const lastActive = row.last_active || row.started_at
 
@@ -369,8 +371,8 @@ export async function previewHistoryCleanup(
   let offset: number | undefined = 0
   const now = Date.now() / 1000
 
-  // The server also drops a chat whose delete would take a pinned earlier segment of a reset chat
-  // with it: the listed row carries only its own segment's pin.
+  // The server also drops a chat whose delete would take any pinned record with it (an earlier
+  // segment, a sibling continuation, a delegate child): the listed row carries only its own pin.
   const scope: HistoryPageScope = {
     limit: HISTORY_CLEANUP_PAGE_SIZE,
     excludePinned: true,
@@ -490,7 +492,10 @@ export async function deleteHistorySelection(
     try {
       // Read AFTER the mutation snapshot, so any edit after this validation
       // conflicts with the captured revision instead of widening consent.
-      const response = await mutateHistorySession(owner, selected.id, 'DELETE', {}, current, upgradeMessage, row => {
+      // A clean-up never removes a pinned record: the server refuses that inside the delete itself.
+      const payload = cleanup ? { keep_pinned: true } : {}
+
+      const response = await mutateHistorySession(owner, selected.id, 'DELETE', payload, current, upgradeMessage, row => {
         if (cleanup && !cleanupMatches(row, cleanup.criteria, cleanup.now)) {
           throw new HistoryRowChanged('Session no longer matches cleanup')
         }
@@ -525,7 +530,7 @@ export async function deleteHistorySelection(
         }
       }
 
-      if (error instanceof HistoryRowChanged) {
+      if (error instanceof HistoryRowChanged || /session_pinned/.test(message)) {
         result.changed.push(selected.id)
       } else if (becameRunning || /session_busy|unknown_execution|cannot delete an active session/.test(message)) {
         result.running.push(selected.id)

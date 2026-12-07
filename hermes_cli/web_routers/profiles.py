@@ -44,7 +44,8 @@ from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
-from persistence import SessionId, StorageState
+from gateway.session_persistence import owner_rule
+from persistence import AuthorityRefusal, SessionId, StorageState
 from persistence.conversation.sessions import SessionCountQuery
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
@@ -474,11 +475,17 @@ def _fold_case(text: str) -> str:
     return text.casefold().replace("\u0307", "").replace("\u0131", "i")
 
 
-def _pinned_conversation(store, row: dict[str, Any]) -> bool:
-    """A pinned row, or one whose delete also removes a pinned earlier segment of its local lineage."""
-    return bool(row.get("pinned")) or any(
-        (record := store.sessions.get(SessionId(sid))) is not None and record.pinned
-        for sid in row.get("_lineage_ids") or () if sid != row.get("id"))
+def _pinned_conversation(store, row: dict[str, Any], owner) -> bool:
+    """A pinned row, or one whose delete removes a pinned record: the writer's own target walk (every segment of
+    the conversation, a sibling continuation, a delegate subtree), so no unlisted record escapes the check. A
+    walk the store refuses counts as pinned: a clean-up must not offer what it cannot vouch for."""
+    if row.get("pinned"):
+        return True
+    try:
+        targets = store.runtime.delete_footprint(SessionId(row["id"]), owner=owner).targets
+    except AuthorityRefusal:
+        return True
+    return any((record := store.sessions.get(SessionId(sid))) is not None and record.pinned for sid in targets)
 
 
 @dataclass(frozen=True)
@@ -486,7 +493,7 @@ class _ListRowFilter:
     """Row predicates a client would otherwise apply over EVERY page (#165272): Desktop's History
     search (``search`` in a row's title, first-message preview or id, case-insensitive) and its
     clean-up dry run (``active_before``: last activity before that epoch; ``max_messages``;
-    ``exclude_pinned``: no pinned conversation, an earlier pinned segment of a reset chat included).
+    ``exclude_pinned``: no chat whose delete would remove a pinned record, by the delete's own target walk).
     While one is set the profile is read once and matched here, ``total`` counts the matches, and the
     archived view is a predicate (a pinned back-fill row outside it is not a match)."""
 
@@ -495,6 +502,8 @@ class _ListRowFilter:
     active_before: Optional[float] = None
     max_messages: Optional[int] = None
     exclude_pinned: bool = False
+    #: The owner rule the delete walk reads stored owners by (the canonical delete's own ``owner_rule()``).
+    owner: Any = None
 
     @property
     def active(self) -> bool:
@@ -509,7 +518,7 @@ class _ListRowFilter:
         return ((not self.search or self.search in haystack)
                 and (self.active_before is None or 0 < last_active < self.active_before)
                 and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages)
-                and not (self.exclude_pinned and _pinned_conversation(store, row)))
+                and not (self.exclude_pinned and _pinned_conversation(store, row, self.owner)))
 
 
 @sessions_router.get("/api/profiles/sessions")
@@ -554,7 +563,7 @@ def get_profiles_sessions(
     per_profile = limit + offset
     row_filter = _ListRowFilter(archived=archived, search=_fold_case((search or "").strip()),
                                 active_before=active_before, max_messages=max_messages,
-                                exclude_pinned=exclude_pinned)
+                                exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}

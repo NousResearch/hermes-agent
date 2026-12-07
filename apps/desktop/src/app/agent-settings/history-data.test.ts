@@ -200,6 +200,59 @@ it('previews exact cleanup candidates without writes, then skips newly running, 
   ).toBe(true)
 })
 
+it('asks the server to refuse a clean-up delete that would remove a pinned record, and reports it as changed', async () => {
+  const old = { started_at: now - 30 * 86_400, last_active: now - 8 * 86_400, source: 'desktop', message_count: 0 }
+  const rows = [makeSessionInfo({ ...old, id: 'tip' }), makeSessionInfo({ ...old, id: 'plain' })]
+  const detail = new Map(rows.map(row => [row.id, row]))
+  const deletes: Array<[string, string | null]> = []
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    const url = new URL(request.path, 'https://fixture')
+
+    if (url.pathname === '/api/profiles/sessions') {
+      return { sessions: rows, offset: 0, limit: 500, total: rows.length } as never
+    }
+
+    const id = url.pathname.split('/')[3]
+
+    if (request.method === 'DELETE') {
+      deletes.push([id, url.searchParams.get('keep_pinned')])
+
+      // The listed tip is unpinned; its earlier segment was pinned after the preview.
+      if (id === 'tip' && url.searchParams.get('keep_pinned') === 'true') {
+        throw new Error('409: session_pinned')
+      }
+
+      return { ok: true } as never
+    }
+
+    if (url.pathname.endsWith('/mutation-snapshot')) {
+      return { exists: true, session_id: id, runtime_revision: 1, runtime_generation: 0 } as never
+    }
+
+    return detail.get(id) as never
+  })
+
+  const preview = await previewHistoryCleanup(
+    owner,
+    { days: 7, messages: 'empty', source: 'all', includeArchived: false },
+    () => true
+  )
+
+  expect(await deleteHistorySelection(owner, preview.candidates, () => true, 'Upgrade required', preview)).toEqual({
+    deleted: ['plain'],
+    running: [],
+    changed: ['tip'],
+    errors: []
+  })
+  // An explicit delete of a selection is the user's own consent: it carries no clean-up guard.
+  await deleteHistorySelection(owner, [rows[1]], () => true, 'Upgrade required')
+  expect(deletes).toEqual([
+    ['tip', 'true'],
+    ['plain', 'true'],
+    ['plain', null]
+  ])
+})
+
 it('stops every write when the owner changes during post-snapshot revalidation', async () => {
   let current = true
   const reading = Promise.withResolvers<void>()

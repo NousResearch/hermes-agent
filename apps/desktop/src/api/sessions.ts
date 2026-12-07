@@ -499,7 +499,8 @@ export function mutateSessionHttp<T>(
     if (method === 'DELETE') {
       const params = new URLSearchParams(query)
 
-      for (const [name, value] of Object.entries(identity)) {
+      // A DELETE has no body: its options (`keep_pinned`) and the fence identity ride the query.
+      for (const [name, value] of Object.entries({ ...payload, ...identity })) {
         params.set(name, String(value))
       }
 

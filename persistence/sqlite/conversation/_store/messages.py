@@ -913,7 +913,7 @@ def _archive_and_compact_on_conn(
         _carried_tail_ids, _carried_tail_slots, _proved_coverage, _resolve_carried_row_ids, _uncounted_merged_rows,
     )
     from persistence.sqlite.conversation._store.prune_rewrite import held_row_mismatches
-    from persistence.sqlite.conversation._store.sessions import _merge_model_config_json
+    from persistence.sqlite.conversation._store.sessions import _MODEL_CONFIG_ROW_MISSING, _merge_model_config_json
     if lock_holder is not None:
         lock_row = conn.execute(_COMPRESSION_LOCK_ROW_SQL, (session_id,)).fetchone()
         if lock_row is None or lock_row["holder"] != lock_holder or float(lock_row["expires_at"]) <= time.time():
@@ -923,6 +923,10 @@ def _archive_and_compact_on_conn(
     # on_missing="raise": never commit against a vanished session row (caller keeps the original).
     patched_model_config = _merge_model_config_json(holder,
         conn, session_id, model_config_patch, on_missing="raise") if patch else None
+    # A corrupt config refuses only the metadata write, not the transcript commit.
+    if patched_model_config is _MODEL_CONFIG_ROW_MISSING:
+        patch = False
+        patched_model_config = None
     # The in-transaction half of the lease-less staleness gate (#124102): the caller's
     # rewritten_held_row_ids precheck runs outside the write lock, so a concurrent in-place
     # rewrite landing between precheck and BEGIN IMMEDIATE was archived and its stale held

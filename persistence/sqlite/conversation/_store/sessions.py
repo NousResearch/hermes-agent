@@ -79,6 +79,20 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
+def _model_config_decode_failed(raw: Any) -> bool:
+    """True when *raw* is a non-empty payload that ``_parse_model_config`` maps to ``{}``: malformed
+    JSON text, or JSON that parses to a scalar/array. The LEGAL empty shapes (``None`` / whitespace /
+    ``'{}'`` / ``{}``) are empty or parse cleanly to a dict, so a merge that decoded to empty can tell a
+    FAILED decode — whose payload may hold lineage markers the tolerant parse dropped — from a legal one."""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return True
+    return not isinstance(parsed, dict)
+
+
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
     prefix = cwd_prefix.rstrip("/\\") or cwd_prefix
     # ``_``/``%`` are LIKE wildcards but ordinary path characters: unescaped, a
@@ -761,13 +775,26 @@ def _merge_model_config_json(
 ):
     """SELECT + tolerant-parse + merge ``patch`` into model_config (the one place that keeps
     ``_branched_from``/``_delegate_from`` alive); ``None`` deletes a key. Returns serialized JSON
-    (``None`` when empty) or ``_MODEL_CONFIG_ROW_MISSING`` (``on_missing="raise"`` → ValueError)."""
+    (``None`` when empty) or ``_MODEL_CONFIG_ROW_MISSING`` (``on_missing="raise"`` → ValueError).
+    A row whose stored payload fails to decode also returns ``_MODEL_CONFIG_ROW_MISSING``."""
     row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
     if row is None:
         if on_missing == "raise":
             raise ValueError(f"Session not found: {session_id}")
         return _MODEL_CONFIG_ROW_MISSING
-    config = _parse_model_config(row[0])
+    raw_row = row[0]
+    # A non-empty payload decoding to {} is a FAILURE shape: its raw text may hold
+    # ``_branched_from``/``_delegate_from``/``_reset_from`` markers the tolerant parse dropped, and
+    # merging the patch into that {} would write it back as the WHOLE model_config, erasing them. Refuse
+    # (callers treat the sentinel as no-op) and say why; legal empty shapes (NULL / '' / '{}') never trip this.
+    if _model_config_decode_failed(raw_row):
+        logger.error(
+            "session %s: model_config failed to decode (%s chars); refusing the "
+            "model_config merge that would erase its lineage markers",
+            session_id, len(raw_row) if isinstance(raw_row, str) else -1,
+        )
+        return _MODEL_CONFIG_ROW_MISSING
+    config = _parse_model_config(raw_row)
     for key, value in patch.items():
         if value is None:
             config.pop(key, None)

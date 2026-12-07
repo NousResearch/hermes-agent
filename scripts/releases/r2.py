@@ -12,6 +12,7 @@ import io
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
@@ -224,7 +225,14 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
     return conn
 
 
-_RETRYABLE_STATUSES = {500, 502, 503, 504}
+_RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+_DOWNLOAD_SINGLE_READ_TIMEOUT = 60.0
+_REAL_SLEEP = time.sleep
+_REAL_MONOTONIC = time.monotonic
+
+
+class _DownloadCancelled(Exception):
+    """Internal signal telling sibling download workers to stop after a fatal error."""
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,13 @@ class _TimeBudget:
 
 
 _ACTIVE_BUDGET: ContextVar[_TimeBudget | None] = ContextVar("_r2_time_budget", default=None)
+_ACTIVE_CANCELS: ContextVar[tuple[threading.Event, ...]] = ContextVar("_r2_cancels", default=())
+
+
+def _is_cancelled(*extra: threading.Event | None) -> bool:
+    return any(event.is_set() for event in _ACTIVE_CANCELS.get()) or any(
+        event is not None and event.is_set() for event in extra
+    )
 
 
 @contextlib.contextmanager
@@ -302,15 +317,29 @@ class _BudgetedResponse(http.client.HTTPResponse):
         self.fp = io.BufferedReader(_BudgetedSocketReader(sock, self.fp.detach()))
 
 
-def _retry_sleep(delay: float) -> bool:
-    """Sleep before a retry unless an active time budget would expire first."""
+def _retry_sleep(delay: float, *, cancel: threading.Event | None = None) -> bool:
+    """Sleep before a retry unless cancelled or an active time budget would expire first."""
+    events = [event for event in (*_ACTIVE_CANCELS.get(), cancel) if event is not None]
+    if any(event.is_set() for event in events):
+        return False
     budget = _ACTIVE_BUDGET.get()
     if budget is not None:
         remaining = budget.deadline - time.monotonic()
         if remaining <= delay:
             return False
-    time.sleep(delay)
-    return True
+    if not events or time.sleep is not _REAL_SLEEP:
+        time.sleep(delay)
+        return not any(event.is_set() for event in events)
+    if len(events) == 1:
+        return not events[0].wait(delay)
+    deadline = _REAL_MONOTONIC() + delay
+    while True:
+        if any(event.is_set() for event in events):
+            return False
+        remaining = deadline - _REAL_MONOTONIC()
+        if remaining <= 0:
+            return True
+        events[0].wait(min(0.05, remaining))
 
 
 def signed_request(
@@ -375,11 +404,9 @@ def stream_file(path: str, chunk_size: int = 1024 * 1024) -> Iterable[bytes]:
             yield chunk
 
 
-def file_sha256(path: str) -> str:
-    digest = hashlib.sha256()
-    for chunk in stream_file(path):
-        digest.update(chunk)
-    return digest.hexdigest()
+def file_sha256(path: str | bytes | os.PathLike[str]) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def verify_remote_artifact(
@@ -504,11 +531,15 @@ def _download_single(
     *, expected_size: int, expected_sha256: str,
 ) -> None:
     import tempfile
+    from scripts.releases.progress import log
 
     parsed = urlparse(url)
     for attempt in range(1, 4):
-        conn = _connection(url, timeout=_effective_timeout(600.0))
+        if _is_cancelled():
+            raise _DownloadCancelled()
+        conn = _connection(url, timeout=_effective_timeout(_DOWNLOAD_SINGLE_READ_TIMEOUT))
         temporary = None
+        retryable_error: BaseException | None = None
         try:
             conn.request("GET", parsed.path, headers=request_headers(attempt))
             response = conn.getresponse()
@@ -518,30 +549,49 @@ def _download_single(
             with tempfile.NamedTemporaryFile(dir=file.parent, prefix=f".{file.name}.", delete=False) as output:
                 temporary = Path(output.name)
                 while chunk := response.read(1024 * 1024):
+                    if _is_cancelled():
+                        raise _DownloadCancelled()
                     digest.update(chunk)
                     size += len(chunk)
                     if size > expected_size:
                         raise _TransferMismatch(f"Artifact checksum mismatch: {parsed.path}")
                     output.write(chunk)
+            if _is_cancelled():
+                raise _DownloadCancelled()
             if size != expected_size or digest.hexdigest() != expected_sha256:
                 raise _TransferMismatch(f"Artifact checksum mismatch: {parsed.path}")
             temporary.replace(file)
+            temporary = None
             return
-        except _TransferMismatch:
+        except _DownloadCancelled:
+            raise
+        except _TransferMismatch as error:
             # The receipt is the authority: a body that disagrees with it is a bad transfer, so
             # fetch again; a stored object that really differs fails the same way three times.
-            if attempt == 3 or not _retry_sleep(float(attempt)):
-                raise
+            retryable_error = error
         except R2RequestError as error:
-            if error.status not in _RETRYABLE_STATUSES or attempt == 3 or not _retry_sleep(float(attempt)):
+            if error.status not in _RETRYABLE_STATUSES:
                 raise
-        except (OSError, http.client.HTTPException):
-            if attempt == 3 or not _retry_sleep(float(attempt)):
-                raise
+            retryable_error = error
+        except (OSError, http.client.HTTPException) as error:
+            retryable_error = error
         finally:
             conn.close()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+        if _is_cancelled():
+            raise _DownloadCancelled()
+        if attempt == 3:
+            raise retryable_error
+        delay = float(2 ** (attempt - 1))
+        log(
+            f"  ! {parsed.path} attempt {attempt}/3 failed "
+            f"({type(retryable_error).__name__}: {retryable_error}); retrying in {delay:.0f}s"
+        )
+        if not _retry_sleep(delay):
+            if _is_cancelled():
+                raise _DownloadCancelled()
+            raise retryable_error
 
 
 def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):

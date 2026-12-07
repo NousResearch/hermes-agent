@@ -1,0 +1,227 @@
+"""Contract tests for R2 download retries, concurrency slots, and stall recovery."""
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+
+import pytest
+
+from scripts.releases import r2
+from tests.scripts import test_release_r2 as _r2_tests
+from tests.scripts.test_release_r2 import _R2StubHandler, _stalling_tcp_server
+
+r2_server = _r2_tests.r2_server
+
+
+@pytest.mark.parametrize("status", [408, 429, 520, 522, 524])
+def test_ranged_download_retries_cloudflare_transient_statuses(request, tmp_path, monkeypatch, capsys, status):
+    server = request.getfixturevalue("r2_server")
+    payload = os.urandom(3 * 1024 + 101)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = f"releases/tag/v1.2.3/cf-{status}.msix"
+    server.store[key] = (payload, '"cf"')
+
+    original_get = _R2StubHandler.do_GET
+    seen: dict[str, int] = {}
+    lock = threading.Lock()
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    def flaky_cf(handler):
+        rng = handler.headers.get("Range", "")
+        with lock:
+            seen[rng] = seen.get(rng, 0) + 1
+            count = seen[rng]
+        if rng == "bytes=1024-2047" and count == 1:
+            handler._send(status, b"transient edge error")
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", flaky_cf)
+    capsys.readouterr()
+    target = tmp_path / f"cf-{status}.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert seen["bytes=1024-2047"] == 2
+    assert "attempt 1/" in capsys.readouterr().err
+
+
+def test_ranged_download_allows_four_attempts_per_part_and_fails_fast_on_404(request, tmp_path, monkeypatch):
+    server = request.getfixturevalue("r2_server")
+    payload = os.urandom(3 * 1024 + 41)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/four-attempts.msix"
+    server.store[key] = (payload, '"four"')
+
+    original_get = _R2StubHandler.do_GET
+    seen: dict[str, int] = {}
+    lock = threading.Lock()
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    def fail_three_times(handler):
+        rng = handler.headers.get("Range", "")
+        with lock:
+            seen[rng] = seen.get(rng, 0) + 1
+            count = seen[rng]
+        if rng == "bytes=1024-2047" and count <= 3:
+            if count == 1:
+                handler._send(503, b"slow down")
+            elif count == 2:
+                handler._send(206, payload[1024:1500], {"content-range": f"bytes 1024-2047/{len(payload)}"})
+            else:
+                handler._send(524, b"edge timeout")
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", fail_three_times)
+    target = tmp_path / "four.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert seen["bytes=1024-2047"] == 4
+
+    seen.clear()
+
+    def permanent_404(handler):
+        rng = handler.headers.get("Range", "")
+        with lock:
+            seen[rng] = seen.get(rng, 0) + 1
+        if rng == "bytes=1024-2047":
+            handler._send(404, b"NoSuchKey")
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", permanent_404)
+    with pytest.raises(r2.R2RequestError) as raised:
+        r2.download_public_object(
+            f"http://127.0.0.1:{server.server_port}/hermes-releases",
+            key,
+            tmp_path / "missing.msix",
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+    assert raised.value.status == 404
+    assert seen["bytes=1024-2047"] == 1
+
+
+def test_ranged_download_saturates_twelve_slots_with_30s_idle_timeout(request, tmp_path, monkeypatch):
+    server = request.getfixturevalue("r2_server")
+    payload = os.urandom(12 * 1024 + 19)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/twelve.msix"
+    server.store[key] = (payload, '"12"')
+
+    original_get = _R2StubHandler.do_GET
+    original_connection = r2._connection
+    seen_timeouts: list[float] = []
+    lock = threading.Lock()
+    twelve_concurrent = threading.Barrier(12, timeout=3.0)
+
+    def record_connection(url, timeout):
+        with lock:
+            seen_timeouts.append(timeout)
+        return original_connection(url, timeout)
+
+    def barrier_remaining(handler):
+        rng = handler.headers.get("Range", "")
+        if rng and rng != "bytes=0-1023":
+            twelve_concurrent.wait()
+        original_get(handler)
+
+    monkeypatch.setattr(r2, "_connection", record_connection)
+    monkeypatch.setattr(_R2StubHandler, "do_GET", barrier_remaining)
+    target = tmp_path / "twelve.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert seen_timeouts and all(timeout <= 30.0 for timeout in seen_timeouts)
+
+
+def test_download_single_bounds_idle_read_timeout_and_recovers_from_stall(request, tmp_path, monkeypatch, capsys):
+    server = request.getfixturevalue("r2_server")
+    payload = b"single-stream verified payload\n" * 128
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/single-bounded.msix"
+    server.store[key] = (payload, '"sb"')
+
+    original_connection = r2._connection
+    seen_timeouts: list[float] = []
+
+    def record_connection(url, timeout):
+        seen_timeouts.append(timeout)
+        return original_connection(url, timeout)
+
+    monkeypatch.setattr(r2, "_connection", record_connection)
+    target = tmp_path / "single.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+    )
+    assert target.read_bytes() == payload
+    assert seen_timeouts and all(timeout <= 60.0 for timeout in seen_timeouts)
+
+    attempts = [0]
+    lock = threading.Lock()
+
+    def stall_once(conn, release):
+        with lock:
+            attempts[0] += 1
+            num = attempts[0]
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        if num == 1:
+            release.wait(timeout=5.0)
+            return
+        header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n".encode()
+        conn.sendall(header + payload)
+
+    port, _accepted, close = _stalling_tcp_server(stall_once)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_connection", lambda url, timeout: original_connection(url, min(timeout, 0.15)))
+    capsys.readouterr()
+    try:
+        recovered = tmp_path / "recovered" / "single.msix"
+        r2.download_public_object(
+            f"http://127.0.0.1:{port}/hermes-releases",
+            key,
+            recovered,
+            expected_size=len(payload),
+            expected_sha256=digest,
+        )
+        assert recovered.read_bytes() == payload
+        assert attempts[0] == 2
+        assert list(recovered.parent.iterdir()) == [recovered]
+        assert "attempt 1/3 failed" in capsys.readouterr().err
+    finally:
+        close()

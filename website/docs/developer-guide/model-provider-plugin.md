@@ -339,7 +339,8 @@ meaning says otherwise.
 | `replays_function_thought_signature()` | Replayed tool calls keep `function.thought_signature` | `False` |
 | `picker_catalog` | `(force_refresh) -> list`: the provider's own model-picker catalog, tried before the generic fetch | `None` |
 | `static_models` | Curated ids answered as this provider's row of the static catalog (looked up per profile home, never copied into the shared table) | `()` |
-| `catalog_credential_files` | Credential files whose mtime joins every cached catalog's fingerprint | `()` |
+| `catalog_credential_files` | Credential files whose content signature joins every cached catalog's fingerprint | `()` |
+| `catalog_account_identity()` | Account identity of the credentials live discovery uses: stable across a token refresh, different after an account switch (folded into the catalog fingerprint, never stored) | `""` |
 | `probe_models()` | `(ids or None, probed_url, resolved_base_url)` for a `/models` probe this provider answers | `None` (generic HTTP probe) |
 | `invalidate_catalog_cache()` | Drops in-process catalog memos (`/model --refresh`) | no-op |
 | `picker_after` | Provider slug this row follows in the provider list | `""` (appended) |

@@ -14,16 +14,15 @@ def read_with_retry(read: Callable[[], _T]) -> _T:
 
     Transcript reads may retire stale queue rows or repair alternation. Both are idempotent,
     so a writer that finishes just after its patience expires must not strand the resume.
-    Each store operation already has bounded write patience; allow only two further attempts.
+    Each store operation already waits out its own write patience (20 s), so one more attempt
+    covers a holder that releases just after it; a third would only finish after the clients'
+    30 s request timeout.
     """
-    for attempt in range(3):
-        try:
-            return read()
-        except StoreContention:
-            if attempt == 2:
-                raise
-            time.sleep(0.25 * (attempt + 1))
-    raise AssertionError("unreachable")
+    try:
+        return read()
+    except StoreContention:
+        time.sleep(0.25)
+    return read()
 
 
 def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list]:

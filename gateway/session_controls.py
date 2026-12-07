@@ -192,6 +192,8 @@ class AuthorityConnection:
         bind_native_transport(authority, self.actor, identity)
         self.native_owner = identity.get('native_bootstrap') is True
         self.subscriptions = {}
+        # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for plain prompt.submit.
+        self.staged_images = {}
         # session_id -> (epoch, sequence) the last reconnect replay answered; spent by the next resume.
         self.replay_cursors = {}
         # Sessions this connection asked to catch up on (``session.events.since``): a reconnect, so its
@@ -834,6 +836,7 @@ class AuthorityConnection:
         await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
+        self.staged_images.pop(session_id, None)
         (self.handed_back.discard if end_reason else self.handed_back.add)(session_id)
         self.reconnects.discard(session_id)
         result['detached'] = True
@@ -870,6 +873,7 @@ class AuthorityConnection:
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True)
+        self.staged_images.pop(ref.session_id, None)
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):
@@ -923,7 +927,7 @@ class AuthorityConnection:
         from tui_gateway import server
         return await asyncio.to_thread(server._consume_typed_stop_phrase, text, ref.session_id, emit=False)
 
-    def submission(self, ref, params):
+    def submission(self, ref, params, *, use_staged_images=True):
         """The admission a ``prompt.submit``-shaped request asks for (``prompt.replace_queued`` too)."""
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
@@ -943,6 +947,8 @@ class AuthorityConnection:
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
+        elif use_staged_images and (staged := self.staged_images.get(ref.session_id)):
+            payload['attachments'] = list(staged)
         if self.client is not None:
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
@@ -1113,4 +1119,5 @@ class AuthorityConnection:
         from gateway.session_local_migration import unbind_native_transport
         unbind_native_transport(self.authority, self.actor)
         self.subscriptions.clear()
+        self.staged_images.clear()
         self.authority.events.pop(self.actor.transport_id, None)

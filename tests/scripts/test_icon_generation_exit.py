@@ -8,6 +8,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from defusedxml import ElementTree as SafeET
 from PIL import Image
 
 
@@ -31,10 +32,10 @@ def test_svg_readers_accept_bom_without_rewriting_assets(tmp_path, monkeypatch, 
     art = SimpleNamespace(girls={"black": path}, paths={}, backgrounds=tmp_path, colors=None)
     assert module.girl_path(art, "black") == element
     inner, width, height = module.background_inner(art, path.name)
-    composed = ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>')
+    composed = SafeET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>')
     assert (width, height) == (20, 30)
     assert [ET.tostring(child) for child in composed] == [
-        ET.tostring(child) for child in ET.fromstring(document)
+        ET.tostring(child) for child in SafeET.fromstring(document)
     ]
     assert path.read_bytes() == raw
     path.write_bytes(bom + b"<svg/>")
@@ -109,8 +110,8 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     )
     name = f"squircle-{platform}{appearance}.svg"
     ns = {"svg": "http://www.w3.org/2000/svg"}
-    original = ET.parse(art.backgrounds / name).find("svg:rect", ns)
-    result = ET.fromstring(module.compose_svg(art, girl, name))
+    original = SafeET.parse(art.backgrounds / name).find("svg:rect", ns)
+    result = SafeET.fromstring(module.compose_svg(art, girl, name))
     tile = result.find("svg:rect", ns)
     assert original is not None and tile is not None
     geometry = tuple(float(original.attrib[key]) for key in ("x", "y", "width", "height", "rx"))
@@ -152,9 +153,9 @@ def test_bottom_node_drag_preserves_upper_geometry_and_path_transform(monkeypatc
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    path = ET.fromstring('<path transform="matrix(2,0,0,2,10,-100)" d="M 0 0 C 0 90 10 98 20 100 L 0 100 z"/>')
+    path = SafeET.fromstring('<path transform="matrix(2,0,0,2,10,-100)" d="M 0 0 C 0 90 10 98 20 100 L 0 100 z"/>')
     module.drag_bottom_nodes(path, cutoff=80, band=20, distance=10)
     assert path.get("transform") == "matrix(2,0,0,2,10,-100)"
     assert path.get("d") == "M 0 0 C 0 90 10 102.48 20 105 L 0 105 z"
     with pytest.raises(ValueError, match="absolute M/L/C"):
-        module.drag_bottom_nodes(ET.fromstring('<path d="m 0 0 l 1 1"/>'), cutoff=0, band=1, distance=1)
+        module.drag_bottom_nodes(SafeET.fromstring('<path d="m 0 0 l 1 1"/>'), cutoff=0, band=1, distance=1)

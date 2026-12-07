@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import asyncio
+import contextvars
 import logging
 import os
 import threading
@@ -92,12 +93,17 @@ async def standalone_lifespan(app: "FastAPI"):
             if hosted_room_start_cancel.is_set():
                 _hosted_groups.stop_hosted_room_service(timeout=1.0)
 
-    hosted_room_start_thread = threading.Thread(
-        target=_start_hosted_rooms,
-        daemon=True,
-        name="hosted-room-startup",
-    )
-    hosted_room_start_thread.start()
+    # dashboard.sessions=gateway: rooms ride the relayed socket to the gateway, which runs its own service.
+    from hermes_cli.web_server_session_relay import hosted_rooms_on_gateway
+
+    hosted_room_start_thread: threading.Thread | None = None
+    if not hosted_rooms_on_gateway(app):
+        hosted_room_start_thread = threading.Thread(
+            target=_start_hosted_rooms,
+            daemon=True,
+            name="hosted-room-startup",
+        )
+        hosted_room_start_thread.start()
 
     # Desktop-spawned backends fire cron jobs themselves, since the app has no
     # gateway running the scheduler. Server `hermes dashboard` is unaffected —
@@ -130,7 +136,9 @@ async def standalone_lifespan(app: "FastAPI"):
         )
         cron_thread.start()
 
-    # Reap idle/dead keep-alive PTY sessions (30-min TTL).
+    # Reap idle/dead keep-alive PTY sessions (30-min TTL). The registry is process-wide and
+    # close_all() refuses new spawns, so a re-entered lifespan reopens it first.
+    PTY_REGISTRY.reopen()
     pty_reaper_task = asyncio.create_task(run_reaper(PTY_REGISTRY))
     # Periodic authenticated self-test feeding the ``dashboard`` component on /api/status.
     selftest_task = asyncio.create_task(_dashboard_selftest_loop())
@@ -159,16 +167,24 @@ async def standalone_lifespan(app: "FastAPI"):
 
     start_background_bootstrap()
 
+    # dashboard.sessions=gateway (the default): /api/ws sockets are piped to the gateway.
+    from hermes_cli.web_server_session_relay import start_session_relay
+
+    session_relay = start_session_relay(app)
+
     try:
         yield
     finally:
+        if session_relay is not None:
+            await session_relay.stop()  # releases the gateway; one it auto-started idle-exits on its own
         try:
             tui_gateway.server.clear_tui_message_injector()
         except Exception:
             logger.debug("TUI message injector clear skipped", exc_info=True)
-        hosted_room_start_cancel.set()
-        _hosted_groups.stop_hosted_room_service(timeout=5.0)
-        hosted_room_start_thread.join(timeout=1.0)
+        if hosted_room_start_thread is not None:
+            hosted_room_start_cancel.set()
+            _hosted_groups.stop_hosted_room_service(timeout=5.0)
+            hosted_room_start_thread.join(timeout=1.0)
         if cron_stop is not None:
             cron_stop.set()
         pty_reaper_task.cancel()
@@ -195,22 +211,51 @@ async def standalone_lifespan(app: "FastAPI"):
             _terminate_desktop_managed_gateway()
 
 
+def _list_cloud_machines_at_boot() -> None:
+    """List the install's Hermes Cloud machines once, so an existing Nous sign-in saves them with no
+    Machines page open. Signed out, it makes no portal call. Never raises: the gateway serves on."""
+    from hermes_cli.cloud_agents import machines
+
+    try:
+        machines.list_in_background()  # binds the default profile's scope itself (the login is global)
+    except Exception:
+        logger.warning("Hermes Cloud machines were not listed at boot", exc_info=True)
+
+
 @asynccontextmanager
 async def http_lifespan(app: FastAPI):
     """The gateway already owns schema, rooms, scheduler and model services."""
+    from contextlib import AsyncExitStack
+
     from hermes_cli.web_server import _dashboard_selftest_loop
     from hermes_cli.web_server_chat import PTY_REGISTRY
+    from hermes_cli.web_server_surface import policy
 
     app.state.event_channels = {}
     app.state.event_lock = asyncio.Lock()
     app.state.pty_active_session_files = {}
     app.state.chat_argv_lock = asyncio.Lock()
+    PTY_REGISTRY.reopen()  # a prior lifespan's close_all() refuses spawns until reopened
     tasks = [
         asyncio.create_task(run_reaper(PTY_REGISTRY), name="gateway-api-pty-reaper"),
         asyncio.create_task(_dashboard_selftest_loop(), name="gateway-api-selftest"),
     ]
+    # Off the loop: resolving the Nous login may refresh it over the network.
+    threading.Thread(target=contextvars.copy_context().run, args=(_list_cloud_machines_at_boot,),
+                     name="cloud-list-at-boot", daemon=True).start()
     try:
-        yield
+        async with AsyncExitStack() as surface:
+            if policy(app.state).host_terminal:
+                from hermes_cli.web_host_terminal_sessions import host_terminal_lifespan
+                await surface.enter_async_context(host_terminal_lifespan(app))
+            if policy(app.state).gateway_connections:
+                from hermes_cli import gateway_connections_ssh
+                from hermes_cli.gateway_connections_watch import watch_store
+                # Registered first so it runs last: the watcher stops, then every SSH tunnel this
+                # listener opened (and the remote serve it owns) is closed, never orphaned.
+                surface.push_async_callback(asyncio.to_thread, gateway_connections_ssh.close_all)
+                await surface.enter_async_context(watch_store())
+            yield
     finally:
         for task in tasks:
             task.cancel()

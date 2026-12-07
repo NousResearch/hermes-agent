@@ -1,14 +1,19 @@
 """Store submission control for the release pipeline.
 
-The green run submits the verified ``.msixbundle`` with auto-publish off
-(``targetPublishMode: "Manual"``) and commits it, so certification runs before
-the release gate and nothing a customer sees changes. The publication pass,
-which runs only when the release really goes out, tries to switch that held
-submission to ``Immediate`` and commit it again so it goes live by itself.
-Microsoft documents no call that releases a held submission and does not say
-whether update accepts a committed one; when it refuses (409), publication
-prints a Publish now instruction instead, which is the manual step this
-replaces. Both entry points are safe to rerun.
+The green run uploads the verified ``.msixbundle`` and leaves the submission an
+uncommitted draft set to ``targetPublishMode: "Immediate"``, so nothing a
+customer sees changes and nothing reaches certification before the release
+gate. The publication pass, which runs only when the release really goes out,
+commits that draft; it goes live by itself as soon as it passes certification.
+The draft cannot be committed held and released later: Microsoft documents no
+call that releases a held submission, and update refuses a committed one
+(409 ``InvalidState``, "Cannot update the submission because it is in the
+state 'PreProcessing'", v0.22.7), so a held submission needed Publish now by
+hand. Setting the repository variable ``MS_STORE_HOLD`` to ``true`` opts back
+into that: the publication pass commits the draft ``Manual``, so it is
+certified and then waits for Publish now in Partner Center. A committed held
+submission from before this change still gets that Publish now instruction.
+Both entry points are safe to rerun.
 
 Green run — ``python -m scripts.releases.store submit <package>`` (Windows
 runner, ``msstore`` CLI configured beforehand by
@@ -24,10 +29,10 @@ runner, ``msstore`` CLI configured beforehand by
    "Disables committing the submission, keeping it in draft state").
 4. ``msstore submission get <productId>`` — the complete draft JSON.
 5. ``msstore submission update <productId> <json>`` — the same JSON with
-   ``targetPublishMode: "Manual"`` and the claim tag in ``notesForCertification``.
+   ``targetPublishMode: "Immediate"`` and the claim tag in ``notesForCertification``.
    Existing certification instructions are preserved. For MSIX apps the CLI
    sends the complete submission JSON, setting packages and publish mode at once.
-6. ``msstore submission publish <productId>`` — commits; certification starts.
+   The draft is not committed here; the publication pass commits it.
 
 Publication pass — ``scripts.releases.store.release(...)`` (Ubuntu runner,
 Partner Center submission REST API, stdlib ``urllib`` only):
@@ -37,14 +42,16 @@ Partner Center submission REST API, stdlib ``urllib`` only):
    ``https://manage.devcenter.microsoft.com/.default`` (the same MS_STORE_*
    credentials the CLI uses).
 2. ``GET https://manage.devcenter.microsoft.com/v1.0/my/applications/{id}`` —
-   ``pendingApplicationSubmission.id`` names the held submission.
+   ``pendingApplicationSubmission.id`` names the pending submission.
 3. ``GET .../submissions/{id}`` — it must carry this release's Store bundle
    (``applicationPackages[].fileName``); a submission from a newer green run
    is left alone.
-4. ``PUT .../submissions/{id}`` with ``targetPublishMode: "Immediate"``, then
-   ``POST .../submissions/{id}/commit``. A 409 from either means the API will
-   not change a committed submission: publication warns with the Publish now
-   step and stays green. A live submission is a no-op.
+4. ``PUT .../submissions/{id}`` with ``targetPublishMode: "Immediate"`` (``"Manual"``
+   when ``MS_STORE_HOLD`` is ``true``), then ``POST .../submissions/{id}/commit``;
+   certification starts and the build goes live once it passes (held builds wait
+   for Publish now). A 409 from either (a committed held submission) means the
+   API will not change it: publication warns with the Publish now step and stays
+   green. A live submission is a no-op.
 
 Sources for the commands and fields above:
 - msstore CLI commands and options (``submission get/update/publish/delete
@@ -70,11 +77,21 @@ Sources for the commands and fields above:
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+import contextlib
+from contextvars import ContextVar
+import copy
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+import hashlib
+import http.client
 import json
+import math
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,6 +99,12 @@ import urllib.request
 API_ROOT = "https://manage.devcenter.microsoft.com/v1.0/my"
 TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 TOKEN_SCOPE = "https://manage.devcenter.microsoft.com/.default"
+
+REQUEST_TIMEOUT = 30.0
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_ATTEMPTS = 4
+_BASE_DELAY = 1.0
+_MAX_RETRY_AFTER = 30.0
 
 _DRAFT = "PendingCommit"
 _FAILED = {"CommitFailed", "PreProcessingFailed", "CertificationFailed", "PublishFailed",
@@ -155,7 +178,8 @@ def _is_abandoned(claim_tag: str) -> bool:
 
 def submit(package: str, *, product_id: str, claim_tag: str | None = None,
            is_abandoned: Callable[[str], bool] | None = None, run=_cli_run) -> dict:
-    """Submit held; replace a committed predecessor only after its claim was abandoned."""
+    """Upload an uncommitted Immediate draft; replace a committed predecessor only after its
+    claim was abandoned. The publication pass commits the draft."""
     from scripts.releases.versioning import parse_attempt_ref
 
     if claim_tag is not None and parse_attempt_ref(claim_tag) is None:
@@ -175,7 +199,7 @@ def submit(package: str, *, product_id: str, claim_tag: str | None = None,
                          "without an owner record needs manual cleanup in Partner Center")
     run(["msstore", "publish", package, "--appId", product_id, "--noCommit"])
     submission = _submission(run(["msstore", "submission", "get", product_id]))
-    submission[_key(submission, "targetPublishMode") or "TargetPublishMode"] = "Manual"
+    submission[_key(submission, "targetPublishMode") or "TargetPublishMode"] = "Immediate"
     notes = _notes(submission)
     if claim_tag is not None:
         notes["claimTag"] = claim_tag
@@ -185,8 +209,36 @@ def submit(package: str, *, product_id: str, claim_tag: str | None = None,
     submission[_key(submission, "notesForCertification") or "notesForCertification"] = json.dumps(notes)
     run(["msstore", "submission", "update", product_id,
          json.dumps(submission, separators=(",", ":"))])
-    run(["msstore", "submission", "publish", product_id])
-    return {"productId": product_id, "targetPublishMode": "Manual"}
+    return {"productId": product_id, "targetPublishMode": "Immediate", "committed": False}
+
+
+def _parse_retry_after(value: object) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return min(max(float(value), 0.0), _MAX_RETRY_AFTER) if math.isfinite(value) else None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    return min(max(seconds, 0.0), _MAX_RETRY_AFTER) if math.isfinite(seconds) else None
+
+
+def _retry_delay(attempt: int, response: dict | None) -> float:
+    if response is not None:
+        parsed = _parse_retry_after(response.get("retry_after"))
+        if parsed is not None:
+            return parsed
+    return _BASE_DELAY * (2 ** (attempt - 1))
 
 
 def _http_run(request: dict) -> dict:
@@ -203,39 +255,131 @@ def _http_run(request: dict) -> dict:
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method=request["method"])
     try:
-        with urllib.request.urlopen(req) as response:
-            raw = response.read().decode()
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as response:
+            raw = response.read().decode("utf-8", errors="replace")
             return {"status": response.status,
                     "body": json.loads(raw) if raw else ""}
     except urllib.error.HTTPError as error:
-        raw = error.read().decode()
+        raw = error.read().decode("utf-8", errors="replace")
         try:
             parsed = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
             parsed = {"message": raw}
-        return {"status": error.code, "body": parsed}
+        result: dict = {"status": error.code, "body": parsed}
+        retry_after = _parse_retry_after(error.headers.get("Retry-After") if error.headers else None)
+        if retry_after is not None:
+            result["retry_after"] = retry_after
+        return result
+
+
+def _run_with_retry(request: dict, *, run, label: str,
+                    recover: Callable[[], dict | None] | None = None) -> dict:
+    """Run ``request``, retrying transport errors and 429/5xx answers with capped backoff.
+
+    ``recover`` checks whether an earlier attempt took effect after all. It runs before each
+    retry and on a retry's final error answer, since an attempt can land late and turn the
+    retry into a 409. A response it returns answers the request instead.
+    """
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        if attempt > 1 and recover is not None and (recovered := recover()) is not None:
+            return recovered
+        try:
+            response = run(request)
+        except (OSError, http.client.HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError) or attempt == _MAX_ATTEMPTS:
+                raise
+            delay = _retry_delay(attempt, None)
+            print(f"Store API {label} failed ({type(exc).__name__}: {exc}); "
+                  f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+            time.sleep(delay)
+            continue
+        status = response["status"]
+        if status not in _RETRYABLE_STATUSES or attempt == _MAX_ATTEMPTS:
+            if attempt > 1 and recover is not None and not 200 <= status < 300:
+                return recover() or response
+            return response
+        delay = _retry_delay(attempt, response)
+        print(f"Store API {label} returned {status}; "
+              f"retrying ({attempt}/{_MAX_ATTEMPTS - 1}) in {delay:.1f}s.", file=sys.stderr)
+        time.sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+@dataclass
+class _ReconcileSession:
+    tokens: dict[tuple[str, str, bytes], tuple[Callable[[dict], dict], str]] = field(default_factory=dict)
+    pending: dict[str, tuple[Callable[[dict], dict], str | None, dict | None]] = field(default_factory=dict)
+    last_claim_tag: str | None = None
+
+    def pending_claim_tag(self) -> str | None:
+        return self.last_claim_tag
+
+
+_ACTIVE_SESSION: ContextVar[_ReconcileSession | None] = ContextVar("_store_reconcile_session", default=None)
+
+
+@contextlib.contextmanager
+def reconcile_session() -> Iterator[_ReconcileSession]:
+    """Share OAuth tokens and pending-submission reads across one reconcile pass."""
+    session = _ReconcileSession()
+    token = _ACTIVE_SESSION.set(session)
+    try:
+        yield session
+    finally:
+        _ACTIVE_SESSION.reset(token)
 
 
 def _token(tenant_id: str, client_id: str, client_secret: str, run) -> str:
-    response = run({"method": "POST", "url": TOKEN_URL.format(tenant=tenant_id),
-                    "form": {
-                        "grant_type": "client_credentials",
-                        "client_id": client_id,
-                        "client_secret": client_secret,
-                        "scope": TOKEN_SCOPE,
-                    }})
+    session = _ACTIVE_SESSION.get()
+    token_key = (tenant_id, client_id, hashlib.sha256(client_secret.encode("utf-8")).digest())
+    if session is not None:
+        cached = session.tokens.get(token_key)
+        if cached is not None and cached[0] is run:
+            return cached[1]
+    response = _run_with_retry(
+        {"method": "POST", "url": TOKEN_URL.format(tenant=tenant_id),
+         "form": {
+             "grant_type": "client_credentials",
+             "client_id": client_id,
+             "client_secret": client_secret,
+             "scope": TOKEN_SCOPE,
+         }},
+        run=run,
+        label="POST /oauth2/v2.0/token",
+    )
     if response["status"] != 200 or "access_token" not in response["body"]:
         raise StoreError(f"token request failed: {response['status']}")
-    return response["body"]["access_token"]
+    access_token = response["body"]["access_token"]
+    if session is not None:
+        session.tokens[token_key] = (run, access_token)
+    return access_token
 
 
 class _Refused(StoreError):
     """The submission API answered 409: it will not change this submission now."""
 
 
+def _read_pending(product_id: str, *, call, run, session: _ReconcileSession | None) -> tuple[str | None, dict | None]:
+    cached = session.pending.get(product_id) if session is not None else None
+    if cached is not None and cached[0] is run:
+        pending, submission = cached[1], copy.deepcopy(cached[2])
+    else:
+        app = call("GET", f"/applications/{product_id}")
+        pending = (app.get("pendingApplicationSubmission") or {}).get("id")
+        submission = call("GET", f"/applications/{product_id}/submissions/{pending}") if pending else None
+        if session is not None:
+            session.pending[product_id] = (run, pending, copy.deepcopy(submission))
+    if session is not None:
+        owner = _notes(submission).get("claimTag") if isinstance(submission, dict) else None
+        session.last_claim_tag = owner if isinstance(owner, str) and owner else None
+    return pending, submission
+
+
 def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
-            client_secret: str, run=_http_run) -> str:
-    """Switch this release's held Store submission to ``Immediate`` and commit it.
+            client_secret: str, hold: bool = False, run=_http_run) -> str:
+    """Commit this release's Store draft as ``Immediate`` so it goes live once certified.
+
+    ``hold`` commits it ``Manual`` instead: it is certified, then waits for Publish now.
 
     ``store_file`` is the Store bundle the release's candidate manifest names; a
     submission that does not carry it belongs to another green run and is left alone.
@@ -243,24 +387,23 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
     token = _token(tenant_id, client_id, client_secret, run)
     auth = {"Authorization": f"Bearer {token}"}
 
-    def call(method: str, path: str, body=None) -> dict:
+    def call(method: str, path: str, body=None, recover=None) -> dict:
         request = {"method": method, "url": API_ROOT + path, "headers": auth}
         if body is not None:
             request["body"] = body
-        response = run(request)
+        response = _run_with_retry(request, run=run, label=f"{method} {path}", recover=recover)
         if response["status"] == 409 and method != "GET":
             raise _Refused(f"{method} {path}: {response['body']}")
-        if response["status"] != 200:
+        if not 200 <= response["status"] < 300:
             raise StoreError(f"{method} {path} failed: {response['status']} {response['body']}")
         return response["body"]
 
-    app = call("GET", f"/applications/{product_id}")
-    pending = (app.get("pendingApplicationSubmission") or {}).get("id")
-    if not pending:
+    session = _ACTIVE_SESSION.get()
+    pending, submission = _read_pending(product_id, call=call, run=run, session=session)
+    if not pending or submission is None:
         _notice(f"No Store submission is pending for {product_id}; check the release's stable-store job.")
         return "no-submission"
     path = f"/applications/{product_id}/submissions/{pending}"
-    submission = call("GET", path)
     state = submission.get(_key(submission, "status") or "status")
     packages = submission.get(_key(submission, "applicationPackages") or "applicationPackages") or []
     bound = any(package.get("fileName") == store_file and package.get("fileStatus") != "PendingDelete"
@@ -276,19 +419,51 @@ def release(*, product_id: str, store_file: str, tenant_id: str, client_id: str,
                 "green run replaced it, and that release's publication releases it.")
         return "superseded"
     mode_key = _key(submission, "targetPublishMode") or "targetPublishMode"
-    if submission.get(mode_key) == "Immediate" and state in _COMMITTED:
+    target = "Manual" if hold else "Immediate"
+    publish_now = "Once it is certified, select Publish now in Partner Center."
+    current = submission.get(mode_key)
+    if current == target and state in _COMMITTED:
+        if hold:
+            _notice(f"Store submission {pending} is held (MS_STORE_HOLD). {publish_now}")
+            return "held"
         return "already-immediate"
-    submission[mode_key] = "Immediate"
+    submission[mode_key] = target
+    if session is not None:
+        session.pending.pop(product_id, None)
+        session.last_claim_tag = None
+
+    landed: str | None = None
+
+    def commit_landed() -> dict | None:
+        # Re-posting a draft whose commit already landed gets 409 and would misreport it as held,
+        # so a draft that has left PendingCommit answers the commit instead of another POST.
+        nonlocal landed
+        probed = call("GET", f"{path}/status")
+        if probed.get("status") in _COMMITTED | _ALREADY_LIVE | _FAILED:
+            landed = probed["status"]
+            return {"status": 200, "body": probed}
+        return None
+
     try:
         call("PUT", path, submission)
-        call("POST", f"{path}/commit")
+        call("POST", f"{path}/commit", recover=commit_landed if state == _DRAFT else None)
     except _Refused as refused:
-        _notice(f"Store submission {pending} stays held: the submission API refused to switch it "
-                f"to Immediate ({refused}). Once it is certified, select Publish now in Partner Center.")
+        # Nothing new was committed, so the committed mode decides: only Manual needs Publish now.
+        if current == "Immediate" and state in _COMMITTED:
+            _notice(f"Store submission {pending} stays as it was: the submission API refused to "
+                    f"switch it to {target} ({refused}). It was committed with auto-publish on, "
+                    "so it goes live by itself once it is certified; MS_STORE_HOLD cannot hold "
+                    "a submission that is already committed.")
+            return "already-immediate"
+        _notice(f"Store submission {pending} stays as it was: the submission API refused to switch "
+                f"it to {target} ({refused}). {publish_now}")
         return "held"
-    after = call("GET", f"{path}/status").get("status")
+    after = landed or call("GET", f"{path}/status").get("status")
     if after in _FAILED:
         raise StoreError(f"Store submission {pending} is {after} after commit")
+    if hold:
+        _notice(f"Store submission {pending} is committed held (MS_STORE_HOLD). {publish_now}")
+        return "held"
     return "immediate"
 
 
@@ -307,7 +482,7 @@ def store_bundle(manifest: dict) -> str:
 
 
 def release_from_env(env: dict, manifest: dict, run=_http_run) -> str:
-    """Release the held Store submission for ``manifest`` when the environment configures the Store."""
+    """Commit the Store draft for ``manifest`` when the environment configures the Store."""
     product_id = env.get("MS_STORE_PRODUCT_ID")
     if not product_id:
         print("Store release skipped: MS_STORE_PRODUCT_ID is not configured.",
@@ -319,6 +494,7 @@ def release_from_env(env: dict, manifest: dict, run=_http_run) -> str:
         tenant_id=env["MS_STORE_TENANT_ID"],
         client_id=env["MS_STORE_CLIENT_ID"],
         client_secret=env["MS_STORE_CLIENT_SECRET"],
+        hold=(env.get("MS_STORE_HOLD") or "").strip().lower() == "true",
         run=run,
     )
 

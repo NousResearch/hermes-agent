@@ -14,7 +14,9 @@ import sys
 import time as _time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
+from typing import Any, Callable
 
+from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
@@ -89,7 +91,7 @@ def _wait_for_windows_update_gateway_exit(pids: list[int], *, timeout: float) ->
         remaining = {pid for pid in remaining if _alive(pid)}
         return not remaining
 
-    _poll_until(_all_gone, max(timeout, 0.0), 0.25)
+    poll_until(_all_gone, max(timeout, 0.0), 0.25)
     return {pid for pid in remaining if _alive(pid)}
 
 
@@ -209,7 +211,7 @@ def _cwd_prefix(proc) -> str:
 
 _HOLDER_VALUE_FLAGS_FALLBACK = frozenset({
     "--profile", "-p", "--config", "--model", "-m", "--provider", "--reasoning", "--toolsets", "-t",
-    "--skills", "-s", "--continue", "-c", "--resume", "-r", "--oneshot", "-z", "--in", "--usage-file",
+    "--skills", "-s", "--continue", "-c", "--resume", "-r", "--oneshot", "-z", "--in", "--usage-file", "--cpu-profile",
 })
 _holder_value_flags_cache: frozenset | None = None
 
@@ -281,6 +283,9 @@ def _hermes_holder_subcommand(cmdline: str) -> str | None:
         elif token.startswith("-"):
             i += 1
         else:
+            # ``dashboard password`` sets the sign-in and exits: never a dashboard server to scan, stop or reap.
+            if token.lower() == "dashboard" and tokens[i + 1:i + 2] and tokens[i + 1].lower() == "password":
+                return "dashboard-password"
             return token.lower()
     return None
 
@@ -693,16 +698,6 @@ def _original_process_is_alive(psutil, pid: int, create_time: float) -> bool:
     return abs(current - create_time) <= 0.001
 
 
-def _poll_until(condition, timeout: float, interval: float = 0.2) -> bool:
-    """Poll *condition* every *interval* seconds until true (True) or *timeout* elapses (False)."""
-    deadline = _time.monotonic() + timeout
-    while _time.monotonic() < deadline:
-        if condition():
-            return True
-        _time.sleep(interval)
-    return False
-
-
 def _process_create_time(psutil, pid: int, label: str) -> float:
     """``create_time`` of *pid*; unreadable identity aborts the stop (RuntimeError)."""
     try:
@@ -748,7 +743,7 @@ def _stop_windows_gateway_service(
     def _alive() -> list[int]:
         return [pid for pid, create_time in expected_processes if _original_process_is_alive(psutil, pid, create_time)]
 
-    if _poll_until(lambda: service.status() == "stopped" and not _alive(), timeout):
+    if poll_until(lambda: service.status() == "stopped" and not _alive(), timeout, 0.2):
         return
     if service.status() != "stopped":
         raise RuntimeError(f"Windows service {name} did not stop within {timeout:.0f}s; venv mutation unsafe.")
@@ -760,7 +755,7 @@ def _start_windows_gateway_service(name: str, *, timeout: float = 30.0) -> None:
     """Start one previously paused Windows service and verify it is running."""
     service = _win_service(name)[1]
     _sc_exe("start", name, service, "running")
-    if not _poll_until(lambda: service.status() == "running", timeout):
+    if not poll_until(lambda: service.status() == "running", timeout, 0.2):
         raise RuntimeError(f"Windows service {name} did not start within {timeout:.0f}s")
 
 
@@ -775,7 +770,7 @@ def _restore_windows_gateway_service(name: str, *, timeout: float = 60.0) -> Non
             _start_windows_gateway_service(name)
         return status in ("running", "stopped")
 
-    if not _poll_until(_settled, timeout):
+    if not poll_until(_settled, timeout, 0.2):
         raise RuntimeError(f"Windows service {name} did not reach a restorable state within {timeout:.0f}s")
 
 
@@ -846,7 +841,7 @@ def _pause_windows_gateway_services(service_gateways, token: dict, profiles: dic
         return token
     except Exception as exc:
         restore_names = ([current_service_name] if current_service_name else []) + list(reversed(paused_services))
-        rollback: list[tuple[str, object]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
+        rollback: list[tuple[str, Callable[[], Any]]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
         if profiles or unmapped:
             rollback.append(("ordinary gateways", lambda: _resume_windows_gateways_after_update(token)))
         rollback_failures = []
@@ -1536,7 +1531,7 @@ def _verify_relaunched_gateways_alive(token: dict, profiles: dict, unmapped: lis
     deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists)
     taken: set = set()
     # Profiles first: a gateway on a profile's home is that profile's, never an unmapped entry's.
-    targets = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
+    targets: list[tuple[tuple[str, Any], Callable[..., Any], bool]] = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
         home=h, pid_filter=lambda ps: [p for p in ps if int(p) != o]), True) for name, old_pid in sorted(profiles.items())]
     targets += [(("unmapped", i), lambda scan, f=_unmapped_ready_filter(entry, taken): f(scan()), False)
                 for i, entry in enumerate(unmapped)]
@@ -1594,15 +1589,21 @@ def _resume_unless_torn(token: dict) -> None:
     if token.get("pause_id"):
         whole, why = pause_record.tree_is_whole(token)
         if not whole:
-            # Starting gateways now would boot them on a half-written tree or the pre-sync
-            # dependencies. The durable record keeps the obligation for the next launch, which
-            # runs after the interrupted-pull restore and the dependency sync.
+            # Starting gateways now would boot them on a half-written tree, or on the previous
+            # dependencies while a sync that has not failed yet is still owed (once it failed they
+            # start on that generation, see _deps_hold_resume). The durable record keeps the
+            # obligation for the next launch, which runs after the interrupted-pull restore and
+            # the dependency sync.
             print(f"  ⚠ Paused gateway(s) left stopped: {why}.\n"
                   "    The next `hermes` command (or `hermes update`) restarts them.")
             token["resume_needed"] = False
             token["resume_deferred"] = why
             pause_record.sync(token)
             return
+    if pause_record.runs_on_previous_dependencies():
+        # Before the resume: a partial failure raises, and the gateways it did start still need this.
+        print("  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\n"
+              "    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.")
     try:
         _resume_paused_set(token)
     finally:

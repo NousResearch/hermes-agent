@@ -16,12 +16,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 import gateway.run as gateway_run
-from agent.i18n import t
 from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.run import GatewayRunner
 
-ONLINE_NOTICE = t("gateway.startup.online")
+ONLINE_NOTICE = "♻️ Gateway online — Hermes is back and ready."
 
 
 def _adapter():
@@ -366,7 +365,7 @@ async def test_each_process_home_keeps_its_own_window(tmp_path, monkeypatch):
 
 # --- Dedupe (D6): a chat that ran /restart is not told "online" on top of "restarted" -----------
 
-RESTARTED_NOTICE = t("gateway.startup.restarted")
+RESTARTED_NOTICE = "♻ Gateway restarted successfully. Your session continues."
 
 
 def _bind_real_restart_notification(runner):
@@ -422,3 +421,23 @@ async def test_a_chat_restart_still_announces_the_other_homes(tmp_path, monkeypa
         "dm-7": RESTARTED_NOTICE,
         "home-1": ONLINE_NOTICE,
     }
+
+
+@pytest.mark.asyncio
+async def test_reconnecting_requester_home_only_gets_the_restart_reply(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_startup_restore_drain_timeout_secs", lambda: 0)
+    runner = _make_runner(tmp_path, monkeypatch, adapters={})
+    (tmp_path / ".restart_notify.json").write_text(
+        json.dumps({"platform": "telegram", "chat_id": "home-1"}), encoding="utf-8"
+    )
+    runner._claim_pending_obligations = AsyncMock(return_value=set())
+    runner._redeliver_claimed_obligations = AsyncMock(return_value=None)
+    await runner._await_startup_boot_sends(planned_restart_notification_pending=False)
+
+    adapter = _adapter()
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    await runner._replay_restart_notices()
+
+    adapter.send.assert_awaited_once()
+    assert adapter.send.await_args.args[:2] == ("home-1", RESTARTED_NOTICE)
+    assert not (tmp_path / ".restart_pending.json").exists()

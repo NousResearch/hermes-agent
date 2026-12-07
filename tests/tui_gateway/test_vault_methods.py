@@ -69,6 +69,16 @@ def test_add_then_list_is_password_free(home):
     assert "password" not in dumped
 
 
+def test_vault_list_runs_on_the_rpc_pool_not_the_request_reader():
+    """``vault.list`` can now prepare the real-profile snapshot and launch Chrome (up to ~30 s) the
+    first time the browser login source is listed, so it MUST be a long handler — otherwise it runs
+    inline on the socket's ordered request lane and holds later requests (Stop included) behind that
+    work. Regression guard for the snapshot-prepare change on the browser login source."""
+    assert "vault.list" in srv._LONG_HANDLERS
+    # The fill path stays long too (it round-trips page scripts through the renderer).
+    assert "vault.preview.fill" in srv._LONG_HANDLERS
+
+
 def test_add_validation_errors_are_clean(home):
     err = _error(
         srv._methods["vault.add"](
@@ -129,6 +139,16 @@ def test_disabling_a_manager_persists_the_opt_out(home, monkeypatch):
     rows = _sources_rows(home)
     assert rows["bitwarden"]["installed"] is True
     assert rows["bitwarden"]["enabled"] is False
+
+
+def test_a_refused_disable_leaves_the_manager_unlocked(home, monkeypatch):
+    locked = []
+    monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: name == "bitwarden")
+    monkeypatch.setattr("agent.vault_backends.unlock.lock", locked.append)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    with pytest.raises(Exception, match="--ignore-user-config"):
+        srv._methods["vault.source.set"](83, {"name": "bitwarden", "enabled": False})
+    assert locked == []
 
 
 def test_undetected_manager_stays_off(home, monkeypatch):

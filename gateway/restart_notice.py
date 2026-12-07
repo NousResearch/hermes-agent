@@ -1,9 +1,8 @@
 """Planned-restart marker: the CLI stamps it so the next boot says the gateway is back online.
 
-The gateway writes one itself only when the restart is in-band (SIGUSR1 / pause-for-update). A CLI
-``stop`` + ``start`` — always on Windows, which has no SIGUSR1 — is otherwise indistinguishable from
-a plain stop, and the boot pass skips the "Gateway online" home-channel notice
-(``gateway/run_notifications.py::_send_home_channel_startup_notifications``).
+The gateway writes one for an in-band restart (SIGUSR1 / pause-for-update). For an ordinary start,
+the boot pass creates the same marker when the startup notice is due, so both paths use the same
+home-channel replay.
 
 The reader is ``gateway/run.py::_planned_restart_notification_path``; the roundtrip test in
 ``tests/gateway/test_planned_restart_marker_cli.py`` pins the two together.

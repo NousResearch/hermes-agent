@@ -193,7 +193,7 @@ def test_finite_chat_joins_parallel_children_before_final_response(tmp_path, mod
 def test_tty_seeded_chat_keeps_background_delegation(monkeypatch, query, image):
     """A TTY -q (or image seed) still owns a later-turn completion consumer."""
     import cli
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
     from gateway.session_context import reset_session_vars
     from run_agent import AIAgent
     from tests.tools.test_delegate import _make_mock_parent
@@ -207,7 +207,7 @@ def test_tty_seeded_chat_keeps_background_delegation(monkeypatch, query, image):
     parent = _make_mock_parent()
     parent.session_id = "interactive-parent"
     monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: MagicMock())
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **kw: {
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **kw: {
         "model": "test-model", "provider": "custom", "base_url": None, "api_key": None,
         "api_mode": None, "command": None, "args": None,
     })
@@ -217,7 +217,7 @@ def test_tty_seeded_chat_keeps_background_delegation(monkeypatch, query, image):
         dispatched.append(unit)
         return {"status": "dispatched", "delegation_id": "interactive-delegation"}
 
-    monkeypatch.setattr("tools.delegate_tool_dispatch._dispatch_unit", dispatch)
+    monkeypatch.setattr("agent.subagents.batch._dispatch_unit", dispatch)
     seeded = SimpleNamespace(run=lambda: AIAgent._dispatch_delegate_task(
         parent, {"tasks": [{"goal": "independent task"}]},
     ))

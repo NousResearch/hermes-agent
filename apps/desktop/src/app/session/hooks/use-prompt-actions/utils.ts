@@ -7,6 +7,7 @@ import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
+import { shellCopy } from '@/lib/shell-copy'
 import type { ComposerAttachment } from '@/store/composer'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
@@ -300,9 +301,20 @@ export function isSessionBusyError(error: unknown): boolean {
 
 /** A busy refusal because another writer holds the compression lock (`field: 'compression'`). */
 export function isCompressionBusyError(error: unknown): boolean {
-  const data = error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
+  const data =
+    error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
 
   return data?.reason === 'session_busy' && data.field === 'compression'
+}
+
+/** prompt.submit refused because this principal's submission id on this session is ALREADY admitted
+ *  with another payload (persistence.authority.vocabulary.ADMITTED_REQUEST_CONFLICT): the send was delivered.
+ *  Every other `admission_conflict` (route, binding, lineage) names no such field and stays an error. */
+export function isAdmittedSubmissionConflict(error: unknown): boolean {
+  const data =
+    error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
+
+  return data?.reason === 'admission_conflict' && data.field === 'request_id'
 }
 
 // prompt.submit refused because another surface (TUI, messaging gateway)
@@ -336,10 +348,15 @@ function gatewayReason(error: unknown): unknown {
 
 // The error card's surface for an ownership refusal: another surface owns the session (#106217,
 // deterministic: drop Retry, offer a new session), or the gateway owner is mid-turn and could not
-// queue the send (#140385, transient: Retry once the turn ends). Empty for any other error.
+// queue the send (#140385, transient: Retry once the turn ends), or the chat is stored history
+// nothing can continue (deterministic). Empty for any other error.
 export function ownershipErrorSurface(error: unknown): { errorSurface?: ErrorSurface } {
   if (isSessionNotOwnedError(error)) {
     return { errorSurface: { layer: 'gateway', code: 'SESSION_NOT_OWNED', retryable: false } }
+  }
+
+  if (gatewayReason(error) === 'session_read_only') {
+    return { errorSurface: { layer: 'gateway', code: 'session_read_only', retryable: false } }
   }
 
   if (gatewayReason(error) === 'SESSION_OWNER_UNCONFIRMED') {
@@ -421,6 +438,11 @@ export function isSessionRecentlyInterrupted(sessionId: string, now = Date.now()
   }
 
   return true
+}
+
+/** Milliseconds left on the session's Stop cooldown (0 when none). */
+export function recentInterruptRemainingMs(sessionId: string, now = Date.now()): number {
+  return isSessionRecentlyInterrupted(sessionId, now) ? (_recentlyInterruptedUntil.get(sessionId) ?? now) - now : 0
 }
 
 export function clearSessionRecentlyInterrupted(sessionId?: string): void {
@@ -540,7 +562,7 @@ export async function readFileDataUrlForAttach(filePath: string): Promise<string
 // with a raw "file is too large (N bytes; limit M bytes)" string when over
 // cap. In remote mode every attachment's bytes go through that read, so a big
 // file surfaces that internal message verbatim in the failure toast. Translate
-// it into a friendly "too large to upload to the remote gateway" line, parsing
+// it into a friendly "too large to upload to the remote machine" line, parsing
 // the limit out of the message so it tracks the real cap. Non-cap errors pass
 // through unchanged.
 export function friendlyRemoteAttachError(err: unknown, label: string): Error {
@@ -553,7 +575,12 @@ export function friendlyRemoteAttachError(err: unknown, label: string): Error {
   const limitBytes = Number(message.match(/limit (\d+) bytes/)?.[1])
   const cap = Number.isFinite(limitBytes) && limitBytes > 0 ? ` (max ${Math.floor(limitBytes / (1024 * 1024))} MB)` : ''
 
-  return new Error(`${label} is too large to upload to the remote gateway${cap}.`)
+  return new Error(
+    shellCopy({
+      classic: `${label} is too large to upload to the remote gateway${cap}.`,
+      redesign: `${label} is too large to upload to the remote machine${cap}.`
+    })
+  )
 }
 
 export function renderCommandsCatalog(catalog: CommandsCatalogLike, copy: Translations['desktop']): string {
@@ -735,6 +762,19 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
 }
 
 /**
+ * A user turn the gateway stored that then failed: the prompt has its row id (from the
+ * submit receipt, or the stored row on a refresh) and an error closed the turn. It IS
+ * in backend history, so it keeps its ordinal, and a retry rewinds it and admits the
+ * prompt anew instead of appending a second copy below the failure (#111868 made
+ * every admitted prompt durable before its turn runs).
+ */
+export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: number): boolean {
+  const next = messages[index + 1]
+
+  return messages[index]?.rowId !== undefined && next?.role === 'assistant' && Boolean(next.error)
+}
+
+/**
  * A user turn whose submit failed: the optimistic bubble stayed in the
  * transcript (followed by an assistant error), but the turn never reached the
  * gateway, so it does not exist in backend history. Every backend-facing
@@ -744,7 +784,7 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
   const next = messages[index + 1]
 
-  return next?.role === 'assistant' && Boolean(next.error)
+  return next?.role === 'assistant' && Boolean(next.error) && !isAdmittedFailedTurn(messages, index)
 }
 
 /**

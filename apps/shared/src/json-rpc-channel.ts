@@ -1,5 +1,10 @@
-import type { ClientCapabilitiesResult } from './gateway-contract.generated.js'
+import type { CanonicalClientIdentity, ClientCapabilitiesResult } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
+import {
+  decideLivenessForceClose,
+  LIVENESS_REPROBE_DELAY_MS,
+  probeGatewayLiveness
+} from './gateway-liveness-policy.js'
 
 export type GatewayRequestId = number | string
 
@@ -35,11 +40,14 @@ export interface ServerRequest<M extends string = string, P extends ServerReques
    * Route the answer back to the backend that asked. Idempotent: the first
    * `respond` (or `fail`) wins; a request re-delivered after a reconnect
    * (`open_requests`) reuses the id, so a stale card answering twice is a
-   * no-op on the wire.
+   * no-op on the wire. Returns `false` when nothing was sent (no socket is
+   * bound, or the send threw): the request stays unanswered, so the caller
+   * keeps its card up and a later `respond` on a reattached socket still
+   * answers. Like `ServerRequestHandler`, only an explicit `false` means no.
    */
-  respond: (result: Record<string, unknown>) => void
-  /** Answer with a JSON-RPC error (the backend treats it as unanswered). */
-  fail: (code: number, message: string) => void
+  respond: (result: Record<string, unknown>) => boolean | void
+  /** Answer with a JSON-RPC error (the backend treats it as unanswered). `false` as for `respond`. */
+  fail: (code: number, message: string) => boolean | void
   /**
    * "No window here shows this session" for a window-owned bridge. Sent only
    * to a backend that counts it as one client declining rather than as the
@@ -72,6 +80,11 @@ export class JsonRpcGatewayError extends Error {
     this.code = options?.code
     this.data = options?.data
   }
+}
+
+/** The `reason` a gateway refusal carries in its structured error data, if any. */
+export function jsonRpcErrorReason(error: unknown): unknown {
+  return error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : undefined
 }
 
 /** Refusals `session.steer` / `session.redirect` answer before the text reaches any agent
@@ -133,6 +146,8 @@ export interface JsonRpcRequestChannelOptions {
    * against a crashed client (clarify blocks 3600s).
    */
   onRequestHandlerError?: (error: Error, request: { id: string; method: string; params: ServerRequestParams }) => void
+  /** An error frame with no request id (the backend's `-32700` parse-error reply): the owner logs it. */
+  onUncorrelatedError?: (error: JsonRpcGatewayError) => void
   requestIdPrefix?: string
   requestTimeoutMs?: number
   /**
@@ -144,6 +159,22 @@ export interface JsonRpcRequestChannelOptions {
    * WebSocket client's original contract).
    */
   heartbeatLiveness?: HeartbeatLiveness
+  /**
+   * Enables the STALL PROBE and supplies its in-flight-work signal: how many
+   * sessions currently report working (mid-turn) — same meaning as in
+   * `decideLivenessForceClose`. When at least one request is outstanding and a
+   * full heartbeat interval of TOTAL silence has passed with a ping
+   * unanswered, the channel probes `gateway.ping` (the socket reader answers
+   * it, never the serial control lane) instead of letting the user wait out
+   * the 45 s deadline; a probe failure defers (one bounded re-probe) while
+   * this reports work and drops the transport otherwise, `-32601` counts as
+   * alive. Every `JsonRpcGatewayClient` supplies it (default 0: a failed
+   * probe on a client with no session store has no innocent explanation, so
+   * the first failure drops — the policy's idle-socket arm). Absent, the
+   * stall probe stays off: a channel owner that holds its own contract (the
+   * Ink TUI over stdio) keeps exactly today's behaviour.
+   */
+  workingSessionCount?: () => number
   /** `setTimeout`/`setInterval` handles are `unref`'d when the runtime supports it (Node) so a pending call cannot pin the process. */
   unrefTimers?: boolean
   /**
@@ -151,6 +182,38 @@ export interface JsonRpcRequestChannelOptions {
    * The backend offers the welcome trial and first-run onboarding only to that client.
    */
   desktopLocal?: () => boolean
+  /**
+   * Read once per connection generation, after `server_requests`: which client this is (`{name, version?, kind?}`).
+   * A self-declared label for attribution only. A host that names none (the default) sends nothing.
+   */
+  clientIdentity?: () => CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null>
+  /**
+   * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
+   * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
+   * `onResult` instead of the separate ``client.capabilities`` probe the legacy sequence opens with.
+   * `onUnsupported` runs when the fold could not be answered — a backend that does not know the
+   * method answers ``-32601`` — and the owner keeps the SAME socket: the legacy sequence follows
+   * there, never a redial. Absent, or not advertised, the channel behaves exactly as before.
+   */
+  helloHandshake?: {
+    params: () => Record<string, unknown>
+    onResult: (result: HelloHandshakeResult) => void
+    onUnsupported: () => void
+    /** Bound on the hello request (default `requestTimeoutMs`); a timeout falls back like `-32601`. */
+    timeoutMs?: number
+  }
+}
+
+/**
+ * The ``client.hello`` answer, as far as the transport-agnostic channel cares: it adopts the
+ * capabilities result (the same shape ``client.capabilities`` answers with) and hands the rest to
+ * the owner, which owns the replay contract and narrows these fields itself.
+ */
+export interface HelloHandshakeResult {
+  capabilities_result?: Partial<ClientCapabilitiesResult> | null
+  open_requests?: unknown
+  per_session_replay?: unknown
+  skin_etag?: unknown
 }
 
 export type HeartbeatLiveness = 'any-inbound' | 'response'
@@ -170,6 +233,10 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 export const DEFAULT_HEARTBEAT_DEADLINE_MS = 45_000
 const MAX_OUTSTANDING_PINGS = 8
+// A tick that lands this many intervals late ran behind a local stall (frozen
+// renderer, intensive throttling, OS suspend): the gap says nothing about the
+// peer, so the deadline is not judged on it alone.
+const LATE_TICK_INTERVALS = 1.5
 
 // Hoisted decoder: attach mode can drive high-frequency binary frames (tool
 // deltas, reasoning streams) and a fresh TextDecoder per message is avoidable
@@ -209,28 +276,72 @@ export class JsonRpcRequestChannel {
   private heartbeatSequence = 0
   private readonly outstandingPings = new Set<string>()
   private lastLivenessAt = 0
+  /** Stall probe: id of the probe request currently in flight, or null when idle (never two at once). */
+  private activeStallProbe: number | null = null
+  /** Stall probe: monotonic id sequence for active probe requests. */
+  private stallProbeSeq = 0
+  /** Stall probe: silence-episode token bumped whenever inbound liveness or heartbeat teardown ends an episode. */
+  private stallProbeEpisode = 0
+  /** Stall probe: the CURRENT silence episode already started a probe cycle. */
+  private stallProbeEpisodeProbed = false
+  /** Stall probe: consecutive unanswered failures within the current episode. */
+  private stallProbeFailures = 0
+  /** Stall probe: bounded deferred re-probe armed after a failure while work is in flight. */
+  private stallProbeTimer: ReturnType<typeof setTimeout> | null = null
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
+  /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
+  private backendClarifyBatch = false
+  /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
+  private announcedTo: JsonRpcTransport | null = null
+  /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
+  private backendClientActivity = false
+  /** The bound generation's backend supports cursor-paged project trees/sessions (`client.capabilities`). */
+  private backendProjectSessionsPaging = false
+  /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
+  private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
-    Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUnhandledRequest'>
+    Omit<
+      JsonRpcRequestChannelOptions,
+      | 'helloHandshake'
+      | 'onEvent'
+      | 'onHeartbeatFailure'
+      | 'onRequestHandlerError'
+      | 'onUncorrelatedError'
+      | 'onUnhandledRequest'
+      | 'workingSessionCount'
+    >
   > &
-    Pick<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUnhandledRequest'>
+    Pick<
+      JsonRpcRequestChannelOptions,
+      | 'helloHandshake'
+      | 'onEvent'
+      | 'onHeartbeatFailure'
+      | 'onRequestHandlerError'
+      | 'onUncorrelatedError'
+      | 'onUnhandledRequest'
+      | 'workingSessionCount'
+    >
 
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
+      clientIdentity: options.clientIdentity ?? (() => null),
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
       desktopLocal: options.desktopLocal ?? (() => false),
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
+      helloHandshake: options.helloHandshake,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
       onRequestHandlerError: options.onRequestHandlerError,
+      onUncorrelatedError: options.onUncorrelatedError,
       onUnhandledRequest: options.onUnhandledRequest,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      unrefTimers: options.unrefTimers ?? false
+      unrefTimers: options.unrefTimers ?? false,
+      workingSessionCount: options.workingSessionCount
     }
   }
 
@@ -238,8 +349,37 @@ export class JsonRpcRequestChannel {
     return this.options.requestTimeoutMs
   }
 
+  /** Whether the bound generation's canonical owner admits `clarify_batch` on `prompt.submit`. */
+  get clarifyBatch(): boolean {
+    return this.backendClarifyBatch
+  }
+
+  /** Whether the bound generation's backend keeps `client.activity` reports; a client sends none otherwise. */
+  get clientActivity(): boolean {
+    return this.backendClientActivity
+  }
+
+  /** Whether the bound generation's backend supports cursor-paged `projects.tree` / `projects.project_sessions`. */
+  get projectSessionsPaging(): boolean {
+    return this.backendProjectSessionsPaging
+  }
+
+  /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
+  waitForCapabilities(): Promise<void> {
+    return this.capabilitiesReady ?? Promise.resolve()
+  }
+
   get connected(): boolean {
     return this.transport !== null
+  }
+
+  /**
+   * Ms since the last frame received on the bound generation (0 before the
+   * first attach). Read at a socket's close edge it is the blind interval:
+   * how long the client saw nothing while the transport was already gone.
+   */
+  get silenceMs(): number {
+    return this.lastLivenessAt === 0 ? 0 : Math.max(0, Date.now() - this.lastLivenessAt)
   }
 
   /** Bind a new connection generation. Any previous generation's heartbeat stops; its pending calls are the owner's to reject. */
@@ -248,6 +388,10 @@ export class JsonRpcRequestChannel {
     this.transport = transport
     this.lastLivenessAt = Date.now()
     this.backendCountsDeclines = false
+    this.backendClarifyBatch = false
+    this.backendClientActivity = false
+    this.backendProjectSessionsPaging = false
+    this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
     // answer to the boot's first onboarding.state already depends on this. A call of its own, so a
@@ -261,6 +405,10 @@ export class JsonRpcRequestChannel {
   detach(error: Error): void {
     this.stopHeartbeat()
     this.transport = null
+    // Nothing is known about the next backend until its own `client.capabilities` answer.
+    this.backendClientActivity = false
+    this.backendProjectSessionsPaging = false
+    this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
 
@@ -376,18 +524,28 @@ export class JsonRpcRequestChannel {
   deliverRequest(id: string, method: string, params: ServerRequestParams, replayed = false): boolean {
     let settled = false
 
-    const send = (frame: Record<string, unknown>) => {
+    // Settles only once a frame reached a transport. With none bound (or a send that throws) the
+    // generation is gone and the backend still waits: report it so the caller keeps the card up.
+    const send = (frame: Record<string, unknown>): boolean => {
       if (settled) {
-        return
+        return true
+      }
+
+      const transport = this.transport
+
+      if (!transport) {
+        return false
+      }
+
+      try {
+        transport.send(JSON.stringify({ jsonrpc: '2.0', id, ...frame }))
+      } catch {
+        return false
       }
 
       settled = true
 
-      try {
-        this.transport?.send(JSON.stringify({ jsonrpc: '2.0', id, ...frame }))
-      } catch {
-        // The generation is gone; the backend withdraws the request itself (timeout / reconnect replay).
-      }
+      return true
     }
 
     const request: ServerRequest = {
@@ -399,7 +557,7 @@ export class JsonRpcRequestChannel {
       fail: (code, message) => send({ error: { code, message } }),
       decline: message => {
         if (this.backendCountsDeclines) {
-          send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
+          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
         }
       }
     }
@@ -449,10 +607,59 @@ export class JsonRpcRequestChannel {
     }
   }
 
+  /** End the current silence episode: cancel any armed re-probe and invalidate any in-flight probe's episode. */
+  private endStallProbeEpisode(): void {
+    if (this.stallProbeTimer !== null) {
+      clearTimeout(this.stallProbeTimer)
+      this.stallProbeTimer = null
+    }
+
+    this.stallProbeEpisode += 1
+    this.stallProbeEpisodeProbed = false
+    this.stallProbeFailures = 0
+  }
+
+  /** Record inbound liveness and cancel any armed deferred stall re-probe. */
+  private recordLiveness(): void {
+    this.lastLivenessAt = Date.now()
+    this.endStallProbeEpisode()
+  }
+
+  /** Settle the ping or pending call this response answers; an unknown id is ignored. */
+  private settleResponse(id: GatewayRequestId, frame: JsonRpcFrame): void {
+    if (typeof id === 'string' && this.outstandingPings.delete(id)) {
+      this.recordLiveness()
+
+      return
+    }
+
+    const call = this.pending.get(id)
+
+    if (!call) { return }
+    this.recordLiveness()
+    this.clearPending(id)
+
+    if (frame.error) {
+      call.reject(jsonRpcErrorFromFrame(frame.error))
+
+      return
+    }
+
+    // Reconnect contract: `session.resume` / `session.activate` /
+    // `session.events.since` answer with `open_requests` — the server→
+    // client requests still waiting on this session. They cannot ride
+    // the event replay ring (they are not events), so they are re-
+    // delivered here, before the caller sees the result, over the very
+    // socket that owns them.
+    this.deliverOpenRequests(frame.result)
+    call.resolve(frame.result)
+  }
+
   /**
-   * Route one inbound frame: a response settles its pending call, an
-   * `event` notification reaches `onEvent`, a server→client request reaches
-   * the `onRequest` handlers. Returns the decoded frame so the owner can act
+   * Route one inbound frame: a response settles its pending call, an error
+   * frame with no request id reaches `onUncorrelatedError`, an `event`
+   * notification reaches `onEvent`, a server→client request reaches the
+   * `onRequest` handlers. Returns the decoded frame so the owner can act
    * on it too (mirror it, record seq, …) or `null` when the text was not
    * JSON or not a JSON object (`null`, a scalar).
    */
@@ -470,7 +677,7 @@ export class JsonRpcRequestChannel {
     }
 
     if (this.options.heartbeatLiveness === 'any-inbound') {
-      this.lastLivenessAt = Date.now()
+      this.recordLiveness()
     }
 
     if (isServerRequestFrame(frame)) {
@@ -481,44 +688,69 @@ export class JsonRpcRequestChannel {
     }
 
     if (frame.id !== undefined && frame.id !== null) {
-      if (typeof frame.id === 'string' && this.outstandingPings.delete(frame.id)) {
-        this.lastLivenessAt = Date.now()
+      this.settleResponse(frame.id, frame)
 
-        return frame
-      }
+      return frame
+    }
 
-      const call = this.pending.get(frame.id)
-
-      if (call) {
-        this.lastLivenessAt = Date.now()
-        this.clearPending(frame.id)
-
-        if (frame.error) {
-          call.reject(jsonRpcErrorFromFrame(frame.error))
-        } else {
-          // Reconnect contract: `session.resume` / `session.activate` /
-          // `session.events.since` answer with `open_requests` — the server→
-          // client requests still waiting on this session. They cannot ride
-          // the event replay ring (they are not events), so they are re-
-          // delivered here, before the caller sees the result, over the very
-          // socket that owns them.
-          this.deliverOpenRequests(frame.result)
-          call.resolve(frame.result)
-        }
-      }
+    if (frame.error) {
+      this.options.onUncorrelatedError?.(jsonRpcErrorFromFrame(frame.error))
 
       return frame
     }
 
     if (frame.method === 'event' && frame.params && typeof (frame.params as GatewayEvent).type === 'string') {
       if ((frame.params as GatewayEvent).type === 'gateway.ready') {
-        this.advertiseCapabilities()
+        this.handshake(frame.params as GatewayEvent<'gateway.ready'>)
       }
 
       this.options.onEvent?.(frame.params as GatewayEvent)
     }
 
     return frame
+  }
+
+  /**
+   * Open the connection with ONE request: the folded handshake when the backend advertised it,
+   * otherwise the `client.capabilities` probe every client has sent since server→client requests
+   * existed. The ready frame is the only thing that can decide — it arrives before the client's first
+   * frame — and it is advisory, not a promise: a backend that answers the fold with an error (`-32601`
+   * from one that does not know it) gets the legacy sequence on the SAME socket through
+   * `onUnsupported`. Either way the client label follows in a call of its own.
+   */
+  private handshake(ready: GatewayEvent<'gateway.ready'>): void {
+    const transport = this.transport
+    const hello = this.options.helloHandshake
+
+    if (!hello || ready.payload?.resumed_handshake !== true) {
+      this.capabilitiesReady = this.probeCapabilities(transport)
+      this.announceClient(transport)
+
+      return
+    }
+
+    this.capabilitiesReady = this.request<HelloHandshakeResult | null>('client.hello', hello.params(), hello.timeoutMs)
+      .then(
+        result => {
+          if (this.transport === transport) {
+            this.adoptCapabilities(result?.capabilities_result)
+            hello.onResult(result ?? {})
+          }
+        },
+        () => {
+          if (this.transport !== transport) {
+            return
+          }
+
+          // Never a redial: the reconnect owner would charge the whole dial again for a round trip
+          // the open socket absorbs. The capabilities probe and the per-session replay follow here.
+          hello.onUnsupported()
+
+          return this.probeCapabilities(transport)
+        }
+      )
+      .catch(() => undefined)
+    this.announceClient(transport)
   }
 
   /**
@@ -529,15 +761,37 @@ export class JsonRpcRequestChannel {
    * the agent for the full deadline. An older backend answers `-32601` here;
    * that is ignored.
    */
-  private advertiseCapabilities(): void {
-    const transport = this.transport
-
-    this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
+  private probeCapabilities(transport: JsonRpcTransport | null): Promise<void> {
+    return this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
       .then(result => {
         if (this.transport === transport) {
-          this.backendCountsDeclines = result?.declines_not_shown === true
+          this.adoptCapabilities(result)
         }
       })
+      .catch(() => undefined)
+  }
+
+  /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */
+  private adoptCapabilities(result?: Partial<ClientCapabilitiesResult> | null): void {
+    this.backendCountsDeclines = result?.declines_not_shown === true
+    this.backendClarifyBatch = result?.canonical_clarify_batch === true
+    this.backendClientActivity = result?.client_activity === true
+    this.backendProjectSessionsPaging = result?.project_sessions_paging === true
+  }
+
+  /**
+   * Which client this is, once per connection generation, after the handshake request and in a call of
+   * its own: an older backend refuses just this one, which is ignored. The host may still be reading
+   * its version, so it can follow other requests.
+   */
+  private announceClient(transport: JsonRpcTransport | null): void {
+    if (this.announcedTo === transport) {
+      return
+    }
+
+    this.announcedTo = transport
+    void Promise.resolve(this.options.clientIdentity())
+      .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
       .catch(() => undefined)
   }
 
@@ -562,6 +816,14 @@ export class JsonRpcRequestChannel {
     // throttling), so the previous ping's pong is ~60 s old at every tick;
     // a deadline on its age alone dropped every idle hidden socket.
     let lastPingAt = 0
+    let lastTickAt = Date.now()
+    let previousTickLate = false
+    // One probe per silence episode: a one-off late tick (an on-time tick, then
+    // a stall) cannot tell local suspension from a dead peer, so it re-probes
+    // once instead of dropping a socket whose pong is still queued behind the
+    // stall. Steady throttling makes every tick late; that is not a stall, and
+    // its dead-socket detection stays two throttled ticks.
+    let graceProbeSent = false
 
     this.heartbeatTimer = setInterval(() => {
       if (this.transport !== transport) {
@@ -569,11 +831,49 @@ export class JsonRpcRequestChannel {
       }
 
       const now = Date.now()
+      const late = now - lastTickAt >= this.options.heartbeatIntervalMs * LATE_TICK_INTERVALS
+      const stalled = late && !previousTickLate
 
-      if (lastPingAt > this.lastLivenessAt && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
-        this.failHeartbeat(new Error('WebSocket heartbeat acknowledgement timed out'))
+      lastTickAt = now
+      previousTickLate = late
 
-        return
+      const unanswered = lastPingAt > this.lastLivenessAt
+
+      if (!unanswered) {
+        graceProbeSent = false
+        // Inbound is flowing again: the silence episode is over. A later
+        // episode may probe afresh, and its failure streak starts clean.
+        this.endStallProbeEpisode()
+      }
+
+      if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
+        if (!stalled || graceProbeSent) {
+          this.failHeartbeat(new Error('WebSocket heartbeat acknowledgement timed out'))
+
+          return
+        }
+
+        graceProbeSent = true
+      }
+
+      // Stall probe: a request the user is waiting on, an unanswered ping, and
+      // a full interval of TOTAL silence. The 45 s deadline was the only bound
+      // on an outage that begins while the user waits (#165247 — the ~51 s
+      // blind interval before the reconnect episode even starts), and the
+      // hidden-window grace above deliberately delays the deadline for local
+      // stalls. Probe the socket reader directly instead: one probe per silence
+      // episode (not per request, not per issue), judged by the existing
+      // force-close policy so a busy-but-alive backend keeps #95327's
+      // deferral. Opt-in: owners without `workingSessionCount` (Ink TUI) skip it.
+      if (
+        this.options.workingSessionCount !== undefined &&
+        unanswered &&
+        this.pending.size > 0 &&
+        this.activeStallProbe === null &&
+        !this.stallProbeEpisodeProbed &&
+        now - this.lastLivenessAt >= this.options.heartbeatIntervalMs
+      ) {
+        this.runStallProbe()
       }
 
       const id = `heartbeat-${++this.heartbeatSequence}`
@@ -607,6 +907,101 @@ export class JsonRpcRequestChannel {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
+
+    // A generation (or a failed transport) never carries stall-probe state
+    // into the next: no re-probe outlives the socket it was probing.
+    this.endStallProbeEpisode()
+    this.activeStallProbe = null
+  }
+
+  /**
+   * One liveness probe for the current silence episode. Success (or a
+   * `-32601` from a backend older than the ping) proves the transport and
+   * resets the streak; a failure is judged by `decideLivenessForceClose` —
+   * deferred work gets exactly one bounded re-probe, everything else drops
+   * the transport through the same `onHeartbeatFailure` exit the heartbeat
+   * deadline uses, so the reconnect owner's ladder, close attribution, and
+   * replay contract are unchanged.
+   */
+  private runStallProbe(): void {
+    const transport = this.transport
+
+    if (!transport) {
+      return
+    }
+
+    const episode = this.stallProbeEpisode
+    const probeId = ++this.stallProbeSeq
+    this.activeStallProbe = probeId
+    this.stallProbeEpisodeProbed = true
+
+    probeGatewayLiveness(this).then(
+      () => {
+        if (this.transport !== transport || this.activeStallProbe !== probeId) {
+          return
+        }
+
+        this.activeStallProbe = null
+
+        if (episode !== this.stallProbeEpisode) {
+          return
+        }
+
+        this.stallProbeFailures = 0
+        this.stallProbeEpisodeProbed = false
+      },
+      (error: unknown) => {
+        if (this.transport !== transport || this.activeStallProbe !== probeId) {
+          return
+        }
+
+        this.activeStallProbe = null
+
+        if (episode !== this.stallProbeEpisode) {
+          return
+        }
+
+        if (error instanceof JsonRpcGatewayError && error.code === -32601) {
+          // Older backend: every probe site counts it alive. The heartbeat
+          // deadline stays the only drop rule, as before this probe existed.
+          this.stallProbeFailures = 0
+          this.stallProbeEpisodeProbed = false
+
+          return
+        }
+
+        this.stallProbeFailures += 1
+
+        const decision = decideLivenessForceClose({
+          consecutiveFailures: this.stallProbeFailures,
+          workingSessionCount: this.options.workingSessionCount?.() ?? 0
+        })
+
+        if (!decision.close) {
+          const timer = setTimeout(() => {
+            this.stallProbeTimer = null
+
+            if (this.transport === transport && this.activeStallProbe === null && episode === this.stallProbeEpisode) {
+              this.runStallProbe()
+            }
+          }, LIVENESS_REPROBE_DELAY_MS)
+
+          if (this.options.unrefTimers) {
+            unrefTimer(timer)
+          }
+
+          this.stallProbeTimer = timer
+
+          return
+        }
+
+        this.failHeartbeat(
+          error instanceof Error
+            ? new Error(`WebSocket stalled: liveness probe failed (${error.message})`)
+            : new Error('WebSocket stalled: liveness probe failed')
+        )
+      }
+    )
   }
 
   private failHeartbeat(error: Error): void {

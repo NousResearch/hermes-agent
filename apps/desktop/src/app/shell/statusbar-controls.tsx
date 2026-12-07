@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, useMemo, useState } from 'react'
+import { type ComponentProps, createContext, Fragment, memo, type ReactNode, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import {
@@ -11,10 +11,17 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import {
@@ -30,15 +37,32 @@ import {
 const STATUSBAR_ACTION_CLASS =
   'inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground disabled:cursor-default disabled:opacity-45'
 
+/** Dismisses the open statusbar dropdown from inside element `menuContent`
+ *  (render-fn content gets `close()` as an argument instead). */
+export const StatusbarMenuCloseContext = createContext<() => void>(() => {})
+
+function renderMenuContent(content: NonNullable<StatusbarItem['menuContent']>, close: () => void): ReactNode {
+  if (typeof content === 'function') {
+    return content(close)
+  }
+
+  return <StatusbarMenuCloseContext.Provider value={close}>{content}</StatusbarMenuCloseContext.Provider>
+}
+
+/** What an opted-in readout shows until its first value arrives. */
+export const STATUSBAR_WAITING = '—'
+
 export interface StatusbarMenuItem {
   id: string
   icon?: ReactNode
   label: string
+  checked?: boolean
   className?: string
   disabled?: boolean
   hidden?: boolean
   href?: string
   onSelect?: () => void
+  separatorBefore?: boolean
   title?: string
   to?: string
 }
@@ -61,6 +85,7 @@ export interface StatusbarItem {
   // A render fn receives a `close()` to dismiss the popover from inside the content.
   menuContent?: ((close: () => void) => ReactNode) | ReactNode
   menuItems?: readonly StatusbarMenuItem[]
+  onMenuOpenChange?: (open: boolean) => void
   onSelect?: (modifiers: StatusbarSelectModifiers) => void
   /** Keybind action id — when set, the tooltip shows the label + keybind hint. */
   actionId?: string
@@ -87,14 +112,27 @@ export type SetStatusbarItemGroup = (id: string, items: readonly StatusbarItem[]
 interface StatusbarControlsProps extends ComponentProps<'footer'> {
   leftItems?: readonly StatusbarItem[]
   items?: readonly StatusbarItem[]
+  sidebar?: boolean
 }
 
-export function StatusbarControls({ className, leftItems = [], items = [], ...props }: StatusbarControlsProps) {
+export function StatusbarControls({ className, leftItems = [], items = [], sidebar = false, ...props }: StatusbarControlsProps) {
   const navigate = useNavigate()
   const hiddenIds = useStore($statusbarHiddenIds)
 
   const visible = (item: StatusbarItem) =>
     !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
+
+  if (sidebar) {
+    return (
+      <div className="flex max-h-[min(32rem,60dvh)] flex-col gap-1 overflow-y-auto" data-slot="sidebar-status">
+        {[...leftItems, ...items].filter(item => !item.hidden).map((item, index) => (
+          <div className="flex min-h-8 shrink-0 [&>button]:min-h-8 [&>button]:w-full [&>button]:rounded-md [&>button]:text-xs [&>button>span.truncate]:flex-1 [&>div>span.truncate]:flex-1 [&>a]:min-h-8 [&>a]:w-full" key={`${item.id}:${index}`}>
+            <StatusbarItemView item={sidebarStatusItem(item)} navigate={navigate} />
+          </div>
+        ))}
+      </div>
+    )
+  }
 
   return (
     <ContextMenu>
@@ -128,6 +166,92 @@ export function StatusbarControls({ className, leftItems = [], items = [], ...pr
   )
 }
 
+/** Expand compact readouts into labelled rows without changing their actions. */
+function sidebarStatusItem(item: StatusbarItem): StatusbarItem {
+  const name = item.toggleLabel ?? item.title
+
+  return {
+    ...item,
+    className: cn(item.className, '!w-full !justify-start !px-2'),
+    label: name ? (
+      <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
+        <span className="truncate">{name}</span>
+        {item.label && item.label !== name && <span className="truncate text-(--ui-text-tertiary)">{item.label}</span>}
+      </span>
+    ) : item.label
+  }
+}
+
+/** The show/hide checkboxes and the reset row, in bar order and deduped by id.
+ *  Shared with the redesign's own bar menu: item visibility is one preference
+ *  (`$statusbarHiddenIds`), so it stays one list. An item without a
+ *  `toggleLabel` never opted into the list; a locked one is listed but stuck on. */
+export function StatusbarVisibilityRows({
+  hiddenIds,
+  items
+}: {
+  hiddenIds: readonly string[]
+  items: readonly StatusbarItem[]
+}) {
+  const { t } = useI18n()
+  const copy = t.shell.statusbar
+
+  // Deduped by id: an item can legitimately appear in both clusters across
+  // renders (contributions move sides), and a repeated checkbox would let one
+  // row's toggle silently contradict the other's.
+  const toggles = useMemo(() => {
+    const seen = new Set<string>()
+
+    return items.filter(item => {
+      if (!item.toggleLabel || seen.has(item.id)) {
+        return false
+      }
+
+      seen.add(item.id)
+
+      return true
+    })
+  }, [items])
+
+  if (toggles.length === 0) {
+    return null
+  }
+
+  return (
+    <>
+      <ContextMenuLabel>{copy.customizeTitle}</ContextMenuLabel>
+      <ContextMenuSeparator />
+      {toggles.map(item => (
+        <ContextMenuCheckboxItem
+          checked={item.lockedVisible || !hiddenIds.includes(item.id)}
+          disabled={item.lockedVisible}
+          key={item.id}
+          onCheckedChange={checked => setStatusbarItemVisible(item.id, checked)}
+          // Radix closes the menu on select; keep it open so several items can
+          // be toggled in one pass (this is a preferences surface, not a
+          // command list).
+          onSelect={event => event.preventDefault()}
+        >
+          <span className="truncate">{item.toggleLabel}</span>
+        </ContextMenuCheckboxItem>
+      ))}
+      <ContextMenuSeparator />
+      {/* Disabled rather than hidden when nothing is customized: the row is
+          also how you find out there IS a shipped layout to get back to.
+          Groups with the other bar-wide rows — both act on the bar, not an item. */}
+      <ContextMenuItem
+        disabled={isStatusbarLayoutDefault(hiddenIds)}
+        onSelect={event => {
+          event.preventDefault()
+          resetStatusbarLayout()
+        }}
+      >
+        <span className="truncate">{copy.resetStatusbar}</span>
+      </ContextMenuItem>
+    </>
+  )
+}
+
 /** Right-click the bar to choose what it shows. Lists every item that named
  *  itself with `toggleLabel`, in bar order (left cluster then right), so the
  *  menu reads like the surface it edits. Hiding the whole bar lives at the
@@ -144,58 +268,9 @@ function StatusbarVisibilityMenu({
   const { t } = useI18n()
   const copy = t.shell.statusbar
 
-  // Deduped by id: an item can legitimately appear in both clusters across
-  // renders (contributions move sides), and a repeated checkbox would let one
-  // row's toggle silently contradict the other's.
-  const toggles = useMemo(() => {
-    const seen = new Set<string>()
-
-    return [...leftItems, ...items].filter(item => {
-      if (!item.toggleLabel || seen.has(item.id)) {
-        return false
-      }
-
-      seen.add(item.id)
-
-      return true
-    })
-  }, [items, leftItems])
-
   return (
     <ContextMenuContent className="w-52">
-      {toggles.length > 0 && (
-        <>
-          <ContextMenuLabel>{copy.customizeTitle}</ContextMenuLabel>
-          <ContextMenuSeparator />
-          {toggles.map(item => (
-            <ContextMenuCheckboxItem
-              checked={item.lockedVisible || !hiddenIds.includes(item.id)}
-              disabled={item.lockedVisible}
-              key={item.id}
-              onCheckedChange={checked => setStatusbarItemVisible(item.id, checked)}
-              // Radix closes the menu on select; keep it open so several items can
-              // be toggled in one pass (this is a preferences surface, not a
-              // command list).
-              onSelect={event => event.preventDefault()}
-            >
-              <span className="truncate">{item.toggleLabel}</span>
-            </ContextMenuCheckboxItem>
-          ))}
-          <ContextMenuSeparator />
-          {/* Disabled rather than hidden when nothing is customized: the row is
-              also how you find out there IS a shipped layout to get back to.
-              Groups with the hide row below — both act on the bar, not an item. */}
-          <ContextMenuItem
-            disabled={isStatusbarLayoutDefault(hiddenIds)}
-            onSelect={event => {
-              event.preventDefault()
-              resetStatusbarLayout()
-            }}
-          >
-            <span className="truncate">{copy.resetStatusbar}</span>
-          </ContextMenuItem>
-        </>
-      )}
+      <StatusbarVisibilityRows hiddenIds={hiddenIds} items={[...leftItems, ...items]} />
       <ContextMenuItem onSelect={toggleStatusbarVisible}>
         <span className="truncate">{copy.hideStatusbar}</span>
         <StatusbarHideHint />
@@ -217,7 +292,7 @@ function StatusbarHideHint() {
  *  re-rendered every other item in the bar — measured at 1,446 wasted renders
  *  of 2,174 during a five-tab streaming run. `navigate` is stable for the
  *  router's lifetime, so item identity is the only real input. */
-const StatusbarItemView = memo(function StatusbarItemView({
+export const StatusbarItemView = memo(function StatusbarItemView({
   item,
   navigate
 }: {
@@ -256,7 +331,13 @@ const StatusbarItemView = memo(function StatusbarItemView({
     )
 
     return (
-      <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
+      <DropdownMenu
+        onOpenChange={next => {
+          setMenuOpen(next)
+          item.onMenuOpenChange?.(next)
+        }}
+        open={menuOpen}
+      >
         {item.title ? (
           <TooltipProvider delayDuration={0}>
             <Tooltip>
@@ -274,41 +355,43 @@ const StatusbarItemView = memo(function StatusbarItemView({
           sideOffset={8}
         >
           {item.menuContent
-            ? typeof item.menuContent === 'function'
-              ? item.menuContent(() => setMenuOpen(false))
-              : item.menuContent
+            ? renderMenuContent(item.menuContent, () => setMenuOpen(false))
             : (item.menuItems ?? [])
                 .filter(menuItem => !menuItem.hidden)
-                .map(menuItem => (
-                  <DropdownMenuItem
-                    className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
-                    disabled={menuItem.disabled}
-                    key={menuItem.id}
-                    onSelect={() => {
-                      if (menuItem.to) {
-                        navigate(menuItem.to)
-                      }
+                .map((menuItem, index) => (
+                  <Fragment key={menuItem.id}>
+                    {index > 0 && menuItem.separatorBefore && <DropdownMenuSeparator />}
+                    <DropdownMenuItem
+                      className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
+                      disabled={menuItem.disabled}
+                      onSelect={() => {
+                        if (menuItem.to) {
+                          void navigate(menuItem.to)
+                        }
 
-                      menuItem.onSelect?.()
-                    }}
-                  >
-                    {menuItem.href ? (
-                      <a
-                        className="inline-flex w-full items-center gap-2"
-                        href={menuItem.href}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </a>
-                    ) : (
-                      <>
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </>
-                    )}
-                  </DropdownMenuItem>
+                        menuItem.onSelect?.()
+                      }}
+                    >
+                      {menuItem.href ? (
+                        <a
+                          className="inline-flex w-full items-center gap-2"
+                          href={menuItem.href}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          {menuItem.icon}
+                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
+                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+                        </a>
+                      ) : (
+                        <>
+                          {menuItem.icon}
+                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
+                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+                        </>
+                      )}
+                    </DropdownMenuItem>
+                  </Fragment>
                 ))}
         </DropdownMenuContent>
       </DropdownMenu>

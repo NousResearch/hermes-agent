@@ -66,11 +66,11 @@ hermes bundles              Skill bundles (one /<name> alias loads several skill
 
 ```
 hermes mcp add NAME (--url or --command) | remove | list | test NAME
-hermes mcp catalog | install NAME     Curated catalog install
+hermes mcp add NAME --url URL --auth oauth   Remote server with OAuth sign-in
 hermes mcp configure NAME             Toggle tool selection
 hermes mcp-serve                      Run Hermes as an MCP server (mcp-serve plugin)
 ```
-Details (transport, tool discovery, catalog): `references/native-mcp.md`.
+Details (transport, tool discovery): `references/native-mcp.md`.
 
 ### Gateway (Messaging Platforms)
 
@@ -121,7 +121,7 @@ hermes dashboard            Web admin panel + embedded chat (--stop / --status)
 hermes proxy                OpenAI-compatible local proxy backed by an OAuth provider
 hermes portal               Quick setup / sign in via Nous Portal
 hermes kanban <verb>        Multi-agent work-queue board
-hermes project              Named multi-folder workspaces
+hermes project              Named multi-folder workspaces (see references/projects-and-folders.md)
 hermes skin list|use|set    Switch/tweak skins (see references/themes.md)
 hermes pets <verb>          Pet mascots (see references/petdex.md)
 hermes memory setup|status|off|reset   Memory provider

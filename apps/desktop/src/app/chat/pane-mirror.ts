@@ -10,6 +10,7 @@ import type { ReadableAtom } from 'nanostores'
 import type { ReactElement, ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 
 import { setTreePaneParked } from '@/components/pane-shell/tree/parked-panes'
+import type { TabActionsMenu } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   adoptContributedPanes,
   registerPaneCloser,
@@ -42,6 +43,11 @@ export interface PaneMirror<T> {
   /** Center docks: the strip slot (stack before this pane id). */
   before?: (tile: T) => null | string | undefined
   minWidth: string
+  /** A declared width (a fixed track), read on every sync: a change re-registers the tiles. */
+  width?: () => string | undefined
+  /** Chrome flag: the tile leaves the grid on a narrow viewport and is revealed as an edge
+   *  overlay instead (see NarrowOverlays). Read on every sync like `width`. */
+  collapsible?: (tile: T) => boolean | undefined
   title: (key: string) => string
   /** Custom lead NODE for the tile's tab (rendered before the label). A live,
    *  self-subscribing component (e.g. a session's status dot) so the strip needn't
@@ -51,6 +57,9 @@ export interface PaneMirror<T> {
    *  as `tabLead` — a name that moves faster than re-registration (see
    *  PaneChrome.tabTitle). Falls back to `title`. */
   tabTitle?: (key: string) => ReactNode
+  /** The plain-text twin of `tabTitle`, read when a menu lists the tab (see PaneChrome.tabTitleText).
+   *  Absent, those readers fall back to `title`. */
+  tabTitleText?: (key: string) => string
   /** Mint another tile of this kind — the strip's "+" (see PaneChrome.newTab).
    *  Per tile so a mirror can offer it for some of its tabs and not others. */
   newTab?: (key: string) => (() => void) | undefined
@@ -61,6 +70,8 @@ export interface PaneMirror<T> {
   tabMenuPrefix?: (key: string) => ((kit: MenuKit) => ReactNode) | undefined
   /** Wrap the tile's TAB (domain context menu — session verbs). */
   tabWrap?: (key: string, tab: ReactElement) => ReactNode
+  /** The same menu from a button (see PaneChrome.tabActions). */
+  tabActions?: (key: string) => TabActionsMenu | undefined
   /** Override the tile's TAB drag (session drop language: stack/split/link).
    *  Returns whether it took the drag (see PaneChrome.tabDrag). */
   tabDrag?: (key: string, event: ReactPointerEvent<HTMLElement>, onTap: () => void) => boolean
@@ -79,7 +90,10 @@ export interface PaneMirror<T> {
 /** Build a `watch*` fn: syncs once, then re-syncs on every source/also change.
  *  Module-level state lives in the returned closure, so call it once per app. */
 export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
-  const registered = new Map<string, { dispose: () => void; dock: DockHint; title: string }>()
+  const registered = new Map<
+    string,
+    { collapsible?: boolean; dispose: () => void; dock: DockHint; title: string; width?: string }
+  >()
   // Retained tiles, oldest first (Set order = the order they were parked).
   const parked = new Set<string>()
 
@@ -89,6 +103,19 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     before: cfg.before?.(tile),
     pane: cfg.anchor?.(tile) ?? 'workspace',
     pos: cfg.dir?.(tile) ?? 'right'
+  })
+
+  // The tile's tab hooks, bound to its key (absent when the mirror has none).
+  const tabChrome = (key: string) => ({
+    tabActions: cfg.tabActions ? () => cfg.tabActions!(key) : undefined,
+    // returns boolean (handled) — see PaneChrome.tabDrag
+    tabDrag: cfg.tabDrag
+      ? (event: ReactPointerEvent<HTMLElement>, onTap: () => void) => cfg.tabDrag!(key, event, onTap)
+      : undefined,
+    tabLead: cfg.tabLead ? () => cfg.tabLead!(key) : undefined,
+    tabTitle: cfg.tabTitle ? () => cfg.tabTitle!(key) : undefined,
+    tabTitleText: cfg.tabTitleText ? () => cfg.tabTitleText!(key) : undefined,
+    tabWrap: cfg.tabWrap ? (tab: ReactElement) => cfg.tabWrap!(key, tab) : undefined
   })
 
   const dispose = (key: string) => {
@@ -104,9 +131,12 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     const wanted = new Set(tiles.map(cfg.key))
     let unparked = false
 
+    const width = cfg.width?.()
+
     for (const tile of tiles) {
       const key = cfg.key(tile)
       const title = cfg.title(key)
+      const collapsible = cfg.collapsible?.(tile)
       const current = registered.get(key)
 
       // A retained tile coming back keeps its registration — re-registering
@@ -119,7 +149,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
       }
 
       // register() replaces same-id in place — safe for live title refreshes.
-      if (current && current.title === title) {
+      if (current && current.title === title && current.width === width && current.collapsible === collapsible) {
         continue
       }
 
@@ -130,26 +160,23 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
         area: 'panes',
         title,
         data: {
-          tabLead: cfg.tabLead ? () => cfg.tabLead!(key) : undefined,
-          tabTitle: cfg.tabTitle ? () => cfg.tabTitle!(key) : undefined,
+          ...tabChrome(key),
+          collapsible,
           dock,
           lifecycleKeepAlive: cfg.lifecycleKeepAlive?.(key),
           minWidth: cfg.minWidth,
+          width,
           newTab: cfg.newTab?.(key),
           // Every mirrored tile is a full workspace surface docked beside main —
           // and closeable, which is what keeps its tab when it lands in a zone of
           // its own (see strip-visibility.ts).
           placement: 'main',
-          tabDrag: cfg.tabDrag
-            ? (event: ReactPointerEvent<HTMLElement>, onTap: () => void) => cfg.tabDrag!(key, event, onTap)
-            : undefined, // returns boolean (handled) — see PaneChrome.tabDrag
-          tabMenuPrefix: cfg.tabMenuPrefix?.(key),
-          tabWrap: cfg.tabWrap ? (tab: ReactElement) => cfg.tabWrap!(key, tab) : undefined
+          tabMenuPrefix: cfg.tabMenuPrefix?.(key)
         },
         render: () => cfg.render(key)
       })
 
-      registered.set(key, { dispose: disposeRegistration, dock, title })
+      registered.set(key, { collapsible, dispose: disposeRegistration, dock, title, width })
 
       if (!current) {
         registerPaneCloser(paneId(key), () => cfg.close(key))

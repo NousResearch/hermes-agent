@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from tools import terminal_tool as tt
-from tools.terminal_scope import get_terminal_scope
+from terminal_backends.terminal_scope import get_terminal_scope
 from tui_gateway import launch_profile_policy as ltp
 from tui_gateway import server
 
@@ -34,7 +34,7 @@ def _launch_local_env(monkeypatch):
     monkeypatch.setattr(tt, "_terminal_config_bridge_attempted", False)
     monkeypatch.setattr(ltp, "_snapshot", None)
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", False)
-    monkeypatch.setattr("agent.secret_scope.build_profile_secret_scope", lambda _h: {})
+    monkeypatch.setattr("agent.secret_scope.build_profile_secret_scope", lambda _h, **_kw: {})
 
 
 def _secondary(tmp_path):
@@ -129,14 +129,9 @@ def _launch_turn_policy(launch_home):
             assert get_terminal_scope() is not None
             return tt._get_env_config()
     finally:
-        from tools.approval_context import reset_current_session_key
-        from tools.terminal_scope import reset_terminal_scope
-        if st.scopes.terminal is not None:
-            reset_terminal_scope(st.scopes.terminal)
-        if st.scopes.secret is not None:
-            server.reset_secret_scope(st.scopes.secret)
-        if st.scopes.home is not None:
-            server.reset_hermes_home_override(st.scopes.home)
+        from approval.context import reset_current_session_key
+        if st.scopes.profile is not None:
+            st.scopes.profile.reset()
         if st.scopes.approval is not None:
             reset_current_session_key(st.scopes.approval)
         server._clear_session_context(st.scopes.session_tokens)

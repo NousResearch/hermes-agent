@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'
@@ -13,6 +14,8 @@ import {
   migrateQueuedPrompts,
   parkQueuedPrompts,
   promoteQueuedPrompt,
+  queuedSubmissionId,
+  reconcileOwnerQueueHold,
   removeQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   resolveQueuedPromptTransport,
@@ -281,6 +284,34 @@ describe('parked queue sessions', () => {
     expect(isQueueParked(SESSION_KEY)).toBe(true)
   })
 
+  // HADESK-57: the owner runs its own queued rows. Unless it holds them on a Stop (its snapshots
+  // carry `queue_held`), the panel must not say "paused" while the next one runs.
+  it('never parks a queue of owner rows the owner will run anyway', () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-legacy': [owned] })
+
+    expect(parkQueuedPrompts('owner-legacy')).toBe(false)
+    expect(isQueueParked('owner-legacy')).toBe(false)
+  })
+
+  it("mirrors the owner's queue hold, and lifts only the park it made", () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-holds': [owned] })
+
+    reconcileOwnerQueueHold('owner-holds', true)
+    expect(isQueueParked('owner-holds')).toBe(true)
+
+    // Resumed on the owner (another window's Resume, or new input): every window flows again.
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(false)
+
+    // A park this window made for its own entries is not the owner's to lift.
+    enqueueQueuedPrompt('owner-holds', { attachments: [], text: 'local' })
+    parkQueuedPrompts('owner-holds')
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(true)
+  })
+
   it('unparks explicitly', () => {
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'held back' })
     parkQueuedPrompts(SESSION_KEY)
@@ -496,6 +527,24 @@ describe('composer queue terminal payload persistence', () => {
       ok: true,
       transportText: 'plain follow-up'
     })
+  })
+
+  it('drains an entry whose terminal selection was replaced under a new submission id', () => {
+    const entry = enqueueQueuedPrompt(SESSION_KEY, {
+      attachments: [],
+      text: TERMINAL_CHIP_DRAFT,
+      displayText: TERMINAL_CHIP_DRAFT,
+      frozenTransport: SELECTION_A_TRANSPORT
+    })
+
+    // Same chip text, a different selection behind it: the payload sent changed.
+    updateQueuedPrompt(SESSION_KEY, entry!.id, {
+      text: TERMINAL_CHIP_DRAFT,
+      displayText: TERMINAL_CHIP_DRAFT,
+      frozenTransport: '```terminal\nselection B\n```\n\nlook at'
+    })
+
+    expect(queuedSubmissionId(getQueuedPrompts(SESSION_KEY)[0]!)).not.toBe(entry!.id)
   })
 
   it('cleans the ephemeral payload on remove and clear', () => {

@@ -1,5 +1,7 @@
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZhHant } from './intro-zh-hant'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhHantArtifacts } from './zh-hant_artifacts'
 import { zhHantAssistant } from './zh-hant_assistant'
 import { zhHantBoot } from './zh-hant_boot'
@@ -11,11 +13,51 @@ import { zhHantCommon } from './zh-hant_common'
 import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
+import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  githubPrLink: {
+    stateMerged: '已合併',
+    stateOpen: '開放',
+    stateDraft: '草稿',
+    stateClosed: '已關閉',
+    branch: '分支',
+    privateRepo: '私有儲存庫'
+  },
+  linearIssueLink: {
+    stateTriage: '分流',
+    stateBacklog: '待辦池',
+    stateUnstarted: '待處理',
+    stateStarted: '進行中',
+    stateCompleted: '已完成',
+    stateCanceled: '已取消',
+    priorityUrgent: '緊急',
+    priorityHigh: '高',
+    priorityMedium: '中',
+    priorityLow: '低',
+    priority: '優先級',
+    assignee: '負責人',
+    labels: '標籤'
+  },
+  simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
+  keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
+  gatewayGroupOpen: {
+    opening: '正在開啟群組聊天…',
+    lookupFailed: "無法在閘道上查找此群組，請重試。",
+    missing: '此群組聊天已不存在。'
+  },
+
+  chatAgentChip: {
+    hideAgentName: '隱藏代理名稱',
+    showAgentName: '顯示代理名稱'
+  },
 
   catalog: {
+    searchCategories: '搜尋分類',
+    noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
+    clearSearch: '清除搜尋',
+    showAllCategories: (count: number) => `顯示全部 ${count}`,
     add: '新增',
     added: '已新增',
     discover: '探索',
@@ -25,6 +67,9 @@ export const zhHantOverrides = {
     mostStarred: '星標最多',
     newest: '最新發布',
     recentlyUpdated: '最近更新',
+    mostUsed: '最常使用',
+    updateAvailable: '可更新',
+    updatesAvailable: (count: number) => `更新 · ${count}`,
     alphabetical: '名稱',
     sortBy: '排序方式',
     seeAll: '查看全部',
@@ -81,7 +126,7 @@ export const zhHantOverrides = {
       allApps: '全部應用程式',
       receiptConnected: apps => `已連接：${apps}`,
       receiptNone: '未連接新的應用程式',
-      receiptTimedOut: '5 分鐘後已關閉',
+      receiptTimedOut: '10 分鐘後已關閉',
       finishInBrowser: '請在瀏覽器中完成',
       signInFailed: '連接失敗，點擊重試'
     }
@@ -113,7 +158,7 @@ export const zhHantOverrides = {
     collectedModels: '模型：使用哪些模型、token 總量',
     collectedNames: '功能：使用或關閉的內建工具、指令、應用程式區域和設定',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
-    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線',
+    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     collectedMachine: '機器：作業系統、記憶體範圍、GPU 類型、Hermes 版本、本機模型使用情況',
     sending:
@@ -131,6 +176,7 @@ export const zhHantOverrides = {
     stripDetails: '詳細資訊'
   },
   firstRun: zhHantFirstRun,
+  inbox: zhHantInbox,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,
@@ -142,6 +188,7 @@ export const zhHantOverrides = {
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,
   billingBlock: zhHantCommon.billingBlock,
+  freePlanLimit: zhHantCommon.freePlanLimit,
   sendDiagnostics: zhHantDiagnostics.sendDiagnostics,
   titlebar: zhHantChrome.titlebar,
   language: zhHantSettings.language,
@@ -165,6 +212,7 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',
     queueLostNote: '重新啟動期間該回合已遺失',
@@ -203,6 +251,15 @@ export const zhHantOverrides = {
   errors: zhHantDiagnostics.errors,
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
+  pageDescriptions: {
+    library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
+    agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
+    providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
+    toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',
+    mainModel: '新對話開始使用的模型，以及它的思考強度。',
+    behavior: '你的智能體如何與你交流，以及在對話中顯示什麼。',
+    projectsDiscovery: '你的智能體在這台電腦上的工作位置，以及 Hermes 檢查哪些資料夾來尋找專案。'
+  },
   freeTier: {
     offer: {
       heading: '繼續使用 Hermes',

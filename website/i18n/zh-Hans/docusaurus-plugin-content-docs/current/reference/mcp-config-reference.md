@@ -197,7 +197,7 @@ mcp_servers:
 修改 MCP 配置后，使用以下命令重新加载服务器：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ## 工具命名

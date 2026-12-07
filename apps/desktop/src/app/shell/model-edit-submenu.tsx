@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
+import { contextBudgetLabel } from '@/lib/context-variant'
 import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
@@ -25,6 +26,40 @@ export type FastControl =
   | { kind: 'none' }
   | { kind: 'param'; on: boolean; canEnable?: boolean }
   | { kind: 'variant'; baseId: string; fastId: string; on: boolean }
+
+/** OpenAI Daybreak: one profile-wide switch the owning surface writes (`agent.daybreak`). */
+export interface DaybreakControl {
+  on: boolean
+  set: (on: boolean) => void
+}
+
+/** Codex's large-context opt-in: a `…-900k` sibling id, swapped like a `variant` fast
+ *  model. `tokens` is this account's real budget for it when the backend knows it. */
+export interface ContextControl {
+  baseId: string
+  contextId: string
+  on: boolean
+  tokens?: number | null
+}
+
+/** The family's large-context toggle, or undefined when it has no `…-900k` sibling.
+ *  `activeId` is the session's model when this family is the active one. */
+export function resolveContextControl(
+  family: { contextId?: string | null; id: string },
+  activeId: null | string,
+  capabilities?: Record<string, { context_window?: number | null }> | null
+): ContextControl | undefined {
+  if (!family.contextId) {
+    return undefined
+  }
+
+  return {
+    baseId: family.id,
+    contextId: family.contextId,
+    on: activeId === family.contextId,
+    tokens: capabilities?.[family.contextId]?.context_window
+  }
+}
 
 /** Resolve the fast mechanism for a model: prefer the speed=fast parameter
  *  when the backend supports it, else fall back to a `…-fast` sibling model. */
@@ -67,6 +102,10 @@ interface ModelEditSubmenuProps {
    *  routes, whose upstream rejects a disable — the toggle is hidden rather
    *  than offered as a control that silently does nothing. */
   canDisableReasoning?: boolean
+  /** Present only on models whose provider lists a `…-900k` large-context sibling. */
+  contextControl?: ContextControl
+  /** Present only on models this account's Codex catalog lists for Daybreak. */
+  daybreak?: DaybreakControl
   /** The profile's configured default effort — what an unset row inherits.
    *  Passed in (not read from a store) so this submenu stays pure. */
   defaultEffort: string
@@ -104,7 +143,7 @@ export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
   // the sub actually opens — eagerly running the body's hooks/JSX for every
   // row made opening the menu itself lag on large catalogs.
   return (
-    <DropdownMenuSubContent className="w-52 p-0" sideOffset={4}>
+    <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true" sideOffset={4}>
       <ModelOptionsContent {...props} />
     </DropdownMenuSubContent>
   )
@@ -114,6 +153,8 @@ export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
  *  per-row submenu, the composer's reasoning pill in its own top-level menu. */
 export function ModelOptionsContent({
   canDisableReasoning,
+  contextControl,
+  daybreak,
   defaultEffort,
   effort,
   effortWire,
@@ -154,14 +195,22 @@ export function ModelOptionsContent({
 
   const hasFast = fastControl.kind !== 'none'
   const unsupportedSpeed = fastControl.kind === 'param' && fastControl.canEnable === false
-  const ultrafastOn = serviceTier === 'ultrafast'
-  const fastOn = fastControl.kind === 'none' ? false : fastControl.on && !ultrafastOn
+  const ultrafastOn = ultrafastSupported && serviceTier === 'ultrafast'
 
-  return !hasFast && !ultrafastSupported && !reasoning ? (
+  const fastOn =
+    fastControl.kind === 'none'
+      ? false
+      : fastControl.kind === 'variant'
+        ? fastControl.on
+        : fastControl.on && serviceTier !== 'ultrafast'
+
+  return !hasFast && !ultrafastSupported && !daybreak && !contextControl && !reasoning ? (
     <div className="px-2.5 py-3 text-xs text-(--ui-text-tertiary)">{copy.noOptions}</div>
   ) : (
     <>
-      <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.options}</DropdownMenuLabel>
+      <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+        {copy.options}
+      </DropdownMenuLabel>
       {showThinkingToggle ? (
         <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
           {copy.thinking}
@@ -201,10 +250,38 @@ export function ModelOptionsContent({
           />
         </DropdownMenuItem>
       ) : null}
+      {daybreak ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.daybreak}
+          <Switch
+            aria-label={copy.daybreak}
+            checked={daybreak.on}
+            className="ml-auto"
+            onCheckedChange={daybreak.set}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
+      {contextControl ? (
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+          {copy.extendedContext(contextBudgetLabel(contextControl.tokens))}
+          <Switch
+            aria-label={copy.extendedContext(contextBudgetLabel(contextControl.tokens))}
+            checked={contextControl.on}
+            className="ml-auto"
+            // A different model id, so the swap goes through the same session-scoped
+            // select a `…-fast` variant uses; on an inactive row it picks that variant.
+            onCheckedChange={checked => void onSelectModel(checked ? contextControl.contextId : contextControl.baseId)}
+            size="xs"
+          />
+        </DropdownMenuItem>
+      ) : null}
       {reasoning ? (
         <>
           <DropdownMenuSeparator className="mx-0" />
-          <DropdownMenuLabel className={dropdownMenuSectionLabel}>{copy.effort}</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+            {copy.effort}
+          </DropdownMenuLabel>
           <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={effortValue}>
             {REASONING_EFFORTS.map(value => (
               <DropdownMenuRadioItem

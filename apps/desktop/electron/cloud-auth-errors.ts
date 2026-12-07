@@ -215,4 +215,3 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
 export function needsNewSignIn(error: unknown, isReauth: (error: unknown) => boolean): boolean {
   return isReauth(error) || isCloudSignInRequired(error)
 }
-

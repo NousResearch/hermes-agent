@@ -6408,10 +6408,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """True when *path* reaches Slack's Web API (``/api/<method>``) once Slack normalizes it.
         Every allowlisted host (files-origin.slack.com included) also serves the Web API, so a
         forged file URL would otherwise spend the bot token on any method (centaur#2164). Slack
-        decodes %-escapes, collapses ``//`` and resolves dot segments before routing."""
+        decodes %-escapes, treats ``\\`` as ``/``, collapses ``//`` and resolves dot segments
+        before routing."""
         import posixpath
         from urllib.parse import unquote
-        path = re.sub(r"/+", "/", unquote(path or "/"))
+        path = re.sub(r"[/\\]+", "/", unquote(path or "/"))
         first = posixpath.normpath("/" + path).lstrip("/").split("/", 1)[0]
         return first.lower() == "api"
 

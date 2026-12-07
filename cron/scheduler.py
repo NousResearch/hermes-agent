@@ -3263,7 +3263,7 @@ def _run_one_job_body(
             return True
 
         from cron.scheduler_bookkeeping import finish_completed_run
-        return finish_completed_run(d, fire_owner, execution_id)
+        return finish_completed_run(d, fire_owner, execution_id, adapters=adapters, loop=loop)
 
     except BaseException as e:
         from cron.scheduler_authority import CronExecutionUnknown

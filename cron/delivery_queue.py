@@ -324,7 +324,7 @@ def recover_abandoned() -> int:
     from cron.delivery_outcome import record_delivery_result, settle_quietly
 
     for job, execution_id, error, for_failure in fenced:
-        record_delivery_result(job, execution_id, error, for_failure=for_failure)
+        record_delivery_result(job, execution_id, error, for_failure=for_failure, uncertain=True)
         settle_quietly(job.get("id"), execution_id)
     return len(fenced)
 

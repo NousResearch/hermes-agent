@@ -76,29 +76,30 @@ def settled_outcome(execution_id: str) -> Optional[str]:
     return terminal[0] if terminal else None
 
 
-def _due_delivery_incident(job: dict) -> Optional[str]:
+def _due_delivery_incident(job: dict, *, has_lane: bool) -> Optional[str]:
     """Open or refresh the job's lane-keyed delivery incident; its id when a notice is due.
 
     The signature is the lane, not the adapter's error text (retry-after counts and receipt keys
-    vary per run and would mint a new incident each time, #112746). A notice is due when the
-    incident is new or re-opened, or ``alerted`` past ``cron.failure_repeat_alert_hours``; a
-    ``detected`` row whose last notice never left and an operator-``closed`` one stay quiet, so a
-    lane that rejects every run costs one notice per cooldown, not one per tick."""
+    vary per run and would mint a new incident each time, #112746). For these incidents
+    ``alerted`` means a notice was queued: it is stamped then, not when the notice lands, so two
+    refusals queued behind each other cannot both find the incident un-notified. A notice is due
+    while the incident is ``detected`` (none queued yet, including refusals seen before any lane
+    existed) or ``alerted`` past ``cron.failure_repeat_alert_hours``; an operator-``closed`` one
+    stays quiet. A target that refuses every run costs one notice per cooldown, not one per tick."""
     from cron.incidents import DELIVERY_FAILURE_TYPE, get_incident, set_incident_state, upsert_incident
     from cron.scheduler import _repeat_alert_withheld
 
     lane = job.get("deliver") or "local"
     if isinstance(lane, (list, tuple)):
         lane = ",".join(str(target) for target in lane)
-    incident_id, is_new = upsert_incident(
+    incident_id, _ = upsert_incident(
         job["id"], f"output delivery to {lane} failed", job_name=job.get("name"),
         failure_type=DELIVERY_FAILURE_TYPE)
-    if is_new:
-        return incident_id
+    if not has_lane:
+        return None
     incident = get_incident(incident_id) or {}
-    if incident.get("state") == "alerted" and not _repeat_alert_withheld(incident):
-        # Restart the window now, not when the reminder lands: two refusals already queued
-        # behind each other would both find the old stamp and send two reminders.
+    state = incident.get("state")
+    if state == "detected" or (state == "alerted" and not _repeat_alert_withheld(incident)):
         set_incident_state(incident_id, "alerted")
         return incident_id
     return None
@@ -152,14 +153,15 @@ def _notice_lane(job: dict) -> Optional[str]:
 
 def record_delivery_result(
     job: dict, execution_id: str, delivery_error: Optional[str], *, for_failure: bool = False,
-    direct: bool = False,
+    direct: bool = False, uncertain: bool = False,
 ) -> None:
     """React to one terminal send of a run's output.
 
     A clean send resolves the job's delivery incidents. A refused one opens (or refreshes) a
     lane-keyed incident, so ``hermes cron incidents`` lists it, and queues ONE notice
     (``_notice_lane``) behind that incident's throttle. A failed notice never produces another
-    notice."""
+    notice. ``direct`` sends the notice now (no gateway will drain it); ``uncertain`` words it
+    for a send whose owner died mid-send and may have delivered."""
     if for_failure:
         return
     try:
@@ -169,7 +171,7 @@ def record_delivery_result(
             resolve_delivery_incidents(job["id"])
             return
         lane = _notice_lane(job)
-        incident_id = _due_delivery_incident(job)
+        incident_id = _due_delivery_incident(job, has_lane=lane is not None)
         if incident_id is None or lane is None:
             logger.info("Cron delivery %s: no failure notice (no lane other than the refused "
                         "target, or the incident was already raised)", execution_id)
@@ -181,7 +183,8 @@ def record_delivery_result(
         notice_id = f"{execution_id}:delivery-failure"
         cleaned = redact_sensitive_text(str(delivery_error), force=True, redact_url_credentials=True)
         content = delivery_failed_notice(
-            job.get("name") or job["id"], job["id"], " ".join(cleaned.split())[:180])
+            job.get("name") or job["id"], job["id"], " ".join(cleaned.split())[:180],
+            uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
         enqueue(notice_id, dict(job, failure_deliver=lane, _failure_incident_id=incident_id),

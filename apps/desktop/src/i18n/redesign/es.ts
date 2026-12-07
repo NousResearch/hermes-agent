@@ -275,10 +275,6 @@ export const esRedesign: RedesignOverlay = {
       remoteTitle: 'Máquina remota',
       remoteAuthHint:
         'Las máquinas alojadas usan OAuth o usuario y contraseña; las autoalojadas pueden usar un token de sesión.',
-      cloudSavedTitle: 'Máquinas de Cloud guardadas',
-      cloudSavedDesc:
-        'Usa una máquina guardada sin cambiar la predeterminada. Inicia sesión abajo para añadir instancias. Gestiona los nombres y el inicio de sesión en la lista de conexiones guardadas.',
-      cloudUseSaved: 'Usar máquina',
       probing: 'Comprobando cómo se autentica esta máquina…',
       authSignedInPassword:
         'Esta máquina usa usuario y contraseña. Ya iniciaste sesión; la sesión se actualiza automáticamente.',

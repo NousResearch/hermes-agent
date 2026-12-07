@@ -94,7 +94,7 @@
   z-index: var(--gh-pr-layer);
   display: flex;
   width: 20rem;
-  max-width: calc(100vw - 1rem);
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
   flex-direction: column;
   border: 1px solid var(--gh-pr-stroke);
   border-radius: var(--gh-pr-radius);

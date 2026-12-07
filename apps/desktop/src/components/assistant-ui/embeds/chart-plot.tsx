@@ -14,47 +14,59 @@ export const SERIES_COLORS = [
   'var(--ui-yellow)'
 ] as const
 
-// A fixed viewBox scaled to the column width: no layout reads while drawing.
-export const WIDTH = 600
+// The SVG is drawn at the column's measured width in real pixels (one viewBox
+// unit = one px), so axis text never scales down in a narrow column.
+// DEFAULT_WIDTH stands in until the first measurement arrives.
+export const DEFAULT_WIDTH = 600
 export const HEIGHT = 240
-export const PLOT = { bottom: HEIGHT - 28, left: 44, right: WIDTH - 12, top: 12 }
+
+/** The plotting area inside the axes, in px. */
+export interface PlotBox {
+  bottom: number
+  left: number
+  right: number
+  top: number
+}
+
+const plotBox = (width: number): PlotBox => ({ bottom: HEIGHT - 28, left: 44, right: width - 12, top: 12 })
 
 const tickFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, notation: 'compact' })
 
-const MAX_X_LABELS = 8
+// Room each x label gets before labels start being skipped.
+const X_LABEL_SLOT = 64
 const MAX_LABEL_CHARS = 12
 
 const clip = (label: string) => (label.length > MAX_LABEL_CHARS ? `${label.slice(0, MAX_LABEL_CHARS - 1)}…` : label)
 
-export function YAxis({ scale }: { scale: LinearScale }) {
+export function YAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
   return scale.ticks.map(tick => (
     <g key={tick}>
       <line
         stroke="currentColor"
         strokeOpacity={0.15}
-        x1={PLOT.left}
-        x2={PLOT.right}
+        x1={plot.left}
+        x2={plot.right}
         y1={scale.at(tick)}
         y2={scale.at(tick)}
       />
-      <text dominantBaseline="middle" fill="currentColor" textAnchor="end" x={PLOT.left - 6} y={scale.at(tick)}>
+      <text dominantBaseline="middle" fill="currentColor" textAnchor="end" x={plot.left - 6} y={scale.at(tick)}>
         {tickFormat.format(tick)}
       </text>
     </g>
   ))
 }
 
-function XLabel({ children, x }: { children: string; x: number }) {
+function XLabel({ children, plot, x }: { children: string; plot: PlotBox; x: number }) {
   return (
-    <text dominantBaseline="hanging" fill="currentColor" textAnchor="middle" x={x} y={PLOT.bottom + 8}>
+    <text dominantBaseline="hanging" fill="currentColor" textAnchor="middle" x={x} y={plot.bottom + 8}>
       {children}
     </text>
   )
 }
 
-export function ValueXAxis({ scale }: { scale: LinearScale }) {
+export function ValueXAxis({ plot, scale }: { plot: PlotBox; scale: LinearScale }) {
   return scale.ticks.map(tick => (
-    <XLabel key={tick} x={scale.at(tick)}>
+    <XLabel key={tick} plot={plot} x={scale.at(tick)}>
       {tickFormat.format(tick)}
     </XLabel>
   ))
@@ -63,11 +75,13 @@ export function ValueXAxis({ scale }: { scale: LinearScale }) {
 // Every k-th category, so long axes don't overprint; the tooltip and the data
 // table carry every label in full.
 export function CategoryXAxis({ geometry, labels }: { geometry: CategoryGeometry; labels: readonly string[] }) {
-  const every = Math.ceil(labels.length / MAX_X_LABELS)
+  const { plot } = geometry
+  const slots = Math.max(1, Math.floor((plot.right - plot.left) / X_LABEL_SLOT))
+  const every = Math.ceil(labels.length / slots)
 
   return labels.map((label, i) =>
     i % every === 0 ? (
-      <XLabel key={i} x={geometry.center(i)}>
+      <XLabel key={i} plot={plot} x={geometry.center(i)}>
         {clip(label)}
       </XLabel>
     ) : null
@@ -78,17 +92,19 @@ export interface CategoryGeometry {
   band: number
   /** Center of category i. */
   center: (i: number) => number
+  plot: PlotBox
   y: LinearScale
 }
 
-export function categoryGeometry(spec: CategoryChartSpec): CategoryGeometry {
+export function categoryGeometry(spec: CategoryChartSpec, width: number): CategoryGeometry {
+  const plot = plotBox(width)
   const values = spec.series.flatMap(entry => entry.values.filter(value => value !== null))
   // Bars and areas measure from zero; a line reads better fitted to its range.
   const [min, max] =
     spec.type === 'line' ? [Math.min(...values), Math.max(...values)] : [Math.min(0, ...values), Math.max(0, ...values)]
-  const band = (PLOT.right - PLOT.left) / spec.x.length
+  const band = (plot.right - plot.left) / spec.x.length
 
-  return { band, center: i => PLOT.left + band * (i + 0.5), y: linearScale(min, max, PLOT.bottom, PLOT.top) }
+  return { band, center: i => plot.left + band * (i + 0.5), plot, y: linearScale(min, max, plot.bottom, plot.top) }
 }
 
 // Runs of consecutive non-null values; a null breaks the line.
@@ -139,18 +155,31 @@ function areaPath(values: readonly (number | null)[], geometry: CategoryGeometry
 }
 
 export interface PointGeometry {
+  plot: PlotBox
   x: LinearScale
   y: LinearScale
 }
 
-export function pointGeometry(spec: PointChartSpec): PointGeometry {
+// Dots are drawn whole, so the outermost ones get a margin: without it a round
+// data range lands them on the axis edge, half clipped.
+function padded(values: readonly number[]): [number, number] {
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const pad = (max - min) * 0.05
+
+  return [min - pad, max + pad]
+}
+
+export function pointGeometry(spec: PointChartSpec, width: number): PointGeometry {
+  const plot = plotBox(width)
   const points = spec.series.flatMap(entry => entry.points)
   const xs = points.map(([x]) => x)
   const ys = points.map(([, y]) => y)
 
   return {
-    x: linearScale(Math.min(...xs), Math.max(...xs), PLOT.left, PLOT.right),
-    y: linearScale(Math.min(...ys), Math.max(...ys), PLOT.bottom, PLOT.top)
+    plot,
+    x: linearScale(...padded(xs), plot.left, plot.right),
+    y: linearScale(...padded(ys), plot.bottom, plot.top)
   }
 }
 
@@ -175,7 +204,7 @@ interface MarksProps {
   spec: CategoryChartSpec
 }
 
-function BarMarks({ geometry: { band, y }, spec }: MarksProps) {
+function BarMarks({ geometry: { band, plot, y }, spec }: MarksProps) {
   const width = (band * 0.7) / spec.series.length
 
   return spec.series.map((entry, s) =>
@@ -187,7 +216,7 @@ function BarMarks({ geometry: { band, y }, spec }: MarksProps) {
           height={Math.abs(y.at(value) - y.at(0))}
           key={`${s}:${i}`}
           width={width}
-          x={PLOT.left + band * i + band * 0.15 + width * s}
+          x={plot.left + band * i + band * 0.15 + width * s}
           y={Math.min(y.at(value), y.at(0))}
         />
       )
@@ -245,29 +274,31 @@ export function CategoryHits({
   length: number
   onHover: (index: number) => void
 }) {
+  const { band, plot } = geometry
+
   return Array.from({ length }, (_, i) => (
     <rect
       data-slot="chart-hit"
       fill="transparent"
-      height={PLOT.bottom - PLOT.top}
+      height={plot.bottom - plot.top}
       key={i}
       onPointerEnter={() => onHover(i)}
-      width={geometry.band}
-      x={PLOT.left + geometry.band * i}
-      y={PLOT.top}
+      width={band}
+      x={plot.left + band * i}
+      y={plot.top}
     />
   ))
 }
 
-export function CategoryGuide({ geometry, index }: { geometry: CategoryGeometry; index: number }) {
+export function CategoryGuide({ geometry: { band, plot }, index }: { geometry: CategoryGeometry; index: number }) {
   return (
     <rect
       fill="currentColor"
       fillOpacity={0.08}
-      height={PLOT.bottom - PLOT.top}
-      width={geometry.band}
-      x={PLOT.left + geometry.band * index}
-      y={PLOT.top}
+      height={plot.bottom - plot.top}
+      width={band}
+      x={plot.left + band * index}
+      y={plot.top}
     />
   )
 }

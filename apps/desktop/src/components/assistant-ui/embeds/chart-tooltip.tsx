@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 
-import { type ChartAnchor, HEIGHT, SERIES_COLORS, WIDTH } from './chart-plot'
+import { type ChartAnchor, SERIES_COLORS } from './chart-plot'
 
 export const valueFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
 
@@ -8,31 +8,40 @@ export function SeriesSwatch({ series }: { series: number }) {
   return <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: SERIES_COLORS[series] }} />
 }
 
-// HTML over the SVG, placed in percent of the viewBox: the SVG keeps its
-// aspect ratio, so the percentages land on the mark at any column width.
-// Near an edge the box grows inward instead of clipping.
-export function ChartTooltip({
-  anchor,
-  children,
-  above
-}: {
-  above: boolean
+interface ChartTooltipProps {
   anchor: ChartAnchor
+  /** Set for a category: the tooltip sits this far to the side of the anchor,
+   *  beside the hovered column, so it never covers that column's values.
+   *  Unset (a scatter point), it sits above the anchor. */
+  beside?: number
   children: ReactNode
-}) {
-  const left = anchor.x / WIDTH
-  const shiftX = left < 0.25 ? '0%' : left > 0.75 ? '-100%' : '-50%'
-  const shiftY = above ? 'calc(-100% - 10px)' : '0%'
+  width: number
+}
 
+const GAP = 6
+
+function placement({ anchor, beside, width }: Omit<ChartTooltipProps, 'children'>): CSSProperties {
+  const fraction = anchor.x / width
+
+  if (beside === undefined) {
+    // Near an edge the box grows inward instead of clipping.
+    const shiftX = fraction < 0.25 ? '0%' : fraction > 0.75 ? '-100%' : '-50%'
+
+    return { left: anchor.x, top: anchor.y, transform: `translate(${shiftX}, calc(-100% - ${GAP + 4}px))` }
+  }
+
+  return fraction < 0.6
+    ? { left: anchor.x + beside + GAP, top: anchor.y }
+    : { left: anchor.x - beside - GAP, top: anchor.y, transform: 'translateX(-100%)' }
+}
+
+// HTML over the SVG at the mark's position (viewBox units are px).
+export function ChartTooltip({ children, ...position }: ChartTooltipProps) {
   return (
     <div
       className="pointer-events-none absolute z-10 flex min-w-24 flex-col gap-0.5 rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm"
       role="tooltip"
-      style={{
-        left: `${left * 100}%`,
-        top: `${(anchor.y / HEIGHT) * 100}%`,
-        transform: `translate(${shiftX}, ${shiftY})`
-      }}
+      style={placement(position)}
     >
       {children}
     </div>

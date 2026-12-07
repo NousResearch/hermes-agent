@@ -163,6 +163,14 @@ class TestModelSupportsVision:
              patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert agent._model_supports_vision() is True
 
+    def test_top_level_model_override_wins_even_when_identity_missing(self):
+        """A5: explicit model.supports_vision: true is honored before missing-identity fallback."""
+        agent = _make_agent()
+        agent.provider = ""
+        agent.model = ""
+        with patch("hermes_cli.config.load_config", return_value={"model": {"supports_vision": True}}):
+            assert agent._model_supports_vision() is True
+
 
     def test_named_custom_provider_resolved_via_config_provider(self):
         # Named custom providers get runtime self.provider rewritten to

@@ -93,9 +93,15 @@ def local_lineage_index(conn):
     """``(superseded, heads)`` for listing a local conversation as one row, as
     ``acp_adapter.catalog`` does: a canonical reset keeps the creation id as the owner and moves the
     transcript to a child, so every segment is one conversation. ``superseded`` holds the listable
-    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the latest
-    reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
-    of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
+    roots of earlier reset segments (filtered in SQL, before paging); ``heads`` maps the segment
+    that represents the conversation to ``(owner, lineage)`` for the row that represents the
+    conversation. A delete of that row removes the whole lineage
+    (``hermes_state_mutation_guards.delete_targets``).
+
+    The representative is the latest reset segment that has messages, falling back to the latest
+    reset segment: a compression-exhaustion auto-reset mints an empty successor (the growth-loop
+    guard skips its transcript and no follow-up lands), and an empty head passes no listing's
+    message floor, hiding a conversation whose transcript is intact."""
     superseded, heads = set(), {}
     # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
     # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
@@ -110,9 +116,25 @@ def local_lineage_index(conn):
         marks = ','.join('?' * len(lineage))
         ended = dict(conn.execute(f'SELECT id,end_reason FROM sessions WHERE id IN ({marks})', lineage).fetchall())
         starts = [sid for i, sid in enumerate(lineage) if i == 0 or ended.get(lineage[i - 1]) == 'session_reset']
-        superseded.update(starts[:-1])
-        heads[starts[-1]] = (owner, lineage)
+        head = _lineage_head(conn, starts, lineage, marks)
+        superseded.update(sid for sid in starts if sid != head)
+        heads[head] = (owner, lineage)
     return superseded, heads
+
+
+def _lineage_head(conn, starts, lineage, marks):
+    """The reset segment that represents the conversation: the latest with messages, else the
+    latest. Message rows, not ``sessions.message_count``: the counter drifts (compaction folds),
+    a folded segment still holds a transcript, and an auto-reset successor holds none."""
+    if conn.execute('SELECT 1 FROM messages WHERE session_id=? LIMIT 1', (starts[-1],)).fetchone() is not None:
+        return starts[-1]
+    counts = dict(conn.execute(
+        f'SELECT session_id, COUNT(*) FROM messages WHERE session_id IN ({marks}) GROUP BY session_id',
+        lineage).fetchall())
+    for candidate in reversed(starts[:-1]):
+        if counts.get(candidate, 0) > 0:
+            return candidate
+    return starts[-1]
 
 
 def _lineage_version(conn):

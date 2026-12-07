@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from persistence import SessionId
 from persistence.authority.bindings import local_session_id
+from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
     END_REASON_SESSION_RESET,
@@ -66,6 +67,30 @@ def test_a_reset_lineage_is_listed_once_naming_every_segment(backend, scope_a):
     _reset(store, epoch, "r-1", "r-2", binding)
     for query in (SessionQuery(), SessionQuery(order=SessionOrder.LAST_ACTIVE), SessionQuery(project_compression_tips=False)):
         assert _listed(store, query) == {"r-2": (None, (owner, "r-1", "r-2"))}
+
+
+def test_an_empty_auto_reset_successor_leaves_the_conversation_to_the_last_segment_with_messages(backend, scope_a):
+    # CONTRACT: a compression-exhaustion auto-reset mints an empty successor; the representative is then the latest segment holding a transcript, so the listing keeps the conversation the empty head would otherwise hide behind the message floor.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-auto")
+    store.messages.append(owner, NewMessage(role="user", content="the question", timestamp=1796600000.0))
+    store.messages.append(owner, NewMessage(role="assistant", content="the answer", timestamp=1796600001.0))
+    _reset(store, epoch, owner, "auto-1", binding)
+    assert _listed(store) == {owner: (None, (owner, "auto-1"))}
+    assert _listed(store, SessionQuery(order=SessionOrder.LAST_ACTIVE)) == {owner: (None, (owner, "auto-1"))}
+
+
+def test_the_representative_is_the_latest_segment_with_messages_not_the_first(backend, scope_a):
+    # CONTRACT: with transcripts in earlier segments and an empty successor, the latest segment holding a transcript represents the conversation, not the creation segment and not the empty head.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-two")
+    store.messages.append(owner, NewMessage(role="user", content="first turn", timestamp=1796600010.0))
+    _reset(store, epoch, owner, "two-1", binding)
+    store.messages.append(SessionId("two-1"), NewMessage(role="user", content="second turn", timestamp=1796600011.0))
+    _reset(store, epoch, "two-1", "two-2", binding)
+    assert _listed(store) == {"two-1": (None, (owner, "two-1", "two-2"))}
 
 
 def test_a_listing_with_children_lists_every_segment_without_lineage_ids(backend, scope_a):
@@ -183,13 +208,24 @@ def test_a_deleted_lineage_leaves_no_row_naming_it(backend, scope_a):
 
 
 def test_a_receipt_naming_a_missing_segment(backend, scope_a):
-    # CONTRACT: a missing row has no end_reason, so the segment after it is no start; a missing latest start hides the earlier ones with nothing stamped.
+    # CONTRACT: missing rows have no end_reason, so the segment after them is not a start; with no transcript anywhere, the missing latest start stays the head and the earlier ones stay hidden.
     store = backend.open(scope_a)
     _ended_by_reset(store, "g-0", "h-0")
     store.sessions.create(NewSession(session_id=SessionId("h-2"), source="cli"))
     store.runtime.seed_local_receipt("g-0", {"session_id": "g-0", "lineage": ["g-0", "g-ghost"]})
     store.runtime.seed_local_receipt("h-0", {"session_id": "h-0", "lineage": ["h-0", "h-ghost", "h-2"]})
     assert _listed(store) == {"h-2": (None, ())}
+
+
+def test_a_missing_latest_start_does_not_hide_an_earlier_segment_holding_a_transcript(backend, scope_a):
+    # CONTRACT: when the latest start is missing but an earlier segment holds a transcript, the head falls back to that segment instead of hiding it.
+    store = backend.open(scope_a)
+    _ended_by_reset(store, "g-0", "h-0")
+    store.messages.append(SessionId("h-0"), NewMessage(role="user", content="kept", timestamp=1796600020.0))
+    store.sessions.create(NewSession(session_id=SessionId("h-2"), source="cli"))
+    store.runtime.seed_local_receipt("g-0", {"session_id": "g-0", "lineage": ["g-0", "g-ghost"]})
+    store.runtime.seed_local_receipt("h-0", {"session_id": "h-0", "lineage": ["h-0", "h-ghost", "h-2"]})
+    assert _listed(store) == {"h-0": (None, ("h-0", "h-ghost", "h-2")), "h-2": (None, ())}
 
 
 def test_receipts_with_a_non_string_segment_or_one_segment_map_nothing(backend, scope_a):

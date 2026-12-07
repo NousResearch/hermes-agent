@@ -224,9 +224,21 @@ class SessionListingMixin:
                     or not all(isinstance(sid, str) for sid in lineage)):
                 continue
             starts = [sid for i, sid in enumerate(lineage) if i == 0 or (table.get(lineage[i - 1]) or {}).get("end_reason") == "session_reset"]
-            superseded.update(starts[:-1])
-            heads[starts[-1]] = lineage
+            head = self._lineage_head(scope, starts)
+            superseded.update(sid for sid in starts if sid != head)
+            heads[head] = lineage
         return superseded, heads
+
+    def _lineage_head(self, scope: ProfileScope, starts: list[str]) -> str:
+        """The reset segment that represents the conversation: the latest with messages, else the
+        latest. Stored rows, not the counter: a folded segment still holds a transcript, while an
+        auto-reset successor holds none."""
+        transcripts = self._transcripts(scope)
+        for candidate in reversed(starts):
+            transcript = transcripts.get(candidate)
+            if transcript is not None and transcript.rows:
+                return candidate
+        return starts[-1]
 
     def _forward_chain(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], session_id: str) -> list[str]:
         """The compression chain from ``session_id`` forward to its live tip."""

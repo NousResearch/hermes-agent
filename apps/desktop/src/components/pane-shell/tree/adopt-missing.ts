@@ -14,10 +14,18 @@ export interface AdoptPaneHint {
   placement?: string
 }
 
-interface AdoptTarget {
+export interface AdoptTarget {
+  anchorPaneId?: string
   before?: null | string
   groupId: string
   pos: DropPosition
+}
+
+export interface ResolveAdoptTargetOptions {
+  defaultPlacement?: string
+  fallbackToAnyLeaf?: boolean
+  have?: ReadonlySet<string>
+  mainPaneId?: string
 }
 
 const edgeForPlacement = (placement?: string): DropPosition =>
@@ -47,7 +55,7 @@ function findSiblingTarget(
     const group = findGroupOfPane(next, sibling)
 
     if (allowsGroup(group, allowSessions)) {
-      return { groupId: group.id, pos: 'center' }
+      return { anchorPaneId: sibling, groupId: group.id, pos: 'center' }
     }
   }
 
@@ -76,7 +84,7 @@ function findDockTarget(
     return null
   }
 
-  return { before: dock.before ?? null, groupId: anchor.id, pos: dock.pos }
+  return { anchorPaneId: dock.pane, before: dock.before ?? null, groupId: anchor.id, pos: dock.pos }
 }
 
 function findPlacementTarget(
@@ -98,18 +106,28 @@ function findPlacementTarget(
     const group = findGroupOfPane(next, id)
 
     if (allowsGroup(group, allowSessions)) {
-      return { groupId: group.id, pos: 'center' }
+      return { anchorPaneId: id, groupId: group.id, pos: 'center' }
     }
   }
 
   return null
 }
 
-function findFallbackTarget(next: LayoutNode, placement: string | undefined, allowSessions: boolean): AdoptTarget | null {
-  const mainGroup = findGroupOfPane(next, 'workspace')
+function findFallbackTarget(
+  next: LayoutNode,
+  placement: string | undefined,
+  allowSessions: boolean,
+  mainPaneId: string | undefined,
+  fallbackToAnyLeaf: boolean
+): AdoptTarget | null {
+  const mainGroup = mainPaneId ? findGroupOfPane(next, mainPaneId) : null
 
-  if (mainGroup) {
-    return { groupId: mainGroup.id, pos: edgeForPlacement(placement) }
+  if (mainGroup && mainPaneId) {
+    return { anchorPaneId: mainPaneId, groupId: mainGroup.id, pos: edgeForPlacement(placement) }
+  }
+
+  if (!fallbackToAnyLeaf) {
+    return null
   }
 
   const sessionsGroupId = findGroupOfPane(next, 'sessions')?.id
@@ -119,11 +137,33 @@ function findFallbackTarget(next: LayoutNode, placement: string | undefined, all
   return targetId ? { groupId: targetId, pos: 'center' } : null
 }
 
+/** Shared target-selection policy for adopting a missing pane into `next`:
+ *  declared dock anchor → matching placement group → main/leaf fallback,
+ *  keeping non-left panes out of `sessions`. */
+export function resolveAdoptTarget(
+  next: LayoutNode,
+  paneId: string,
+  hintOf: (id: string) => AdoptPaneHint | undefined,
+  options: ResolveAdoptTargetOptions = {}
+): AdoptTarget | null {
+  const hint = hintOf(paneId)
+  const placement = hint?.placement ?? options.defaultPlacement
+  const allowSessions = placement === 'left'
+  const have = options.have ?? new Set(allPaneIds(next))
+
+  return (
+    findDockTarget(next, have, hint, allowSessions) ??
+    findPlacementTarget(next, paneId, placement, hintOf, allowSessions) ??
+    findFallbackTarget(next, placement, allowSessions, options.mainPaneId, options.fallbackToAnyLeaf ?? false)
+  )
+}
+
 export function adoptMissingPanesFromSource(
   target: LayoutNode,
   source: LayoutNode,
   hintOf: (paneId: string) => AdoptPaneHint | undefined,
-  skip?: ReadonlySet<string>
+  skip?: ReadonlySet<string>,
+  mainPaneId = 'workspace'
 ): LayoutNode {
   const have = new Set(allPaneIds(target))
   const missing = allPaneIds(source).filter(id => !have.has(id) && !skip?.has(id))
@@ -144,14 +184,10 @@ export function adoptMissingPanesFromSource(
       continue
     }
 
-    const hint = hintOf(paneId)
-    const placement = hint?.placement
-    const allowSessions = placement === 'left'
+    const allowSessions = hintOf(paneId)?.placement === 'left'
     const landing =
       findSiblingTarget(next, source, have, paneId, allowSessions) ??
-      findDockTarget(next, have, hint, allowSessions) ??
-      findPlacementTarget(next, paneId, placement, hintOf, allowSessions) ??
-      findFallbackTarget(next, placement, allowSessions)
+      resolveAdoptTarget(next, paneId, hintOf, { fallbackToAnyLeaf: true, have, mainPaneId })
 
     if (landing) {
       next = insertAtGroup(next, landing.groupId, paneId, landing.pos, landing.before ?? null, false) ?? next

@@ -113,11 +113,11 @@ export function GatewayMenuPanel({
     onOpenSystem()
   }
 
-  // Shared restart helper: never rejects and surfaces progress in the statusbar
-  // gateway indicator, so just fire and close.
+  // A restart drops every running turn on the machine, so the shared helper asks first (naming the
+  // machine); it never rejects and surfaces progress in the statusbar gateway indicator.
   const restart = () => {
     onClose()
-    void runGatewayRestart()
+    void runGatewayRestart(undefined, { confirm: true })
   }
 
   const reconnect = () => {

@@ -1,16 +1,25 @@
 import { externalUrlTarget, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
+import { createBrowserAmbientCue } from '@/lib/browser-ambient-cue'
 import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
+import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
 import { createBrowserCloudBridge } from '@/lib/browser-cloud'
+import { offerNousSignIn } from '@/lib/browser-cloud-open'
 import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
-import { onBrowserFocusSession, showBrowserNotification } from '@/lib/browser-notifications'
+import {
+  installBrowserNotifications,
+  onBrowserFocusSession,
+  showBrowserNotification
+} from '@/lib/browser-notifications'
+import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
 import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
 import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
@@ -18,13 +27,14 @@ import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
+import { onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
 import { windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
-import { tagRegistrySessionResponse } from '../../electron/profile-session-routing'
+import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
 
 /**
  * Install a capability-limited Desktop bridge when the real renderer is served
@@ -66,6 +76,11 @@ export function installBrowserDesktopBridge(): boolean {
     ? createBrowserSavedConnections({ api, bootstrap })
     : null
 
+  // Any relayed request the user made that meets a refused Nous login offers the one sign-in prompt.
+  if (relays) {
+    onCloudSignInRefused(offerNousSignIn)
+  }
+
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
@@ -95,6 +110,10 @@ export function installBrowserDesktopBridge(): boolean {
   // new chat read as two owners, which split one gateway's sessions into an unowned group and a
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor)
+    }
+
     const owner = request.connectionId || LOCAL_CONNECTION_ID
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
@@ -107,6 +126,12 @@ export function installBrowserDesktopBridge(): boolean {
 
   const objectUrls = new Set<string>()
   const previewUrls = new Set<string>()
+  const clientLogs = createBrowserClientLogs()
+  const previewWatch = createBrowserPreviewWatchBridge({
+    api: activeApi,
+    currentConnectionId: activeConnectionId,
+    currentProfile
+  })
 
   window.addEventListener(
     'beforeunload',
@@ -117,6 +142,27 @@ export function installBrowserDesktopBridge(): boolean {
     },
     { once: true }
   )
+
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.pause()
+
+      return
+    }
+
+    previewWatch.dispose()
+    window.removeEventListener('pagehide', onPageHide)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.resume()
+    }
+  }
+
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
 
   const openWindow = createBrowserWindowOpener({
     api,
@@ -153,12 +199,15 @@ export function installBrowserDesktopBridge(): boolean {
 
   const bridge: Window['hermesDesktop'] = {
     ...BROWSER_BRIDGE_STUBS,
+    ...clientLogs.bridge,
+    claimAmbientCue: createBrowserAmbientCue(bootstrap.basePath),
     cloud: createBrowserCloudBridge({ api, relays }),
     ...createBrowserClipboardBridge({ saveBuffer: uploads.saveImageBuffer }),
     ...createBrowserConnectionBridge({ api, bootstrap, relays }),
     ...(relays ? { connections: relays.connections } : {}),
     ...files,
-    ...createBrowserDesktopPluginsBridge({ api, files }),
+    ...previewWatch.bridge,
+    ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
     // This renderer is built from the serving checkout, so its version is the
@@ -192,20 +241,41 @@ export function installBrowserDesktopBridge(): boolean {
       }
     },
     openSessionWindow: async (sessionId, opts) => {
-      // A window boots on this page's gateway, which does not hold another gateway's chats.
-      if (opts?.connectionId && opts.connectionId !== LOCAL_CONNECTION_ID) {
-        return {
-          error: shellCopy({
-            classic: 'A chat on another gateway opens in this tab, not in a new window.',
-            redesign: 'A chat on another machine opens in this tab, not in a new window.'
-          }),
-          ok: false
+      const target = sessionWindowTarget(window.location.href, sessionId, opts)
+
+      if (!target) {
+        return { error: 'invalid_session_id', ok: false }
+      }
+
+      const connectionId = opts?.connectionId?.trim() || ''
+
+      if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
+        if (!relays) {
+          return {
+            error: shellCopy({
+              classic: 'A chat on another gateway opens in this tab, not in a new window.',
+              redesign: 'A chat on another machine opens in this tab, not in a new window.'
+            }),
+            ok: false
+          }
+        }
+
+        // Check the cached registry synchronously first so a warm click keeps
+        // its user gesture before window.open; fall back to a read when cold.
+        if (!relays.gateway(connectionId)) {
+          try {
+            await relays.gateways()
+          } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error), ok: false }
+          }
+        }
+
+        if (!relays.gateway(connectionId)) {
+          return { error: `No connection with id "${connectionId}"`, ok: false }
         }
       }
 
-      const target = sessionWindowTarget(window.location.href, sessionId, opts)
-
-      return target ? openWindow(target) : { error: 'invalid_session_id', ok: false }
+      return openWindow(target)
     },
     settings: createBrowserSettings({ basePath: () => browserFolderBasePath(activeConnectionId()), currentProfile }),
     requestMicrophoneAccess: async () => {
@@ -245,13 +315,20 @@ export function installBrowserDesktopBridge(): boolean {
         }
       }
     }),
-    ...createBrowserProfileBridge({ basePath: bootstrap.basePath, currentProfile, openWindow }),
+    ...createBrowserProfileBridge({
+      basePath: bootstrap.basePath,
+      bootstrap: activeBootstrap,
+      bootstrapFor: relays ? bootstrapFor : undefined,
+      currentProfile,
+      openWindow
+    }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)
   }
 
   window.hermesDesktop = bridge
   document.documentElement.dataset.hermesDesktopHost = 'browser'
+  installBrowserNotifications(bootstrap.basePath, currentProfile)
 
   return true
 }

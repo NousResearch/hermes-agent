@@ -1,6 +1,7 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantDesktopCommands } from './zh-hant_desktop_commands'
 import { zhHantSessionCommands } from './zh-hant_session_commands'
+import { zhHantUpdateWait } from './zh-hant_update_wait'
 
 export const zhHantBoot = {
   boot: {
@@ -191,6 +192,7 @@ export const zhHantBoot = {
     changeLogOther: '其他改進',
     changeLogFallbackLabel: '本次更新',
     changeLogFallbackItem: '改進與修復',
+    wait: zhHantUpdateWait,
     applyStatus: {
       preparing: '正在更新後端…',
       pulling: '後端更新中…',

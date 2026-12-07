@@ -64,6 +64,7 @@ import {
   formatResetClock,
   isOAuthReauthSurface,
   providerSettingsUrl,
+  resolveAuthErrorSurface,
   scheduledRetryDelayMs,
   type UsageLimitSuggestion
 } from '@/lib/error-surface'
@@ -97,6 +98,7 @@ import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
+import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 
@@ -625,11 +627,26 @@ const useErrorFailedAt = () =>
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-const SettingsLinkAction: FC<{ className: string; label: string; to: string }> = ({ className, label, to }) => {
+// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
+// settings scope last pointed at, so a key or account added here unblocks this chat.
+const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
+  className,
+  label,
+  scopeProfile,
+  to
+}) => {
   const navigate = useNavigate()
 
+  const open = () => {
+    if (scopeProfile) {
+      setSettingsScope(scopeProfile)
+    }
+
+    void navigate(to)
+  }
+
   return (
-    <button className={className} onClick={() => navigate(to)} type="button">
+    <button className={className} onClick={open} type="button">
       {label}
     </button>
   )
@@ -970,12 +987,13 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
   const { t } = useI18n()
   const copy = t.assistant.thread
   const errorText = useErrorText()
+  const effectiveSurface = resolveAuthErrorSurface(surface, errorText)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()
-  const { body, title } = errorCardText(copy, surface)
-  const severity = errorCardSeverity(surface)
+  const { body, title } = errorCardText(copy, effectiveSurface)
+  const severity = errorCardSeverity(effectiveSurface)
   // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
-  const diagnostics = errorCardShowsDiagnostics(surface)
+  const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
 
   return (
     <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
@@ -987,7 +1005,7 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
         </div>
       </div>
       <div className="aui-error-card-row">
-        <ErrorCardActionRow surface={surface} />
+        <ErrorCardActionRow surface={effectiveSurface} />
         {diagnostics && (
           <button
             aria-controls={detailsId}
@@ -1001,7 +1019,7 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
         )}
       </div>
       {diagnostics && (
-        <ErrorDetailsBlock errorText={errorText} hidden={!detailsOpen} id={detailsId} surface={surface} />
+        <ErrorDetailsBlock errorText={errorText} hidden={!detailsOpen} id={detailsId} surface={effectiveSurface} />
       )}
       {severity === 'degraded' && onDismiss && (
         <button aria-label={copy.dismissError} className="aui-error-card-close" onClick={onDismiss} type="button">
@@ -1089,9 +1107,9 @@ const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
 interface ErrorActionContext {
   className: string
   copy: Translations['assistant']['thread']
-  gatewayProfile: string | null | undefined
   inRouter: boolean
   link: boolean
+  ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
   surface?: ErrorSurface
   target: ComposerTarget
@@ -1170,24 +1188,41 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   ),
   retry_at_reset: ({ className, surface }) =>
     surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
-  update_api_key: ({ className, copy, inRouter, surface }) =>
+  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
     inRouter ? (
-      <SettingsLinkAction className={className} label={copy.errorUpdateApiKey} to={updateApiKeyRoute(surface)} />
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorUpdateApiKey}
+        scopeProfile={ownerProfile}
+        to={updateApiKeyRoute(surface)}
+      />
     ) : null,
-  sign_in_again: ({ className, copy, gatewayProfile, surface }) => {
+  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
     if (!isOAuthReauthSurface(surface)) {
       return null
     }
 
-    const key = normalizeProfileKey(gatewayProfile)
+    const key = normalizeProfileKey(ownerProfile)
+    const profile = key === 'default' ? undefined : key
+    const scope =
+      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
 
     return textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, key === 'default' ? undefined : key),
+      () => startManualProviderOAuth(surface.provider, scope),
       copy.errorSignInAgain(surface.providerLabel || surface.provider)
     )
   },
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorConnectProvider}
+        scopeProfile={ownerProfile}
+        to={`${SETTINGS_ROUTE}?tab=providers`}
+      />
+    ) : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>
@@ -1247,8 +1282,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { target } = useComposerScope()
-  const gatewayProfile = useStore($activeGatewayProfile)
+  const { connectionId: ownerConnectionId, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const link = variant === 'link'
 
@@ -1257,9 +1291,9 @@ const ErrorActionControl: FC<{
     // the optional second one is `ghost`.
     className: link ? 'aui-error-btn aui-error-btn-ghost' : 'aui-error-btn aui-error-btn-secondary',
     copy: t.assistant.thread,
-    gatewayProfile,
     inRouter,
     link,
+    ownerConnectionId,
     ownerProfile,
     surface,
     target

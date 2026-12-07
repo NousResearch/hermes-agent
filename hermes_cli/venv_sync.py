@@ -7,6 +7,7 @@ remain build-owned. ``--check`` is passive and never provisions tools.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import subprocess
@@ -371,7 +372,10 @@ def unbootable_launch_exit_code(project_root: Path) -> int:
     the answer, so a supervised launch exits EX_CONFIG: systemd, s6 and the Windows task park it
     instead of restarting it forever (#163855). launchd still restarts it, as it did on 1.
     """
-    from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
+    # v0.23.6 processes cache hermes_constants at boot before GATEWAY_FATAL_CONFIG_EXIT_CODE moved there.
+    fatal_exit_code = getattr(
+        importlib.import_module("hermes_constants"), "GATEWAY_FATAL_CONFIG_EXIT_CODE", 78
+    )
 
     may_retry, attempts, _backoff = completion_retry_state(project_root)
     if not _supervised_child() or may_retry or attempts < COMPLETION_RETRY_MAX_ATTEMPTS:
@@ -380,7 +384,7 @@ def unbootable_launch_exit_code(project_root: Path) -> int:
 
     print("hermes: stopping this service until the update is finished: run `hermes update` "
           "(or `hermes pm repair`) from a shell, then start it again", file=sys.stderr, flush=True)
-    return GATEWAY_FATAL_CONFIG_EXIT_CODE
+    return fatal_exit_code
 
 
 def clear_completion(root: Path) -> None:

@@ -7,6 +7,9 @@ Wire shapes stay the store's: ``TranscriptRow.as_wire_row()`` is the stored row 
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
@@ -66,6 +69,8 @@ __all__ = [
     "SessionTimeline",
     "TimelineEntry",
     "ToolCallUids",
+    "TranscriptCursor",
+    "TranscriptPage",
     "TranscriptRead",
     "TranscriptRow",
     "TranscriptView",
@@ -868,11 +873,118 @@ class UserTurnRewind:
     turns_undone: int
 
 
+_CURSOR_VERSION = "m1"
+_CURSOR_MAX_CHARS = 512
+_CURSOR_MAX_INT = 2**63
+_CURSOR_LINEAGE_TAG_LEN = 32
+_HEX_LOWER = frozenset("0123456789abcdef")
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptCursor:
+    """Opaque backward keyset cursor pointing to the oldest row of a previously returned page.
+
+    ``position`` is the page's monotonic ordering key (``display_order`` for single-segment
+    ``DISPLAY`` reads, logical first visible row id for multi-segment lineage reads, or row
+    ``id`` for plain reads). ``durable_id`` is the message's first durable row id (a removed
+    original's included), which survives in-place compaction and multi-segment rotation.
+    ``lineage_tag`` is a fixed-size SHA-256 tag of the lineage root so arbitrarily long session
+    IDs stay well below ``_CURSOR_MAX_CHARS`` while still rejecting cross-session cursors.
+    """
+
+    position: int
+    durable_id: MessageId
+    lineage_tag: str
+    view: TranscriptView = TranscriptView.DISPLAY
+
+    @staticmethod
+    def lineage_tag_for(session_id: str | SessionId) -> str:
+        return hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:_CURSOR_LINEAGE_TAG_LEN]
+
+    @classmethod
+    def for_lineage(
+        cls,
+        *,
+        position: int,
+        durable_id: MessageId,
+        view: TranscriptView,
+        lineage_root: SessionId | str,
+    ) -> TranscriptCursor:
+        return cls(
+            position=position,
+            durable_id=durable_id,
+            view=view,
+            lineage_tag=cls.lineage_tag_for(lineage_root),
+        )
+
+    def matches_lineage(self, session_ids: Sequence[str | SessionId]) -> bool:
+        return any(self.lineage_tag == self.lineage_tag_for(sid) for sid in session_ids)
+
+    def __post_init__(self) -> None:
+        if type(self.position) is not int or not (1 <= self.position < _CURSOR_MAX_INT):
+            raise ValueError("TranscriptCursor.position must be a positive int")
+        if type(int(self.durable_id)) is not int or not (1 <= int(self.durable_id) < _CURSOR_MAX_INT):
+            raise ValueError("TranscriptCursor.durable_id must be a positive int")
+        if not isinstance(self.view, TranscriptView):
+            raise ValueError("TranscriptCursor.view must be a TranscriptView")
+        if (
+            not isinstance(self.lineage_tag, str)
+            or len(self.lineage_tag) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in self.lineage_tag)
+        ):
+            raise ValueError("TranscriptCursor.lineage_tag must be a 32-char lowercase hex tag")
+
+    def encode(self) -> str:
+        payload = [
+            _CURSOR_VERSION,
+            self.position,
+            int(self.durable_id),
+            self.view.value,
+            self.lineage_tag,
+        ]
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @classmethod
+    def decode(cls, token: str) -> TranscriptCursor:
+        if not isinstance(token, str) or not token or len(token) > _CURSOR_MAX_CHARS:
+            raise ValueError("invalid transcript cursor")
+        try:
+            padded = token + "=" * (-len(token) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        except (ValueError, UnicodeError, binascii.Error):
+            raise ValueError("invalid transcript cursor") from None
+        if not isinstance(payload, list) or len(payload) != 5 or payload[0] != _CURSOR_VERSION:
+            raise ValueError("invalid transcript cursor")
+        _, position, durable_id, view_raw, tag_raw = payload
+        if type(position) is not int or type(durable_id) is not int:
+            raise ValueError("invalid transcript cursor")
+        if not isinstance(view_raw, str):
+            raise ValueError("invalid transcript cursor")
+        try:
+            view = TranscriptView(view_raw)
+        except ValueError:
+            raise ValueError("invalid transcript cursor") from None
+        if (
+            not isinstance(tag_raw, str)
+            or len(tag_raw) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in tag_raw)
+        ):
+            raise ValueError("invalid transcript cursor")
+        return cls(
+            position=position,
+            durable_id=MessageId(durable_id),
+            view=view,
+            lineage_tag=tag_raw,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class TranscriptRead:
-    """What ``read_transcript`` reads: the ``view``, a page (``limit`` ``None`` reads to the end, ``offset`` skips, ``latest`` pages back from the newest end and still returns chronological order), keyset paging after ``after_id``, and ``include_lineage`` to read the compression lineage root to tip.
+    """What ``read_transcript`` / ``read_transcript_page`` reads: the ``view``, a page (``limit`` ``None`` reads to the end, ``offset`` skips, ``latest`` pages back from the newest end and still returns chronological order), keyset paging after ``after_id`` or backward before ``before_cursor``, and ``include_lineage`` to read the compression lineage root to tip.
 
     ``after_id`` combines with neither ``latest`` or ``offset``, nor the ``DISPLAY`` view, nor ``include_lineage``.
+    ``before_cursor`` requires ``latest=True``, matching ``view``, and zero ``offset`` / no ``after_id``.
     ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
     structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
     """
@@ -882,6 +994,7 @@ class TranscriptRead:
     offset: int = 0
     latest: bool = False
     after_id: Optional[MessageId] = None
+    before_cursor: Optional[TranscriptCursor] = None
     include_lineage: bool = False
     tool_preview_chars: Optional[int] = None
     extra_whole_tool_names: frozenset[str] = frozenset()
@@ -893,6 +1006,17 @@ class TranscriptRead:
             raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
         if self.after_id is not None and self.include_lineage:
             raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
+        if self.before_cursor is not None:
+            if not isinstance(self.before_cursor, TranscriptCursor):
+                raise ValueError("before_cursor must be a TranscriptCursor or None")
+            if self.offset:
+                raise ValueError("before_cursor is incompatible with offset paging")
+            if self.after_id is not None:
+                raise ValueError("before_cursor is incompatible with after_id paging")
+            if not self.latest:
+                raise ValueError("before_cursor requires latest=True")
+            if self.before_cursor.view is not self.view:
+                raise ValueError("before_cursor view does not match TranscriptRead.view")
         if self.tool_preview_chars is not None and (type(self.tool_preview_chars) is not int or self.tool_preview_chars <= 0):
             raise ValueError("tool_preview_chars must be a positive int or None")
 
@@ -968,6 +1092,15 @@ class TranscriptRow:
             if self.content_chars is not None:
                 out["content_chars"] = self.content_chars
         return out
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptPage:
+    """One bounded chronological page of stored transcript rows with backward keyset cursor metadata."""
+
+    rows: tuple[TranscriptRow, ...]
+    has_more: bool
+    next_cursor: Optional[TranscriptCursor] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1136,6 +1269,10 @@ class MessageRepository(Protocol):
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
         """The stored rows ``request`` selects, chronological; ``DISPLAY`` pages logical messages (one per display identity, the live row preferred, then the newest)."""
+        ...
+
+    def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
+        """One chronological page selected by ``request``, plus ``has_more`` and (for ``latest`` reads with older rows remaining) a backward ``next_cursor``."""
         ...
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:

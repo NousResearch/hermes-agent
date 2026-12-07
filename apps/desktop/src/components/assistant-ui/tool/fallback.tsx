@@ -300,13 +300,13 @@ function leadingStatus(isPending: boolean, status: ToolStatus): ToolStatus | und
 
 function SearchResultsList({ hits }: { hits: SearchResultRow[] }) {
   return (
-    <ol className="m-0 grid list-none gap-2.5 p-0">
+    <ol className="m-0 grid grid-cols-1 min-w-0 list-none gap-2.5 p-0">
       {hits.map((hit, index) => {
         const key = `${hit.url || hit.title}-${index}`
         const trimmedTitle = hit.title.trim()
 
         return (
-          <li className="grid min-w-0 gap-0.5" key={key}>
+          <li className="grid grid-cols-1 min-w-0 gap-0.5" key={key}>
             {hit.url ? (
               <PrettyLink
                 className={cn(SEARCH_HIT_TITLE_CLASS, 'block max-w-full')}
@@ -951,7 +951,7 @@ function ToolEntryBody({
 
   return (
     <div
-      className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
+      className="relative grid grid-cols-1 w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
       data-slot="tool-entry-body"
     >
       {hasCopyableOutput && (
@@ -1121,7 +1121,7 @@ function ToolRunHeader({
 
   if (portal) {
     return (
-      <div data-conversation-scaffold="" data-tool-summary="">
+      <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
         <button
           aria-expanded={onToggle ? open : undefined}
           className="tool-summary-btn"
@@ -1159,7 +1159,7 @@ function ToolRunHeader({
   }
 
   return (
-    <div data-conversation-scaffold="" data-tool-summary="">
+    <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
         caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
         caretEase={TOOL_DRAWER_HEIGHT_EASE}
@@ -1388,7 +1388,8 @@ function ToolRunFrame({
     <motion.div
       animate={{ height: collapsed ? 0 : 'auto' }}
       aria-hidden={collapsed || undefined}
-      className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+      // `grid-cols-1` pins `minmax(0, 1fr)` so nowrap summaries and `overflow: clip` tickers cannot blow out an implicit `auto` track.
+      className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
       data-slot="tool-block"
       data-tool-count={count}
       data-tool-group=""
@@ -1413,7 +1414,7 @@ function ToolRunFrame({
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
       <ToolDrawerBody focusRef={toggleRef} instant={instantClose} open={expanded}>
-        <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
           {children}
         </div>
       </ToolDrawerBody>

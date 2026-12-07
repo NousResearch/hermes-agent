@@ -21,6 +21,7 @@ import { jaModelSettings } from './ja_model_settings'
 import { jaNotices } from './ja_notices'
 import { jaNotifications } from './ja_notifications'
 import { jaOnboarding } from './ja_onboarding'
+import { jaPersonalities } from './ja_personalities'
 import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
@@ -29,10 +30,34 @@ import { jaProjects } from './ja_projects'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
+import { jaUpdateWait } from './ja_update_wait'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  githubPrLink: {
+    stateMerged: 'マージ済み',
+    stateOpen: 'オープン',
+    stateDraft: 'ドラフト',
+    stateClosed: 'クローズ',
+    branch: 'ブランチ',
+    privateRepo: 'プライベートリポジトリ'
+  },
+  linearIssueLink: {
+    stateTriage: 'トリアージ',
+    stateBacklog: 'バックログ',
+    stateUnstarted: '未着手',
+    stateStarted: '進行中',
+    stateCompleted: '完了',
+    stateCanceled: 'キャンセル',
+    priorityUrgent: '緊急',
+    priorityHigh: '高',
+    priorityMedium: '中',
+    priorityLow: '低',
+    priority: '優先度',
+    assignee: '担当者',
+    labels: 'ラベル'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
     actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }
@@ -96,6 +121,11 @@ export const jaOverrides = {
     tryHint: term => `「${term}」を試す`,
     on: 'オン',
     off: 'オフ'
+  },
+
+  chatAgentChip: {
+    hideAgentName: 'エージェント名を隠す',
+    showAgentName: 'エージェント名を表示'
   },
 
   fileMenu: {
@@ -273,7 +303,13 @@ export const jaOverrides = {
   },
 
   settings: {
+    connections: {
+      updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
+      updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
+      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'
+    },
     memoryLayers: jaMemoryLayers,
+    personalities: jaPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {
@@ -1684,6 +1720,18 @@ export const jaOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '設定済み', notSetUp: '未設定' },
+    manage: '管理',
+    setUp: '設定',
+    filter: 'フィルター',
+    filterShow: '表示',
+    clearSearch: '検索をクリア',
+    waitingChip: count => `${count} 件待機中`,
+    turnOn: name => `${name} をオンにする`,
+    noChanges: '保存する変更はありません',
+    emptyTitle: 'メッセージングプラットフォームが見つかりません',
+    emptyQuery: query => `「${query}」に一致するプラットフォームはありません。`,
+    emptyBody: '別の検索語またはフィルターをお試しください。',
     catalog: {
       sectionTitle: 'インストール可能',
       badges: { official: '公式', verified: '検証済み' },
@@ -1737,6 +1785,9 @@ export const jaOverrides = {
       linkedAccounts: 'リンク済みアカウント',
       unlink: 'リンク解除',
       unlinkFailed: 'アカウントのリンクを解除できませんでした',
+      unlinkConfirmTitle: 'このアカウントのリンクを解除しますか？',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} は再度リンクするまで ${platform} で Hermes にメッセージを送れなくなります。`,
       stepOpen: (platform: string) => `1. スマートフォンでコードを読み取るか、${platform} でボットを開きます。`,
       stepSend: '2. リンクしたいアカウントから、ボットに次のメッセージを送ります:',
       open: (platform: string) => `${platform} を開く`,
@@ -1806,6 +1857,9 @@ export const jaOverrides = {
     replaceValue: '現在の値を置き換え',
     openDocs: 'ドキュメントを開く',
     clearField: key => `${key} をクリア`,
+    clearConfirmTitle: key => `${key} をクリアしますか？`,
+    clearConfirmDesc: platform =>
+      `${platform} からこの保存済みの値が削除されます。元に戻すには再度貼り付けてください。`,
     addListEntry: '追加',
     removeListEntry: '削除',
     listEntryPlaceholder: 'ID を入力',
@@ -2346,6 +2400,7 @@ export const jaOverrides = {
     showMoreIn: (count, label) => `${label} でさらに ${count} 件を表示`,
     loading: '読み込み中…',
     loadMore: 'さらに読み込む',
+    loadOlder: '過去のチャットを読み込む',
     loadCount: step => `さらに ${step} 件を読み込む`,
     messageCount: count => `${count} 件のメッセージ`,
     toolCallCount: count => `${count} 件のツール呼び出し`,
@@ -2358,11 +2413,14 @@ export const jaOverrides = {
       copyId: 'ID をコピー',
       export: 'エクスポート',
       branchFrom: '分岐',
+      branchTag: branch => `ブランチ ${branch}`,
       rename: '名前を変更…',
       archive: 'アーカイブ',
       unarchive: 'アーカイブを解除',
       newWindow: '新しいウィンドウ',
       openInTerminal: 'ターミナルで開く',
+      alreadyOpen: 'すでに開いています',
+      openInNewTabAlreadyOpen: '新しいタブで開く、利用できません、すでに開いています',
       copyIdFailed: 'セッション ID をコピーできませんでした',
 
       sessionActions: 'セッションアクション',
@@ -2650,6 +2708,8 @@ export const jaOverrides = {
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',
     background: count => `バックグラウンド ${count} 件`,
+    backgroundTask: 'バックグラウンドタスク',
+    subagent: 'サブエージェント',
     goalActive: '目標進行中',
     goalBlocked: '目標がブロックされています',
     goalDone: '目標達成',
@@ -2797,6 +2857,10 @@ export const jaOverrides = {
       branchOffFrom: base => `${base} から新しいブランチ`,
       switchTo: branch => `${branch} に切り替え`,
       switchFailed: branch => `${branch} に切り替えできませんでした`,
+      branchInFolder: (branch, folder) => `${folder} でチェックアウト中の ${branch}`,
+      sessionBranches: count => `${count} 個のブランチ`,
+      sessionBranchesTitle: 'このチャットが作業中のブランチ',
+      mainLane: 'このチャット',
       worktrees: 'ワークツリー'
     }
   },
@@ -2902,6 +2966,7 @@ export const jaOverrides = {
     changeLogOther: 'その他の改善',
     changeLogFallbackLabel: '今回の更新',
     changeLogFallbackItem: '改善と修正',
+    wait: jaUpdateWait,
     applyStatus: {
       preparing: 'バックエンドを更新しています…',
       pulling: 'バックエンドを更新中…',
@@ -3119,6 +3184,16 @@ export const jaOverrides = {
       viewAllLogs: 'すべてのログを見る →',
       messagingPlatforms: 'メッセージングプラットフォーム',
       machineStatus: (machine, status) => `${machine} の状態: ${status}`,
+
+      address: 'アドレス',
+      deviceActions: device => `${device} のデバイス詳細と操作`,
+      expandAgentsFor: device => `${device} のエージェントを展開`,
+      collapseAgentsFor: device => `${device} のエージェントを折りたたむ`,
+      openInSettings: '設定で開く',
+      ordering: '並び順',
+      troubleshootConnection: '接続のトラブルシューティング',
+      viewActivity: 'アクティビティを表示',
+      reconnectDevice: 'このデバイスに再接続',
       checkAgain: '再確認',
       switchToMachine: 'このゲートウェイに切り替える',
       machineSettings: 'ゲートウェイ',
@@ -3591,6 +3666,7 @@ export const jaOverrides = {
       errorRetryScheduledCancel: 'キャンセル',
       errorStartNewSession: '新しいセッションを開始',
       errorSwitchProvider: 'プロバイダーを切り替え',
+      errorConnectProvider: '別のプロバイダーを使う',
       errorSignInAgain: provider => `${provider} に再度サインイン`,
       errorOauthExpired: provider =>
         `${provider} のサインインが期限切れか取り消されました。続けるには再度サインインしてください。`,
@@ -3830,6 +3906,7 @@ export const jaOverrides = {
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
     stopFailed: '停止に失敗しました',
+    stopRetry: '再試行',
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',

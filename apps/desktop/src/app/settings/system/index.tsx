@@ -150,7 +150,7 @@ function SystemStatusSection() {
   )
   const restart = () => {
     setRestarting(true)
-    void runGatewayRestart().finally(() => setRestarting(false))
+    void runGatewayRestart(undefined, { confirm: true }).finally(() => setRestarting(false))
   }
 
   return (

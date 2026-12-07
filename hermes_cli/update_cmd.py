@@ -1750,6 +1750,11 @@ def _finish_already_up_to_date(
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
+    if refused := _commit.claim_no_move_commit_or_refuse():
+        print(f"✗ {refused}.")
+        _record_stop("commit_point_refused")
+        _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
+        sys.exit(1)
     _complete_source_update(completion_request)
 
 

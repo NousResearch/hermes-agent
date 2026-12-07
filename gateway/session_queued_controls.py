@@ -32,8 +32,10 @@ _UNREAD = object()
 
 
 def handlers(connection):
+    from gateway.session_queue_hold import resume_queue
     return {'prompt.steer_queued': partial(steer_queued, connection),
-            'prompt.replace_queued': partial(replace_queued, connection)}
+            'prompt.replace_queued': partial(replace_queued, connection),
+            'prompt.resume_queue': partial(resume_queue, connection)}
 
 
 def _interactive(authority, session_id):
@@ -237,6 +239,8 @@ async def replace_queued(connection, ref, params):
         if 'replace' not in queued_controls(authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
+        from gateway.session_queue_hold import inherit
+        inherit(authority, ref, row['request_id'], request.request_id)  # an edit of a held row stays held
     elif (receipt.status, receipt.outcome) != ('terminal', 'cancelled'):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:

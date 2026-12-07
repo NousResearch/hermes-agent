@@ -442,25 +442,36 @@ def observe_api_controls(admitted, sink):
         return
     events = live.event_stream
 
+    seen_requests: set[str] = set()
+
     def observer(frame):
         params = frame['params']
         if params.get('admission_id') == row['admission_id'] and params.get('type') in _CONTROL_EVENTS:
-            sink(params['type'], params.get('payload') or {})
-    def read():
-        return admission_row(authority_persistence(authority).admissions.get(admission_id=row['admission_id'])) or row
+            payload = params.get('payload') or {}
+            if params['type'].endswith('.request') and payload.get('prompt_id'):
+                seen_requests.add(payload['prompt_id'])
+            sink(params['type'], payload)
 
-    def observe(current):
-        # Under the event lock, with the status read before it (no storage I/O under that lock): a turn
-        # that starts after the read publishes a durable frame, so ``read_then_lock`` reads it again.
+    # Register live observer first (under events.lock, zero storage I/O), read admission status outside
+    # the lock, then replay any already-open prompt not yet delivered live: unrelated tool frames
+    # cannot invalidate setup or block scheduling an already-admitted turn.
+    with events.lock:
         events.observers.add(observer)
-        if current['status'] == 'started':
-            for prompt in live.controls.snapshot(ref.session_id, current['generation']):
-                sink(prompt['kind'] + '.request', prompt)
-    from gateway.session_events import Overtaken
     try:
-        events.read_then_lock(read, observe)
-    except Overtaken:
-        raise AuthorityRefusal('storage_unavailable') from None
+        current = admission_row(authority_persistence(authority).admissions.get(admission_id=row['admission_id'])) or row
+        if current['status'] == 'started':
+            with events.lock:
+                for prompt in live.controls.snapshot(ref.session_id, current['generation']):
+                    pid = prompt.get('prompt_id')
+                    if pid and pid in seen_requests:
+                        continue
+                    if pid:
+                        seen_requests.add(pid)
+                    sink(prompt['kind'] + '.request', prompt)
+    except BaseException:
+        with events.lock:
+            events.observers.discard(observer)
+        raise
     try:
         yield
     finally:

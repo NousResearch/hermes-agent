@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import * as sessionsApi from '@/api/sessions'
 import * as iaMetrics from '@/store/ia-metrics'
-import { $sessionPinWriteIntent } from '@/store/session-pin-sync'
+import { $pinnedSessionIds } from '@/store/layout'
+import { $sessionPinWriteIntent, resetSessionPinMirror } from '@/store/session-pin-sync'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -15,6 +16,9 @@ const row = makeSessionInfo({ id: 'chat', connection_id: 'gateway-a', profile: '
 afterEach(() => {
   cleanup()
   $simplifiedPinnedRows.set(new Map())
+  // A settled write records module-global pin-sync state.
+  $pinnedSessionIds.set([])
+  resetSessionPinMirror()
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -73,6 +77,27 @@ it('keeps a rapid unpin from being undone by a late pin page and expires the wri
   expect(simplifiedPins([{ ...row, pinned: true }], ['chat'], new Set(['chat']), result.current.value)).toEqual([])
   act(() => vi.advanceTimersByTime(10_000))
   expect(result.current.value(row)).toBeUndefined()
+})
+
+it('drops the local pin id of a chat it unpins, but keeps it when the write fails', async () => {
+  const local = makeSessionInfo({ id: 'older', pinned: true })
+  const write = vi
+    .spyOn(sessionsApi, 'mutateSessionHttp')
+    .mockRejectedValueOnce(new Error('write failed'))
+    .mockResolvedValue({ ok: true })
+  $pinnedSessionIds.set(['older'])
+  const { result } = renderHook(() => useSimplifiedPinWrites(null, vi.fn()))
+
+  await act(async () => {
+    await expect(result.current.setPinned(local, false)).rejects.toThrow('write failed')
+  })
+  expect($pinnedSessionIds.get()).toEqual(['older'])
+
+  await act(async () => {
+    await result.current.setPinned(local, false)
+  })
+  expect(write).toHaveBeenCalledTimes(2)
+  expect($pinnedSessionIds.get()).toEqual([])
 })
 
 it('rolls back a rejected write and permits retry', async () => {

@@ -77,7 +77,29 @@ export const IA_ACTIONS = {
   // put away.
   developer_view: ['offered', 'previewed', 'accepted', 'declined'],
   // A ⌘K query that is one of the classic words, by word (never the query itself).
-  alias_search: ['sessions', 'profiles', 'artifacts', 'cron', 'gateways']
+  alias_search: ['sessions', 'profiles', 'artifacts', 'cron', 'gateways'],
+  // The free tier's sign-in dialog: shown, how it was started (the backend's timed offer, or a Sign in
+  // button), signed in, or the closed reason it failed.
+  sign_in: [
+    'shown',
+    'from_offer',
+    'from_button',
+    'completed',
+    'failed_busy',
+    'failed_error',
+    'failed_timed_out',
+    'failed_unavailable',
+    'failed_unreachable'
+  ],
+  // A newcomer's first result: this window could first run a message, their first message, the first
+  // chat a task of theirs finished in, and the first routine result to reach an empty Inbox.
+  first_result: ['instance_ready', 'message', 'task_finished', 'proactive'],
+  // The first routine saved where there were none, and the first skill Hermes saved for them.
+  sticking: ['first_routine', 'first_skill'],
+  // The desktop update: its toast offered or opened (its ✕ is already `notice_dismissed` friction),
+  // then each machine's apply started, finished, left to a manual step, or failed; and a Webapp tab's
+  // newer build offered, refreshed or put away.
+  update: ['offered', 'opened', 'started', 'finished', 'manual', 'failed', 'web_offered', 'web_refresh', 'web_later']
 } as const
 
 export const IA_AREAS = [

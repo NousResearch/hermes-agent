@@ -47,6 +47,7 @@ import {
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
   popOutBrowserTab,
@@ -289,7 +290,10 @@ export function watchPreviewTiles(): void {
   // so the pane set is already synced when this runs.
   $visiblePreviewTabs.listen(() => {
     rehome()
-    reveal()
+
+    if (!isSilentPreviewTabUpdate()) {
+      reveal()
+    }
   })
   $previewReveal.listen(request => {
     if (!request || !$portalShell.get() || !targetFor(request.id)) {

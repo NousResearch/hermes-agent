@@ -7,6 +7,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $portalAgentOrderByMachine, $portalMachineOrder } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
+import { setConnection } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
@@ -33,6 +34,7 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
   $portalMachineOrder.set([])
   $portalAgentOrderByMachine.set({})
+  setConnection(null)
 })
 
 it('keeps the serving machine label stable while the roster loads its raw address', () => {
@@ -198,4 +200,98 @@ it('still shows the backend’s title when this window has no local record', () 
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents[0].label).toBe('Concierge')
+})
+
+it('HADESK-439: keeps the active remote connection as owner when apiRequestScope transiently clears to null', () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'remote-1', kind: 'remote', label: 'Homelab' }
+    ],
+    launchMode: 'last-used',
+    primary: 'local',
+    version: 2
+  } as unknown as NonNullable<typeof $connectionsRegistry.value>)
+  $fleetRoster.set({
+    agents: [
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: 'Homelab',
+        handle: 'default',
+        profile: 'default'
+      }
+    ],
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', error: 'connect-on-demand', kind: 'local', label: 'This device', reachable: false },
+      { connectionId: 'remote-1', kind: 'remote', label: 'Homelab', reachable: true }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  setConnection({
+    baseUrl: 'https://homelab.example',
+    connectionId: 'remote-1',
+    isFullscreen: false,
+    mode: 'remote'
+  } as never)
+  $apiRequestScope.set({ connectionId: 'remote-1', profile: 'default' })
+
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+  expect(result.current.owner).toBe('remote-1')
+  expect(result.current.agents.map(a => a.connectionId)).toEqual(['remote-1'])
+
+  // A transient apiRequestScope reset must prefer $activeConnectionId ('remote-1') over
+  // roster.primaryConnectionId ('local'), never popping a phantom "This device" group in.
+  act(() => $apiRequestScope.set({ connectionId: null, profile: 'default' }))
+
+  expect(result.current.owner).toBe('remote-1')
+  expect(result.current.agents.map(a => a.connectionId)).toEqual(['remote-1'])
+  unmount()
+})
+
+it('HADESK-439: merges local profiles with roster local agents even before owner resolves from null', () => {
+  $apiRequestScope.set({ connectionId: null, profile: null })
+  $connectionsRegistry.set(null)
+  $fleetRoster.set({
+    agents: [
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        handle: 'default',
+        profile: 'default'
+      }
+    ],
+    sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents).toHaveLength(1)
+  expect(result.current.agents[0].connectionId).toBe('local')
+  unmount()
+})
+
+it('HADESK-439: preserves distinct listed rows when a roster alias targets the same backend profile', () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $fleetRoster.set({
+    agents: [
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        handle: 'research',
+        profile: 'research',
+        targetProfile: 'default'
+      }
+    ],
+    sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.map(a => a.profile)).toEqual(['default', 'research'])
+  unmount()
 })

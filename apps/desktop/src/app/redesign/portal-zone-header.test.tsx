@@ -7,10 +7,10 @@ import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
-import { group } from '@/components/pane-shell/tree/model'
+import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
@@ -19,11 +19,13 @@ import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { $widthClass } from './breakpoints'
 import { PageStickyBar } from './page-header'
 import { usePortalZoneHeader } from './portal-conversation-header'
+import { classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
@@ -81,6 +83,13 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
     expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+
+    // The strip is window-drag chrome (tabs and tools carve themselves out); the tablist keeps
+    // inheriting that region so the bar's empty space, gaps and vertical padding move the window.
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    expect(strip.getAttribute('data-window-drag')).toBe('')
+    expect(strip.style.cursor).toBe('')
+    expect(screen.getByRole('tablist').className).not.toContain('[-webkit-app-region:no-drag]')
   } finally {
     dispose()
   }
@@ -97,7 +106,16 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    // The floating band is the window's drag strip; its chip and toggles stay interactive.
+    const wrap = container.querySelector<HTMLElement>('[data-slot="portal-simple-panel-toggle"]')!
+    expect(wrap.getAttribute('data-window-drag')).toBe('')
+    expect(
+      wrap.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!.className
+    ).toContain('[-webkit-app-region:no-drag]')
+    for (const toggle of wrap.querySelectorAll('.portal-simple-panel-toggle')) {
+      expect(toggle.className).toContain('[-webkit-app-region:no-drag]')
+    }
   } finally {
     dispose()
   }
@@ -166,11 +184,11 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   try {
     renderZone()
     act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
     act(() => setInterfaceMode('advanced'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
   } finally {
     dispose()
   }
@@ -615,6 +633,134 @@ it('marks Simple mode chat zone with data-window-end only when it touches the ri
     expect(zone.dataset.windowEnd).toBeUndefined()
     expect(wrap.parentElement).toBe(zone)
   } finally {
+    dispose()
+  }
+})
+
+it('updates a mounted non-fixed zone strip live when tabStripDefault changes', () => {
+  const dispose = panes()
+  const disposeSecond = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'test-tool-2',
+    render: () => null,
+    title: 'Tool 2'
+  })
+  const originalDefault = $tabStripDefault.get()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    act(() => setTabStripDefault('auto'))
+    const { container } = renderZone(group(['test-tool', 'test-tool-2'], { active: 'test-tool', id: 'dock' }))
+
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+    act(() => setTabStripDefault('never'))
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+    act(() => setTabStripDefault('always'))
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    act(() => setTabStripDefault(originalDefault))
+    act(() => disposeSecond())
+    dispose()
+  }
+})
+
+it('does not attach right-sidebar controls to a dedicated bottom-row terminal zone (HADESK-461)', () => {
+  const dispose = panes()
+  const disposeTools = registry.registerMany([
+    { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' },
+    { area: 'panes', data: { placement: 'bottom' }, id: 'terminal', render: () => null, title: 'Terminal' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const rightGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  const bottomGroup = group(['terminal'], { active: 'terminal', id: 'grp-bottom-terminal' })
+  $layoutTree.set(
+    split('column', [
+      split('row', [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' }), rightGroup]),
+      bottomGroup
+    ])
+  )
+
+  try {
+    const bottom = renderZone(bottomGroup)
+    expect(bottom.container.querySelector('[data-slot="portal-panel-add-tool"]')).toBeNull()
+    expect(bottom.container.querySelector('[data-slot="portal-panel-more-tool"]')).toBeNull()
+    bottom.unmount()
+
+    const right = renderZone(rightGroup)
+    expect(right.container.querySelector('[data-slot="portal-panel-add-tool"]')).not.toBeNull()
+    expect(right.container.querySelector('[data-slot="portal-panel-more-tool"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTools()
+    dispose()
+  }
+})
+
+it('keeps usePortalZoneHeader stripless state in lockstep with classifyPortalZone across every Portal zone kind', () => {
+  const dispose = panes()
+  const disposeExtra = registry.registerMany([
+    { area: 'panes', data: { placement: 'left', uncloseable: true }, id: 'sessions', render: () => null, title: 'Chats' },
+    { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const sessionsGroup = group(['sessions'], { active: 'sessions', id: 'grp-sessions' })
+  const mainGroup = group(['workspace'], { active: 'workspace', id: 'grp-main' })
+  const sideGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  const dockGroup = group(['test-tool'], { active: 'test-tool', id: 'grp-dock' })
+  const tree = split('column', [split('row', [sessionsGroup, mainGroup, sideGroup]), dockGroup])
+  $layoutTree.set(tree)
+
+  const inspectStripless = (node: ReturnType<typeof group>, active: string, workspaceIsPage: boolean) => {
+    $workspaceIsPage.set(workspaceIsPage)
+    let result: ReturnType<typeof usePortalZoneHeader> | null = null
+
+    function Probe() {
+      result = usePortalZoneHeader(node, {
+        active,
+        isCollapsePane: () => false,
+        paneFor: id => registry.getArea('panes').find(c => c.id === id),
+        shown: node.panes
+      })
+
+      return null
+    }
+
+    const rendered = render(
+      <MemoryRouter>
+        <Probe />
+      </MemoryRouter>
+    )
+    rendered.unmount()
+
+    return Boolean(result!.stripless)
+  }
+
+  try {
+    const cases = [
+      { active: 'workspace', expectedKind: 'page', node: mainGroup, workspaceIsPage: true },
+      { active: 'sessions', expectedKind: 'sessions', node: sessionsGroup, workspaceIsPage: false },
+      { active: OVERVIEW_PANE_ID, expectedKind: 'side-panel', node: sideGroup, workspaceIsPage: false },
+      { active: 'workspace', expectedKind: 'conversation', node: mainGroup, workspaceIsPage: false },
+      { active: 'test-tool', expectedKind: 'standard', node: dockGroup, workspaceIsPage: false }
+    ] as const
+
+    for (const c of cases) {
+      const opts = { active: c.active, headerVeto: false, tree, workspaceIsPage: c.workspaceIsPage }
+
+      expect(classifyPortalZone(c.node, opts)).toBe(c.expectedKind)
+      expect(inspectStripless(c.node, c.active, c.workspaceIsPage)).toBe(isPortalZoneStripless(c.node, opts))
+    }
+  } finally {
+    $layoutTree.set(null)
+    disposeExtra()
     dispose()
   }
 })

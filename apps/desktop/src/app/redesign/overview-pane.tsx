@@ -12,16 +12,20 @@ import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
+import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
-import { refOf, selectRoutine } from '@/app/routines/routines-store'
+import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
+import { Tip } from '@/components/ui/tooltip'
+import { ContribRender } from '@/contrib/react/boundary'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { Plus } from '@/lib/icons'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -29,7 +33,10 @@ import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { activeGatewayConnectionId } from '@/store/gateway'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
+import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { openPreview } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
@@ -280,18 +287,28 @@ function useRoutineToggle(connectionId: null | string | undefined, profile: null
   return { pending, toggle }
 }
 
-/** The side panel's Overview pane (Figma M0/M1/M5/M6): the current chat's agent, anything that
- *  needs the user, its routines with live enable switches, and the files it made. */
+/** The side panel's Overview pane (Figma M0/M1/M5/M6 & 3175:11109): the current chat's agent or
+ *  group chat, anything that needs the user, its routines/members, purpose, and the files it made. */
 export function OverviewPane() {
   if (!usePaneVisible()) {
     return null
   }
 
-  return <OverviewPaneContent />
+  return <OverviewPaneHost />
 }
 
+function OverviewPaneHost() {
+  const activeContribution = useStore($activeOverviewContribution)
+
+  if (activeContribution) {
+    return <ContribRender render={activeContribution.render} />
+  }
+
+  return <OverviewPaneContent />
+}
 function OverviewPaneContent() {
   const { t } = useI18n()
+  const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
   const agentLabel = useAgentLabel()
@@ -311,6 +328,17 @@ function OverviewPaneContent() {
   const openRoutine = (job: (typeof routines)[number]) => {
     selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
     navigate(CRON_ROUTE)
+  }
+
+  /** The Routines page creates on this window's machine. A bot whose owner is another machine
+   *  therefore offers no New routine here: its sheet would write to the wrong backend. */
+  const canCreateRoutine = normalizeRoutineConnectionId(owner.connectionId) === activeGatewayConnectionId()
+
+  /** New routine starts the Routines page's own create sheet for this chat's agent, then lands on
+   *  Routines: the sheet is the one place a routine is made, exactly as an agent's page opens it. */
+  const createRoutine = () => {
+    openRoutineSheet({ mode: 'create', profile: profile ?? null })
+    void navigate(CRON_ROUTE)
   }
 
   const openItem = (item: { value: string }) => {
@@ -358,7 +386,13 @@ function OverviewPaneContent() {
   const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
 
   return (
-    <section aria-label="Overview" className="portal-overview">
+    <section
+      aria-label="Overview"
+      className="portal-overview"
+      // Simple mode draws no zone header above the overview-only side panel, so the pane gets a
+      // thin drag band at its top edge; Advanced already has the strip's drag band above it.
+      data-top-drag={advancedChrome ? undefined : ''}
+    >
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">
@@ -395,20 +429,42 @@ function OverviewPaneContent() {
           </section>
         )}
 
-        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile ?? 'default'} />
+        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile || 'default'} />
 
         <section className="portal-overview-section" data-section="routines">
-          <h3 className="portal-overview-section-label">
+          <h3 className="portal-overview-section-label portal-overview-routines-label">
             <button className="portal-overview-heading-link" onClick={() => navigate(CRON_ROUTE)} type="button">
               Routines
               <span aria-hidden className="portal-overview-chevron">
                 ›
               </span>
             </button>
+            {canCreateRoutine && (
+              <Tip label={t.cron.newCron}>
+                <button
+                  aria-label={t.cron.newCron}
+                  className="portal-overview-add"
+                  onClick={createRoutine}
+                  type="button"
+                >
+                  <Plus aria-hidden />
+                </button>
+              </Tip>
+            )}
           </h3>
           <div className="portal-overview-card">
             {routines.length === 0 ? (
-              <p className="portal-overview-empty">No routines yet</p>
+              canCreateRoutine ? (
+                <div className="portal-overview-routines-empty">
+                  <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+                  <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
+                    <Plus aria-hidden />
+                    {t.cron.newCron}
+                  </button>
+                </div>
+              ) : (
+                <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+              )
             ) : (
               routines.map(job => {
                 const paused = routinePaused(job)

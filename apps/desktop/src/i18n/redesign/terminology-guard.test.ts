@@ -22,6 +22,7 @@ import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
+import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 
 import { TRANSLATIONS } from '../catalog'
@@ -75,8 +76,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
-    'settings.gateway.cloudSignedInDesc',
-    'settings.gateway.cloudSignedOutMessage',
     'settings.gateway.authSignedInPassword',
     'settings.gateway.authSignedInOauth',
     'settings.gateway.tokenTitle',
@@ -204,6 +203,7 @@ function redesignCopyModules(): Record<string, unknown> {
     pageFrame: hook(usePageFrameCopy),
     redesignNavigation: redesignNavigationCopy('en'),
     routines: routinesCopy('en'),
+    settingsHome: settingsHomeCopy('en'),
     settingsPages: settingsPagesCopy('en'),
     simplifiedAgents: TRANSLATIONS.en.simplifiedAgents,
     usageStats: usageStatsCopy('en')
@@ -268,6 +268,12 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
     'prompts.vaultSaveDesc'
+  ),
+  // Hermes Cloud calls what it hosts "machines" in both shells: the product's own noun.
+  ...keep(
+    'a Hermes Cloud machine, the product noun',
+    'settings.connections.kindCloudDesc',
+    'settings.connections.cloudAddHint'
   )
 }
 

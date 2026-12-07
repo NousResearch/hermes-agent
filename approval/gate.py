@@ -1,9 +1,9 @@
 """Dangerous command approval -- the gate flow and per-session state.
 
-Owns the session state (approvals, yolo, gateway queues, denial breaker), the three guard
-entry points (``check_all_command_guards``, ``check_execute_code_guard``,
-``request_tool_approval`` / ``_run_approval_gate``) and the shared human-decision engine
-behind them. Leaves: ``approval_detection`` (hardline/dangerous patterns), ``approval_context``
+Owns the session state (approvals, yolo, gateway queues, denial breaker), the guard
+entry points (``check_all_command_guards``, ``check_preconfirmed_command_guards``,
+``check_execute_code_guard``, ``request_tool_approval`` / ``_run_approval_gate``) and the
+shared human-decision engine behind them. Leaves: ``approval_detection`` (hardline/dangerous patterns), ``approval_context``
 (contextvars, config readers), ``approval_floors`` (pre-gate blocks, allowlist match),
 ``approval_prompt`` (CLI prompt, plugin transports, MCP elicitation), ``approval_gateway_wait``
 (blocking gateway round-trip), ``approval_smart`` (guardian LLM), ``approval_human_wait``.
@@ -671,14 +671,16 @@ _SCAN_INCOMPLETE_BLOCK_MESSAGE = (
 
 def _scan_incomplete_block(why: str) -> dict:
     """Refusal for a command the hardline scan could not finish where no human reviews it (YOLO,
-    ``approvals.mode: off``, cron / -q / unattended approve-mode, no prompt surface). Its hardline
-    coverage is only the linear fallback, so nothing but a person may wave it through."""
+    ``approvals.mode: off``, cron / -q / unattended approve-mode, no prompt surface, a pre-confirmed
+    ``terminal(force=True)``). Its hardline coverage is only the linear fallback, so nothing but a
+    person may wave it through."""
     return _blocked(_SCAN_INCOMPLETE_BLOCK_MESSAGE.format(why=why),
                     pattern_key=_SCAN_INCOMPLETE_DESCRIPTION, description=_SCAN_INCOMPLETE_DESCRIPTION)
 
 
 _NO_REVIEWER_BYPASS = "approvals are bypassed (--yolo, /yolo or approvals.mode: off)"
 _NO_REVIEWER_PRESENT = "no human is present to review it"
+_NO_REVIEWER_PRECONFIRMED = "Hermes pre-confirmed it without a human reviewing it"
 
 
 def _user_approved(session_key: str, description: str) -> dict:
@@ -783,9 +785,10 @@ _CRON_CTX = _Unattended(
 
 
 def _unattended_contexts() -> list[_Unattended]:
-    """Active unattended contexts in evaluation order: single-query first (``hermes chat -q``
-    exports HERMES_INTERACTIVE=1 but nobody answers); cron beats a platform marker because
-    cron binds the platform for delivery routing only."""
+    """Active unattended contexts. Single-query is first (``hermes chat -q`` exports
+    HERMES_INTERACTIVE=1 but nobody answers); cron beats a platform marker because cron
+    binds the platform for delivery routing only. Callers block on any deny; this order
+    only chooses which denial is reported."""
     contexts = []
     if _is_single_query_approval_context():
         contexts.append(_HERMES_LAUNCHED_SINGLE_QUERY_CTX if approval_context._is_hermes_launched_single_query()
@@ -803,6 +806,18 @@ def _unattended_contexts() -> list[_Unattended]:
             "in unattended turns", "turns Hermes starts on this profile are intentionally trusted",
         ))
     return contexts
+
+
+def _unattended_scan(contexts: list[_Unattended] | None = None) -> tuple[list[_Unattended], _Unattended | None]:
+    """Active unattended contexts (or the given subset) and the first one whose mode is deny.
+
+    Single-query is listed ahead of cron or an unattended platform. A later deny
+    still blocks: an earlier approve does not waive it (#156677).
+    """
+    if contexts is None:
+        contexts = _unattended_contexts()
+    denial = next((ctx for ctx in contexts if ctx.mode() == "deny"), None)
+    return contexts, denial
 
 
 def _unattended_clause() -> str:
@@ -1268,9 +1283,11 @@ def _run_approval_gate(
 
     Order: yolo bypass → session-cache short-circuit → interactive/gateway/unattended branch →
     prompt → persistence. Input-shape checks (hardline, allowlist, pattern detection) are the
-    caller's job. ``fail_closed_when_no_human``: a non-interactive, non-gateway, non-cron
-    context without an ask bridge BLOCKS instead of auto-approving, so a plugin-flagged action
-    never runs ungated.
+    caller's job. ``fail_closed_when_no_human``: a non-interactive, non-gateway context with no
+    unattended context and no ask bridge BLOCKS instead of auto-approving, so a
+    plugin-flagged action never runs ungated. An active unattended context resolves
+    first: any deny blocks, and an approve (including ``single_query_mode: approve``)
+    skips that fail-closed branch.
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists.
@@ -1289,36 +1306,36 @@ def _run_approval_gate(
     if not is_cli and not is_gateway and not is_ask:
         log_args = (autoapprove_log_prefix, pattern_key, description)
         # Every unattended context resolves instantly — never a pending approval nobody can answer.
+        # Any deny blocks, including one listed after an approve (#156677).
         deny_messages = {
             "single_query": single_query_deny_message, "cron": cron_deny_message,
             "unattended": unattended_deny_message,
         }
-        for ctx in _unattended_contexts():
-            if ctx.mode() == "deny":
-                message = deny_messages[ctx.name]
-                if not message and ctx.name == "unattended":
-                    # Platform contexts keep the generic wording (historical shape).
-                    message = ctx.block_message(f"approval required ({description})", noun="flagged actions",
-                                                advice="Find an alternative approach that avoids this action.")
-                elif not message:
-                    message = ctx.block_message(subject, noun=noun, advice=advice)
-                return _blocked(message, pattern_key=pattern_key, description=description)
-            if ctx.name == "single_query":
-                # Return here rather than fall through: the fail-closed branch would
-                # otherwise block what single_query_mode: approve just authorized.
-                logger.warning("%s (pattern: %s): %s — single-query auto-approve "
-                               "(approvals.single_query_mode: approve).", *log_args)
-                return _approved()
-            break  # cron/unattended approve-mode: auto-approve below
-        else:
-            if fail_closed_when_no_human:
-                logger.warning("%s (pattern: %s): %s — no interactive user/gateway present; "
-                               "BLOCKED (fail-closed). Set HERMES_INTERACTIVE or "
-                               "HERMES_GATEWAY_SESSION to answer the prompt.", *log_args)
-                return _blocked(no_human_block_message or (
-                    f"BLOCKED: approval required ({description}) but no "
-                    "interactive user or gateway is present to approve it."),
-                    pattern_key=pattern_key, description=description)
+        contexts, denial = _unattended_scan()
+        if denial is not None:
+            message = deny_messages[denial.name]
+            if not message and denial.name == "unattended":
+                # Platform contexts keep the generic wording (historical shape).
+                message = denial.block_message(
+                    f"approval required ({description})", noun="flagged actions",
+                    advice="Find an alternative approach that avoids this action.")
+            elif not message:
+                message = denial.block_message(subject, noun=noun, advice=advice)
+            return _blocked(message, pattern_key=pattern_key, description=description)
+        if any(ctx.name == "single_query" for ctx in contexts):
+            # Keeps the single-query log line; the fail-closed branch below fires only
+            # when no unattended context is active, and any deny already returned above.
+            logger.warning("%s (pattern: %s): %s — single-query auto-approve "
+                           "(approvals.single_query_mode: approve).", *log_args)
+            return _approved()
+        if not contexts and fail_closed_when_no_human:
+            logger.warning("%s (pattern: %s): %s — no interactive user/gateway present; "
+                           "BLOCKED (fail-closed). Set HERMES_INTERACTIVE or "
+                           "HERMES_GATEWAY_SESSION to answer the prompt.", *log_args)
+            return _blocked(no_human_block_message or (
+                f"BLOCKED: approval required ({description}) but no "
+                "interactive user or gateway is present to approve it."),
+                pattern_key=pattern_key, description=description)
         logger.warning("%s (pattern: %s): %s — set HERMES_INTERACTIVE or "
                        "HERMES_GATEWAY_SESSION to require approval.", *log_args)
         return _approved()
@@ -1461,18 +1478,35 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
 
 # --- Combined pre-exec guard (floors + dangerous command detection) ------------------------------------------------
 
+def _floor_verdict(command: str, env_type: str, has_host_access: bool) -> dict | None:
+    """The final verdict no approval setting can change, or None to go on to the approval layers.
+    An isolated container gets only the operator's deny rules (its isolation stands in for the
+    floor); everywhere else the full floor runs."""
+    if _should_skip_container_guards(env_type, has_host_access=has_host_access):
+        return _user_deny_block(command) or _approved()
+    return _floor_block(command, sudo_guard=True)
+
+
+def check_preconfirmed_command_guards(command: str, env_type: str, has_host_access: bool = False) -> dict:
+    """Guards for a command its caller already confirmed (``terminal_tool(force=True)``): a
+    confirmation cannot outrank what YOLO and ``approvals.mode: off`` cannot, so the floor still
+    applies, and so does the refusal of a command the hardline scan could not read to the end —
+    the caller vouched for the command, not for what the guard could not see (#157918)."""
+    if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
+        return floor
+    if hardline_scan_incomplete(command):
+        return _scan_incomplete_block(_NO_REVIEWER_PRECONFIRMED)
+    return _approved()
+
+
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
                              has_host_access: bool = False) -> dict:
     """Run all pre-exec security checks and return a single approval decision. Plugins that
     want to veto or escalate a command do it from ``pre_tool_call``.
     ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
-    if _should_skip_container_guards(env_type, has_host_access=has_host_access):
-        return _user_deny_block(command) or _approved()
-
-    blocked = _floor_block(command, sudo_guard=True)
-    if blocked is not None:
-        return blocked
+    if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
+        return floor
 
     from agent.terminal_approval_batch import consume_prepared_guard
     prepared = consume_prepared_guard(command, env_type, has_host_access)
@@ -1549,7 +1583,8 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     (the terminal auto-approve contract); the hardline floor still blocks catastrophic
     ``terminal()`` commands the script issues. Running arbitrary code headlessly without any
     approval surface is trusted-by-config (set a gateway/ask surface or ``approvals.cron_mode``
-    to require approval). See #30882.
+    to require approval). See #30882. When several unattended contexts are active, any
+    deny blocks; an earlier approve does not waive a later one (#156677).
     """
     pattern_key = "execute_code"
     description = _EXECUTE_CODE_DESCRIPTION
@@ -1563,19 +1598,20 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
 
     # (-q clears the presence flags, but its unattended context resolves first anyway.)
     approval_callback, is_cli, is_gateway, is_ask = _presence()
-    # No user is present to approve arbitrary code in -q / cron / unattended
-    # sessions: the first active context resolves instantly from its mode.
-    for ctx in _unattended_contexts():
-        if ctx.name == "unattended" and is_ask:
-            # _presence kept the ask bridge, so a client on this session (/v1/runs) can answer the
-            # card: ask it, as the terminal guards do, instead of deciding from unattended_mode.
-            break
-        if ctx.mode() == "deny":
-            return _denied(
-                "BLOCKED: execute_code runs arbitrary local Python (including "
-                "subprocess calls that bypass shell-string approval checks). " + ctx.exec_tail,
-                pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
-            )
+    # Nobody can approve arbitrary code in -q / cron / unattended sessions.
+    # Every active context is consulted; any deny blocks (#156677). An unattended platform
+    # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)
+    # can answer the card, so it is asked, as the terminal guards do, instead of deciding
+    # from unattended_mode.
+    contexts, denial = _unattended_scan(
+        [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
+    if denial is not None:
+        return _denied(
+            "BLOCKED: execute_code runs arbitrary local Python (including "
+            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
+            pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
+        )
+    if contexts:
         return _approved()
 
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()

@@ -12,7 +12,7 @@ import type {
   DesktopRegistryConnection,
   DesktopRegistryConnectionInput
 } from '@/global'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import {
   CONNECTION_SEARCH_THRESHOLD,
   connectionMatchesQuery,
@@ -20,13 +20,19 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
+import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { cloudMachineLink } from '../../../electron/cloud-machines-types'
+import { connectionTargetKey } from '../../../electron/connection-target'
+
+import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
+import { disconnectSavedConnection } from './disconnect-connection'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
@@ -196,10 +202,58 @@ function useRegistryChanges(
   )
 }
 
+function duplicateMessage(
+  kind: DesktopConnectionKind,
+  label: string,
+  s: Translations['settings']['connections']
+): string {
+  return kind === 'local' ? s.duplicateLocal : kind === 'ssh' ? s.duplicateSsh(label) : s.duplicateUrl(label)
+}
+
+/** The rows the search shows: only past the threshold does the query filter. */
+function searchedConnections(
+  sorted: DesktopRegistryConnection[],
+  query: string,
+  kindMeta: ConnectionKindMeta
+): { displayedConnections: DesktopRegistryConnection[]; effectiveSearchQuery: string; showSearch: boolean } {
+  const showSearch = sorted.length >= CONNECTION_SEARCH_THRESHOLD
+  const effectiveSearchQuery = showSearch ? query : ''
+
+  return {
+    displayedConnections: sorted.filter(connection =>
+      connectionMatchesQuery(connection, effectiveSearchQuery, [kindMeta[connection.kind].label])
+    ),
+    effectiveSearchQuery,
+    showSearch
+  }
+}
+
+/** A compose form (`compose` set) re-opens empty after every save or cancel. */
+function useComposeEditor(
+  compose: 'remote' | 'ssh' | undefined,
+  editor: EditorState | null,
+  open: (next: EditorState) => void
+): void {
+  useEffect(() => {
+    if (compose && !editor) {
+      open(emptyEditor(compose))
+    }
+  })
+}
+
+function ComposeCard({ dialogs, fields }: { dialogs: ReactNode; fields: ReactNode }) {
+  return fields ? (
+    <>
+      <SettingsCard className="gateway-connection-editor">{fields}</SettingsCard>
+      {dialogs}
+    </>
+  ) : null
+}
+
 /**
  * The connections registry section of Settings → Gateways: manage the named
  * agent sources (local runtime + any number of remote gateways / Hermes Cloud
- * instances / SSH hosts). Storage-level management — the active/primary
+ * machines / SSH hosts). Storage-level management — the active/primary
  * switchover UX is the connection-mode controls above this section.
  */
 interface ConnectionsRegistrySectionProps {
@@ -207,9 +261,15 @@ interface ConnectionsRegistrySectionProps {
   advanced?: ReactNode
   /** How many settings `advanced` holds, for the disclosure's count badge. */
   advancedCount?: number
+  /** Only a new-connection form of this kind, kept open (the Webapp's Remote and SSH cards). */
+  compose?: 'remote' | 'ssh'
 }
 
-export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: ConnectionsRegistrySectionProps = {}) {
+export function ConnectionsRegistrySection({
+  advanced,
+  advancedCount = 0,
+  compose
+}: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const { t } = useI18n()
   const s = t.settings.connections
@@ -263,6 +323,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
   remoteAuthModeRef.current = remote.credentials.authMode
 
   const bridge = window.hermesDesktop?.connections
+  const cloud = useCloudRegistryWiring(editor, s.removeConfirmDesc, registry?.connections)
   const hasLocal = Boolean(registry?.connections.some(c => c.kind === 'local'))
 
   const publishRegistry = useCallback((next: DesktopConnectionsRegistry) => {
@@ -304,6 +365,8 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     setEditor(next)
   }
 
+  useComposeEditor(compose, editor, openEditor)
+
   const save = useCallback(
     async (allowPlainTextToken: boolean = false): Promise<void> => {
       if (!bridge || !editor) {
@@ -316,13 +379,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       const dupe = findDuplicateConnection({ ...editor, url: remote.credentials.url }, registry?.connections ?? [])
 
       if (dupe) {
-        setDupeError(
-          editor.kind === 'local'
-            ? s.duplicateLocal
-            : editor.kind === 'ssh'
-              ? s.duplicateSsh(dupe.label)
-              : s.duplicateUrl(dupe.label)
-        )
+        setDupeError(duplicateMessage(editor.kind, dupe.label, s))
 
         return
       }
@@ -414,18 +471,25 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       return
     }
 
-    setBusyId(removeTarget.id)
+    const target = removeTarget
+    setBusyId(target.id)
 
     try {
-      const result = await bridge.remove(removeTarget.id)
-      publishRegistry(result.registry)
+      await disconnectSavedConnection(target.id, {
+        activeConnectionId,
+        onRegistry: publishRegistry
+      })
+
+      if (cloud.origins.has(target.id) || target.kind === 'cloud') {
+        void cloud.refreshSnapshot()
+      }
     } catch (err) {
       notifyError(err, s.removeFailed)
     } finally {
       setBusyId(null)
       setRemoveTarget(null)
     }
-  }, [bridge, publishRegistry, removeTarget, s.removeFailed])
+  }, [activeConnectionId, bridge, cloud, publishRegistry, removeTarget, s.removeFailed])
 
   const makePrimary = useCallback(
     async (id: string) => {
@@ -496,23 +560,66 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     [bridge, s.testFailed, s.testOk]
   )
 
+  const kindMeta = useMemo<ConnectionKindMeta>(
+    () => ({
+      cloud: { desc: s.kindCloudDesc, label: s.kindCloud },
+      local: { desc: s.kindLocalDesc, label: s.kindLocal },
+      remote: { desc: s.kindRemoteDesc, label: s.kindRemote },
+      ssh: { desc: s.kindSshDesc, label: s.kindSsh }
+    }),
+    [s]
+  )
+
   // Fan out `hermes update` to every eligible source; per-connection results
-  // land as individual toasts so one dead box doesn't hide the others.
+  // land as individual toasts so one dead box doesn't hide the others. Every
+  // listed machine updates and restarts, so ask first and name them; Hermes
+  // Cloud updates its own agents and is skipped by the fan-out.
   const updateAll = useCallback(async () => {
     if (!bridge?.updateAll) {
+      return
+    }
+
+    // The plan the dialog names is the plan Electron runs: each listed id rides with the endpoint it
+    // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
+    // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
+    const listed = registry?.connections ?? []
+    // A Hermes Cloud machine (by its machine link: an adopted `remote` row too) is updated by the platform.
+    const targets = listed.filter(connection => connection.kind !== 'cloud' && !cloudMachineLink(connection))
+
+    const confirmed = await confirm({
+      cancelLabel: t.common.cancel,
+      confirmLabel: s.updateAll,
+      description: s.updateAllConfirmDesc,
+      destructive: true,
+      // One row per kind, its machines one per line (the dialog keys rows by label).
+      details: [...new Set(targets.map(connection => connection.kind))].map(kind => ({
+        label: kindMeta[kind].label,
+        value: targets
+          .filter(connection => connection.kind === kind)
+          .map(connection => connection.label)
+          .join('\n')
+      })),
+      title: s.updateAllConfirmTitle
+    })
+
+    if (!confirmed) {
       return
     }
 
     setUpdatingAll(true)
 
     try {
-      const { results } = await bridge.updateAll()
+      const { results } = await bridge.updateAll({
+        onlyTargets: listed.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
+      })
 
       for (const row of results) {
         if (row.ok) {
           notify({ title: row.label, message: row.detail || s.updateAllDone })
         } else if (row.skipped && row.reason === 'cloud-managed') {
           notify({ title: row.label, message: s.updateSkippedCloud })
+        } else if (row.skipped && row.reason === 'target-changed') {
+          notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
         } else if (
           row.skipped &&
           (row.reason === 'darwin-drain-unsupported' || row.reason === 'remote-gateway-attached') &&
@@ -531,25 +638,17 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     } finally {
       setUpdatingAll(false)
     }
-  }, [bridge, s.updateAllDone, s.updateAllFailed, s.updateSkippedCloud])
-
-  const kindMeta: ConnectionKindMeta = {
-    cloud: { desc: s.kindCloudDesc, label: s.kindCloud },
-    local: { desc: s.kindLocalDesc, label: s.kindLocal },
-    remote: { desc: s.kindRemoteDesc, label: s.kindRemote },
-    ssh: { desc: s.kindSshDesc, label: s.kindSsh }
-  }
+  }, [bridge, kindMeta, registry?.connections, s, t.common.cancel])
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),
     [registry?.connections]
   )
 
-  const showSearch = sortedConnections.length >= CONNECTION_SEARCH_THRESHOLD
-  const effectiveSearchQuery = showSearch ? searchQuery : ''
-
-  const displayedConnections = sortedConnections.filter(connection =>
-    connectionMatchesQuery(connection, effectiveSearchQuery, [kindMeta[connection.kind].label])
+  const { displayedConnections, effectiveSearchQuery, showSearch } = searchedConnections(
+    sortedConnections,
+    searchQuery,
+    kindMeta
   )
 
   useLayoutEffect(() => {
@@ -610,6 +709,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     displayedConnections.map(conn => (
       <ConnectionRow
         busy={busyId === conn.id}
+        cloudOrigin={cloud.origins.get(conn.id)}
         conn={conn}
         isCurrent={activeConnectionId === conn.id}
         isPrimary={registry.primary === conn.id}
@@ -627,9 +727,11 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
 
   const editorFields = editor && (
     <ConnectionEditorFields
+      cloud={cloud.editorCloud}
       dupeError={dupeError}
       editor={editor}
       hasLocal={hasLocal}
+      kindLocked={Boolean(compose)}
       kindMeta={kindMeta}
       onCancel={() => openEditor(null)}
       onDupeErrorChange={setDupeError}
@@ -654,7 +756,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     <>
       <ConfirmDialog
         confirmLabel={s.removeConnection}
-        description={removeTarget ? s.removeConfirmDesc(removeTarget.label) : ''}
+        description={removeTarget ? cloud.removeDescription(removeTarget) : ''}
         destructive
         onClose={() => setRemoveTarget(null)}
         onConfirm={() => remove()}
@@ -674,6 +776,10 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       />
     </>
   )
+
+  if (compose) {
+    return <ComposeCard dialogs={dialogs} fields={editorFields} />
+  }
 
   if (!redesign) {
     return (

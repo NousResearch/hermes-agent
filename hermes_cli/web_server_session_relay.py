@@ -167,7 +167,9 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
     while True:
         left = max(deadline - time.monotonic(), 0.5)
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None and start
+        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                 if why is None and start
                  else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
         if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
             break
@@ -207,8 +209,12 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     try:
         # Frames the client may send here (``ws_max_size``) must fit the other way too: a whole-history
         # ``session.resume`` answer can be as large as an attachment upload.
+        # No keepalive ping on this loopback hop (#164247): the gateway answers pings on its agent
+        # event loop, which a long tool call can hold past one 20 s cycle, and a single missed pong
+        # would drop a healthy relayed socket. A dead local gateway still ends TCP with FIN/RST.
         gateway = await connect(url, subprotocols=protocols, open_timeout=10, proxy=None,
-                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES)
+                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
+                                ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
         raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
     except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals (403, 1013) have no common base
@@ -216,6 +222,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     if gateway.subprotocol != GATEWAY_WS_PROTOCOL:
         await gateway.close()
         raise GatewayUnavailable("protocol_mismatch")
+    gateway.hermes_api_origin = found.endpoint.api_origin  # a display ticket it mints is dialed here
     return gateway
 
 
@@ -290,6 +297,9 @@ class SessionRelay:
                                        "since": time.time()}
         self._keeper: asyncio.Task | None = None
         self._local_sockets = 0
+        from hermes_cli.web_server_display_relay import DisplayAdmissions
+        #: Each display ticket a relayed ``/api/ws`` received: its gateway and browser credential.
+        self.display_admissions = DisplayAdmissions()
 
     def snapshot(self) -> dict[str, Any]:
         """For ``/api/status``: bounded codes only; the detail (paths, remedies) stays in the log."""
@@ -370,6 +380,11 @@ class SessionRelay:
         """Accept the client, dial the gateway for its profile and pipe frames both ways until either
         end closes; the closing end's code is passed to the other. ``local``: the in-process path (an
         awaitable factory), taken instead when no gateway runs and none may be started here."""
+        from hermes_cli.web_session_sockets import admission_of
+
+        # Read once, now: a sign-out clears the live record before it closes this socket, and a
+        # ``display.observe`` answer still in flight must stay bound to the browser that asked.
+        admitted = admission_of(ws)
         if local is not None:
             # Decided before the upgrade answer, since the in-process path accepts the socket itself; read
             # for the dialed home (a profile-launched serve may dial a managed root).
@@ -400,13 +415,20 @@ class SessionRelay:
             return
         if not ws.query_params.get("profile"):
             self._note(None)
+        watch = self.display_admissions.watch(getattr(gateway, "hermes_api_origin", None), admitted)
         try:
-            await self._pipe(ws, gateway)
+            await self._pipe(ws, gateway, watch)
         finally:
             with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
                 await asyncio.shield(gateway.close())
 
-    async def _pipe(self, ws: Any, gateway: Any) -> None:
+    async def relay_display(self, ws: Any, ticket: str) -> None:
+        """The accepted ``/api/display/ws`` viewer piped to the gateway that minted ``ticket``
+        (``web_server_display_relay``)."""
+        from hermes_cli.web_server_display_relay import relay_display
+        await relay_display(self, ws, ticket)
+
+    async def _pipe(self, ws: Any, gateway: Any, watch: Any = None) -> None:
         from websockets.exceptions import ConnectionClosed
 
         from hermes_cli.web_server_session_relay_prompts import OldPromptWire
@@ -426,6 +448,8 @@ class SessionRelay:
                         await ws.send_text(reply)
                     if data is None:
                         continue
+                    if watch is not None and isinstance(data, str):
+                        watch.request(data)
                 try:
                     await gateway.send(data)  # waits while the gateway's socket is backed up
                 except ConnectionClosed:
@@ -436,6 +460,8 @@ class SessionRelay:
                 async for data in gateway:  # not read again until the client took the last frame
                     if isinstance(data, str) and (data := prompts.to_client(data)) is None:
                         continue
+                    if watch is not None and isinstance(data, str):
+                        watch.reply(data)
                     await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))
             return "gateway", gateway.close_code or 1006, gateway.close_reason or ""
 

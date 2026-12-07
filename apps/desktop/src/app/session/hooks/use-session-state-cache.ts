@@ -228,7 +228,7 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
-        releaseSessionTranscript(runtimeId)
+        releaseSessionTranscript(runtimeId, state)
       }
     })
   }

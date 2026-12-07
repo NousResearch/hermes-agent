@@ -557,9 +557,6 @@ export function ComposerCompactControlsSheet({
   sessionId
 }: ComposerCompactControlsSheetProps) {
   const { t } = useI18n()
-  const view = useSessionView()
-  const viewCwd = useStore(view.$cwd)
-  const globalCwd = useStore($currentCwd)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
 
@@ -587,7 +584,6 @@ export function ComposerCompactControlsSheet({
     return null
   }
 
-  const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
   const hasReasoning = Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
 
   return (
@@ -626,23 +622,21 @@ export function ComposerCompactControlsSheet({
             </div>
           )}
 
-          {effectiveCwd && (
-            <div
-              className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
-              data-slot="composer-controls-row"
-            >
-              <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
-                {t.shell.statusbar.toggleWorkspace}
-              </span>
-              <ComposerProjectPill
-                busy={busy}
-                cwd={cwd}
-                disabled={disabled}
-                onChangeCwd={onChangeCwd}
-                sessionId={sessionId}
-              />
-            </div>
-          )}
+          <div
+            className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
+            data-slot="composer-controls-row"
+          >
+            <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
+              {t.shell.statusbar.toggleWorkspace}
+            </span>
+            <ComposerProjectPill
+              busy={busy}
+              cwd={cwd}
+              disabled={disabled}
+              onChangeCwd={onChangeCwd}
+              sessionId={sessionId}
+            />
+          </div>
 
           <div className="flex items-center justify-between gap-3 py-1" data-slot="composer-controls-row">
             <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">

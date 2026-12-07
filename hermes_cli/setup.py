@@ -540,11 +540,12 @@ def setup_telemetry(config: dict):
           "startup and reply speed, messaging-platform health, Desktop machine",
           "connections by type, how they sign in and start up, and whether",
           "connecting works, how Hermes gets used",
-          "(agent accuracy and efficiency, active time per surface, which features are",
-          "used, which settings are changed or switched off, provider setup outcomes), and coarse",
+          "(agent accuracy and efficiency, active time per surface, which features and",
+          "settings are used or switched off, provider setup outcomes), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
-          "local model server yes/no). Never prompts, files, paths or error text, and",
-          "never what a setting is set to, only which ones differ from their defaults.")
+          "local model server yes/no), and which settings differ from their defaults, by",
+          "name (for an on/off setting the name shows which way it is set). Never",
+          "prompts, files, paths, error text or any other setting value.")
     _info(*_SEND_CONSENT_EXPLAINER)
     # The answer is written to config.yaml here, not by the caller's later save: that save strips
     # values equal to the defaults, so a "no" would vanish and every surface would ask again.

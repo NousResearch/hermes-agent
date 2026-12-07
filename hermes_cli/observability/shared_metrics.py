@@ -364,7 +364,8 @@ class SharedMetricsStore:
         def write(connection: sqlite3.Connection) -> None:
             changed = connection.execute(
                 "INSERT INTO telemetry_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE"
-                " SET value = excluded.value WHERE telemetry_state.value != excluded.value",
+                # ISO days order as text: a write queued from an earlier day never reopens or rewinds one.
+                " SET value = excluded.value WHERE telemetry_state.value < excluded.value",
                 (key, today),
             ).rowcount
             if changed:

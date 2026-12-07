@@ -61,6 +61,8 @@ def test_claude_code_refresher_reports_dead_grant_once_per_process(monkeypatch, 
 
 def test_claude_code_credentials_path_honours_claude_config_dir(monkeypatch, tmp_path):
     """The documented opt-out: CLAUDE_CONFIG_DIR relocates the borrowed file exactly as the Claude CLI does."""
+    # A test-owned home: conftest redirects the host's real ~/.claude login away from every test.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
     assert ac.claude_code_credentials_path() == tmp_path / "cc" / ".credentials.json"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "  ")

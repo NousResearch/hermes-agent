@@ -260,7 +260,9 @@ class TestWebappRegisterModes:
             assert webapp_access.cmd_webapp_register(_reg_args(redirect_uri=uri)) == 0
             assert "webapp" not in _read_config(reg_env.root)
 
-    def test_redirect_uri_https_skips_saving_public_url_when_managed(self, reg_env, tmp_path, monkeypatch):
+    def test_redirect_uri_https_refuses_when_managed_public_url_disagrees_and_allows_matching(
+        self, reg_env, tmp_path, monkeypatch, capsys
+    ):
         managed = tmp_path / "managed"
         managed.mkdir()
         (managed / "config.yaml").write_text(
@@ -269,11 +271,47 @@ class TestWebappRegisterModes:
         )
         monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
         (reg_env.root / "config.yaml").write_text("model: foo\n", encoding="utf-8")
+
+        # Disagreeing HTTPS callback must be refused before contacting Portal.
         assert webapp_access.cmd_webapp_register(
             _reg_args(redirect_uri="https://other.example.test/auth/callback")
-        ) == 0
-        assert reg_env.requests[-1]["callback"] == "https://other.example.test/auth/callback"
+        ) == 1
+        assert reg_env.requests == []
+        assert "managed by your administrator" in capsys.readouterr().out
         assert "webapp" not in _read_config(reg_env.root)
+
+        # Matching HTTPS callback succeeds without writing the managed key.
+        assert webapp_access.cmd_webapp_register(
+            _reg_args(redirect_uri="https://admin.example.test/auth/callback")
+        ) == 0
+        assert reg_env.requests[-1]["callback"] == "https://admin.example.test/auth/callback"
+        assert "webapp" not in _read_config(reg_env.root)
+
+    def test_redirect_uri_http_refuses_when_public_url_already_set_and_disagrees(self, reg_env, capsys):
+        (reg_env.root / "config.yaml").write_text(
+            "webapp:\n  public_url: https://old.example.test\n",
+            encoding="utf-8",
+        )
+        before = (reg_env.root / "config.yaml").read_bytes()
+        assert webapp_access.cmd_webapp_register(
+            _reg_args(redirect_uri="http://192.168.1.42:9120/auth/callback")
+        ) == 1
+        assert reg_env.requests == []
+        assert (reg_env.root / "config.yaml").read_bytes() == before
+        out = capsys.readouterr().out
+        assert "webapp.public_url" in out
+        assert "https://old.example.test" in out
+
+    def test_lan_clears_explicit_null_public_url_via_replace(self, reg_env):
+        (reg_env.root / "config.yaml").write_text(
+            "webapp:\n  enabled: false\n  public_url: null\n",
+            encoding="utf-8",
+        )
+        assert webapp_access.cmd_webapp_register(_reg_args(lan=True)) == 0
+        cfg = _read_config(reg_env.root)
+        assert cfg["webapp"]["enabled"] is True
+        assert cfg["webapp"]["host"] == "0.0.0.0"
+        assert "public_url" not in cfg["webapp"]
 
     @pytest.mark.parametrize(
         "bad_uri",
@@ -381,6 +419,41 @@ class TestWebappRegisterLifecycleAndSecurity:
         assert not (profile / "webapp" / "sign-in-registration.json").exists()
         assert _read_config(reg_env.root)["webapp"]["public_url"] == "https://work.example.test"
         assert (profile / "config.yaml").read_text(encoding="utf-8") == "model: work\n"
+
+    def test_named_profile_resolves_nous_account_and_portal_in_target_gateway_home(self, reg_env, monkeypatch):
+        from agent.secret_scope import get_secret
+        from hermes_constants import get_hermes_home
+
+        (reg_env.root / "config.yaml").write_text("model: default\n", encoding="utf-8")
+        (reg_env.root / ".env").write_text("HERMES_DASHBOARD_PORTAL_URL=https://gateway.portal.test\n", encoding="utf-8")
+        profile = reg_env.root / "profiles" / "work"
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("model: work\n", encoding="utf-8")
+        (profile / ".env").write_text("HERMES_DASHBOARD_PORTAL_URL=https://profile.portal.test\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        monkeypatch.delenv("HERMES_DASHBOARD_PORTAL_URL", raising=False)
+
+        observed: list[tuple[str, Path, str]] = []
+
+        def fake_token():
+            observed.append(("token", get_hermes_home().resolve(), get_secret("HERMES_DASHBOARD_PORTAL_URL") or ""))
+            return "tok-default-gateway"
+
+        def fake_portal(override=None):
+            observed.append(("portal", get_hermes_home().resolve(), str(override or "")))
+            return (override or "https://portal.example.test").rstrip("/")
+
+        monkeypatch.setattr("hermes_cli.auth.resolve_nous_access_token", fake_token)
+        monkeypatch.setattr("hermes_cli.dashboard_register._resolve_portal_base_url", fake_portal)
+
+        assert webapp_access.cmd_webapp_register(_reg_args(public_url="https://work.example.test")) == 0
+        assert observed == [
+            ("portal", reg_env.root.resolve(), "https://gateway.portal.test"),
+            ("token", reg_env.root.resolve(), "https://gateway.portal.test"),
+        ]
+        assert reg_env.requests[-1]["portal"] == "https://gateway.portal.test"
+        # Caller profile's HERMES_HOME must be restored after registration.
+        assert get_hermes_home().resolve() == profile.resolve()
 
     def test_standalone_profile_targets_own_home(self, reg_env, monkeypatch):
         profile = reg_env.root / "profiles" / "solo"
@@ -596,16 +669,27 @@ class TestAuthHintMessages:
         self_hosted.register(ctx)
         assert "--insecure" not in self_hosted.LAST_SKIP_REASON
 
-    def test_no_auth_provider_message_and_gated_note_point_to_webapp_cli(self):
-        from hermes_cli.web_server import _no_auth_provider_message
+    def test_no_auth_provider_message_and_gated_note_point_to_webapp_cli(self, monkeypatch):
+        from hermes_cli import web_server
 
-        msg = _no_auth_provider_message("0.0.0.0")
-        assert "--insecure" not in msg
-        assert "hermes dashboard register" not in msg
-        assert "hermes webapp password" in msg
-        assert "hermes webapp register" in msg
-        assert "dashboard.basic_auth" in msg
-        assert "HERMES_DASHBOARD_SESSION_TOKEN" in msg
+        # Webapp listener (listener_public_url set on app.state) points solely to hermes webapp.
+        monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
+        webapp_msg = web_server._no_auth_provider_message("0.0.0.0")
+        assert "--insecure" not in webapp_msg
+        assert "hermes dashboard register" not in webapp_msg
+        assert "hermes webapp password" in webapp_msg
+        assert "hermes webapp register" in webapp_msg
+        assert "dashboard.basic_auth" in webapp_msg
+        assert "HERMES_DASHBOARD_SESSION_TOKEN" in webapp_msg
+
+        # Legacy standalone dashboard/serve listener (listener_public_url absent) includes
+        # dashboard.oauth.client_id / HERMES_DASHBOARD_OAUTH_CLIENT_ID so standalone restarts work.
+        monkeypatch.delattr(web_server.app.state, "listener_public_url", raising=False)
+        standalone_msg = web_server._no_auth_provider_message("0.0.0.0")
+        assert "--insecure" not in standalone_msg
+        assert "dashboard.oauth.client_id" in standalone_msg
+        assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" in standalone_msg
+        assert "hermes webapp register" in standalone_msg
 
         note = webapp_launcher._gated_note("0.0.0.0")
         assert note is not None

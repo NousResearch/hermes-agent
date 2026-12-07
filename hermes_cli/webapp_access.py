@@ -173,6 +173,7 @@ def _register_nous_sign_in(
     URI on every registration. The same callback for the same client and Portal is never posted
     twice (unless *name* is explicitly given to rename it), so a start with nothing changed asks
     the Portal nothing."""
+    from agent.secret_scope import get_secret
     from hermes_cli.auth import AuthError, resolve_nous_access_token
     from hermes_cli.dashboard_register import (
         _generate_dashboard_name,
@@ -186,7 +187,7 @@ def _register_nous_sign_in(
     portal_arg = (
         portal_override.strip()
         if isinstance(portal_override, str) and portal_override.strip()
-        else os.environ.get("HERMES_DASHBOARD_PORTAL_URL")
+        else get_secret("HERMES_DASHBOARD_PORTAL_URL")
     )
     portal = _resolve_portal_base_url(portal_arg)
     own = sign_in_client(home)
@@ -609,7 +610,6 @@ def _raw_webapp_has_key(target: Path, key: str) -> bool:
 def _plan_cli_register(target: Path, args) -> tuple[str, dict[str, Any], list[str]]:
     """Compute ``(callback_url, config_updates, config_clears)`` for ``hermes webapp register``."""
     from gateway.webapp_listener import _specific_address, bind_origin, webapp_settings
-    from hermes_cli import managed_scope
 
     settings = webapp_settings(target)
     updates: dict[str, Any] = {}
@@ -644,10 +644,18 @@ def _plan_cli_register(target: Path, args) -> tuple[str, dict[str, Any], list[st
     if redirect_uri_arg is not None:
         callback = _validate_redirect_uri(redirect_uri_arg)
         parts = urlsplit(callback)
+        base_url = callback[:-len("/auth/callback")]
         if parts.scheme == "https" and not _is_loopback_host(parts.hostname or ""):
-            base_url = callback[:-len("/auth/callback")]
-            if not managed_scope.is_key_managed("webapp.public_url") and settings.public_url != base_url:
+            if settings.public_url != base_url:
                 updates["webapp.public_url"] = base_url
+        effective_public_url = updates.get("webapp.public_url", settings.public_url)
+        if effective_public_url and f"{effective_public_url}/auth/callback" != callback:
+            raise WebappAccessError(
+                f"webapp.public_url is set to {effective_public_url}, so the gateway would send "
+                f"{effective_public_url}/auth/callback instead of {callback}. "
+                "Use --lan to switch to LAN mode, --public-url to change webapp.public_url, "
+                "or remove webapp.public_url from config.yaml first."
+            )
         return callback, updates, clears
 
     if settings.public_url:
@@ -717,7 +725,9 @@ def _save_cli_webapp_config(target: Path, updates: dict[str, Any], clears: list[
             block[key.split(".", 1)[1]] = value
         cleared_any = False
         for key in clears:
-            if block.pop(key.split(".", 1)[1], None) is not None:
+            field = key.split(".", 1)[1]
+            if field in block:
+                del block[field]
                 cleared_any = True
         document["webapp"] = block
         writer = atomic_config_replace if cleared_any else atomic_config_write
@@ -763,6 +773,19 @@ def _print_cli_register_summary(target: Path, registration: dict[str, Any], save
     print(f"\n  Manage or revoke this client at {registration['portal']}/local-dashboards")
 
 
+def _target_home_scope(target: Path):
+    """Run Portal registration in *target*'s profile scope (home + secrets) when a named profile
+    targets another gateway home (e.g. a multiplexed profile targeting the default gateway)."""
+    from contextlib import nullcontext
+
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_hermes_home
+
+    if Path(target).resolve() == get_hermes_home().resolve():
+        return nullcontext()
+    return bind_profile_scope(target)
+
+
 def cmd_webapp_register(args) -> int:
     """``hermes webapp register``: register the gateway Webapp with Nous Portal."""
     import sys
@@ -789,12 +812,13 @@ def cmd_webapp_register(args) -> int:
         print(f"✗ {plan_error}")
         return 1
     try:
-        registration = _register_nous_sign_in(
-            callback_url,
-            target_home=target,
-            name=getattr(args, "name", None),
-            portal_override=getattr(args, "portal_url", None),
-        )
+        with _target_home_scope(target):
+            registration = _register_nous_sign_in(
+                callback_url,
+                target_home=target,
+                name=getattr(args, "name", None),
+                portal_override=getattr(args, "portal_url", None),
+            )
         saved_notes = _save_cli_webapp_config(target, updates, clears)
     except WebappAccessError as exc:
         print(f"✗ {exc}")

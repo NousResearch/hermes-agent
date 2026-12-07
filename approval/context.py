@@ -87,15 +87,17 @@ def gateway_approval_surface() -> str:
 _LOCAL_INTERACTIVE_SOURCES = frozenset({"cli", "tui", "gui", "acp"})
 
 
-def is_local_interactive_session() -> bool:
+def is_local_interactive_session(policy=None) -> bool:
     """True for a classic CLI, TUI, Desktop or ACP session's turn, read from the launch policy the gateway
     froze at ``session.create`` (never a per-turn client flag). Kanban, cron and forwarded routes keep
-    their own sources and stay out."""
-    try:
-        from gateway.session_policy import active_policy
-    except ImportError:  # install without the gateway package: no local session can be running
-        return False
-    policy = active_policy()
+    their own sources and stay out. *policy*: judge that session's policy instead of the bound one (a
+    caller running before the turn binds it)."""
+    if policy is None:
+        try:
+            from gateway.session_policy import active_policy
+        except ImportError:  # install without the gateway package: no local session can be running
+            return False
+        policy = active_policy()
     return policy is not None and policy.source in _LOCAL_INTERACTIVE_SOURCES
 
 

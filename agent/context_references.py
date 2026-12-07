@@ -229,8 +229,9 @@ def preprocess_context_references(
 
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None, plugins: bool = True,
+    allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
 ) -> ContextReferenceResult:
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -248,7 +249,7 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit)
+                          max_inline_tokens=hard_limit, own_home=own_home)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
@@ -293,11 +294,12 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
-            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens)
+            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
+                                          own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args))
@@ -320,11 +322,13 @@ async def _expand_reference(
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,
-                           max_inline_tokens: int | None = None) -> Expansion:
+                           max_inline_tokens: int | None = None, own_home: str | Path | None = None) -> Expansion:
     """``@file:`` / ``@folder:``: resolve, allow-check, then inline text / binary stub / listing."""
     is_folder = ref.kind == "folder"
     path = _resolve_path(cwd, ref.target, allowed_root=allowed_root)
     _ensure_reference_path_allowed(path)
+    if own_home is not None:
+        _ensure_own_profile_path(path, Path(own_home))
     if not path.exists():
         return f"{ref.raw}: {ref.kind} not found", None
     if not (path.is_dir() if is_folder else path.is_file()):
@@ -598,6 +602,15 @@ def _ensure_reference_path_allowed(path: Path) -> None:
         raise ValueError("path could not be verified against the credential deny-list and cannot be attached")
     if blocked:
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
+
+
+def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
+    """Refuse a path under the Hermes root that is not under *own_home*: a turn confined to its own
+    profile must not attach a sibling's memories, persona, config or session DB (#157590)."""
+    from hermes_constants import get_default_hermes_root
+    root, own = get_default_hermes_root().resolve(), own_home.resolve()
+    if deny_path_under(path, root) and not deny_path_under(path, own):
+        raise ValueError("path belongs to another Hermes profile and cannot be attached")
 
 
 def _strip_trailing_punctuation(value: str) -> str:

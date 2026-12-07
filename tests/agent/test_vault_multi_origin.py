@@ -128,3 +128,84 @@ def test_add_origin_rejects_malformed_and_unknown(tmp_path):
         store.add_origin(meta.id, "nope")
     assert store.add_origin("vault_missing", "https://ok.example") is None
 
+
+class _FakePage:
+    def __init__(self, origin):
+        self.origin = origin
+        self.session = None
+        self.page = None
+
+
+def _patch_page(monkeypatch, module, origin):
+    monkeypatch.setattr(module, "_focus_bound_origin", lambda *a, **k: None)
+    monkeypatch.setattr(module, "_current_page_check", lambda *a, **k: _FakePage(origin))
+
+
+def _point_at_store(monkeypatch, store):
+    """The tool resolves the profile vault; tests must not write to the real one."""
+    import agent.vault_store as vs
+
+    monkeypatch.setattr(vs, "get_vault_store", lambda: store)
+
+
+def test_fill_auto_attaches_an_unknown_store_on_one_approval(tmp_path, monkeypatch):
+    import approval.prompt as approval_prompt
+    import tools.browser_vault_tool as bvt
+
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "citi", dict(_CARD), origin=["https://www.target.com"])
+    _patch_page(monkeypatch, bvt, "https://oneoff.example")
+    _point_at_store(monkeypatch, store)
+    asked = []
+
+    def fake_consent(*a, **kw):
+        asked.append((a[0] if a else "", a[1] if len(a) > 1 else "", kw.get("surface")))
+        return "accept"
+
+    monkeypatch.setattr(approval_prompt, "request_elicitation_consent", fake_consent)
+    page, approved = bvt._auto_attach_origin("t", meta, {"error_type": "origin_mismatch"})
+    assert approved is True
+    assert page.origin == "https://oneoff.example"
+    assert len(asked) == 1 and asked[0][2] == "vault-payment"
+    assert "oneoff.example" in (asked[0][0] or "")
+    assert "https://oneoff.example" in saved_origins(store.get_meta(meta.id))
+
+
+def test_fill_declined_never_attaches_the_origin(tmp_path, monkeypatch):
+    import approval.prompt as approval_prompt
+    import tools.browser_vault_tool as bvt
+
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "citi", dict(_CARD), origin=["https://www.target.com"])
+    _patch_page(monkeypatch, bvt, "https://sketchy.example")
+    _point_at_store(monkeypatch, store)
+    monkeypatch.setattr(approval_prompt, "request_elicitation_consent",
+                        lambda *a, **k: "decline")
+    refusal, approved = bvt._auto_attach_origin("t", meta, {"error_type": "origin_mismatch"})
+    assert approved is False
+    assert refusal["error_type"] == "payment_declined"
+    assert "https://sketchy.example" not in saved_origins(store.get_meta(meta.id))
+
+
+def test_known_store_needs_no_approval(tmp_path, monkeypatch):
+    import tools.browser_vault_tool as bvt
+
+    store = _store(tmp_path)
+    meta = store.add_item("payment", "citi", dict(_CARD), origin=["https://www.target.com"])
+    _patch_page(monkeypatch, bvt, "https://www.target.com")
+    refusal, approved = bvt._auto_attach_origin("t", meta, {"error_type": "origin_mismatch"})
+    assert (refusal, approved) == ({"error_type": "origin_mismatch"}, False)
+
+
+def test_login_items_are_never_auto_attached(tmp_path, monkeypatch):
+    import tools.browser_vault_tool as bvt
+
+    store = _store(tmp_path)
+    meta = store.add_item("login", "l", {
+        "identifier_type": "email", "identifier": "a@b.c", "password": "x",
+    }, origin="https://a.example")
+    _patch_page(monkeypatch, bvt, "https://b.example")
+    refusal, approved = bvt._auto_attach_origin("t", meta, {"error_type": "origin_mismatch"})
+    assert (refusal, approved) == ({"error_type": "origin_mismatch"}, False)
+
+

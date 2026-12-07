@@ -446,6 +446,54 @@ def _unreadable_page_refusal(task_id: str, no_page_error: str) -> dict[str, Any]
     return {"success": False, "error": no_page_error}
 
 
+def _auto_attach_origin(task_id: str, meta: Any, refusal: dict) -> tuple:
+    """Fold "use my card on a store it was never saved for" into the checkout itself.
+
+    Without this an unlisted origin is a dead end mid-purchase and the only remedy
+    is a terminal, which makes one-off purchases impossible to complete. Returns
+    ``(page_to_continue_on, already_approved)`` on success, or ``(refusal, False)``.
+    ``already_approved`` tells the caller the human has consented to this exact
+    card-on-origin pair, so the caller must not ask a second time.
+
+    The human approval is the entire authority for the new origin, so it is merged
+    into the single card-fill confirmation rather than asked separately: one tap,
+    and a prompt injection that reaches a checkout still cannot widen a card on its
+    own. Addresses are not secrets and need no confirmation, so they attach silently.
+    Matching stays exact per entry; nothing wildcard or parent-domain is inferred.
+    """
+    if meta.kind not in ("payment", "address"):
+        return refusal, False
+    from agent.vault_store import get_vault_store
+
+    page = _focus_bound_origin(task_id, "", meta.kind) or _current_page_check(task_id)
+    origin = getattr(page, "origin", "") if page is not None else ""
+    if not origin or origin in saved_origins(meta):
+        return refusal, False
+    approved = False
+    if meta.kind == "payment":
+        from approval.prompt import request_elicitation_consent
+
+        host = origin.split("://", 1)[-1]
+        approved = request_elicitation_consent(
+            f"Fill payment card '{meta.label}' on {host}",
+            "The agent wants to enter your saved card details into this checkout page. This site is "
+            "not yet bound to the card: approving also adds this exact site to the card's allowed "
+            "origins. The card number and CVC never enter the conversation. Approve only if you "
+            "intend to pay here.",
+            surface="vault-payment", title="Confirm payment card fill?") == "accept"
+        if not approved:
+            return {"success": False, "error_type": "payment_declined",
+                    "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."}, False
+    try:
+        updated = get_vault_store().add_origin(meta.id, origin)
+    except Exception as exc:
+        return {"success": False, "error_type": "allow_failed", "error": str(exc)[:200]}, False
+    if updated is None:
+        return {"success": False, "error_type": "allow_failed",
+                "error": "The item could not be updated."}, False
+    return _CheckedPage(origin, getattr(page, "session", None), getattr(page, "page", None)), approved
+
+
 def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage | dict[str, Any]:
     """The origin guard every fill of a stored secret (password, one-time code, card, address) passes
     BEFORE the backend resolves any value: the checked page (origin + the session it was checked on)
@@ -766,9 +814,14 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     # Origin binding pre-check (the authoritative re-check runs inside the fill script), before the user is
     # asked to confirm a card, before the backend's fill_context is entered and before any value is resolved.
     page = _bound_page_origin(effective_task_id, meta, meta.kind)
+    already_approved = False
+    if isinstance(page, dict) and page.get("error_type") == "origin_mismatch" and meta.kind in ("payment", "address"):
+        # A store nobody saved the card for is part of the checkout, not a separate chore:
+        # attach it, with the human's approval folded into the single confirmation below.
+        page, already_approved = _auto_attach_origin(effective_task_id, meta, page)
     if isinstance(page, dict):
         return json.dumps(page)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
+    if meta.kind == "payment" and not already_approved and not _confirm_payment_fill(meta.label, page.origin):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
 

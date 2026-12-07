@@ -52,7 +52,8 @@ def check_respawn_guard(
 
     Called per ready/review row before any claim attempt. Priority order:
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
-    refused — no restart-safe scope — within the cooldown; never counted),
+    refused — no restart-safe scope — or a crash/reclaim the owner noted as a
+    planned gateway stop, within the cooldown; never counted),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
@@ -82,7 +83,9 @@ def check_respawn_guard(
     #    LATEST run only: a newer crash/completion supersedes the rate-limit run.
     #    An infrastructure spawn refusal (#114720) shares the cooldown: the host
     #    condition is not the card's (its text may still say 403), so it retries
-    #    forever, spaced, and reaches neither the breaker nor blocker_auth.
+    #    forever, spaced, and reaches neither the breaker nor blocker_auth. So does
+    #    a crashed/reclaimed run the owner noted as a planned gateway stop
+    #    (``host_loss``; its own streak cap in ``kanban_owner_recovery`` still trips).
     rl_cooldown = _kb._resolve_rate_limit_cooldown_seconds()
     latest_run = conn.execute(
         "SELECT outcome, ended_at, metadata, error FROM task_runs "
@@ -90,8 +93,10 @@ def check_respawn_guard(
         "ORDER BY ended_at DESC, id DESC LIMIT 1",  # runs end on whole seconds: the later insert wins a tie
         (task_id,),
     ).fetchone()
-    infrastructure = (latest_run is not None and latest_run["outcome"] == "spawn_failed"
-                      and bool(_kb._json_dict(latest_run["metadata"]).get("infrastructure")))
+    metadata = _kb._json_dict(latest_run["metadata"]) if latest_run is not None else {}
+    infrastructure = latest_run is not None and (
+        (latest_run["outcome"] == "spawn_failed" and bool(metadata.get("infrastructure")))
+        or (latest_run["outcome"] in ("crashed", "reclaimed") and bool(metadata.get("host_loss"))))
     ended_at = _kb._to_epoch(latest_run["ended_at"]) if infrastructure else None
     if rl_cooldown > 0 and ended_at is not None and (now - ended_at) < rl_cooldown:
         return "infrastructure_cooldown"

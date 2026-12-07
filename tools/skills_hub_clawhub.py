@@ -70,6 +70,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
     ZIP_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
     ZIP_DOWNLOAD_CHUNK_BYTES = 64 * 1024
     _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*$")
+    is_rate_limited: bool = False
+    _last_fetch_failure_reason: Optional[str] = None
 
     _get_json = staticmethod(_get_json)
 
@@ -240,6 +242,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
         return f"clawhub/{parsed[0]}" if parsed else None
 
     def fetch(self, identifier: str) -> Optional[SkillBundle]:
+        self.is_rate_limited = False
+        self._last_fetch_failure_reason = None
         detail = self._skill_detail(identifier)
         if detail is None:
             return None
@@ -266,6 +270,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                 if "SKILL.md" not in files and isinstance(nested, dict):
                     files = self._extract_files(nested) or files
         if "SKILL.md" not in files:
+            if not self.is_rate_limited and self._last_fetch_failure_reason is None:
+                self._last_fetch_failure_reason = "empty_bundle"
             logger.warning(
                 "ClawHub fetch for %s resolved version %s but could not retrieve file content", slug, latest_version,
             )
@@ -504,6 +510,7 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
         if owner:
             params["owner"] = owner
         max_retries = 3
+        saw_rate_limit = False
         for attempt in range(max_retries):
             retry_after_delay: Optional[int] = None
             try:
@@ -515,6 +522,7 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                     if resp is None:
                         return files
                     if resp.status_code == 429:
+                        saw_rate_limit = True
                         parsed = parse_retry_after_seconds(resp.headers)
                         retry_after = min(int(5 if parsed is None else parsed), 15)  # Cap wait time
                         logger.debug(
@@ -524,6 +532,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                         retry_after_delay = retry_after
                     else:
                         if resp.status_code != 200:
+                            if resp.status_code != 404:
+                                self._last_fetch_failure_reason = "http_error"
                             logger.debug("ClawHub ZIP download for %s v%s returned %s", slug, version, resp.status_code)
                             return files
 
@@ -578,10 +588,15 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                             logger.debug("Skipping non-text file in ZIP: %s", name)
                 return files
             except zipfile.BadZipFile:
+                self._last_fetch_failure_reason = "http_error"
                 logger.warning("ClawHub returned invalid ZIP for %s v%s", slug, version)
                 return files
             except httpx.HTTPError as exc:
+                self._last_fetch_failure_reason = "http_error"
                 logger.debug("ClawHub ZIP download failed for %s v%s: %s", slug, version, exc)
                 return files
+        if saw_rate_limit:
+            self.is_rate_limited = True
+            self._last_fetch_failure_reason = "rate_limited"
         logger.debug("ClawHub ZIP download exhausted retries for %s v%s", slug, version)
         return files

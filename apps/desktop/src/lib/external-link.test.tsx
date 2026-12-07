@@ -136,6 +136,26 @@ describe('external link helpers', () => {
     await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('https://example.com/path/to/resource'))
   })
 
+  // The in-app browser is the chat's side pane. A link on another page
+  // (Plugins, Connections) would load there out of sight, so it goes to the
+  // OS browser instead.
+  it('opens an Electron web link from a non-chat page in the OS browser', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })
+    window.location.hash = '#/capabilities'
+
+    try {
+      render(<ExternalLink href="https://example.com/plugin/repo">Repository</ExternalLink>)
+
+      fireEvent.click(screen.getByRole('link', { name: 'Repository' }))
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/plugin/repo'))
+      expect($previewTabs.get()).toHaveLength(0)
+    } finally {
+      window.location.hash = ''
+    }
+  })
+
   it.each([false, true])(
     'opens a Webapp web link synchronously without adding a preview when always external is %s',
     alwaysExternal => {

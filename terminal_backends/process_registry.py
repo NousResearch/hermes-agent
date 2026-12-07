@@ -43,6 +43,7 @@ from terminal_backends.process_registry_results import load_completed_results, o
 from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
+from terminal_backends.process_registry_pty_eof import record_pty_write, send_pty_eof
 
 logger = logging.getLogger(__name__)
 
@@ -1893,8 +1894,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 pty.write(data.decode("utf-8") if isinstance(data, bytes) else str(data))
             else:  # surrogateescape: a PTY is a byte stream, so round-trip the original bytes
                 pty.write(raw := (data.encode("utf-8", "surrogateescape") if isinstance(data, str) else data))
-                if raw:  # close_stdin: one EOF after a partial line only hands that line to the reader
-                    pty._hermes_partial_line = not raw.endswith((b"\n", b"\r"))
+                record_pty_write(pty, raw)  # close_stdin: a partial line needs a second EOF
 
         def via_pipe(stdin):
             stdin.write(data)
@@ -1932,8 +1932,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session = self.get(session_id)
         msg = "EOF sent" if session is not None and session._pty else "stdin closed"
         return self._stdin_op(
-            session_id, lambda pty: [pty.sendeof() for _ in range(1 + bool(getattr(pty, "_hermes_partial_line", False)))],
-            lambda stdin: stdin.close(), {"status": "ok", "message": msg})
+            session_id, send_pty_eof, lambda stdin: stdin.close(), {"status": "ok", "message": msg})
 
     def count_running(self) -> int:
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""

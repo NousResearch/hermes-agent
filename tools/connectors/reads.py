@@ -27,7 +27,7 @@ from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.mcp import manager as mcp_manager
-from tools.mcp.policy import RetrySafety, classify_retry_safety
+from tools.mcp.policy import READ_ONLY_REFUSED, RetrySafety, classify_retry_safety, read_only_call
 from tools.registry import registry
 
 __all__ = ["connector_read", "rpc_read"]
@@ -120,23 +120,25 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
         raise_failure(Failure.refused, f"MCP server {request.app!r} is disabled. Enable it: hermes mcp enable {request.app}")
     if connect and server.get("status") not in ("connected", "lazy"):
         mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
-    # Live before the read-only check: a lazy server's hints come from the schema cache and a recycled
-    # one has no session; connecting refreshes the hints the check reads.
-    if not mcp_manager.connect_server_for_call(request.app):
         server = _mcp_status(request.app)
-        if server.get("needs_auth"):
-            raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
-        reason = server.get("error") or server.get("status") or "not connected"
-        raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
+    if server.get("needs_auth"):
+        raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
     name = request.grant_key
     if registry.get_entry(name) is None:
-        raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
+        if server.get("status") in ("connected", "lazy"):
+            raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
+        reason = server.get("error") or server.get("status") or "not connected"
+        raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
+    # Early refusal on the hints known now; the handler checks again on the live session (a lazy
+    # server's hints come from the schema cache), after hooks ran and the call path connected it.
     if classify_retry_safety(request.app, request.tool) is not RetrySafety.SAFE_READ_ONLY:
         raise_failure(Failure.refused, f"{request.app} {request.tool} is not marked read-only (no readOnlyHint: true, or "
                                        "the server is trust: untrusted); only read-only tools run here.")
-    value = _dispatch(name, request.arguments, identity)
+    with read_only_call():
+        value = _dispatch(name, request.arguments, identity)
     if "error" in value:
-        failure = Failure.not_signed_in if value.get("needs_reauth") else Failure.failed
+        failure = (Failure.refused if value.get(READ_ONLY_REFUSED) else
+                   Failure.not_signed_in if value.get("needs_reauth") else Failure.failed)
         raise_failure(failure, str(value["error"]))
     return {"response": _mcp_response(value)}
 

@@ -8,7 +8,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { writeTextFileAtomic } from './atomic-text-write'
+import { writeTextFileSafe } from './atomic-text-write'
 import { sensitiveFileBlockReason } from './hardening'
 import type { PluginFilesErrorCode, PluginFilesFailure, PluginFilesRequest, PluginFilesResult } from './plugin-files'
 
@@ -231,28 +231,27 @@ async function writeChecked(resolved: Resolved, text: string) {
   if (resolved.stat) {
     refuseNonPlain(resolved.stat)
     const handle = await fs.promises.open(resolved.target, UPDATE_FLAGS)
-    let mode: number
 
     try {
       const opened = await handle.stat()
       await refuseMoved(resolved, opened)
       refuseNonPlain(opened)
-      mode = opened.mode & 0o7777
+
+      // Staged beside the checked file first, so a full disk keeps the old
+      // text; then written in place through this checked handle. The temp must
+      // land where it was named: a parent swapped for a link after the check
+      // would put it elsewhere.
+      await writeTextFileSafe(resolved.target, text, {
+        handle,
+        checkTemp: async temp => {
+          if ((await realpathOrNull(temp)) !== temp) {
+            refuse('outside-folder', 'The folder changed while the file was being saved.')
+          }
+        }
+      })
     } finally {
       await handle.close()
     }
-
-    // Temp + rename beside the checked file (never truncate-then-write), so a
-    // full disk keeps the old text. The temp must land where it was named: a
-    // parent swapped for a link after the check would put it elsewhere.
-    await writeTextFileAtomic(resolved.target, text, {
-      mode,
-      checkTemp: async temp => {
-        if ((await realpathOrNull(temp)) !== temp) {
-          refuse('outside-folder', 'The folder changed while the file was being saved.')
-        }
-      }
-    })
 
     return
   }

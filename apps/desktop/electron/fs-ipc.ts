@@ -10,7 +10,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
-import { realSaveTarget, writeTextFileAtomic } from './atomic-text-write'
+import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
 import {
   DESKTOP_PLUGINS_DIR,
@@ -265,8 +265,9 @@ export function registerFsIpc({
       throw new Error('Parent directory does not exist')
     }
 
-    // Temp file + rename, so a save onto a full disk keeps the old text instead
-    // of emptying the file. A symlink keeps its link; the real file is replaced.
+    // Staged in a temp file first, so a save onto a full disk keeps the old text
+    // instead of emptying the file; then written in place, so hard links, ACLs
+    // and xattrs survive. A symlink keeps its link; the real file is written.
     const target = await realSaveTarget(resolved)
     const existing = await fs.promises.stat(target).catch(() => null)
 
@@ -274,7 +275,7 @@ export function registerFsIpc({
       throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')
     }
 
-    await writeTextFileAtomic(target, text)
+    await writeTextFileSafe(target, text)
 
     return { path: resolved }
   })

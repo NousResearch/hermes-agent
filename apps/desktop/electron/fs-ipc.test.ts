@@ -179,6 +179,22 @@ describe('hermes:fs:writeText', () => {
     expect(fs.readFileSync(path.join(dir, 'drafts', 'next.md'), 'utf8')).toBe('draft\n')
   })
 
+  // A plain write keeps the file's inode, and with it every hard link, ACL and
+  // extended attribute; a save must not swap in a new file.
+  it('writes the existing file in place, so a hard-linked alias shows the new text', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'hardlink-'))
+    const file = path.join(dir, 'notes.md')
+    const alias = path.join(dir, 'alias.md')
+    fs.writeFileSync(file, 'a much longer original text\n')
+    fs.linkSync(file, alias)
+    const inode = fs.statSync(file).ino
+
+    await expect(save(file, 'short\n')).resolves.toEqual({ path: file })
+    expect(fs.statSync(file).ino).toBe(inode)
+    expect(fs.readFileSync(alias, 'utf8')).toBe('short\n')
+    expect(fs.readdirSync(dir).sort()).toEqual(['alias.md', 'notes.md'])
+  })
+
   it('saves a file whose name is already near the 255-byte limit', async () => {
     const dir = fs.mkdtempSync(path.join(scratch, 'long-'))
     const file = path.join(dir, `${'n'.repeat(245)}.md`)

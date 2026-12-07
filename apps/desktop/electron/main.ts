@@ -14343,7 +14343,7 @@ ipcMain.handle('hermes:agents:roster', async () => {
       connectionId: connection.id,
       label: connection.label,
       kind: connection.kind,
-      ...rosterSourceStatus({ profiles, error, needsSignIn }),
+      ...rosterSourceStatus({ profiles, error, needsSignIn, kind: rosterSourceKind(connection) }),
       ...(installId ? { installId } : {})
     }))
   }

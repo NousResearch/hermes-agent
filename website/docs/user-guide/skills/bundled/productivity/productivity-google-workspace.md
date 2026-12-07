@@ -205,6 +205,8 @@ $GSETUP --list-accounts
   are unchanged.
 - A named account never falls back to the default token. If its token is
   missing, the command fails and prints the setup command to run.
+- Named commands use their own `gws` cache and credentials even when the shell
+  exports a default `gws` config directory or access token.
 - `--revoke --account EMAIL` removes only that account.
 - Remote terminal backends (Docker, Modal) mount `google_token.json`
   automatically. To use a named account there, add its token file to

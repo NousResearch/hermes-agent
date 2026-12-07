@@ -81,9 +81,15 @@ def _run_api(monkeypatch, argv: list[str]) -> dict:
 # --- google_api.py -------------------------------------------------------
 
 
-def test_named_account_runs_gws_with_its_own_token_and_cache(hermes_home, monkeypatch, capsys):
+@pytest.mark.parametrize("override_auth", [False, True])
+def test_named_account_runs_gws_with_its_own_token_and_cache(
+    hermes_home, monkeypatch, override_auth
+):
     _write_token(hermes_home / "google_token.json", "default")
     _write_token(hermes_home / "google_tokens" / f"{WORK}.json", "work")
+    if override_auth:
+        monkeypatch.setenv("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", str(hermes_home / "shared-cache"))
+        monkeypatch.setenv("GOOGLE_WORKSPACE_CLI_TOKEN", "unrelated-token")
 
     env = _run_api(monkeypatch, ["--account", "Work@Example.com", "calendar", "list"])
 
@@ -91,7 +97,9 @@ def test_named_account_runs_gws_with_its_own_token_and_cache(hermes_home, monkey
         hermes_home / "google_tokens" / f"{WORK}.json"
     )
     config_dir = Path(env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"])
-    assert config_dir.is_dir() and config_dir.is_relative_to(hermes_home / "google_tokens")
+    assert config_dir == hermes_home / "google_tokens" / "gws" / WORK
+    assert config_dir.is_dir()
+    assert "GOOGLE_WORKSPACE_CLI_TOKEN" not in env
 
 
 def test_omitting_account_keeps_the_profile_token(hermes_home, monkeypatch, capsys):

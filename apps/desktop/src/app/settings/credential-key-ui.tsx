@@ -431,6 +431,12 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
 }
 
 export function credentialRowLabel(varKey: string, info: EnvVarInfo): string {
+  // A custom key is a name the user chose, not a catalog entry: show it as
+  // typed, so MY_SERVICE_KEY and MY_SERVICE_TOKEN stay two distinct rows.
+  if (info.category === 'custom') {
+    return varKey
+  }
+
   if (isKeyVar(varKey, info)) {
     return prettyName(varKey.replace(/(?:_API_KEY|_TOKEN|_KEY)$/i, ''))
   }

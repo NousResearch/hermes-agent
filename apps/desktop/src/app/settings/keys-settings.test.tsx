@@ -123,10 +123,26 @@ describe('KeysSettings', () => {
 
     await renderKeysSettings('custom')
 
-    expect(screen.getByText('MY SERVICE')).toBeTruthy()
+    expect(screen.getByText('MY_SERVICE_API_KEY')).toBeTruthy()
     expect(screen.queryByText('BRAVE SEARCH')).toBeNull()
     expect(screen.queryByText('API SERVER')).toBeNull()
     expect(screen.queryByText('GATEWAY PROXY')).toBeNull()
+  })
+
+  it('labels custom rows with their exact variable name', async () => {
+    // A custom key is a name the user typed, not a catalog entry with a
+    // friendly label: stripping the _KEY/_TOKEN suffix made MY_SERVICE_KEY and
+    // MY_SERVICE_TOKEN render as two identical "MY SERVICE" rows.
+    getEnvVars.mockResolvedValue({
+      MY_SERVICE_KEY: envVar('custom', { is_set: true, redacted_value: 'abcd...wxyz' }),
+      MY_SERVICE_TOKEN: envVar('custom', { is_set: true, redacted_value: 'efgh...stuv' })
+    })
+
+    await renderKeysSettings('custom')
+
+    expect(screen.getByText('MY_SERVICE_KEY')).toBeTruthy()
+    expect(screen.getByText('MY_SERVICE_TOKEN')).toBeTruthy()
+    expect(screen.queryByText('MY SERVICE')).toBeNull()
   })
 
   it('rejects an invalid custom key name and keeps Add disabled', async () => {
@@ -181,9 +197,9 @@ describe('KeysSettings', () => {
     // the new key: the editable (not read-only) paste-value input is mounted
     // and focused. Asserting on the row wrapper id would prove nothing — it
     // renders whether or not the editor is open.
-    expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+    expect(await screen.findByText('MY_SERVICE')).toBeTruthy()
 
-    const editor = (await screen.findByPlaceholderText('Paste MY SERVICE key')) as HTMLInputElement
+    const editor = (await screen.findByPlaceholderText('Paste MY_SERVICE key')) as HTMLInputElement
 
     expect(editor.readOnly).toBe(false)
     expect(globalThis.document.activeElement).toBe(editor)
@@ -202,7 +218,7 @@ describe('KeysSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
     // Type the value into the freshly-opened editor and save it.
-    const editor = (await screen.findByPlaceholderText('Paste MY SERVICE key')) as HTMLInputElement
+    const editor = (await screen.findByPlaceholderText('Paste MY_SERVICE key')) as HTMLInputElement
 
     fireEvent.change(editor, { target: { value: 'secret-value' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -253,7 +269,7 @@ describe('KeysSettings', () => {
         </MemoryRouter>
       )
 
-      expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+      expect(await screen.findByText('MY_SERVICE_TOKEN')).toBeTruthy()
       await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
 
       // Set: shown masked and read-only until the user chooses to replace it.
@@ -296,14 +312,14 @@ describe('KeysSettings', () => {
       await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
       fireEvent.change(await screen.findByLabelText('Variable name'), { target: { value: 'pending_key' } })
       fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-      expect(await screen.findByText('PENDING')).toBeTruthy()
+      expect(await screen.findByText('PENDING_KEY')).toBeTruthy()
 
       await act(async () => {
         $settingsScopeOverride.set('profile-c')
       })
       await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-c'))
 
-      await waitFor(() => expect(screen.queryByText('PENDING')).toBeNull())
+      await waitFor(() => expect(screen.queryByText('PENDING_KEY')).toBeNull())
       fireEvent.change(await screen.findByLabelText('Variable name'), { target: { value: 'pending_key' } })
       expect(screen.getByRole('button', { name: 'Add' }).hasAttribute('disabled')).toBe(false)
       expect(setEnvVar).not.toHaveBeenCalled()

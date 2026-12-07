@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Comhrá sábháilte in: {path} ({label})"
     save_resume_hint: "Atosaigh an seisiún beo le: hermes --resume {session_id}"
+    save_kept_existing: "Bhí {name} ann cheana, mar sin fágadh gan athrú é (cuir `overwrite` leis chun é a ionadú)."
     save_failed: "(x_x) Theip ar shábháil: {error}"
     retry_no_messages: "(._.) Níl aon teachtaireacht le hathiarraidh."
     retry_no_user_message: "(._.) Níor aimsíodh aon teachtaireacht úsáideora le hathiarraidh."

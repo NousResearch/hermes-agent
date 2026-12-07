@@ -1069,12 +1069,12 @@ class GatewaySessionCommandsMixin:
         """Handle /save — export the current session and send it as a document."""
         import tempfile
         from hermes_cli.session_export import (
-            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save,
+            split_save_args)
 
-        parts = event.get_command_args().split()
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        # `overwrite` is a no-op here (the export is sent as a document), but must not become the filename.
+        parts, flags = split_save_args(event.get_command_args().split())
+        redact = "redact" in flags
         if not parts:
             return SAVE_USAGE
         try:

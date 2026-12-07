@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Gesprek gestoor na: {path} ({label})"
     save_resume_hint: "Hervat die lewendige sessie met: hermes --resume {session_id}"
+    save_kept_existing: "{name} het reeds bestaan en is onaangeraak gelaat (voeg `overwrite` by om dit te vervang)."
     save_failed: "(x_x) Kon nie stoor nie: {error}"
     retry_no_messages: "(._.) Geen boodskappe om te herprobeer nie."
     retry_no_user_message: "(._.) Geen gebruikersboodskap gevind om te herprobeer nie."

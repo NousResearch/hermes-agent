@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 会話を保存しました: {path} ({label})"
     save_resume_hint: "ライブセッションを再開するには: hermes --resume {session_id}"
+    save_kept_existing: "{name} は既に存在するため変更していません（置き換えるには `overwrite` を付けてください）。"
     save_failed: "(x_x) 保存に失敗しました: {error}"
     retry_no_messages: "(._.) 再試行するメッセージがありません。"
     retry_no_user_message: "(._.) 再試行するユーザーメッセージが見つかりません。"

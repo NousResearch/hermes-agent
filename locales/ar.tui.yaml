@@ -963,6 +963,7 @@ slashCmd.core.rewind.noPrevious: "لا توجد رسالة سابقة لتحري
 slashCmd.core.rewind.nothing: "لا يوجد ما يمكن الرجوع إليه"
 slashCmd.core.rewind.unsupported: "يتطلب /rewind البوّابة المشتركة (hermes serve)"
 slashCmd.core.save.failed: "فشل الحفظ"
+slashCmd.core.save.keptExisting: "الملف {0} موجود مسبقًا، لذا تُرك دون تغيير (أضف `overwrite` لاستبداله)."
 slashCmd.core.save.legacyRefused: "لم يُحفظ: هذه البوابة لا تقدّم تصدير /save (بوابة أقدم، أو خدمة جانبية بلا سلطة الجلسة)، لذا لا يمكنها كتابة نسخة منقّحة أو مسمّاة أو بصيغة md/html. اتصل بالبوابة التي تملك الجلسة أو حدّثها، أو شغّل /save دون خيارات لكتابة JSON خام على مضيف البوابة."
 slashCmd.core.save.noActiveSession: "لا توجد جلسة نشطة — لا شيء للحفظ"
 slashCmd.core.save.noConversation: "لا توجد محادثة بعد"

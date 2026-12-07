@@ -12,6 +12,7 @@ from datetime import datetime, timezone, UTC
 from html import escape as html_escape
 import itertools
 import json
+from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 from hermes_cli.timefmt import coerce_epoch
@@ -320,7 +321,7 @@ def load_save_snapshot(db: Any, session_id: str, fmt: str, *, persistence: Any =
 
 
 SAVE_USAGE = """/save — export the current session to a file
-Usage: /save <format> [filename] [redact]
+Usage: /save <format> [filename] [redact] [overwrite]
 
 Formats:
   json    full session snapshot (canonical export shape)
@@ -331,6 +332,8 @@ Options:
   filename   optional output name/path (default: auto-named;
              CLI saves under ~/.hermes/sessions/saved/)
   redact     scrub API keys, tokens, and credentials before writing
+  overwrite  replace an existing file of that name (otherwise the
+             export is saved beside it as name-2, name-3, ...)
 
 Examples:
   /save json
@@ -339,6 +342,24 @@ Examples:
   /save html session.html redact"""
 
 _SAVE_FORMAT_ALIASES = {"json": "json", "snapshot": "json", "md": "md", "markdown": "md", "html": "html"}
+_SAVE_FLAGS = {"redact": "redact", "--redact": "redact", "overwrite": "overwrite", "--overwrite": "overwrite"}
+
+
+def split_save_args(parts: list[str]) -> tuple[list[str], set[str]]:
+    """Peel the trailing ``redact`` / ``overwrite`` flags (any order) off ``/save`` args."""
+    parts, flags = list(parts), set()
+    while parts and parts[-1].lower() in _SAVE_FLAGS:
+        flags.add(_SAVE_FLAGS[parts.pop().lower()])
+    return parts, flags
+
+
+def free_save_path(path: Path) -> Path:
+    """``path`` if nothing is there, else the first free ``<stem>-N<suffix>`` beside it, so a
+    ``/save`` never silently replaces an existing file (``overwrite`` opts back into it)."""
+    candidate, n = path, 2
+    while candidate.exists() or candidate.is_symlink():
+        candidate, n = path.with_name(f"{path.stem}-{n}{path.suffix}"), n + 1
+    return candidate
 
 
 def normalize_save_format(fmt: Optional[str]) -> str:

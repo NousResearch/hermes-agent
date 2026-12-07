@@ -2843,6 +2843,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversation enregistrée dans : {path} ({label})"
     save_resume_hint: "Reprenez la session en cours avec : hermes --resume {session_id}"
+    save_kept_existing: "{name} existait déjà et n'a pas été modifié (ajoutez `overwrite` pour le remplacer)."
     save_failed: "(x_x) Échec de l'enregistrement : {error}"
     retry_no_messages: "(._.) Aucun message à réessayer."
     retry_no_user_message: "(._.) Aucun message utilisateur à réessayer."

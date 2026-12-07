@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 對話已儲存至：{path}（{label}）"
     save_resume_hint: "恢復即時工作階段：hermes --resume {session_id}"
+    save_kept_existing: "{name} 已存在，因此未被更動（加上 `overwrite` 即可取代）。"
     save_failed: "(x_x) 儲存失敗：{error}"
     retry_no_messages: "(._.) 沒有可重試的訊息。"
     retry_no_user_message: "(._.) 找不到可重試的使用者訊息。"

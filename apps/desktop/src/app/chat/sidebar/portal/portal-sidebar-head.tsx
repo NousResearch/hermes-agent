@@ -13,7 +13,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
-import { ackAllSessionsRead } from '@/store/session-unread'
+import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
 
 import { PortalFilterMenu } from './portal-filter-menu'
 
@@ -65,7 +65,11 @@ export function usePortalSidebarSearch(setQuery: (query: string) => void): Porta
  *  with filter & search controls at the end. */
 export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   const { t } = useI18n()
-  const hasUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
+  const hasUnreadFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
+  const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
+    Object.values(markers).some(ids => ids.length > 0)
+  )
+  const hasUnread = hasUnreadFinished || hasPersistedMarkers
 
   return (
     <div className="portal-sidebar-head">
@@ -80,7 +84,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
               className="portal-sidebar-search-toggle"
               onClick={() => {
                 markAllSessionsRead()
-                ackAllSessionsRead()
+                ackAllSessionsRead({ includeUnloadedProfiles: true })
               }}
               size="icon"
               variant="ghost"
@@ -159,7 +163,9 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
         }}
         placeholder={t.sidebar.searchPlaceholder}
         trailingAction={
-          shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+          shortcut && (
+            <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+          )
         }
         value={query}
       />

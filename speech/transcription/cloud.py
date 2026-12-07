@@ -87,7 +87,7 @@ def _cloud_failure(exc: BaseException, file_path: str, label: str, detail: Optio
         return _error_result(f"Permission denied: {file_path}")
     if isinstance(exc, STTResponseError):
         return _error_result(str(exc))
-    logger.error("%s failed: %s", label, exc, exc_info=True)
+    logger.error("%s failed: %s", label, exc, exc_info=exc)
     return _error_result(f"{label} failed: {exc if detail is None else detail}")
 
 

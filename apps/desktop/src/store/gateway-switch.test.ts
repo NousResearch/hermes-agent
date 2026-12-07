@@ -61,6 +61,12 @@ vi.mock('@/lib/query-client', () => ({
   invalidateProfileScopedQueries: vi.fn()
 }))
 
+vi.mock('@/lib/github-pr-links', () => ({
+  resetGithubPrPreviews: vi.fn()
+}))
+
+const { resetGithubPrPreviews } = await import('@/lib/github-pr-links')
+
 vi.mock(import('@/store/profile'), async importOriginal => {
   const actual = await importOriginal()
 
@@ -96,6 +102,12 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     setSessionsLoading(true)
     $gatewaySwitching.set(false)
     clearTranscriptTailPaging()
+  })
+
+  it("forgets the outgoing gateway's PR link previews", () => {
+    vi.mocked(resetGithubPrPreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetGithubPrPreviews).toHaveBeenCalledTimes(1)
   })
 
   it('clears lists and arms loading so sidebar skeletons retrigger', () => {

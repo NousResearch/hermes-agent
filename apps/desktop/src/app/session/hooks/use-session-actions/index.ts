@@ -153,8 +153,10 @@ import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
 import {
+  buildNewSessionTileCreate,
   buildSendSessionCreate,
   createGatewaySessionForSend,
+  createNewSessionTile,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -195,6 +197,7 @@ import {
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
+import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
   createPersistedDisplayTranscriptProvenance,
   hasPersistedDisplayTranscriptProvenance,
@@ -921,6 +924,8 @@ export function useSessionActions({
         anchor?: string
         before?: null | string
         cwd?: null | string
+        /** Bind the create to the armed project New chat (`$pendingPortalProjectForNewChat`). */
+        claimPendingProject?: boolean
         listed?: boolean
         profile?: string
         route?: AgentProfileRoute | null
@@ -985,10 +990,7 @@ export function useSessionActions({
             ? requestedProfile
             : undefined
 
-        const workspaceScope: SessionTileWorkspaceScope = {
-          ...(options?.workspaceScope ?? { workspaceMode: 'sessions' }),
-          ...(legacyOwnerProfile ? { ownerProfile: legacyOwnerProfile } : {})
-        }
+        const workspaceScope = tileWorkspaceScope(options?.workspaceScope, capturedRoute, legacyOwnerProfile)
 
         // The default folder belongs to the profile the session is created in.
         // A dialled route names it: the Bot Mode "+" aims at the bot's profile
@@ -1024,16 +1026,10 @@ export function useSessionActions({
         // `/resume`, and reachable only while their tab stayed open, since the
         // bot row opens the canonical chat and "Open recent session" reads
         // `last_session`, which never reports a hidden row.
-        const params = {
-          ...(await desktopSessionCreateParams(
-            cwd,
-            capturedRoute,
-            requestedProfile,
-            options?.route === null || defaultTarget?.route === null,
-            workspaceScope.workspaceMode !== 'bots'
-          )),
-          request_id: randomUuid()
-        }
+        // A project's New chat still lands in that project when it opens as its own tab.
+        const { params, pendingProject } = await buildNewSessionTileCreate(
+          cwd, capturedRoute, requestedProfile, options, defaultTarget, workspaceScope.workspaceMode
+        )
 
         // Same lease chain as createBackendSessionForSend: owner socket held
         // across the create, then the foreground hold carries it until the
@@ -1050,7 +1046,7 @@ export function useSessionActions({
         let stored: string | undefined
 
         try {
-          created = await createGatewaySession(capturedRoute, params, requestGateway)
+          created = await createNewSessionTile(capturedRoute, params, requestGateway, pendingProject)
 
           stored = created.stored_session_id
 
@@ -1098,6 +1094,8 @@ export function useSessionActions({
         } else {
           upsertUnlistedSessionOwner(created, stored, capturedRoute)
         }
+
+        settlePendingProjectAfterCreate(pendingProject, stored)
 
         // A tile lives in its OWN worktree, so it must not run the full
         // foreground composer publish. A CENTER tile is the focused surface,

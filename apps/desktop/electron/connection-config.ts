@@ -773,7 +773,9 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/webapp-access/status',
   'POST /api/webapp-access/start',
   'POST /api/webapp-access/stop',
-  'POST /api/webapp-access/restart'
+  'POST /api/webapp-access/restart',
+  // GitHub PR link previews: the lookup runs in the named profile's secret scope (its own tokens).
+  'GET /api/git/github-pr'
 ])
 
 function localPrimaryRequestScope(opts: ProfileRouteOptions): boolean | null {

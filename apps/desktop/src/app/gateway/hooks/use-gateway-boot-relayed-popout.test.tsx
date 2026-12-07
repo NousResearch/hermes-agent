@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { runInNewContext } from 'node:vm'
+
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -10,6 +14,7 @@ import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
@@ -281,4 +286,57 @@ it('surfaces reauth and never falls back to local when a gated sign-in cookie ex
   expect($desktopBoot.get().error).toContain('session_expired')
   expect(new URL(reauthLoginUrl).pathname).toBe('/hermes/login')
   expect(FakeWebSocket.instances).toHaveLength(0)
+})
+
+it('boots the URL opened by notification-worker.js for a cold relayed click onto the relayed gateway', async () => {
+  const source = readFileSync(resolve(import.meta.dirname, '../../../../public/notification-worker.js'), 'utf8')
+  const listeners = new Map<string, (event: unknown) => void>()
+  const openedUrls: string[] = []
+  const scope = {
+    addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+    clients: {
+      matchAll: async () => [],
+      openWindow: async (url: string) => {
+        openedUrls.push(url)
+
+        return null
+      }
+    },
+    registration: { scope: 'https://hub.example/hermes/' },
+    skipWaiting: () => Promise.resolve(),
+    URL,
+    URLSearchParams
+  }
+  runInNewContext(source, { ...scope, self: scope })
+
+  let done: Promise<unknown> = Promise.resolve()
+  listeners.get('notificationclick')?.({
+    notification: {
+      close: vi.fn(),
+      data: { connectionId: 'mini', focusSessionId: 'm1', profile: 'research' }
+    },
+    waitUntil: (promise: Promise<unknown>) => {
+      done = promise
+    }
+  })
+  await done
+
+  expect(openedUrls).toHaveLength(1)
+  const opened = new URL(openedUrls[0]!)
+  await bootTab(`${opened.pathname}${opened.search}${opened.hash}`)
+
+  expect(secondaryWindowOwnerRoute()).toEqual({ connectionId: 'mini', profile: 'research' })
+  expect($desktopBoot.get().running).toBe(false)
+  expect($desktopBoot.get().error).toBeNull()
+  expect($connection.get()).toMatchObject({
+    connectionId: 'mini',
+    mode: 'remote',
+    profile: 'research',
+    registryScoped: true
+  })
+  expect(FakeWebSocket.instances).toHaveLength(1)
+  const wsUrl = new URL(FakeWebSocket.instances[0]!.url)
+  expect(wsUrl.pathname).toBe('/hermes/api/relay/mini/api/ws')
+  expect(wsUrl.searchParams.get('profile')).toBe('research')
+  expect(requests.some(url => url.pathname === '/hermes/api/profiles')).toBe(false)
 })

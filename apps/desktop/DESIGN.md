@@ -900,6 +900,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
 | `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
+| `--portal-pr-merged-ink` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` | GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green, closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. |
+| `--portal-pr-open-ink` | `var(--portal-raw-green-ink-dark)` | `var(--portal-raw-green-deep)` |  |
+| `--portal-pr-closed-ink` | `var(--portal-raw-red-ink-dark)` | `var(--portal-raw-red-ink-light)` |  |
+| `--portal-pr-draft-ink` | `var(--portal-text-tertiary)` | ″ |  |
 | `--msg-chip-good-fill` | `var(--portal-raw-msg-chip-good-fill)` | `var(--portal-raw-badge-green-tint)` | Messaging platform status chips (HADESK-411, Figma 2937:10668). |
 | `--msg-chip-good-ink` | `var(--portal-raw-msg-chip-good-ink)` | `var(--portal-raw-badge-green)` |  |
 | `--msg-chip-warn-fill` | `var(--portal-raw-msg-chip-warn-fill)` | `var(--portal-raw-badge-amber-tint)` |  |

@@ -71,6 +71,7 @@ vi.mock('@/store/pane-focus', () => ({ applyDesktopLayoutPreset: vi.fn(), reveal
 vi.mock('@/store/tips', () => ({ $tipsEnabled: { get: () => false }, agentTipId: vi.fn(), showTip: vi.fn() }))
 vi.mock('@/app/contrib/hooks/use-background-sync', () => ({ resetLiveRuntimeTracking: vi.fn() }))
 vi.mock('@/hermes', () => ({ resetSidebarBatchCapability: vi.fn() }))
+vi.mock('@/lib/github-pr-links', () => ({ resetGithubPrPreviews: vi.fn() }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
 vi.mock('@/store/artifacts', () => ({ clearArtifactRegistry: vi.fn() }))
 vi.mock('@/store/cron', () => ({ invalidateCronJobsRequests: vi.fn(), setCronJobs: vi.fn() }))

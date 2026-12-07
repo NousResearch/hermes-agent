@@ -1281,6 +1281,14 @@ button.portal-section-title:hover {
   --portal-agent-card-fill: var(--portal-sidebar-agent-fill);
   --portal-agent-card-rule: var(--portal-sidebar-agent-rule);
   --portal-agent-card-hover: transparent;
+  /* The card's own layers, named so the CRT texture (below) can dodge into an identical ground
+     inside its own paint rather than into a compositor backdrop it does not own. The fill is
+     see-through, so the sidebar's opaque colour stays the dodge's floor: a dodge over a see-through
+     backdrop leaves the raw texture showing (grey metal in light). */
+  --portal-agent-card-ground:
+    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)),
+    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)),
+    var(--portal-sidebar-background);
 
   position: relative;
   display: flex;
@@ -1291,27 +1299,28 @@ button.portal-section-title:hover {
   padding: var(--portal-sidebar-agent-pad-block) calc(var(--portal-sidebar-agent-pad-end) - 0.5rem)
     var(--portal-sidebar-agent-pad-block) var(--portal-sidebar-agent-pad-start);
   border-radius: var(--portal-sidebar-agent-radius);
-  /* The card's fill is see-through; the texture dodges into it inside this isolated box, and a dodge
-     over a see-through backdrop leaves the raw texture showing (grey metal in light). The sidebar's
-     own opaque colour underneath gives the dodge the backdrop Figma's layers have. */
-  background:
-    linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)),
-    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)),
-    var(--portal-sidebar-background);
+  background: var(--portal-agent-card-ground);
   box-shadow:
     inset 0 0 0 1px var(--portal-agent-card-rule),
     var(--portal-sidebar-agent-shadow);
 }
 
 /* The CRT texture (Nous / Wallpaper / CRT / Dark, 16292:15600) dodges into the card's fill at
-   Figma's 306px width. */
+   Figma's 306px width. The dodge is this pseudo's own `background-blend-mode` over a copy of the
+   card's ground: a `mix-blend-mode` layer instead takes its backdrop from the compositor, and when
+   the card's collapse/expand animation promotes a layer inside the isolated heading (its `will-change`
+   caret, its WAAPI outline and height) the backdrop can drop for a frame — that frame paints the raw
+   texture, the dark brushed-metal flash seen on the agent card in light mode. Both sides of a
+   `background-blend-mode` live in one paint, so no frame can lose its ground. */
 .portal-sidebar [data-slot='agent-heading']::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: url('../../../../assets/sidebar-agent-crt.avif') center / 19.125rem auto no-repeat;
-  mix-blend-mode: color-dodge;
+  background:
+    url('../../../../assets/sidebar-agent-crt.avif') center / 19.125rem auto no-repeat,
+    var(--portal-agent-card-ground);
+  background-blend-mode: color-dodge, normal, normal, normal;
   opacity: var(--portal-sidebar-agent-texture-opacity);
   pointer-events: none;
 }

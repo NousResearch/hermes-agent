@@ -32,6 +32,7 @@ import { connectionTargetKey } from '../../../electron/connection-target'
 import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
+import { disconnectSavedConnection } from './disconnect-connection'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
@@ -470,18 +471,25 @@ export function ConnectionsRegistrySection({
       return
     }
 
-    setBusyId(removeTarget.id)
+    const target = removeTarget
+    setBusyId(target.id)
 
     try {
-      const result = await bridge.remove(removeTarget.id)
-      publishRegistry(result.registry)
+      await disconnectSavedConnection(target.id, {
+        activeConnectionId,
+        onRegistry: publishRegistry
+      })
+
+      if (cloud.origins.has(target.id) || target.kind === 'cloud') {
+        void cloud.refreshSnapshot()
+      }
     } catch (err) {
       notifyError(err, s.removeFailed)
     } finally {
       setBusyId(null)
       setRemoveTarget(null)
     }
-  }, [bridge, publishRegistry, removeTarget, s.removeFailed])
+  }, [activeConnectionId, bridge, cloud, publishRegistry, removeTarget, s.removeFailed])
 
   const makePrimary = useCallback(
     async (id: string) => {

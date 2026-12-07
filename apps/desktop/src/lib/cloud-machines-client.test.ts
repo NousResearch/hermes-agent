@@ -91,6 +91,39 @@ describe('createCloudMachinesClient', () => {
     stop()
   })
 
+  it('connects a disconnected machine via POST /api/cloud/agents/{id}/connect and publishes the snapshot', async () => {
+    const api = fakeApi(() => ({
+      ...wireSnapshot,
+      accounts: [
+        {
+          ...wireSnapshot.accounts[0],
+          machines: [
+            {
+              ...wireSnapshot.accounts[0].machines[0],
+              connectionId: 'conn-m1',
+              disconnected: false,
+              self: false
+            }
+          ]
+        }
+      ]
+    }))
+    const client = createCloudMachinesClient({ api, connectionId: 'local', pollMs: 60_000 })
+    const seen = vi.fn()
+    const stop = client.onChanged(seen)
+
+    const snapshot = await client.connectMachine('u1:org-a', 'm1')
+
+    expect(api.mock.calls[0][0]).toMatchObject({
+      connectionId: 'local',
+      method: 'POST',
+      path: '/api/cloud/agents/m1/connect?account=u1%3Aorg-a'
+    })
+    expect(snapshot.accounts[0].machines[0]).toMatchObject({ connectionId: 'conn-m1', disconnected: false })
+    expect(seen).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
   it('never lets a read that started before a newer one overwrite it', async () => {
     const answers: ((value: unknown) => void)[] = []
     const api = fakeApi(() => new Promise(resolve => answers.push(resolve)))

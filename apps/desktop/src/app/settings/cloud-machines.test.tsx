@@ -42,6 +42,7 @@ function machine(overrides: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'n
     connectionId: null,
     dashboardGatewayState: 'active',
     dashboardUrl: null,
+    disconnected: false,
     health: 'HEALTHY',
     isSleeping: null,
     missing: false,
@@ -84,6 +85,7 @@ const snap = (accounts: CloudAccountSnapshot[], selfId: null | string = null): C
 
 /** The gateway's `/api/cloud/*` routes, faked behind `window.hermesDesktop.api`. */
 const gateway = {
+  connect: vi.fn(),
   refresh: vi.fn(),
   snapshot: vi.fn(),
   start: vi.fn()
@@ -92,7 +94,8 @@ const gateway = {
 const ROUTES: [string, RegExp, keyof typeof gateway][] = [
   ['GET', /^\/api\/cloud\/machines$/, 'snapshot'],
   ['POST', /^\/api\/cloud\/machines\/refresh$/, 'refresh'],
-  ['POST', /^\/api\/cloud\/agents\/[^/]+\/start$/, 'start']
+  ['POST', /^\/api\/cloud\/agents\/[^/]+\/start$/, 'start'],
+  ['POST', /^\/api\/cloud\/agents\/[^/]+\/connect$/, 'connect']
 ]
 
 const api = vi.fn(async (request: HermesApiRequest) => {
@@ -344,6 +347,92 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(screen.getByText('Fresh one')).toBeTruthy()
     expect(screen.getByText(copy.status.starting)).toBeTruthy()
     expect(screen.queryByLabelText(copy.loading)).toBeNull()
+  })
+
+  it('disconnects a single connected Cloud machine after confirmation without signing out of Hermes Cloud', async () => {
+    const betaRow: DesktopRegistryConnection = {
+      ...alphaRow,
+      cloudMachineId: 'm2',
+      id: 'conn-beta',
+      label: 'Beta',
+      url: 'https://beta.example'
+    }
+    const cloudLogout = vi.fn()
+    const remove = vi.fn().mockResolvedValue({
+      ok: true,
+      registry: { ...registry, connections: [registry.connections[0], betaRow] }
+    })
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' }),
+          machine({ connectionId: 'conn-beta', dashboardUrl: 'https://beta.example', id: 'm2', name: 'Hermes 2' })
+        ])
+      ])
+    )
+    Object.assign(window.hermesDesktop, {
+      cloud: { logout: cloudLogout },
+      connections: { ...window.hermesDesktop.connections, remove }
+    })
+
+    const { container } = renderPanel([alphaRow, betaRow])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Disconnect' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+
+    await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith('conn-alpha'))
+    expect(cloudLogout).not.toHaveBeenCalled()
+  })
+
+  it('renders Reconnect for a disconnected Cloud machine and reconnects it on click', async () => {
+    const disconnectedSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({
+          connectionId: null,
+          dashboardUrl: 'https://alpha.example',
+          disconnected: true,
+          id: 'm1',
+          name: 'Hermes 1'
+        })
+      ])
+    ])
+    const reconnectedSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+      ])
+    ])
+    install(disconnectedSnap)
+    gateway.connect.mockResolvedValue(reconnectedSnap)
+
+    const { container } = renderPanel([])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    expect(within(row1).getByText('Disconnected')).toBeTruthy()
+    expect(within(row1).queryByRole('button', { name: copy.page.useMachine })).toBeNull()
+    expect(within(row1).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() =>
+      expect(gateway.connect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: 'local',
+          method: 'POST',
+          path: '/api/cloud/agents/m1/connect?account=u1%3Aorg-a'
+        })
+      )
+    )
   })
 })
 

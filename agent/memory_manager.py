@@ -23,6 +23,7 @@ from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance,
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
 from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
@@ -266,36 +267,8 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
-        # A cron run whose final reply is silence (``[SILENT]`` / empty) delivered nothing: retaining its turn
-        # stores the job's own instructions again on every quiet fire. Set by sync_all, read by the later hooks.
-        self._cron_run_silent = False
-        self._cron_reply_synced = False
+        self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
-
-    def _is_silent_cron_reply(self, text: Any) -> bool:
-        """True on a cron run whose final reply suppresses delivery (the scheduler's own silence matcher)."""
-        if self._agent_context != "cron":
-            return False
-        from gateway.response_filters import is_autonomous_silence_response
-
-        return not (isinstance(text, str) and text.strip()) or is_autonomous_silence_response(text)
-
-    def _cron_session_silent(self, messages: list[dict[str, Any]]) -> bool:
-        """A cron transcript whose run delivered nothing: the turn synced as silence, or (no turn synced, e.g.
-        an empty reply) its last assistant message is a silence marker or carries no text."""
-        if self._agent_context != "cron":
-            return False
-        if self._cron_run_silent:
-            return True
-        if self._cron_reply_synced:
-            return False
-        final = next((m for m in reversed(messages or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
-        if final is None or final.get("tool_calls"):
-            return False
-        content = final.get("content")
-        if isinstance(content, list):
-            content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
-        return self._is_silent_cron_reply(content)
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
                        providers: Optional[list[MemoryProvider]] = None, exc_info: bool = False) -> list[Any]:
@@ -493,7 +466,7 @@ class MemoryManager:
 
     def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
         """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
-        if self._fork_turn_hooks_suppressed() or self._cron_run_silent:
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
             return
         providers = list(self._providers)
         clean_query = self._strip_skill_scaffolding(query) if providers else None
@@ -525,12 +498,8 @@ class MemoryManager:
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
         verbatim in a provider's store (#115104).
         """
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admit_turn(assistant_content):
             return
-        if self._is_silent_cron_reply(assistant_content):
-            self._cron_run_silent = True
-            return
-        self._cron_reply_synced = True
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
         if not clean_user_content or not self._owner_allows("sync_turn"):
@@ -710,7 +679,7 @@ class MemoryManager:
         self._each_provider("on_turn_start failed", _tick)
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
-        if (self._fork_turn_hooks_suppressed() or self._cron_session_silent(messages)
+        if (self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_session_end(messages)
                 or not self._owner_allows("on_session_end")):
             return
         redacted = _redact_messages_for_egress(messages or []) or []
@@ -1016,6 +985,7 @@ class MemoryManager:
         self._bound_scope = bound_scope(kwargs["hermes_home"], kwargs.get("agent_identity"))
         _context = kwargs.get("agent_context")
         self._agent_context = _context if isinstance(_context, str) and _context.strip() else "primary"
+        self._cron_retention = CronRunRetention(self._agent_context)
         # One instance, one profile: never rebind an instance another profile's manager bound (#140058).
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["hermes_home"], manager=self):

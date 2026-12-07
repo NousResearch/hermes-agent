@@ -180,5 +180,5 @@ def test_declared_model_levels_reach_the_picker_from_the_clamp_resolver(monkeypa
 
     caps = rows[0]["capabilities"]
     assert caps["Qwen4-35B-A3B"]["reasoning_efforts"] == list(
-        route_supported_efforts("qwen-local", "Qwen4-35B-A3B", None, base_url)) == ["low", "high", "xhigh"]
+        route_supported_efforts("qwen-local", "Qwen4-35B-A3B", None, base_url)) == ["none", "low", "high", "xhigh"]
     assert "reasoning_efforts" not in caps["Other-Model"]

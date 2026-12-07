@@ -4,11 +4,7 @@ provider="custom" (Ollama, vLLM, llama.cpp, GLM-5.2 on ARK, …)."""
 from typing import Any
 from urllib.parse import urlparse
 
-from agent.reasoning_effort import (
-    OPENAI_COMPAT_WIRE_EFFORTS,
-    clamp_effort,
-    declared_reasoning_efforts,
-)
+from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
 from providers import register_provider
 from providers.base import ProviderProfile
 from utils import base_url_host_matches
@@ -40,11 +36,8 @@ class CustomProfile(ProviderProfile):
     """Custom/Ollama local provider — think=false and num_ctx support."""
 
     def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...]:
-        """The model's declared levels, else the OpenAI-compat wire set.
+        """The OpenAI-compat wire set, mirroring this profile's own chat-completions clamp.
 
-        A user-declared ``reasoning_efforts: [...]`` on ``providers.<name>.models.<id>``
-        (or legacy ``custom_providers[].models.<id>``) is the exact vocabulary the
-        model's chat template accepts (#164122), so it replaces the widest-set guess.
         Without this declaration the Responses transport clamps onto the OpenAI
         per-model ladder (``codex_supported_efforts``), where ``max`` is gpt-5.6-only —
         so a custom relay's model had a configured ``max`` silently demoted to
@@ -53,7 +46,7 @@ class CustomProfile(ProviderProfile):
         the widest OpenAI-compat set is the honest ceiling; ``ultra`` still clamps
         to ``max`` via the shared ``clamp_effort`` policy.
         """
-        return declared_reasoning_efforts(None, model) or OPENAI_COMPAT_WIRE_EFFORTS
+        return OPENAI_COMPAT_WIRE_EFFORTS
 
     def default_reasoning_config(self, model: str | None = None) -> dict | None:
         """Unset ``agent.reasoning_effort`` → ``medium``, as on the Nous / OpenRouter profiles.
@@ -80,19 +73,11 @@ class CustomProfile(ProviderProfile):
         # the main loop after the route rejected the reasoning field — an unset main
         # effort arrives here already filled by default_reasoning_config). Never emit
         # think=True (Ollama-only flag).
-        # A model whose chat template publishes its levels (#164122) must never receive
-        # a level outside that declaration: the default ``medium`` becomes the nearest
-        # declared weaker level instead of a 400 on every turn. Undeclared stays the
-        # OpenAI-compat set, so the #114249 ``max``/``xhigh`` behavior is unchanged.
-        supported = declared_reasoning_efforts(None, ctx.get("model"), ctx.get("base_url"))
-        supported = supported or OPENAI_COMPAT_WIRE_EFFORTS
         if reasoning_config and isinstance(reasoning_config, dict):
             effort = (reasoning_config.get("effort") or "").strip().lower()
             if effort == "none" or reasoning_config.get("enabled", True) is False:
                 # See #14820. MiniMax-M4 / M3.1-Flash always think and 400 on "none", so they get the lowest level.
-                top_level["reasoning_effort"] = clamp_effort(
-                    "low" if _always_thinks(ctx.get("model")) else "none", supported
-                )
+                top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
                 if _looks_like_ollama_endpoint(ctx.get("base_url")):
                     extra_body["think"] = False
             elif effort and base_url_host_matches(str(ctx.get("base_url") or ""), "api.groq.com"):
@@ -100,7 +85,7 @@ class CustomProfile(ProviderProfile):
                 # "none" / "default"; any graded level ("medium", "high") 400s (#75089).
                 top_level["reasoning_effort"] = "default"
             elif effort:
-                top_level["reasoning_effort"] = clamp_effort(effort, supported)
+                top_level["reasoning_effort"] = clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)
         return extra_body, top_level
 
     def fetch_models(

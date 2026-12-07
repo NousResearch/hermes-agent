@@ -285,6 +285,19 @@ def declared_reasoning_efforts(
     return ()
 
 
+def declared_route_efforts(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
+    """The user's per-model ``reasoning_efforts`` as a wire set, or ``()`` when undeclared.
+
+    ``none`` is the Thinking-off switch, not a template level: the server handles it before the
+    template sees an effort, so a declaration that omits it still lets the user turn thinking off.
+    """
+    declared = declared_reasoning_efforts(provider, model, base_url, config)
+    return declared if not declared or "none" in declared else ("none", *declared)
+
+
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
@@ -293,7 +306,7 @@ def explicit_route_efforts(
     else the managed local catalog's chat-template list; ``()`` when neither names any (the route
     then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
     read this one answer, so a menu never offers a level the wire would remap."""
-    declared = declared_reasoning_efforts(provider, model, base_url, config)
+    declared = declared_route_efforts(provider, model, base_url, config)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts

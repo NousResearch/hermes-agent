@@ -75,3 +75,28 @@ def test_declared_levels_never_send_medium(tmp_path):
 def test_no_declaration_keeps_the_medium_default(tmp_path):
     """Without a per-model declaration the current wire behavior is untouched."""
     assert _wired_effort(tmp_path, UNDECLARED) == "medium"
+
+
+def test_thinking_off_stays_off_when_the_declaration_omits_none(tmp_path):
+    """``none`` is the Thinking-off switch, not a template level: a list without it still disables."""
+    sent = _wired_effort(tmp_path, "        reasoning_efforts: [low, high, xhigh]\n", {"enabled": False, "effort": "none"})
+    assert sent == "none", sent
+
+
+def test_responses_reads_the_declaration_of_the_endpoint_it_calls(tmp_path):
+    """Two named endpoints serving the same model id declare different lists; each request keeps its own."""
+    from agent.transports.codex import _resolve_reasoning
+
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "providers:\n"
+        "  relay-a:\n    base_url: http://127.0.0.1:8081/v1\n"
+        f"    models:\n      {MODEL}:\n        reasoning_efforts: [low, high]\n"
+        "  relay-b:\n    base_url: http://127.0.0.1:8082/v1\n"
+        f"    models:\n      {MODEL}:\n        reasoning_efforts: [medium, high]\n"
+    )
+    medium = {"enabled": True, "effort": "medium"}
+    for base_url, wired in (("http://127.0.0.1:8082/v1", "medium"), ("http://127.0.0.1:8081/v1", "low")):
+        params = {"provider": "custom", "base_url": base_url, "reasoning_config": medium}
+        assert _resolve_reasoning(MODEL, params) == (wired, True), base_url

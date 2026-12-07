@@ -154,7 +154,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   // counts as back only once its socket is open, not while it is still connecting. The recovery is
   // keyed to the machine (and whether it is this window's), so it never carries to another agent's.
   const activeMachine = useStore($activeConnectionId)
-  const machine = `${machineOrderKey(owner.connectionId)}:${activeMachine ?? ''}`
+  const machine = `${machineOrderKey(owner.connectionId)}:${machineOrderKey(activeMachine)}`
   const [recovery, setRecovery] = useState<{ machine: string; state: 'other' | 'selected' } | null>(null)
   const recovering = recovery?.machine === machine ? recovery.state : false
 
@@ -164,7 +164,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
   useEffect(() => {
     if (offline) {
-      setRecovery({ machine, state: offline })
+      setRecovery(prev => (prev?.machine === machine && prev.state === offline ? prev : { machine, state: offline }))
 
       return
     }

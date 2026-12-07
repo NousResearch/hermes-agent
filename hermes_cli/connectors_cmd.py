@@ -1,5 +1,6 @@
-"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, and turn apps on or
-off for one profile (agent)."""
+"""``hermes connectors``: list, connect, rename and remove hosted connector accounts, turn apps on or
+off for one profile (agent); ``call`` runs one read-only app tool for a check script and prints its
+JSON result."""
 
 from __future__ import annotations
 
@@ -243,6 +244,33 @@ _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
 }
 
 
+def _call(args) -> int:
+    """Exit statuses are the script contract: 0 ok, 3 not signed in, 2 refused, 1 any other failure."""
+    import json
+
+    from tools.connectors import ConnectorReadError, ReadRequest, connector_read
+
+    try:
+        arguments = json.loads(args.call_args)
+    except ValueError as exc:
+        print(f"--args is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    try:
+        request = ReadRequest.parse({"app": args.app, "tool": args.tool, "account": args.account,
+                                     "arguments": arguments, "mcp": args.mcp})
+        result = connector_read(request, connect_mcp=True)
+    except ConnectorReadError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_status
+    finally:
+        if args.mcp:
+            from tools.mcp.runtime import shutdown_mcp_servers
+
+            shutdown_mcp_servers()
+    print(json.dumps(result, ensure_ascii=False, default=str))
+    return 0
+
+
 _ACTIONS: dict[str, Callable[[Any], int]] = {
     "list": _list,
     "ls": _list,
@@ -258,6 +286,9 @@ def cmd_connectors(args) -> int:
     from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
 
     action = getattr(args, "connectors_action", None) or "list"
+    if action == "call":
+        # Its own gate: an MCP server needs no Portal sign-in, and a missing sign-in is exit 3.
+        return _call(args)
     handler = _ACTIONS.get(action) or _LOCAL_ACTIONS.get(action)
     if handler is None:
         print(f"Unknown connectors action: {args.connectors_action}", file=sys.stderr)

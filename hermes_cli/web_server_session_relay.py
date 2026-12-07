@@ -209,8 +209,12 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     try:
         # Frames the client may send here (``ws_max_size``) must fit the other way too: a whole-history
         # ``session.resume`` answer can be as large as an attachment upload.
+        # No keepalive ping on this loopback hop (#164247): the gateway answers pings on its agent
+        # event loop, which a long tool call can hold past one 20 s cycle, and a single missed pong
+        # would drop a healthy relayed socket. A dead local gateway still ends TCP with FIN/RST.
         gateway = await connect(url, subprotocols=protocols, open_timeout=10, proxy=None,
-                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES)
+                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
+                                ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
         raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
     except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals (403, 1013) have no common base

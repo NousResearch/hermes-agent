@@ -389,8 +389,9 @@ model:
         ("https://open.bigmodel.cn/api/anthropic", "https://open.bigmodel.cn/api/paas/v4"),
         ("https://api.z.ai/api/coding/paas/v4", "https://api.z.ai/api/coding/paas/v4"),
     ])
+    @pytest.mark.parametrize("main_model", ["glm-5", "glm-5.3-flash"])
     def test_zai_anthropic_wire_main_session_keeps_openai_vision_endpoint(
-        self, isolated_home, monkeypatch, rt_base, expected_url
+        self, isolated_home, monkeypatch, rt_base, expected_url, main_model
     ):
         _write_config(isolated_home, "model:\n  provider: zai\n  default: glm-5\n")
         monkeypatch.setenv("GLM_API_KEY", "sk-zai-test")
@@ -402,8 +403,8 @@ model:
 
         from agent.auxiliary_client import resolve_vision_provider_client
         prov, client, model = resolve_vision_provider_client(main_runtime={
-            "provider": "zai", "model": "glm-5", "base_url": rt_base,
-            "api_key": "sk-zai-test", "api_mode": "anthropic_messages",
+            "provider": "zai", "model": main_model, "base_url": rt_base,
+            "api_key": "sk-zai-test", "api_mode": "anthropic_messages" if "anthropic" in rt_base else "chat_completions",
         })
         assert (prov, model) == ("zai", "glm-5.3-flash")
         assert type(client).__name__ == "OpenAI"

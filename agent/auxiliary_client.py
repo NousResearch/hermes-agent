@@ -5370,7 +5370,7 @@ def _vision_main_provider_client(
     if not live_base and is_custom:
         live_base, live_key, live_mode = _resolve_custom_runtime()
     if main_provider == "zai" and live_base and (h := base_url_hostname(live_base)) in ("api.z.ai", "open.bigmodel.cn") and urlparse(live_base).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
-        live_base = f"https://{h}/api/paas/v4"
+        live_base, live_mode, resolved_api_mode = f"https://{h}/api/paas/v4", "chat_completions", (None if resolved_api_mode == "anthropic_messages" else resolved_api_mode)  # that endpoint's wire
     if not is_custom and live_key == "no-key-required" and live_base and (b := builtin_pool_address(main_provider)) and base_url_origin(live_base) == base_url_origin(b):
         live_key = None
     rpc_base_url, rpc_api_key = (live_base, live_key) if live_base else (None, None)

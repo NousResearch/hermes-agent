@@ -359,10 +359,11 @@
 :where(:root[data-shell='portal']) .page-sidebar-row {
   display: flex;
   width: 100%;
-  min-height: 2.5rem;
+  /* 40px on an 8px pad; Compact spacing trims both (tokens/space.css). */
+  min-height: calc(2.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem 0.625rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.625rem;
   border: 1px solid transparent;
   border-radius: var(--portal-radius-control);
   text-align: start;

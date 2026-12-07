@@ -54,4 +54,6 @@ def test_origin_with_no_resolvable_target_is_not_configured_never_delivered(tmp_
     execution = executions.latest_execution(job["id"])
     assert delivery_queue.get_status(execution["id"]) is None, "no target: nothing is queued"
     assert execution["delivery_outcome"] == "not_configured"
-    assert jobs.get_job(job["id"])["last_status"] == "ok"
+    # No destination is not a delivery failure, but without declared
+    # postconditions the successful process remains deliberately unverified.
+    assert jobs.get_job(job["id"])["last_status"] == "completed_unverified"

@@ -79,7 +79,13 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # Provider window closed for a known duration: park past it (cron/quota_hold.py, #89376).
         mark_kwargs["quota_hold_seconds"] = _hold_s
         mark_kwargs["recover_consumed_fire"] = bool(job.get("_scheduled_instant"))
-    if d.success and not d.delivery_error and d.should_deliver and job.get("last_delivery_queued"):
+    queued_delivery = bool(
+        d.success and not d.delivery_error and d.should_deliver and job.get("last_delivery_queued")
+    )
+    if queued_delivery:
+        # Keep the provisional state until the durable queue receipt settles it.  A
+        # postcondition label such as ``completed_unverified`` must not hide a
+        # still-pending send from the delivery-outcome writer.
         mark_kwargs["status"] = "delivery_queued"
     if fire_owner is not None:
         mark_kwargs["expected_fire_owner"] = fire_owner
@@ -102,7 +108,11 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
                 d.verification_outcome = verification_outcome
             except Exception:
                 logger.exception("Failed to re-evaluate delivery postcondition for %s", job["id"])
-    if verification_outcome and not verification_outcome.get("green", False):
+    if d.delivery_error:
+        # A transport error is an independently verified failure and must not be
+        # masked by an execution/postcondition classification.
+        mark_kwargs["status"] = "delivery_failed"
+    elif d.success and verification_outcome and not verification_outcome.get("green", False) and not queued_delivery:
         # Keep process success separate from evidence status: the report may be
         # delivered, but the job must never look green without passing checks.
         mark_kwargs["status"] = verification_outcome.get("status", "verification_failed")

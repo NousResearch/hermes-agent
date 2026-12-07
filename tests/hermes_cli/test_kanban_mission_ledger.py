@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 
 from hermes_cli import kanban_mission_ledger as bridge
@@ -63,6 +64,8 @@ def test_failed_spawn_does_not_ack_or_deliver(tmp_path, monkeypatch):
     assert failed["state"] == "FAILED_RETRYABLE"
     assert failed["lease_owner"] is None
     assert failed["lease_token"] is None
+    assert not bridge.mark_completed("default", task.id, task.current_run_id, "late result")
+    assert mission_ledger.get_mission(run_id, path=db_path)["state"] == "FAILED_RETRYABLE"
 
 
 def test_gateway_approval_is_durable_without_storing_command_text(tmp_path, monkeypatch):
@@ -90,7 +93,7 @@ def test_gateway_approval_is_durable_without_storing_command_text(tmp_path, monk
     assert mission_ledger.get_mission(run_id, path=db_path)["state"] == "AWAITING_APPROVAL"
     assert mission_ledger.get_approval(approval_id, path=db_path)["status"] == "PENDING"
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         rows = conn.execute("SELECT action, request_hash, payload_hash, source FROM mission_approvals").fetchall()
     assert len(rows) == 1
     assert rows[0][0] == "terminal.exec"

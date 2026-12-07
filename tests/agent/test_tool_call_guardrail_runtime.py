@@ -184,6 +184,34 @@ def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_mes
     assert "repeated_exact_failure_warning" in messages[0]["content"]
 
 
+def test_plugin_blocked_bridge_parse_failures_are_bounded_without_dispatch():
+    agent = _make_agent("tool_call")
+    malformed_args = {
+        "calls": '{"name":"work_start","arguments":"{\\"title\\":\\"x\\"}"'
+    }
+    plugin_error = (
+        "That tool_call's calls is JSON text that couldn't be read "
+        "(Expecting ',' delimiter: line 1 column 1234 (char 1233)), so nothing ran."
+    )
+    messages = []
+
+    with (
+        patch("agent.tool_executor._pre_tool_block", return_value=(plugin_error, malformed_args)),
+        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
+    ):
+        for index in range(3):
+            tc = _mock_tool_call("tool_call", json.dumps(malformed_args), f"bridge-{index}")
+            agent._execute_tool_calls_sequential(
+                SimpleNamespace(content="", tool_calls=[tc]), messages, "task-bridge"
+            )
+
+    mock_hfc.assert_not_called()
+    assert agent._tool_guardrail_halt_decision is not None
+    assert agent._tool_guardrail_halt_decision.code == "repeated_bridge_parse_error_halt"
+    assert messages[-1]["role"] == "tool"
+    assert "repeated_bridge_parse_error_halt" in messages[-1]["content"]
+
+
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
     guardrails = agent._tool_guardrails
@@ -317,8 +345,10 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
     assert observed["approval"] == expected
     assert observed["start"] == expected
     assert observed["dispatch"] == expected
+    from tools.file_tools_paths import _resolve_path_for_task
+
     assert observed["checkpoint"] == [
-        (str(Path("/approved/path")), "before write_file")
+        (str(_resolve_path_for_task("/approved/path", "task-1")), "before write_file")
     ]
 
 

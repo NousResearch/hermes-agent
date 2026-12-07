@@ -2983,6 +2983,12 @@ class _StreamingCall(StreamingWaitMonitor):
         # The raw channels, not the callback-delivered text: cron, subagents and callback-less
         # gateway turns register no stream callback, so nothing else sees a loop mid-stream.
         content_watch, reasoning_watch = RunawayStreamWatch(), RunawayStreamWatch()
+        # Tool-call narration is provisional. A short exact echo (the Conduit incident was
+        # roughly one sentence repeated several times) must be cut before the normal 16K stop-path
+        # threshold, otherwise every copy reaches the mobile stream while the malformed call keeps
+        # the model in the same recovery strategy.
+        tool_narration_watch = RunawayStreamWatch(min_chars=400)
+        tool_narration_runaway = False
         # Own watch: the display takes one reasoning representation per chunk, but the plain
         # field is persisted either way and need not mirror the details.
         detail_watch = RunawayStreamWatch()
@@ -3105,6 +3111,11 @@ class _StreamingCall(StreamingWaitMonitor):
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content:
                 content_parts.append(delta_content)
+                if tool_narration_watch.feed(delta_content):
+                    tool_narration_runaway = True
+                if tool_narration_runaway and tool_calls_acc:
+                    runaway = "tool-call narration"
+                    break
                 if content_watch.feed(delta_content):
                     runaway = "content"
                     break

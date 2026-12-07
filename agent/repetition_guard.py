@@ -173,12 +173,13 @@ class RunawayStreamWatch:
     so the watch never holds more than two tail windows plus the latest delta.
     """
 
-    __slots__ = ("_chars", "_next_check", "_parts")
+    __slots__ = ("_chars", "_min_chars", "_next_check", "_parts")
 
-    def __init__(self) -> None:
+    def __init__(self, *, min_chars: int = STOP_PATH_MIN_CHARS) -> None:
         self._parts: list[str] = []
         self._chars = 0
-        self._next_check = STOP_PATH_MIN_CHARS
+        self._min_chars = max(1, int(min_chars))
+        self._next_check = self._min_chars
 
     def feed(self, text: str) -> bool:
         """Add one delta; True once the channel has become a runaway loop."""

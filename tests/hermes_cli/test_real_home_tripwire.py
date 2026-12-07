@@ -216,6 +216,28 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+def test_installed_payload_manifest_is_readable_metadata_but_not_writable():
+    """Bootstrap may inspect the sealed install descriptor, but tests may not mutate it."""
+    from tests.home_io_guard import HomeIOGuard
+
+    manifest = PROJECT_ROOT.parent / "manifest.json"
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    guard.check(manifest)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest, destructive=True)
+
+
+def test_installed_tool_facts_are_readable_metadata_but_not_writable():
+    """PM may inspect the sealed tool selection, but tests may not mutate it."""
+    from tests.home_io_guard import HomeIOGuard
+
+    facts = PROJECT_ROOT.parent / "tools" / "facts.json"
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    guard.check(facts)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(facts, destructive=True)
+
+
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])
 def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
     """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the

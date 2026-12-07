@@ -193,6 +193,12 @@ def mark_completed(
         "VERIFIED": ("DELIVERED",),
         "DELIVERED": (),
     }
+    # A late result from a failed or dead-lettered worker must never be able to
+    # turn a failed mission into a successful delivery.  ``_transition_if_needed``
+    # protects individual edges, but an empty path for a terminal failure would
+    # otherwise fall through to the lease cleanup and return success.
+    if current not in current_to_path:
+        return False
     for state in current_to_path.get(current, ()):
         if current == state:
             continue

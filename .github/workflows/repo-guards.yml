@@ -106,6 +106,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/check_line_endings.py
 
+      # The bounded Golden Path registry keeps critical owners, state transitions, invariants,
+      # and negative fixtures attached to the existing required-check gate.
+      - name: Validate Golden Path registry
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/check_golden_paths.py
+
       # `curl URL | tar` makes whatever the server returns part of the image, unverified (#126942).
       # Fetch to a file and sha256sum -c it first. Local: `python scripts/check --only dockerfile-downloads`.
       - name: Reject Dockerfile downloads piped into an extractor or interpreter

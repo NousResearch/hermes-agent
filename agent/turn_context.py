@@ -1271,6 +1271,14 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+    # Ordinary loop counters are per-turn, but a plugin-blocked bridge parse failure must survive
+    # Conduit's automated recovery forks. A human turn is an explicit strategy change and clears
+    # that narrow cross-turn fence; an automated fork is preempted once the failure threshold lands.
+    bridge_guardrail = agent._tool_guardrails.begin_turn(
+        automated=bool(getattr(agent, "_turn_origin", None)),
+    )
+    if bridge_guardrail is not None:
+        agent._tool_guardrail_halt_decision = bridge_guardrail
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")

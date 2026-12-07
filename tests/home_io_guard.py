@@ -48,6 +48,16 @@ _INTERPRETER_PREFIXES = tuple({
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# These installed files are immutable deployment metadata, not operator state.  Bootstrap and
+# PM's runtime selection probe them before imports; allow only these exact read-only probes while
+# keeping the surrounding Hermes home and every write protected.  Do not widen this to the whole
+# install tree: config, credentials, leases, queues, and mutable runtime state must still trip the
+# real-home guard.
+_INSTALL_ROOT = Path(__file__).resolve().parents[2]
+_READONLY_INSTALL_METADATA = frozenset({
+    _normcase(os.fspath(_INSTALL_ROOT / "manifest.json")),
+    _normcase(os.fspath(_INSTALL_ROOT / "tools" / "facts.json")),
+})
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -99,6 +109,8 @@ class HomeIOGuard:
             if metadata and (absolute == "/proc" or absolute.startswith("/proc" + os.sep)):
                 return
             resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
+            if not destructive and absolute in _READONLY_INSTALL_METADATA:
+                return
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
             # Resolving the root itself (get_default_hermes_root's relative_to
             # probe) reads no state; only its contents are guarded.

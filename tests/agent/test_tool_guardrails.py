@@ -5,9 +5,12 @@ import json
 import pytest
 
 from agent.tool_guardrails import (
+    BRIDGE_PARSE_ERROR_CALLS,
+    BRIDGE_PARSE_ERROR_ARGUMENTS,
     ToolCallGuardrailConfig,
     ToolCallGuardrailController,
     ToolCallSignature,
+    bridge_parse_error_fingerprint,
     canonical_tool_args,
     classify_tool_failure,
 )
@@ -51,6 +54,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
                 "exact_failure": 6,
                 "same_tool_failure": 7,
                 "idempotent_no_progress": 8,
+                "bridge_parse_error": 4,
             },
         }
     )
@@ -63,6 +67,66 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
     assert cfg.exact_failure_block_after == 6
     assert cfg.same_tool_failure_halt_after == 7
     assert cfg.no_progress_block_after == 8
+    assert cfg.bridge_parse_error_halt_after == 4
+
+
+def test_bridge_parse_fingerprint_ignores_parser_offsets_and_raw_payloads():
+    malformed = '{"name":"work_start","arguments":{"title":"x"}'
+    result_a = json.dumps({
+        "error": "That tool_call's calls is JSON text that couldn't be read (Expecting ',' delimiter: line 1 column 1449 (char 1448))"
+    })
+    result_b = json.dumps({
+        "error": "That tool_call's calls is JSON text that couldn't be read (Expecting ',' delimiter: line 1 column 879 (char 878))"
+    })
+
+    assert bridge_parse_error_fingerprint("tool_call", result_a) == BRIDGE_PARSE_ERROR_CALLS
+    assert bridge_parse_error_fingerprint("tool_call", result_b) == BRIDGE_PARSE_ERROR_CALLS
+    assert bridge_parse_error_fingerprint("tool_call", args={"calls": malformed}) == BRIDGE_PARSE_ERROR_CALLS
+    assert bridge_parse_error_fingerprint("web_search", result_a) is None
+
+
+def test_repeated_bridge_parse_failures_halt_and_survive_automated_recovery_only():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(bridge_parse_error_halt_after=3)
+    )
+    args = {"calls": '{"name":"work_start","arguments":"{\\"title\\":\\"x\\"}"'}
+    result = json.dumps({
+        "error": "That tool_call's calls is JSON text that couldn't be read (Expecting ',' delimiter: line 1 column 1234 (char 1233))"
+    })
+
+    first = controller.observe_blocked_call("tool_call", args, result, error_type="plugin_block")
+    second = controller.observe_blocked_call("tool_call", args, result, error_type="plugin_block")
+    third = controller.observe_blocked_call("tool_call", args, result, error_type="plugin_block")
+
+    assert first.action == "allow"
+    assert second.code == "repeated_bridge_parse_error_warning"
+    assert third.action == "halt"
+    assert third.code == "repeated_bridge_parse_error_halt"
+    assert controller.begin_turn(automated=True) is not None
+    assert controller.begin_turn(automated=False) is None
+    assert controller.begin_turn(automated=True) is None
+
+
+def test_successful_recovery_clears_bridge_parse_fence():
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(bridge_parse_error_halt_after=3)
+    )
+    args = {"calls": '{"name":"work_start","arguments":"{\\"title\\":\\"x\\"}"'}
+    parse_error = json.dumps({
+        "error": "That tool_call's calls is JSON text that couldn't be read (Expecting ',' delimiter: line 1 column 1234 (char 1233))"
+    })
+
+    controller.observe_blocked_call("tool_call", args, parse_error, error_type="plugin_block")
+    controller.observe_blocked_call("tool_call", args, parse_error, error_type="plugin_block")
+    assert controller.begin_turn(automated=True) is None
+
+    controller.after_call("work_start", {"title": "recovered"}, '{"ok":true}', failed=False)
+    assert controller.begin_turn(automated=True) is None
+
+
+def test_nested_bridge_argument_parse_failure_has_its_own_category():
+    args = {"calls": [{"name": "work_start", "arguments": '{"title":'}]}
+    assert bridge_parse_error_fingerprint("tool_call", args=args) == BRIDGE_PARSE_ERROR_ARGUMENTS
 
 
 def test_gateway_platform_defaults_to_hard_stop_without_changing_interactive_defaults():

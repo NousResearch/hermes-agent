@@ -64,7 +64,15 @@ def test_tool_hook_in_a_ticked_job_sees_its_execution_and_none_outside(tmp_path)
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("HERMES_", "_HERMES_"))
                and not k.endswith(("_API_KEY", "_TOKEN"))}
-        env.update(HERMES_HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+        # Give the isolated child the same PM-provisioned dependency paths as this test runner.
+        # State still lives under the disposable HERMES_HOME; this only avoids a Windows base
+        # interpreter false negative for imports such as ruamel.yaml.
+        import_paths = [path for path in sys.path if path]
+        env.update(
+            HERMES_HOME=str(home),
+            HERMES_DISABLE_LAZY_INSTALLS="1",
+            PYTHONPATH=os.pathsep.join(import_paths),
+        )
         result = subprocess.run([sys.executable, "-c", _TICK], env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=180, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

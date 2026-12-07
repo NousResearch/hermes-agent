@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from agent.repetition_guard import MIN_FRAGMENT_LENGTH, is_repetition_dominated
+from agent.repetition_guard import MIN_FRAGMENT_LENGTH, RunawayStreamWatch, is_repetition_dominated
 
 # The exact sentence from the #86581 incident (echoed hundreds of times by
 # the model before the provider cut it off at finish_reason=length).
@@ -74,6 +74,12 @@ class TestRepetitionGuard:
         # are legitimately continued even if they look repetitive.
         assert is_repetition_dominated("A. " * 50) is False
         assert is_repetition_dominated("hello ") is False
+
+    def test_tool_call_narration_watch_cuts_short_mobile_echoes(self):
+        watch = RunawayStreamWatch(min_chars=400)
+        phrase = "The parse keeps failing at the same column. Let me try a very short message.\n"
+        assert watch.feed(phrase * 3) is False
+        assert watch.feed(phrase * 3) is True
 
     def test_repeat_not_dominant_not_flagged(self):
         # A repeated sentence scattered through a long unique text: repeated

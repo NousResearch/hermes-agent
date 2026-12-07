@@ -9,6 +9,7 @@ import threading
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
+from agent.repetition_guard import is_repetition_dominated
 from session_rules.turns import sanitize_context, flatten_message_text
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 
@@ -271,6 +272,16 @@ class StreamDeliveryMixin:
             "\n\n".join(undelivered_parts).strip() if commentary_parts else self._interim_assistant_visible_text(assistant_msg)
         )
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
+            return
+        # Tool-round commentary is provisional.  If it is already dominated by an exact repeated
+        # fragment, emitting it as a chat message can turn a model/tool loop into dozens of user-
+        # visible copies before the existing tool guardrail halts the turn.  Final answers are not
+        # routed through this method, and short/ordinary repetitive commentary remains unaffected.
+        if assistant_msg.get("tool_calls") and is_repetition_dominated(visible):
+            logger.warning(
+                "Suppressed repetition-dominated interim assistant output before tool dispatch "
+                "(chars=%d)", len(visible),
+            )
             return
         already_streamed = self._interim_content_fully_streamed(visible)
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)

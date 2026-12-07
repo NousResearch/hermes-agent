@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -66,6 +67,7 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
+    "bridge_parse_error_halt_after": ("hard_stop_after", "bridge_parse_error"),
 }
 
 # Per-turn caps on runaway-prone tools (counters reset in reset_for_turn).
@@ -75,6 +77,61 @@ _DEFAULT_MAX_SUBAGENTS_PER_TURN = 50
 # Interactive surfaces plus bounded supervised task loops (subagent stopped by its parent;
 # api_server has a live client) doing real edit -> re-run work keep the warn-only default.
 _ATTENDED_PLATFORMS = frozenset({"cli", "tui", "desktop", "acp", "subagent", "api_server"})
+
+# A bridge parse failure is different from an ordinary tool failure: the tool never ran, and a
+# provider can keep emitting a new (but structurally identical) JSON string with a different
+# line/column number. Keep this detector deliberately narrow and return only a stable category;
+# raw model arguments and parser offsets must never become guardrail state or telemetry.
+BRIDGE_PARSE_ERROR_TTL_SECONDS = 15 * 60
+BRIDGE_PARSE_ERROR_CALLS = "tool_call.calls_json"
+BRIDGE_PARSE_ERROR_ARGUMENTS = "tool_call.nested_arguments_json"
+
+
+def bridge_parse_error_fingerprint(
+    tool_name: str, result: str | None = None, args: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Classify malformed nested ``tool_call`` JSON without retaining its contents."""
+    if str(tool_name or "").strip() != "tool_call":
+        return None
+
+    if isinstance(args, Mapping):
+        calls = args.get("calls")
+        if isinstance(calls, str):
+            try:
+                calls = json.loads(calls)
+            except (ValueError, RecursionError):
+                return BRIDGE_PARSE_ERROR_CALLS
+        if isinstance(calls, dict):
+            calls = [calls]
+        if isinstance(calls, list):
+            for entry in calls:
+                if not isinstance(entry, Mapping):
+                    continue
+                nested = entry.get("arguments", entry.get("args"))
+                if isinstance(nested, str) and nested.strip():
+                    try:
+                        json.loads(nested)
+                    except (ValueError, RecursionError):
+                        return BRIDGE_PARSE_ERROR_ARGUMENTS
+
+    text = result or ""
+    parsed = safe_json_loads(text)
+    if isinstance(parsed, Mapping):
+        text = parsed.get("error") or parsed.get("message") or ""
+    text = str(text).lower()
+    if (
+        "calls is json text that couldn't be read" in text
+        or "calls is not valid json" in text
+        or "calls is json text that could not be read" in text
+    ):
+        return BRIDGE_PARSE_ERROR_CALLS
+    if (
+        "arguments is json text that couldn't be read" in text
+        or "arguments is not valid json" in text
+        or "arguments is json text that could not be read" in text
+    ):
+        return BRIDGE_PARSE_ERROR_ARGUMENTS
+    return None
 
 
 def is_stall_guard_repeatable(tool_name: str) -> bool:
@@ -119,6 +176,7 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    bridge_parse_error_halt_after: int = 3
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -251,6 +309,15 @@ _DECISION_MESSAGES: dict[str, str] = {
         "Stopped {tool_name}: it failed {count} times this turn. "
         "Stop retrying the same failing tool path and choose a different approach."
     ),
+    "repeated_bridge_parse_error_warning": (
+        "tool_call has failed to parse the same nested bridge payload {count} times. "
+        "The bridge did not run; stop changing only the parser offset and send a valid calls array."
+    ),
+    "repeated_bridge_parse_error_halt": (
+        "Stopped tool_call after {count} identical bridge parse failures. "
+        "The deferred-tool payload remained malformed, so Hermes did not dispatch another retry. "
+        "Correct the tool_call envelope or send a new request."
+    ),
     "repeated_exact_failure_warning": (
         "{tool_name} has failed {count} times with identical arguments. This looks like a loop; "
         "inspect the error and change strategy instead of retrying it unchanged."
@@ -304,6 +371,13 @@ class ToolCallGuardrailController:
 
     def __init__(self, config: ToolCallGuardrailConfig | None = None):
         self.config = config or ToolCallGuardrailConfig()
+        # Bridge parse failures persist across an automated recovery fork. Ordinary tool-loop
+        # counters remain per-turn; this narrow state is the cross-turn fence for a failure that
+        # cannot make progress until the payload shape changes.
+        self._bridge_parse_error_fingerprint: str | None = None
+        self._bridge_parse_error_count = 0
+        self._bridge_parse_error_last_at = 0.0
+        self._bridge_parse_error_signature: ToolCallSignature | None = None
         self.reset_for_turn()
 
     def reset_for_turn(self) -> None:
@@ -332,6 +406,73 @@ class ToolCallGuardrailController:
         self._persisted_result_paths: dict[str, str] = {}
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
+
+    def _clear_bridge_parse_error(self) -> None:
+        self._bridge_parse_error_fingerprint = None
+        self._bridge_parse_error_count = 0
+        self._bridge_parse_error_last_at = 0.0
+        self._bridge_parse_error_signature = None
+
+    def begin_turn(self, *, automated: bool = False, now: float | None = None) -> ToolGuardrailDecision | None:
+        """Reset bridge-loop state for a human turn; retain it for a short automated recovery chain."""
+        now = time.monotonic() if now is None else now
+        if not automated:
+            self._clear_bridge_parse_error()
+            return None
+        if (
+            self._bridge_parse_error_last_at
+            and now - self._bridge_parse_error_last_at > BRIDGE_PARSE_ERROR_TTL_SECONDS
+        ):
+            self._clear_bridge_parse_error()
+        if self._bridge_parse_error_fingerprint and self._bridge_parse_error_count >= self.config.bridge_parse_error_halt_after:
+            signature = self._bridge_parse_error_signature or ToolCallSignature("tool_call", "bridge")
+            return self._decide(
+                "halt", "repeated_bridge_parse_error_halt", "tool_call",
+                self._bridge_parse_error_count, signature,
+            )
+        return None
+
+    def _record_bridge_parse_error(
+        self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
+    ) -> ToolGuardrailDecision:
+        fingerprint = bridge_parse_error_fingerprint(tool_name, result, args)
+        signature = ToolCallSignature.from_call(tool_name, _coerce_args(args))
+        if fingerprint is None:
+            self._clear_bridge_parse_error()
+            return ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+
+        now = time.monotonic()
+        if (
+            self._bridge_parse_error_fingerprint != fingerprint
+            or (
+                self._bridge_parse_error_last_at
+                and now - self._bridge_parse_error_last_at > BRIDGE_PARSE_ERROR_TTL_SECONDS
+            )
+        ):
+            self._bridge_parse_error_count = 0
+        self._bridge_parse_error_fingerprint = fingerprint
+        self._bridge_parse_error_last_at = now
+        self._bridge_parse_error_signature = signature
+        self._bridge_parse_error_count += 1
+        count = self._bridge_parse_error_count
+        if count >= self.config.bridge_parse_error_halt_after:
+            return self._decide(
+                "halt", "repeated_bridge_parse_error_halt", tool_name, count, signature,
+            )
+        if self.config.warnings_enabled and count >= max(1, self.config.bridge_parse_error_halt_after - 1):
+            return self._decide(
+                "warn", "repeated_bridge_parse_error_warning", tool_name, count, signature,
+            )
+        return ToolGuardrailDecision(tool_name=tool_name, count=count, signature=signature)
+
+    def observe_blocked_call(
+        self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
+        *, error_type: str = "",
+    ) -> ToolGuardrailDecision:
+        """Observe a plugin-blocked bridge parse failure, which never reaches the normal executor."""
+        if error_type != "plugin_block":
+            return ToolGuardrailDecision(tool_name=tool_name, signature=ToolCallSignature.from_call(tool_name, _coerce_args(args)))
+        return self._record_bridge_parse_error(tool_name, args, result)
 
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
@@ -378,6 +519,10 @@ class ToolCallGuardrailController:
         warnings = self.config.warnings_enabled
 
         if failed:
+            if bridge_parse_error_fingerprint(tool_name, result, args) is not None:
+                return self._record_bridge_parse_error(tool_name, args, result)
+            if self._bridge_parse_error_fingerprint:
+                self._clear_bridge_parse_error()
             # An identical failing call is only a REPLAY if nothing landed in between;
             # a mutation since the last identical failure restarts the exact-args streak.
             if self._progress_since_failure.pop(signature, False):
@@ -416,6 +561,8 @@ class ToolCallGuardrailController:
             return ToolGuardrailDecision(tool_name=tool_name, count=exact_count, signature=signature)
 
         self._exact_failure_counts.pop(signature, None)
+        if self._bridge_parse_error_fingerprint:
+            self._clear_bridge_parse_error()
         self._same_tool_failure_counts.pop(tool_name, None)
         # A successful mutation is progress for every failing signature still counted
         # this turn. Pure loops never mutate between attempts, so the replay detector keeps its teeth.

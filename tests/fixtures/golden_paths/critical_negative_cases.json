@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "task-failed-run-cannot-complete",
+      "path": "task_lifecycle",
+      "defect": "a worker reports completion after its spawn already failed",
+      "expected": "FAILED_RETRYABLE"
+    },
+    {
+      "id": "task-replay-keeps-one-identity",
+      "path": "task_lifecycle",
+      "defect": "the same accepted delegation is delivered twice",
+      "expected": "one durable delivery row"
+    },
+    {
+      "id": "new-assignment-generation-is-accepted",
+      "path": "task_lifecycle",
+      "defect": "duplicate suppression mistakes a later board assignment for a replay",
+      "expected": "new durable delivery row"
+    },
+    {
+      "id": "cron-success-without-delivery",
+      "path": "cron_execution",
+      "defect": "a transport returns success without positive delivery evidence",
+      "expected": "delivery_not_confirmed"
+    },
+    {
+      "id": "cron-pinned-job-implicit-paid-fallback",
+      "path": "cron_execution",
+      "defect": "a pinned job silently walks the global fallback chain",
+      "expected": "no fallback provider requested"
+    },
+    {
+      "id": "saint-identical-failure-replay",
+      "path": "saint_conversation",
+      "defect": "the same failed call is retried without a meaningful change",
+      "expected": "bounded halt"
+    },
+    {
+      "id": "assignment-owner-continuity",
+      "path": "task_lifecycle",
+      "defect": "a completion arrives with a different task or run identity",
+      "expected": "identity fence"
+    },
+    {
+      "id": "production-action-required",
+      "path": "production_activation",
+      "defect": "a required CI result is action_required",
+      "expected": "activation denied"
+    }
+  ]
+}

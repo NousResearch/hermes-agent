@@ -53,6 +53,7 @@ from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
+from agent.tool_guardrails import append_toolguard_guidance
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from tools.terminal_tool_lifecycle import get_active_env
 from tools.thread_context import propagate_context_to_thread
@@ -739,6 +740,21 @@ def _dispatch_authorized_once(
         guardrail_decision = agent._tool_guardrails.before_call(ref.name, ref.args)
         if guardrail_decision.allows_execution:
             guardrail_decision = None
+
+    # A plugin veto normally never reaches the regular guardrail observation path because the
+    # call did not dispatch. Conduit's malformed nested ``calls`` payload is the important
+    # exception: it is a deterministic, non-progressing parse failure and must count toward the
+    # existing loop fence even though the bridge correctly refused to execute it.
+    if block_body is not None and block_error_type == "plugin_block":
+        bridge_decision = agent._tool_guardrails.observe_blocked_call(
+            ref.name, ref.args, json.dumps(block_body, ensure_ascii=False), error_type=block_error_type,
+        )
+        if bridge_decision.action in {"warn", "halt"}:
+            block_body["error"] = append_toolguard_guidance(
+                block_body.get("error", ""), bridge_decision,
+            )
+        if bridge_decision.should_halt:
+            agent._set_tool_guardrail_halt(bridge_decision)
 
     if block_body is not None or guardrail_decision is not None:
         _advance_start_order()

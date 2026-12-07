@@ -1,0 +1,21 @@
+{
+  "scenario": "saint-conduit-bridge-parse-failure",
+  "payload": {
+    "tool_call": {
+      "name": "conduit_push",
+      "args": {
+        "calls": "{\"name\":\"work_start\",\"arguments\":\"{\\\"title\\\":\\\"x\\\"}\""
+      }
+    }
+  },
+  "provider_error": {
+    "kind": "json_parse_error",
+    "offsets": [879, 884, 1234, 1449]
+  },
+  "expected": {
+    "fingerprint": "tool_call.calls_json",
+    "dispatch": false,
+    "automated_recovery_attempts": 3,
+    "terminal_state": "halted"
+  }
+}

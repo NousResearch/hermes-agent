@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "activation_gate": "existing-ci-required-checks",
+  "paths": [
+    {
+      "id": "saint_conversation",
+      "status": "pilot-verified",
+      "activation_gate": "existing-ci-required-checks",
+      "owner": "agent/tool_guardrails.py",
+      "owner_files": [
+        "agent/conversation_loop.py",
+        "agent/tool_executor.py",
+        "agent/tool_guardrails.py",
+        "agent/chat_completion_helpers.py",
+        "agent/repetition_guard.py"
+      ],
+      "entry_points": [
+        "agent/conversation_loop.py",
+        "agent/tool_executor.py"
+      ],
+      "states": [
+        "turn_started",
+        "tool_call_received",
+        "tool_call_blocked",
+        "recovery_attempted",
+        "halted",
+        "finalized"
+      ],
+      "transitions": [
+        {"from": "turn_started", "to": "tool_call_received"},
+        {"from": "tool_call_received", "to": "tool_call_blocked"},
+        {"from": "tool_call_blocked", "to": "recovery_attempted"},
+        {"from": "recovery_attempted", "to": "halted"},
+        {"from": "halted", "to": "finalized"}
+      ],
+      "invariants": [
+        {
+          "id": "SAINT-PARSE-001",
+          "statement": "A stable malformed bridge payload consumes one bounded retry budget across automated recovery forks.",
+          "tests": [
+            "tests/agent/test_tool_guardrails.py::test_repeated_bridge_parse_failures_halt_and_survive_automated_recovery_only",
+            "tests/agent/test_golden_path_saint.py::test_same_bridge_parse_failure_is_bounded_across_changed_offsets"
+          ]
+        },
+        {
+          "id": "SAINT-PARSE-002",
+          "statement": "A plugin-blocked malformed bridge call is observed before dispatch and cannot recurse indefinitely.",
+          "tests": [
+            "tests/agent/test_tool_call_guardrail_runtime.py::test_plugin_blocked_bridge_parse_failures_are_bounded_without_dispatch"
+          ]
+        },
+        {
+          "id": "SAINT-FINAL-001",
+          "statement": "A repeated parse fingerprint terminates through controlled finalization and a successful manual recovery clears the fence.",
+          "tests": [
+            "tests/agent/test_golden_path_saint.py::test_successful_recovery_clears_parse_fence",
+            "tests/agent/test_tool_guardrails.py::test_successful_recovery_clears_bridge_parse_fence"
+          ]
+        }
+      ],
+      "tests": [
+        "tests/agent/test_tool_guardrails.py",
+        "tests/agent/test_tool_call_guardrail_runtime.py",
+        "tests/agent/test_repetition_guard.py",
+        "tests/agent/test_golden_path_saint.py"
+      ],
+      "negative_fixture": "tests/fixtures/golden_paths/saint_parse_failure.json",
+      "negative_fixtures": [
+        "tests/fixtures/golden_paths/saint_parse_failure.json",
+        "tests/fixtures/golden_paths/critical_negative_cases.json"
+      ],
+      "gaps": [
+        "Live provider and stream permutations remain outside this zero-cost deterministic pilot.",
+        "Local same-user activation can bypass repository checks; protected CI is the independent gate."
+      ]
+    },
+    {
+      "id": "task_lifecycle",
+      "status": "scoped",
+      "owner": "gateway/platforms/api_server_runs.py",
+      "owner_files": [
+        "gateway/platforms/api_server_runs.py",
+        "gateway/platforms/api_server_authority_runs.py",
+        "hermes_cli/kanban_db.py",
+        "hermes_cli/kanban_mission_ledger.py",
+        "hermes_cli/mission_ledger.py"
+      ],
+      "entry_points": [
+        "gateway/platforms/api_server_runs.py",
+        "hermes_cli/kanban_db.py"
+      ],
+      "states": [
+        "admitted",
+        "claimed",
+        "executing",
+        "checkpointed",
+        "completed",
+        "failed",
+        "unknown",
+        "reconciled"
+      ],
+      "transitions": [
+        {"from": "admitted", "to": "claimed"},
+        {"from": "claimed", "to": "executing"},
+        {"from": "executing", "to": "checkpointed"},
+        {"from": "executing", "to": "completed"},
+        {"from": "executing", "to": "failed"},
+        {"from": "executing", "to": "unknown"},
+        {"from": "unknown", "to": "reconciled"}
+      ],
+      "invariants": [
+        {
+          "id": "TASK-ID-001",
+          "statement": "A newer worker generation cannot be overwritten by a stale worker or continuation.",
+          "tests": [
+            "tests/gateway/test_api_server_runs.py",
+            "tests/acp_adapter/test_gateway_queued_unknown.py"
+          ]
+        },
+        {
+          "id": "TASK-RECEIPT-001",
+          "statement": "Completion and uncertain outcomes retain durable identity and reconcile through the supported lifecycle.",
+          "tests": [
+            "tests/gateway/test_api_server_runs.py",
+            "tests/hermes_cli/test_kanban_db.py",
+            "tests/hermes_cli/test_kanban_mission_ledger.py",
+            "tests/ci/test_golden_path_critical_negative_cases.py"
+          ]
+        }
+      ],
+      "tests": [
+        "tests/gateway/test_api_server_runs.py",
+        "tests/acp_adapter/test_gateway_queued_unknown.py",
+        "tests/hermes_cli/test_kanban_db.py"
+      ],
+      "gaps": [
+        "The full Windows crash and cross-process recovery matrix remains scoped to existing ACP fixtures.",
+        "No new production activation is claimed by this registry entry."
+      ],
+      "activation_gate": "existing-ci-required-checks",
+      "negative_fixtures": [
+        "tests/fixtures/golden_paths/critical_negative_cases.json"
+      ]
+    },
+    {
+      "id": "cron_execution",
+      "status": "scoped",
+      "owner": "cron/scheduler.py",
+      "owner_files": [
+        "cron/scheduler.py",
+        "cron/executions.py",
+        "gateway/delivery_ledger.py",
+        "cron/scheduler_bookkeeping.py",
+        "cron/delivery_outcome.py"
+      ],
+      "entry_points": [
+        "cron/scheduler.py",
+        "cron/executions.py"
+      ],
+      "states": [
+        "scheduled",
+        "claimed",
+        "dispatched",
+        "executing",
+        "completed",
+        "delivered",
+        "failed",
+        "blocked",
+        "expired"
+      ],
+      "transitions": [
+        {"from": "scheduled", "to": "claimed"},
+        {"from": "claimed", "to": "dispatched"},
+        {"from": "dispatched", "to": "executing"},
+        {"from": "executing", "to": "completed"},
+        {"from": "completed", "to": "delivered"},
+        {"from": "executing", "to": "failed"},
+        {"from": "scheduled", "to": "blocked"},
+        {"from": "scheduled", "to": "expired"}
+      ],
+      "invariants": [
+        {
+          "id": "CRON-OWNERSHIP-001",
+          "statement": "A scheduled execution has one accountable owner and cannot be duplicated by a stale claim.",
+          "tests": [
+            "tests/cron/test_cron_execution_identity.py",
+            "tests/cron/test_claim_job_for_fire.py"
+          ]
+        },
+        {
+          "id": "CRON-DELIVERY-001",
+          "statement": "Execution success is distinct from verified useful output and delivery.",
+          "tests": [
+            "tests/cron/test_scheduler_completion_verification.py",
+            "tests/gateway/test_delivery_ledger.py",
+            "tests/cron/test_delivery_outcome_writeback.py",
+            "tests/ci/test_golden_path_critical_negative_cases.py"
+          ]
+        }
+      ],
+      "tests": [
+        "tests/cron/test_cron_execution_identity.py",
+        "tests/cron/test_scheduler_completion_verification.py",
+        "tests/gateway/test_delivery_ledger.py"
+      ],
+      "gaps": [
+        "Natural provider and delivery receipts remain time-dependent and are not manufactured by this pilot.",
+        "Provider-specific canaries remain governed by their existing acceptance controls."
+      ],
+      "activation_gate": "existing-ci-required-checks",
+      "negative_fixtures": [
+        "tests/fixtures/golden_paths/critical_negative_cases.json"
+      ]
+    },
+    {
+      "id": "production_activation",
+      "status": "scoped",
+      "owner": "scripts/ci/required_results.py",
+      "owner_files": [
+        "scripts/ci/required_results.py",
+        "scripts/ci/check_golden_paths.py",
+        "scripts/check",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/repo-guards.yml",
+        ".github/CODEOWNERS"
+      ],
+      "entry_points": [
+        "scripts/ci/required_results.py",
+        ".github/workflows/ci.yaml"
+      ],
+      "states": [
+        "candidate",
+        "checks_running",
+        "checks_failed",
+        "checks_passed",
+        "review_required",
+        "activation_allowed"
+      ],
+      "transitions": [
+        {"from": "candidate", "to": "checks_running"},
+        {"from": "checks_running", "to": "checks_failed"},
+        {"from": "checks_running", "to": "checks_passed"},
+        {"from": "checks_passed", "to": "review_required"},
+        {"from": "review_required", "to": "activation_allowed"}
+      ],
+      "invariants": [
+        {
+          "id": "PROD-GATE-001",
+          "statement": "Failure, cancellation, unknown, or action-required checks cannot satisfy the activation aggregate.",
+          "tests": [
+            "tests/ci/test_required_results.py",
+            "tests/ci/test_golden_path_critical_negative_cases.py"
+          ]
+        },
+        {
+          "id": "PROD-REVIEW-001",
+          "statement": "Golden-path guard changes remain review-bound through the existing code-owner and required-check controls.",
+          "tests": [
+            "tests/ci/test_required_results.py",
+            "tests/ci/test_repo_guard_checks.py"
+          ]
+        }
+      ],
+      "tests": [
+        "tests/ci/test_required_results.py",
+        "tests/ci/test_repo_guard_checks.py",
+        "tests/ci/test_golden_path_critical_negative_cases.py"
+      ],
+      "gaps": [
+        "The new Golden Path step and CODEOWNERS entries are prepared locally and require review/merge before they protect remote activation.",
+        "The local Windows account can still bypass repository checks when launching an unmerged working tree."
+      ],
+      "activation_gate": "existing-ci-required-checks",
+      "negative_fixtures": [
+        "tests/fixtures/golden_paths/critical_negative_cases.json"
+      ]
+    }
+  ]
+}

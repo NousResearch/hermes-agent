@@ -24,6 +24,28 @@ interface RosterSourceReach {
   reachable?: boolean
 }
 
+/** What a machine's saved row adds to its state: a Hermes Cloud link (*cloud*), and a real failure
+ *  the user's own dial of it met (*failed*: stopped, access lost; see store/cloud-dial-failure). */
+export interface MachineRowFacts {
+  cloud: boolean
+  failed: boolean
+}
+
+const NO_ROW_FACTS: MachineRowFacts = { cloud: false, failed: false }
+
+/** The row facts for *connectionId*, from the saved rows and the recorded dial failures: the ONE
+ *  input every caller of `machineState` passes, so no surface reads a failure another misses. */
+export function machineRowFacts(
+  connectionId: null | string,
+  registry: null | { connections: readonly { cloudMachineId?: string; id: string }[] },
+  failures: Readonly<Record<string, string>>
+): MachineRowFacts {
+  return {
+    cloud: Boolean(connectionId && registry?.connections.find(row => row.id === connectionId)?.cloudMachineId),
+    failed: Boolean(connectionId && failures[connectionId])
+  }
+}
+
 /** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
  *  reach for another. A Hermes Cloud machine (*cloud*: its saved row carries the machine link) that
  *  is asleep or waiting on a Nous sign-in (never one whose dial met a real failure, *failed*) is
@@ -37,8 +59,7 @@ export function machineState(
   selected: boolean,
   gatewayState: MachineState,
   roster: null | { sources: readonly RosterSourceReach[] },
-  cloud = false,
-  failed = false
+  { cloud, failed }: MachineRowFacts = NO_ROW_FACTS
 ): MachineState {
   const machineKey = machineOrderKey(connectionId)
   const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
@@ -72,7 +93,5 @@ export function useMachineState(connectionId: null | string): MachineState {
   const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
   const row = connectionId ?? windowRow
   const selected = machineOrderKey(row) === machineOrderKey(windowRow)
-  const cloud = Boolean(registry?.connections.find(entry => entry.id === row)?.cloudMachineId)
-
-  return machineState(row, selected, gatewayState, roster, cloud, Boolean(row && failures[row]))
+  return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures))
 }

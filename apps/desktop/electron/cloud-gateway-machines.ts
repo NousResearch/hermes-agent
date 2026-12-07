@@ -173,9 +173,14 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
 
-  function relist(call: LocalGatewayCall): Promise<Listing | null> {
+  /** *fresh*: the gateway re-lists the account from the Portal first (its own GET answers from a cache
+   *  up to a minute old), for a user's dial about to be told its machine is stopped. */
+  function relist(call: LocalGatewayCall, fresh?: { accountId: string }): Promise<Listing | null> {
     attemptedAt = now()
-    flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
+    flight ??= call(
+      fresh ? '/api/cloud/machines/refresh' : '/api/cloud/machines',
+      fresh ? { method: 'POST', body: fresh, timeoutMs: 10_000 } : { method: 'GET', timeoutMs: 5_000 }
+    )
       .then(body => (listing = parseListing(body, now())))
       .catch(error => {
         deps.log?.(
@@ -225,10 +230,16 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     const call = dialGateway()
     let machine = listedAt(await currentListing(LISTING_MAX_AGE_MS, call), ids, baseUrl)
 
-    // Saved from a listing newer than ours (a machine just created), or listed stopped by an older
-    // listing (the user may have started it since): re-list once, sooner.
-    if (!machine || NOT_STARTABLE.has(machine.status.toUpperCase())) {
+    // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
+    if (!machine) {
       machine = listedAt(await currentListing(CONFIRM_RELIST_MS, call), ids, baseUrl)
+    }
+
+    // Listed stopped (the user may have started it since): the gateway asks the Portal afresh before
+    // the user is told so; its cached listing could keep saying stopped for a minute.
+    if (machine && call && NOT_STARTABLE.has(machine.status.toUpperCase())) {
+      await flight
+      machine = listedAt(await relist(call, { accountId: ids.accountId }), ids, baseUrl)
     }
 
     if (machine === undefined) {

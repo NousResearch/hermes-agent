@@ -38,3 +38,23 @@ it('a sign-in redials the window parked on its refusal, never a merely asleep on
   await redialAfterNousSignIn(new Set(['night-owl']))
   expect(reconnectGateway).toHaveBeenCalledOnce()
 })
+
+// The user pressed Sign in to Nous, then cancelled: the refusal mark must not swallow their next
+// click. Each new open makes one real attempt; a refusal it meets stops only that attempt.
+it('after a cancelled sign-in, the next click dials the machine again', async () => {
+  const { markCloudSignInRefused } = await import('@/lib/cloud-signin-refusal')
+  const { redialParkedCloudWindowMachine } = await import('@/store/window-machine-redial')
+
+  $connectionsRegistry.set({
+    connections: [
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' }
+    ],
+    primary: 'night-owl'
+  } as never)
+  setGatewayState('closed')
+  markCloudSignInRefused('night-owl')
+  reconnectGateway.mockImplementation(async () => void setGatewayState('open'))
+
+  await redialParkedCloudWindowMachine()
+  expect(reconnectGateway).toHaveBeenCalledOnce()
+})

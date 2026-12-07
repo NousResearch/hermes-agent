@@ -4,11 +4,12 @@ import { useStore } from '@nanostores/react'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { isCloudColdStart } from '@/lib/cloud-cold-start'
+import { clearCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { refreshConnectionsRegistry } from '@/store/connections'
+import { $activeConnectionId, refreshConnectionsRegistry } from '@/store/connections'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
 import { windowProfileOverride } from '@/store/windows'
@@ -48,21 +49,38 @@ export function primaryAttemptClock(source: ReconnectAttemptSource): () => numbe
   return () => Math.max(1, deadline - Date.now())
 }
 
-/** One primary attempt settled (*err* null = connected). A Cloud primary's real failure (not its
- *  cold start, not a refused login, which has its own prompt) is kept with its reason: the machine
- *  then reads as what it is, and nothing redials it on its own until the user asks again. */
-export function notePrimaryDialOutcome(err: unknown): void {
-  const row = cloudPrimaryRow()
+/** The Cloud row the window's socket dials: its live connection (a Cloud machine the user switched
+ *  to), else its primary row. */
+function dialedCloudRow() {
+  const registry = $connectionsRegistry.get()
+  const id = $activeConnectionId.get() ?? windowPrimaryRowId(registry, $primaryGatewayRoute.get())
 
-  if (row) {
-    noteCloudDialFailure(row.id, err && !cloudSignInRefusalOf(err) && !isCloudColdStart(err) ? err : null)
+  return registry?.connections.find(row => row.id === id && row.cloudMachineId)
+}
+
+/** One window attempt settled (*err* null = connected) for the route it was made on (*current*:
+ *  false once the user moved to another machine, whose state an old answer must not write). A Cloud
+ *  machine's real failure (not its cold start, not a refused login, which has its own prompt) is
+ *  kept with its reason: it then reads as what it is, and nothing redials it on its own until the
+ *  user asks again. A good answer also lifts this window's refusal mark for it. */
+export function notePrimaryDialOutcome(err: unknown, current = true): void {
+  const row = current ? dialedCloudRow() : undefined
+
+  if (!row) {
+    return
+  }
+
+  noteCloudDialFailure(row.id, err && !cloudSignInRefusalOf(err) && !isCloudColdStart(err) ? err : null)
+
+  if (!err) {
+    clearCloudSignInRefused(row.id)
   }
 }
 
 /** *retry* (what a failed primary attempt asks for next), or none while the window's Cloud primary
  *  waits on the user after a real failure: nothing redials it in the background. */
 export function retryUnlessWaitingOnUser<T extends string>(retry: T): 'none' | T {
-  return cloudDialFailure(cloudPrimaryRow()?.id) ? 'none' : retry
+  return cloudDialFailure(dialedCloudRow()?.id) ? 'none' : retry
 }
 
 /** *work* (one primary attempt) under the "Waking <name>…" notice when it is the user's own

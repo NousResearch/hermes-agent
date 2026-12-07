@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from hermes_cli import auth as _auth
+from hermes_cli.auth_nous import _scope_values
 from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
 from hermes_cli.web_server_profiles import _config_profile_scope
@@ -154,7 +155,17 @@ def install_session(*, fresh: bool = False) -> Optional[tuple[Account, Session]]
     account = _install_from_token(token, portal) if token else None
     with _logins_lock:
         _install_logins[str(get_hermes_home())] = account.login if account else None
-    return (account, Session(token, portal)) if account else None
+    return (account, Session(token, portal, _grant(account.login or account.id, token))) if account else None
+
+
+def _grant(login: str, token: str) -> str:
+    """*login*'s grant: when it was approved (``grant_obtained_at``, which a refresh never rewrites)
+    and the scopes its token carries, the persisted grant's and the token's own claims (the union
+    ``_nous_invoke_jwt_status`` reads), since a refresh may add a scope it asks for."""
+    claims = token_claims(token)
+    state = _auth.get_provider_auth_state("nous") or {}
+    scopes = _scope_values(state.get("scope")) | _scope_values(claims.get("scope")) | _scope_values(claims.get("scp"))
+    return f"{login}|{state.get('grant_obtained_at') or ''}|{' '.join(sorted(scopes))}"
 
 
 def install_signed_out() -> bool:

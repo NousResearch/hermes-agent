@@ -51,9 +51,12 @@ class CloudAgentsError(RuntimeError):
 
 @dataclass(frozen=True)
 class Session:
-    """One account's portal bearer and the portal it was issued by."""
+    """One account's portal bearer and the portal it was issued by. *grant* names the login grant
+    the bearer belongs to (who signed in, when, and the scopes granted): a refresh rotates the token
+    but keeps the grant; a new sign-in, or a refresh granted a new scope, changes it."""
     token: str
     portal: str
+    grant: str = ""
 
 
 def signin_required(message: str) -> CloudAgentsError:

@@ -10,6 +10,7 @@ import { publishPackagingInputs } from './prepared-packaging.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
 import { prepareDmgbuild } from './prepare-dmgbuild.mjs'
 import { prepareElectronRuntime } from '../../../scripts/build/electron-runtime.mjs'
+import { retryTransient } from '../../../scripts/build/transient-failures.mjs'
 
 /** @param {string} source @param {string} name @returns {string} */
 export function pinnedPackageRoot(source, name) {
@@ -91,7 +92,13 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
   const previousCache = process.env.ELECTRON_BUILDER_CACHE
   process.env.ELECTRON_BUILDER_CACHE = path.join(cache, 'builder')
   try {
-    return await acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg })
+    // electron-builder does not retry its toolset downloads (its retry checks a different HttpError
+    // class than @electron/get throws), and GitHub's release CDN answers 618 (jwt:expired) to a
+    // stale redirect that a fresh request passes. Its cache keeps what already arrived, so a retry
+    // fetches only what failed, here instead of failing the whole build (or install, or update).
+    return await retryTransient(
+      () => acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg }),
+      { label: 'Acquiring packaging tools' })
   } finally {
     if (previousCache === undefined) delete process.env.ELECTRON_BUILDER_CACHE
     else process.env.ELECTRON_BUILDER_CACHE = previousCache

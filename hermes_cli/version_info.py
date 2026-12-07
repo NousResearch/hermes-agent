@@ -71,8 +71,8 @@ def _run_git(repo_dir: Path, *args: str) -> str | None:
         return None
     try:
         result = subprocess.run(
-            ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir),
-            check=False,
+            ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+            timeout=3, cwd=str(repo_dir), check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -240,6 +240,7 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
             dirty_result = subprocess.run(
                 status_command,
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=3,
                 cwd=str(repo_dir),

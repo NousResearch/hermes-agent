@@ -18,11 +18,12 @@ import threading
 # output with profile A's passwords (which would also confirm to B that the bytes exist), and
 # bounded per profile: a fill-heavy session evicts its oldest entries rather than growing forever.
 _VAULT_REDACTION_MAX_PER_PROFILE = 64
+REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
 _VAULT_REDACTION_LOCK = threading.Lock()
 
 
-def _vault_scope() -> str:
+def vault_scope() -> str:
     from hermes_constants import get_hermes_home
     return str(get_hermes_home())
 
@@ -38,7 +39,7 @@ def register_vault_redaction_value(value) -> None:
         return
     normalized = value.replace("\r", "").replace("\n", "")
     with _VAULT_REDACTION_LOCK:
-        bucket = _VAULT_REDACTION_VALUES.setdefault(_vault_scope(), {})
+        bucket = _VAULT_REDACTION_VALUES.setdefault(vault_scope(), {})
         for v in (value, normalized):
             if v:
                 bucket.pop(v, None)  # re-registering refreshes recency
@@ -50,17 +51,22 @@ def register_vault_redaction_value(value) -> None:
 def clear_vault_redaction_values() -> None:
     """Drop the current profile's registered values (profile teardown / explicit lock)."""
     with _VAULT_REDACTION_LOCK:
-        _VAULT_REDACTION_VALUES.pop(_vault_scope(), None)
+        _VAULT_REDACTION_VALUES.pop(vault_scope(), None)
+
+
+def vault_values(scope: str) -> tuple[str, ...]:
+    """The vault values registered for the profile home *scope*, longest first (a substring never
+    shadows its superstring)."""
+    with _VAULT_REDACTION_LOCK:
+        bucket = _VAULT_REDACTION_VALUES.get(scope)
+        return tuple(sorted(bucket, key=len, reverse=True)) if bucket else ()
 
 
 def redact_registered_vault_values(text: str) -> str:
     """Exact-substring scrub of every vault secret value registered for the current profile."""
     if not isinstance(text, str) or not text:
         return text
-    with _VAULT_REDACTION_LOCK:
-        bucket = _VAULT_REDACTION_VALUES.get(_vault_scope())
-        values = sorted(bucket, key=len, reverse=True) if bucket else ()  # longest first: a substring never shadows its superstring
-    for value in values:
+    for value in vault_values(vault_scope()):
         if value in text:
-            text = text.replace(value, "«redacted-vault-secret»")
+            text = text.replace(value, REDACTED_VAULT_VALUE)
     return text

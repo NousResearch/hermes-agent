@@ -15,7 +15,8 @@ const SIDECAR_TRANSPORT_ERRORS = [
   'WebSocket closed',
   'gateway not connected',
   'Session token not available',
-  'heartbeat acknowledgement timed out'
+  'heartbeat acknowledgement timed out',
+  'WebSocket stalled: liveness probe failed'
 ]
 
 /**

@@ -10,7 +10,7 @@ export const frSharedMetrics = {
   collectedMilestones:
     'Configuration : étapes terminées, connexions aux fournisseurs, nombre de skills, plugins et tâches',
   collectedReliability:
-    'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie',
+    'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de passerelles de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
   collectedUsage:
     'Qualité de l’agent : modifications manquées, appels d’outils défaillants, boucles bloquées, coût par tâche',
   collectedMachine:

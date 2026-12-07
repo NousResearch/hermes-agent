@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from tools.approval import list_gateway_approvals, resolve_gateway_approval
+from approval.gate import list_gateway_approvals, resolve_gateway_approval
 
 
 class PendingControls:
@@ -95,7 +95,7 @@ class PendingControls:
                                     event_type=kind + '.settled')
                 return {'status': 'resolved', 'prompt_id': prompt_id}
             if kind == 'clarify':
-                from tools.clarify_gateway import SKIPPED, resolve_gateway_clarify
+                from approval.clarify_gateway import SKIPPED, resolve_gateway_clarify
                 if (not isinstance(response, dict) or set(response) != {'answer'}
                         or not isinstance(response['answer'], str)):
                     raise AuthorityRefusal('invalid_params')

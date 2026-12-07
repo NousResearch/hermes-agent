@@ -170,7 +170,7 @@ export function AutoReloadRow({
     <div className="@container">
       <div className={cn('grid gap-3 py-3 @2xl:items-start', LIST_ROW_COLUMNS)}>
         <div className="min-w-0">
-          <div className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <div className="text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
             {row.title}
           </div>
           <div className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">

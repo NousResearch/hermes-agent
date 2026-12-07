@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
+from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
 
 # Log-record parity with the origin module.
@@ -49,8 +50,8 @@ def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
     """The command's shell, forked before this returns: sanitized env (the gateway process has every
     API key in os.environ), in its own process group so cleanup reaches what the shell starts
     (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
-    from tools.environments.local import build_subprocess_env
-    return subprocess.Popen(
+    from terminal_backends.local import build_subprocess_env
+    return subprocess.Popen(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
         exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
         start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
     )
@@ -107,6 +108,21 @@ class GatewayInboundHooksMixin:
             return False, None
         from gateway.run_inbound_consumer import run_post_admission_hook
         return await run_post_admission_hook(self, event, source, session_key)
+
+    async def _hm_before_turn(
+        self, event: MessageEvent, source: SessionSource, session_key: str, is_internal: bool,
+        run_generation: int,
+    ) -> tuple[bool, Optional[str]]:
+        """The claimed slot's last gates before the turn starts: the post-admission consume (once
+        per external message), then the in-flight compression hold. ``(True, reply)`` ends the
+        message with ``reply``; ``(False, None)`` starts the turn."""
+        if not is_internal:
+            consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
+            if consumed:
+                return True, reply
+        if not await hold_for_inflight_compression(self, session_key, run_generation):
+            return True, None
+        return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
         self, event: MessageEvent, source: SessionSource
@@ -317,6 +333,24 @@ class GatewayInboundHooksMixin:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
 
+    async def _hm_busy_plugin_command(
+        self, event: MessageEvent, source: SessionSource, command: Optional[str]
+    ) -> tuple[bool, Optional[str]]:
+        """A plugin command registered with ``busy_policy="dispatch"`` while the chat's turn runs →
+        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The owner
+        of the typed name is resolved once with idle dispatch's precedence: a quick command first (it
+        shadows a plugin command of the same name and never dispatches mid-turn), then
+        :func:`registered_plugin_command`, whose registered name decides the policy and, in
+        :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
+        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
+        if not command or self._hm_quick_command(command)[1] is not None:
+            return False, None
+        registered = registered_plugin_command(command)
+        if not plugin_command_runs_mid_turn(registered):
+            return False, None
+        handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
+        return handled, result
+
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str
     ) -> tuple[bool, Optional[str], Optional[str]]:
@@ -364,10 +398,15 @@ class GatewayInboundHooksMixin:
         from hermes_cli.plugin_command_dispatch import invoke_plugin_command
         from gateway.plugin_messages import bind_live_source
         from gateway.plugin_command_choice import chat_choices
+        from gateway.session_detached import running_key
+        session_key = _plugin_context.session_key or ""
         call = functools.partial(
             invoke_plugin_command, plugin_handler, user_args, source=source,
-            session_id=_plugin_context.session_id or "", session_key=_plugin_context.session_key or "",
-            platform=source.platform.value)
+            session_id=_plugin_context.session_id or "", session_key=session_key,
+            platform=source.platform.value,
+            # The chat's live agent, if any, backs a handler's side_question_token.
+            session_agent=self._resident_agent_for(
+                running_key(self, session_key, _plugin_context.session_id)) if session_key else None)
         # ctx.post_message from the handler reaches this chat even before its session is stored;
         # ctx.ask_choice asks it with the clarify prompt.
         with (self._session_env_scope(_plugin_context), bind_live_source(source),

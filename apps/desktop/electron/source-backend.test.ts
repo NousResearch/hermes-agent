@@ -95,6 +95,9 @@ test.skipIf(process.platform === 'win32')(
     const fixtureScript: string = path.join(import.meta.dirname, 'fixtures', 'source-backend.py')
     const token: string = 'desktop-pm-contract'
     env.HERMES_DASHBOARD_SESSION_TOKEN = token
+    // With the per-spawn token, what Desktop gave the local backend it started: that backend answers
+    // RPC in its own process. Without it a standalone serve hands /api/ws to the home's gateway.
+    env.HERMES_DESKTOP = '1'
     vi.stubEnv('HOME', home)
 
     try {

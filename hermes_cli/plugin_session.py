@@ -60,10 +60,11 @@ def turn_origin() -> str | None:
     """The Hermes producer of the turn running in this context, the pair of ``turn_client()``, named
     only where Hermes knows it: ``"process_notification"`` for a turn a background process's
     completion, watch match or liveness tick started, ``"delegation_result"`` for an async
-    delegation's result re-entering its parent. ``None`` for every other turn, whoever started it:
+    delegation's result re-entering its parent, ``"kanban_wake"`` for a Kanban card's terminal event
+    waking its subscriber. ``None`` for every other turn, whoever started it:
     a message typed in a client or sent on a messaging chat, an API request, a Bot Chat delivery or
-    ``hermes peer dm``, a restart's resume of an interrupted turn, a goal continuation, cron, Kanban
-    and other automation wakes, a message a plugin injected, and a steer or interrupt text run as the
+    ``hermes peer dm``, a restart's resume of an interrupted turn, a goal continuation, cron, ``/loop``
+    ticks and other automation wakes, a message a plugin injected, and a steer or interrupt text run as the
     next turn. ``None`` too outside a turn, in a delegated child, in a detached fork (``fork_origin()``
     non-empty: a plugin fork, a side question, a background review runs its own prompt in a copy of the
     turn's context) and in a managed worker. New values may be added: compare against the ones you
@@ -76,6 +77,23 @@ def turn_origin() -> str | None:
         return None
     from gateway.session_context import bound_turn_origin
     return bound_turn_origin()
+
+
+def webhook_delivery_platforms() -> tuple[str, ...] | None:
+    """Where a webhook-triggered turn running in this context already delivers its reply: the
+    route's validated target names, lower-cased, each once, in the route's order (``("push",)``,
+    ``("telegram",)``, ``("github_comment",)``). ``()`` for a route that only logs (``deliver: log``).
+    ``None`` for every turn no webhook route produced, outside a turn, in a delegated child, in a
+    detached fork (``fork_origin()`` non-empty) and in a managed worker. Only target names: never
+    secrets, chat ids, thread ids or the route's other delivery settings, and never read from the
+    webhook subscription or config files. Use it to skip a notification of your own when the webhook
+    turn already delivers to your platform. Answers only inside the gateway process: under
+    ``plugins.isolation: host`` it is always ``None`` in the plugin's own process, where
+    ``ctx.webhook_delivery_platforms()`` asks the gateway instead."""
+    if _in_delegated_child() or fork_origin():
+        return None
+    from gateway.session_context import bound_webhook_delivery_platforms
+    return bound_webhook_delivery_platforms()
 
 
 def session_viewers() -> list[dict]:

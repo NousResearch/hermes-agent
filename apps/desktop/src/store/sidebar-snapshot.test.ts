@@ -1,0 +1,439 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesConnection } from '@/global'
+import { readKey, writeKey } from '@/lib/storage'
+import { $sessions, $sessionsLoading, mergeSessionPage, setConnection, setSessions, setSessionsLoading } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
+
+import {
+  $sidebarSnapshotRefreshing,
+  _resetSidebarSnapshotForTests,
+  clearAllSidebarSnapshots,
+  currentSidebarSnapshotScope,
+  ensureSidebarSnapshotForScope,
+  hydrateSidebarSnapshot,
+  installSidebarSnapshotBoot,
+  isSidebarSnapshotPainted,
+  markSidebarSnapshotLive,
+  readSidebarSnapshot,
+  saveSidebarSnapshot,
+  SIDEBAR_SNAPSHOT_KEY_PREFIX,
+  SIDEBAR_SNAPSHOT_MAX_ROWS,
+  SIDEBAR_SNAPSHOT_MAX_SCOPES,
+  sidebarSnapshotMachineKey,
+  sidebarSnapshotScopeForProfile,
+  sidebarSnapshotScopeKey
+} from './sidebar-snapshot'
+
+const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
+  ({
+    id,
+    title: id,
+    message_count: 1,
+    source: 'desktop',
+    started_at: 1_000,
+    last_active: 1_000,
+    ...extra
+  }) as SessionInfo
+
+const remote = (connectionId: string, baseUrl = 'https://gw.example:8443', profile = 'default'): HermesConnection =>
+  ({
+    baseUrl,
+    connectionId,
+    mode: 'remote',
+    profile,
+    token: 't',
+    wsUrl: 'ws://x'
+  }) as unknown as HermesConnection
+
+const localScope = sidebarSnapshotScopeKey('local', 'default')
+const workScope = sidebarSnapshotScopeKey('local', 'work')
+
+beforeAll(() => {
+  installSidebarSnapshotBoot()
+})
+
+beforeEach(() => {
+  window.localStorage.clear()
+  setSessions([])
+  setSessionsLoading(false)
+  _resetSidebarSnapshotForTests()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('sidebar snapshot cold boot', () => {
+  it('paints the cached rows before any live RPC resolves', () => {
+    saveSidebarSnapshot(localScope, [
+      row('old', { last_active: 1_000 }),
+      row('newer', { last_active: 3_000 }),
+      row('middle', { last_active: 2_000 })
+    ])
+
+    expect($sessions.get()).toHaveLength(0)
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(3)
+    // Recency-first, matching the sidebar's server order.
+    expect($sessions.get().map(session => session.id)).toEqual(['newer', 'middle', 'old'])
+    // Rows are painted; the remaining work is a quiet refresh, not a skeleton.
+    expect($sidebarSnapshotRefreshing.get()).toBe(true)
+  })
+
+  it('does nothing (and stays unbusy) without a snapshot', () => {
+    expect(hydrateSidebarSnapshot(localScope)).toBe(0)
+    expect($sessions.get()).toEqual([])
+    expect($sidebarSnapshotRefreshing.get()).toBe(false)
+  })
+
+  it('never replaces live rows with a cached page', () => {
+    saveSidebarSnapshot(localScope, [row('cached')])
+    markSidebarSnapshotLive(localScope, [row('live')])
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    expect($sessions.get().map(session => session.id)).toEqual(['live'])
+  })
+})
+
+describe('sidebar snapshot reconciliation', () => {
+  it('adopts the reconciled live page and rewrites the cache', () => {
+    saveSidebarSnapshot(localScope, [
+      row('kept-title', { last_active: 3_000 }),
+      row('stale', { last_active: 1_000 }),
+      row('selected', { last_active: 2_000 })
+    ])
+    hydrateSidebarSnapshot(localScope)
+
+    const incoming = [
+      row('kept-title', { title: 'Renamed by the server', last_active: 4_000 }),
+      row('fresh', { last_active: 3_500 })
+    ]
+
+    const merged = mergeSessionPage($sessions.get(), incoming, ['selected'])
+
+    setSessions(merged)
+    markSidebarSnapshotLive(localScope, merged)
+
+    expect($sessions.get().map(session => session.id)).toEqual(['kept-title', 'fresh', 'selected'])
+    expect($sidebarSnapshotRefreshing.get()).toBe(false)
+
+    const stored = readSidebarSnapshot(localScope)!
+    expect(stored.map(session => session.id)).toEqual(['kept-title', 'fresh', 'selected'])
+    expect(stored[0].title).toBe('Renamed by the server')
+  })
+
+  it('clears the cache when a profile returns an explicit empty page', () => {
+    saveSidebarSnapshot(localScope, [row('gone')])
+    hydrateSidebarSnapshot(localScope)
+
+    markSidebarSnapshotLive(localScope, [])
+
+    expect(readKey(localScope)).toBeNull()
+    expect(readSidebarSnapshot(localScope)).toBeNull()
+    expect($sidebarSnapshotRefreshing.get()).toBe(false)
+  })
+
+  it('keeps renames/removals that mutate the painted list after the live page', () => {
+    vi.useFakeTimers()
+
+    setConnection({
+      baseUrl: 'http://local',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as unknown as HermesConnection)
+    const scope = currentSidebarSnapshotScope()!
+    markSidebarSnapshotLive(scope, [row('one'), row('two')])
+    setSessions([row('one', { title: 'Renamed locally' })])
+
+    vi.advanceTimersByTime(400)
+
+    const stored = readSidebarSnapshot(scope)!
+
+    expect(stored).toHaveLength(1)
+    expect(stored[0]).toMatchObject({ id: 'one', title: 'Renamed locally' })
+  })
+})
+
+describe('sidebar snapshot scoping', () => {
+  it('never shares a cache between profiles on the same machine', () => {
+    saveSidebarSnapshot(localScope, [row('default-row')])
+    saveSidebarSnapshot(workScope, [row('work-row')])
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    expect($sessions.get().map(session => session.id)).toEqual(['default-row'])
+
+    setSessions([])
+    _resetSidebarSnapshotForTests()
+
+    expect(hydrateSidebarSnapshot(workScope)).toBe(1)
+    expect($sessions.get().map(session => session.id)).toEqual(['work-row'])
+  })
+
+  it('keys a connection by both registry id and resolved base URL', () => {
+    const a = sidebarSnapshotScopeForProfile('default', remote('gw-1', 'https://a.example'))
+    const repointed = sidebarSnapshotScopeForProfile('default', remote('gw-1', 'https://b.example'))
+
+    expect(a).not.toBe(repointed)
+    expect(sidebarSnapshotMachineKey(remote('gw-1', 'https://a.example'))).not.toBe(
+      sidebarSnapshotMachineKey(remote('gw-2', 'https://a.example'))
+    )
+  })
+
+  it('swaps a cached page when the machine changes, never painting the old one', () => {
+    saveSidebarSnapshot(localScope, [row('this-machine')])
+    const remoteScope = sidebarSnapshotScopeForProfile('default', remote('gw-1'))!
+    saveSidebarSnapshot(remoteScope, [row('remote-machine')])
+
+    hydrateSidebarSnapshot(localScope)
+    expect($sessions.get().map(session => session.id)).toEqual(['this-machine'])
+
+    ensureSidebarSnapshotForScope(remoteScope)
+
+    expect($sessions.get().map(session => session.id)).toEqual(['remote-machine'])
+    expect($sidebarSnapshotRefreshing.get()).toBe(true)
+  })
+
+  it('separates two remote machines with the same profile name', () => {
+    const a = sidebarSnapshotScopeForProfile('default', remote('gw-a'))!
+    const b = sidebarSnapshotScopeForProfile('default', remote('gw-b'))!
+
+    saveSidebarSnapshot(a, [row('a-row')])
+    saveSidebarSnapshot(b, [row('b-row')])
+
+    expect(readSidebarSnapshot(a)!.map(session => session.id)).toEqual(['a-row'])
+    expect(readSidebarSnapshot(b)!.map(session => session.id)).toEqual(['b-row'])
+  })
+
+  it('has no scope until a connection descriptor is observed', () => {
+    setConnection(null)
+    expect(currentSidebarSnapshotScope()).toBeNull()
+    expect(sidebarSnapshotScopeForProfile('default')).toBeNull()
+
+    setConnection({
+      baseUrl: 'http://local',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as unknown as HermesConnection)
+
+    const scope = currentSidebarSnapshotScope()
+
+    expect(scope).not.toBeNull()
+    expect(scope!.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`)).toBe(true)
+
+    markSidebarSnapshotLive(scope!, [row('x')])
+    expect(readSidebarSnapshot(scope!)).toHaveLength(1)
+  })
+})
+
+describe('sidebar snapshot safety', () => {
+  it('fails closed on corrupt JSON', () => {
+    writeKey(localScope, '{ definitely not json')
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(0)
+    expect($sessions.get()).toEqual([])
+    expect($sidebarSnapshotRefreshing.get()).toBe(false)
+  })
+
+  it('fails closed on an unknown schema version', () => {
+    writeKey(localScope, JSON.stringify({ v: 99, savedAt: 0, rows: [row('old')] }))
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(0)
+    expect($sessions.get()).toEqual([])
+  })
+
+  it('drops individual malformed rows but keeps the valid page', () => {
+    writeKey(
+      localScope,
+      JSON.stringify({ v: 1, savedAt: 0, rows: [{ nope: true }, { id: 'valid', title: 'ok' }, null] })
+    )
+
+    expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    expect($sessions.get()[0]).toMatchObject({ id: 'valid', title: 'ok' })
+  })
+
+  it('never persists message previews', () => {
+    saveSidebarSnapshot(localScope, [row('secret', { preview: 'TOP SECRET MESSAGE BODY' })])
+
+    const raw = readKey(localScope)!
+
+    expect(raw).not.toContain('TOP SECRET')
+    expect(JSON.parse(raw).rows[0].preview).toBeNull()
+  })
+
+  it('preserves branch naming and fork boundary metadata across reload while still dropping preview', () => {
+    saveSidebarSnapshot(localScope, [
+      row('branch-1', {
+        _branched_from: 'parent-1',
+        first_branch_message: 'Try passkeys instead',
+        fork_after_row_id: 42,
+        parent_session_id: 'parent-1',
+        preview: 'Parent opening secret',
+        title: 'Auth refactor #2',
+        title_source: 'derived'
+      })
+    ])
+
+    const raw = readKey(localScope)!
+
+    expect(raw).not.toContain('Parent opening secret')
+    expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    expect($sessions.get()[0]).toMatchObject({
+      _branched_from: 'parent-1',
+      first_branch_message: 'Try passkeys instead',
+      fork_after_row_id: 42,
+      preview: null,
+      title_source: 'derived'
+    })
+  })
+
+  it('caps rows per scope and scopes kept overall', () => {
+    saveSidebarSnapshot(
+      localScope,
+      Array.from({ length: SIDEBAR_SNAPSHOT_MAX_ROWS + 20 }, (_, index) =>
+        row(`row-${index}`, { last_active: 1_000 + index, started_at: 0 })
+      )
+    )
+
+    const bounded = readSidebarSnapshot(localScope)!
+
+    expect(bounded).toHaveLength(SIDEBAR_SNAPSHOT_MAX_ROWS)
+    expect(bounded[0]).toMatchObject({ last_active: 1_000 + SIDEBAR_SNAPSHOT_MAX_ROWS + 19 })
+    expect(bounded[0].id).toBe(`row-${SIDEBAR_SNAPSHOT_MAX_ROWS + 19}`)
+
+    window.localStorage.clear()
+    _resetSidebarSnapshotForTests()
+
+    const scopes = Array.from({ length: SIDEBAR_SNAPSHOT_MAX_SCOPES + 2 }, (_, index) =>
+      sidebarSnapshotScopeKey('local', `profile-${index}`)
+    )
+
+    for (const scope of scopes) {
+      saveSidebarSnapshot(scope, [row(`row-${scope}`)])
+    }
+
+    expect(readKey(scopes[0])).toBeNull()
+    expect(readKey(scopes[1])).toBeNull()
+    expect(readKey(scopes.at(-1)!)).not.toBeNull()
+    expect(JSON.parse(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)!)).toHaveLength(SIDEBAR_SNAPSHOT_MAX_SCOPES)
+  })
+})
+
+describe('sidebar snapshot machine switches', () => {
+  it('holds the skeleton instead of flashing empty when the new machine has no cache', () => {
+    saveSidebarSnapshot(localScope, [row('local-row')])
+    hydrateSidebarSnapshot(localScope)
+    expect(isSidebarSnapshotPainted(localScope)).toBe(true)
+
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
+
+    expect($sessions.get()).toEqual([])
+    expect($sessionsLoading.get()).toBe(true)
+    expect($sidebarSnapshotRefreshing.get()).toBe(false)
+  })
+
+  it('keeps live rows on screen until the new machine live page lands', () => {
+    setSessions([row('live-row')])
+    markSidebarSnapshotLive(localScope, $sessions.get())
+
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
+
+    expect($sessions.get().map(session => session.id)).toEqual(['live-row'])
+    expect($sessionsLoading.get()).toBe(false)
+  })
+})
+
+describe('sidebar snapshot cached-row fidelity', () => {
+  it('preserves project_id tri-state and absence', () => {
+    saveSidebarSnapshot(localScope, [
+      row('absent'),
+      row('null', { project_id: null }),
+      row('detached', { project_id: '' }),
+      row('explicit', { project_id: 'project-1' })
+    ])
+
+    const stored = readSidebarSnapshot(localScope)!
+    const byId = new Map(stored.map(session => [session.id, session]))
+
+    expect(Object.hasOwn(byId.get('absent')!, 'project_id')).toBe(false)
+    expect(byId.get('null')!.project_id).toBeNull()
+    expect(byId.get('detached')!.project_id).toBe('')
+    expect(byId.get('explicit')!.project_id).toBe('project-1')
+  })
+
+  it('never paints a stale active badge from the cache', () => {
+    saveSidebarSnapshot(localScope, [row('active', { is_active: true })])
+
+    expect(readSidebarSnapshot(localScope)![0].is_active).toBe(false)
+  })
+
+  it('deduplicates by connection + profile + id, not bare id', () => {
+    saveSidebarSnapshot(localScope, [
+      row('same-id', { connection_id: 'gw-a', last_active: 2_000 }),
+      row('same-id', { connection_id: 'gw-b', last_active: 1_000 })
+    ])
+
+    expect(readSidebarSnapshot(localScope)).toHaveLength(2)
+  })
+})
+
+describe('sidebar snapshot persistence guard', () => {
+  it('never persists rows that were painted from a snapshot', () => {
+    vi.useFakeTimers()
+    saveSidebarSnapshot(localScope, [row('cached')])
+    hydrateSidebarSnapshot(localScope)
+    setSessions([row('mutated')])
+
+    vi.advanceTimersByTime(400)
+
+    expect(readSidebarSnapshot(localScope)!.map(session => session.id)).toEqual(['cached'])
+  })
+
+  it('a live page cancels a pending debounce write', () => {
+    vi.useFakeTimers()
+    markSidebarSnapshotLive(localScope, [row('live')])
+    setSessions([row('later')])
+    markSidebarSnapshotLive(localScope, [row('authoritative')])
+
+    vi.advanceTimersByTime(400)
+
+    expect(readSidebarSnapshot(localScope)!.map(session => session.id)).toEqual(['authoritative'])
+  })
+
+  it('a machine transition cancels the pending write for the scope being left', () => {
+    vi.useFakeTimers()
+    setConnection({
+      baseUrl: 'http://local',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as unknown as HermesConnection)
+    const leftScope = currentSidebarSnapshotScope()!
+    markSidebarSnapshotLive(leftScope, [row('kept')])
+    setSessions([row('later')])
+
+    ensureSidebarSnapshotForScope(sidebarSnapshotScopeForProfile('default', remote('gw-1'))!)
+    vi.advanceTimersByTime(400)
+
+    expect(readSidebarSnapshot(leftScope)!.map(session => session.id)).toEqual(['kept'])
+  })
+})
+
+describe('sidebar snapshot sign-out', () => {
+  it('removes every cached page and the index', () => {
+    saveSidebarSnapshot(localScope, [row('default-row')])
+    saveSidebarSnapshot(workScope, [row('work-row')])
+    expect(readSidebarSnapshot(localScope)).toHaveLength(1)
+    expect(readSidebarSnapshot(workScope)).toHaveLength(1)
+
+    clearAllSidebarSnapshots()
+
+    expect(readKey(localScope)).toBeNull()
+    expect(readKey(workScope)).toBeNull()
+    expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
+    expect(readSidebarSnapshot(localScope)).toBeNull()
+  })
+})

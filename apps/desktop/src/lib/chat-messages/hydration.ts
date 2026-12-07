@@ -228,15 +228,41 @@ function failedTurnError(
   metadata: SessionMessage['display_metadata']
 ): null | Pick<ChatMessage, 'error' | 'errorSurface'> {
   const parsed = parseDisplayMetadata(metadata)
-  const errorSurface = parseErrorSurface(parsed?.error_surface)
+  const rawError = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : ''
+  const errorSurface = parseErrorSurface(parsed?.error_surface, rawError)
 
   if (!errorSurface) {
     return null
   }
 
-  const error = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : errorSurface.code
+  const error = rawError || errorSurface.code
 
   return { error, errorSurface }
+}
+
+function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, index: number, rowId?: number): boolean {
+  const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+
+  if (!failure) {
+    return false
+  }
+
+  // The free-limit card already explains why this prompt stopped and offers the
+  // resend. It represents the durable boundary itself, not an extra zero-row
+  // card followed by a contradictory generic "send it again" notice.
+  const replacesNotice = failure.errorSurface?.code === 'free_plan_limit'
+  result.push({
+    id: `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
+    role: 'assistant',
+    parts: [],
+    pending: false,
+    serverRowSpan: replacesNotice ? 1 : 0,
+    ...(replacesNotice && rowId !== undefined ? { rowId } : {}),
+    ...failure,
+    ...(message.timestamp ? { timestamp: message.timestamp } : {})
+  })
+
+  return replacesNotice
 }
 
 // agent/turn_failure_copy.py::CONTENT_REFUSED_NOTICE, stored under
@@ -747,19 +773,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
-    const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+    if (appendFailedTurnCard(result, message, index, rowId)) {
+      activeAssistantIndex = null
+      emptyRow(message)
 
-    if (failure) {
-      // Stands for no backend row of its own; the boundary row below counts itself.
-      result.push({
-        id: `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
-        role: 'assistant',
-        parts: [],
-        pending: false,
-        serverRowSpan: 0,
-        ...failure,
-        ...(message.timestamp ? { timestamp: message.timestamp } : {})
-      })
+      return
     }
 
     const reactions = messageReactions(message.display_metadata)

@@ -108,6 +108,11 @@ class _StubHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(length)) if length else {}
             type(self).unloaded.append(body.get("model"))
+            # Like the real router: the model stops being resident, which is what unload_model()
+            # polls /models for (otherwise it waits out its 15 s deadline).
+            for entry in (type(self).models or {}).get("data", []):
+                if entry.get("id") == body.get("model"):
+                    entry["status"] = {"value": "unloaded"}
             self._send(200, {"success": True})
         else:
             self._send(404, {})

@@ -25,8 +25,8 @@ def state_db(tmp_path):
     with sqlite3.connect(db) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
-        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, api_content TEXT, role TEXT, "
-                     "tool_calls TEXT, tool_call_id TEXT, timestamp REAL)")
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, content TEXT, api_content TEXT, "
+                     "role TEXT, tool_calls TEXT, tool_call_id TEXT, tool_name TEXT, timestamp REAL)")
         conn.execute("INSERT INTO sessions VALUES ('s1')")
         conn.execute("INSERT INTO messages (content, api_content) VALUES ('hello', NULL)")
     conn.close()
@@ -87,7 +87,7 @@ def test_integrity_check_and_journal_mode_are_tracked(state_db, tracked):
 
 
 def test_spillover_reference_scan_is_tracked(state_db, tracked):
-    from tools.tool_result_storage import referenced_spillover_names
+    from tools.results import referenced_spillover_names
     spill_dir = state_db.parent / "a" / "b"
     spill_dir.mkdir(parents=True)
     referenced_spillover_names(spill_dir)

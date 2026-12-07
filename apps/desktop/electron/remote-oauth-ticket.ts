@@ -1,4 +1,5 @@
 import { makeNousCloudBackendDownError } from './backend-health'
+import { isCloudSignInRequired } from './cloud-auth-errors'
 import { gatewayTicketFailure, gatewayTicketTransportMessage } from './connection-config'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 
@@ -27,6 +28,12 @@ export async function resolveRemoteOauthTicket(
   try {
     return await deps.mintGatewayWsTicket(baseUrl, headers)
   } catch (error) {
+    // A Cloud machine's refused Nous login reaches the renderer as itself (the one sign-in prompt),
+    // never reworded as a hand-added gateway's own "not signed in".
+    if (isCloudSignInRequired(error)) {
+      throw error
+    }
+
     // Transport faults keep one headline ("could not reach") but the copy now
     // names the actual failure class — timeout/DNS vs connection refused vs
     // an HTTP fault — so fleet logs stop hiding three different upstream

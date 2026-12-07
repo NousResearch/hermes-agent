@@ -35,7 +35,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
@@ -478,7 +478,7 @@ def live_shared_session_dbs() -> list[StoreHolder]:
 
 
 @contextlib.contextmanager
-def borrow_live_shared_session_dbs() -> Iterator[list[StoreHolder]]:
+def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]:
     """Borrow live handles with registry references pinned for the whole block.
 
     Maintenance must not operate on the unowned snapshot returned by

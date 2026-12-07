@@ -208,10 +208,14 @@ def _dist_name(req: str) -> str:
     return re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
 
 
-def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool]:
+def _dist_installed(req: str, path: Optional[list[str]] = None,
+                    walked: Optional[set[tuple[str, str]]] = None) -> Optional[bool]:
     """Best-effort probe: a distribution the requirement accepts is installed (on ``path`` when given,
     else this process's ``sys.path``); ``None`` when unprobeable. The version counts: a running
-    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``."""
+    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``. So do its extras:
+    ``httpcore[http2]`` with ``h2`` absent fails the plugin's imports just the same. ``walked`` is
+    the (distribution, extra) pairs already followed in this check."""
+    walked = set() if walked is None else walked
     dist = _dist_name(req)
     if not dist:
         return None
@@ -224,9 +228,40 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return False
     try:
         from packaging.requirements import Requirement
-        return Requirement(req).specifier.contains(found.version, prereleases=True)
+        from packaging.utils import canonicalize_name
+        parsed = Requirement(req)
+        if not parsed.specifier.contains(found.version, prereleases=True):
+            return False
     except (ImportError, ValueError):  # no packaging, or an unparseable requirement/version: presence decides
         return True
+    for extra in sorted(parsed.extras):
+        # *walked* ends cycles between extras, within one distribution or across several
+        # (``alpha[x]`` -> ``beta[y]`` -> ``alpha[x]``), as ``pm.nix_admission._unmet`` does.
+        edge = (canonicalize_name(parsed.name), canonicalize_name(extra))
+        if edge in walked:
+            continue
+        walked.add(edge)
+        if any(_dist_installed(dep, path, walked) is False for dep in _extra_requirements(found, extra)):
+            return False
+    return True
+
+
+def _extra_requirements(found: importlib.metadata.Distribution, extra: str) -> list[str]:
+    """What ``found`` requires only for ``extra`` (the marker holds with it, not without it), as
+    requirement strings without their marker; its base requirements were the installer's job."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    wanted = []
+    for line in found.requires or ():
+        try:
+            dep = Requirement(line)
+            if dep.marker is not None and dep.marker.evaluate({"extra": extra}) \
+                    and not dep.marker.evaluate({"extra": ""}):
+                dep.marker = None
+                wanted.append(str(dep))
+        except (InvalidRequirement, ValueError, KeyError):
+            continue
+    return wanted
 
 
 def missing_python_dependencies(manifest: Any) -> list[str]:
@@ -235,8 +270,17 @@ def missing_python_dependencies(manifest: Any) -> list[str]:
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return [req for req in _declared_requirements(manifest)
-            if _applies_here(req) and _dist_installed(req) is False]
+    return unsatisfied_python_requirements(_declared_requirements(manifest))
+
+
+def missing_dependencies_in(plugin_dir: Path) -> list[str]:
+    """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
+    provider resolved by name)."""
+    return unsatisfied_python_requirements(_directory_requirements(Path(plugin_dir)))
+
+
+def unsatisfied_python_requirements(requirements: tuple[str, ...]) -> list[str]:
+    return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 
 def _declared_requirements(manifest: Any) -> tuple[str, ...]:
@@ -248,9 +292,13 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     path = getattr(manifest, "path", None)
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
+    return _directory_requirements(Path(path))
+
+
+def _directory_requirements(path: Path) -> tuple[str, ...]:
     from pm.plugin_declarations import read_python_declaration
     try:
-        return read_python_declaration(Path(path)).install_requirements
+        return read_python_declaration(path).install_requirements
     except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
         return ()
 
@@ -404,6 +452,14 @@ class PluginLoaderMixin:
             logger.info("Re-arming failed platform plugin load: %s", platform_name)
             self._register_deferred_platform(failed)
             return True
+
+    def failed_loads(self) -> list[LoadedPlugin]:
+        """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
+        return [p for p in list(self._plugins.values()) if p.load_failed]
+
+    def ran(self) -> list[LoadedPlugin]:
+        """The plugins whose import ran in the last sweep: loaded, or failed (see ``failed_loads``)."""
+        return [p for p in list(self._plugins.values()) if p.load_failed or (p.enabled and not p.deferred)]
 
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
@@ -664,6 +720,7 @@ class PluginLoaderMixin:
             self._dispose_registrations(owned)
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
+            loaded.load_failed = True
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)

@@ -1,6 +1,6 @@
 """Tests for ``hermes approvals test`` — dry-run approval verdict CLI.
 
-The tester must compose the REAL runtime evaluators from ``tools.approval``
+The tester must compose the REAL runtime evaluators from ``approval.gate``
 (detect_hardline_command, _match_user_deny_rule, detect_dangerous_command,
 the container-skip gate, and the same ``_command_detection_variants``
 normalization/de-obfuscation path) — never reimplement them. It is strictly
@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-import tools.approval as A
-from tools import approval_prompt
-from tools import approval_context
+import approval.gate as A
+from approval import prompt as approval_prompt
+from approval import context as approval_context
 from hermes_cli import approvals_test as at
 
 
@@ -90,6 +90,15 @@ class TestVerdicts:
         assert rc == 0
         assert "allow" in out
         assert "container" in out or "isolated" in out
+
+    def test_env_type_docker_reads_docker_mounts_when_another_backend_is_configured(
+            self, isolated_approvals, capsys, monkeypatch):
+        # The question is "what if I switched to docker?": the configured Docker mounts answer
+        # it even while the active backend is local. Host mounts mean the normal guards run.
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(["/srv/project:/workspace"]))
+        rc = at.approvals_test_command(_args(["rm", "-rf", "/workspace/build"], env_type="docker"))
+        assert rc == 2, capsys.readouterr().out
 
     def test_mode_off_bypasses_dangerous_but_not_hardline(self, isolated_approvals,
                                                           capsys, monkeypatch):

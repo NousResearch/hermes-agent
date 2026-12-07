@@ -139,7 +139,9 @@ it('still accepts the completion for a partial name', async () => {
     await h.type('/platf')
     await h.submit('/platf')
 
-    expect(h.composer.state.input).toBe('/platforms')
+    // Accepting the completion is a setInput whose commit React's scheduler may defer past one
+    // macrotask when its 5ms slice runs out, so wait for the commit instead of a fixed flush.
+    await vi.waitFor(() => expect(h.composer.state.input).toBe('/platforms'))
     expect(h.ran).toEqual([])
   } finally {
     h.close()

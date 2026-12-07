@@ -345,6 +345,10 @@ stamps `GATEWAY_STATUS_REPORT_URL` into the gateway's launch environment. The
 gateway then POSTs a small report to that URL about every two minutes (`beat`).
 When it suspends its own machine under scale-to-zero, it starts one more
 (`goodbye`) just before it asks for the suspend, and does not wait for it.
+No beat follows a goodbye for up to a minute, so a late beat cannot contradict
+it while the machine goes down. A gateway whose suspend was not accepted, or
+that sees its wall clock jump as it does when its machine resumes, sends its
+next beat without waiting out the minute.
 
 - **Only the deployment can turn it on.** There is no default URL and no
   `config.yaml` key. The variable is launch-only: a value in a profile `.env` or
@@ -377,23 +381,36 @@ When it suspends its own machine under scale-to-zero, it starts one more
   seconds later. A goodbye is never retried, but a wait asked for in its reply
   holds the next beat. The reply body is never read: a receiver can set the
   interval and ask for a wait, and cannot steer the gateway in any other way.
+- **Stop.** A gateway that begins to stop, for a restart or for good, tries one
+  last beat that says it is not running, with the state `draining`. One attempt
+  with a three-second limit, never retried, and skipped while a wait or a
+  back-off is running or within the silence after a goodbye. The stop does not
+  wait for it; the process's exit does, so a stopped gateway can exit about
+  three seconds later when the sender lock, the status read or the receiver is
+  slow to answer. A gateway that ends
+  without stopping (`SIGKILL`, a crash) sends none.
 
 What a report carries, and nothing else:
 
 | Field | Content |
 | --- | --- |
 | `v`, `kind`, `seq`, `boot_id` | Contract version `1`, `beat` or `goodbye`, a counter per process, a random id per gateway start |
-| `status.gateway_running` | `true` |
+| `status.gateway_running` | `true`; `false` in the last beat of a gateway that is stopping |
 | `status.gateway_state` | Lifecycle state code |
 | `status.gateway_exit_reason` | Bounded code or `null`, never free text |
 | `status.gateway_platforms` | Per platform key: `state` and, when one is set, `error_code` |
 | `status.nous_session_valid` | `valid`, `terminal` or `unknown`; absent when the gateway could not read it |
+| `status.version` | The release version, as `/api/status` shows it; absent when it could not be read |
+| `status.memory` | `pressure` (`ok`, `elevated`, `critical` or `unknown`), `system_total_mb`, `system_available_mb`, `last_boot_suspected_oom` and `boot_id` (when this gateway life started); absent when it could not be read |
+| `status.disk` | `pressure` for the volume that holds the Hermes home, the same four levels; absent when it could not be read |
 
-`status` is the form an unverified `/api/status` caller already gets, cut down to
-these fields. Platform keys are the ones that endpoint shows: `<platform>`, or
-`<profile>:<platform>` for a platform the gateway serves for another profile.
-No install id, profile list, session counts, messages, prompts, config, error
-text, paths or version are sent.
+`status` is the form the dashboard's public `/api/status` body already has, cut
+down to these fields. Platform keys are the ones that endpoint shows:
+`<platform>`, or `<profile>:<platform>` for a platform the gateway serves for
+another profile. `memory` and `disk` are the advisory readouts of that body
+without their other numbers: no process size, swap, disk size or free space is
+sent. No install id, profile list, session counts, messages, prompts, config,
+error text, paths or commit are sent.
 
 The contract and its test vectors are in `tests/fixtures/status_report/v1/`; the
 code is `gateway/status_report/`.

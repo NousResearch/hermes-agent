@@ -1,6 +1,8 @@
 {
   "schema": 1,
-  "source": "https://github.com/NousResearch/hermes-agent/issues/158538#issuecomment-7061727703",
+  "source": "@shoaibyazdani, NousResearch/hermes-agent#161815",
+  "now": "2026-11-25T10:00:00+00:00",
+  "timezone": "UTC",
   "cases": [
     {
       "id": "background-airport-pickup",

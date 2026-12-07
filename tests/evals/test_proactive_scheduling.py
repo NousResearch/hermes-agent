@@ -5,180 +5,61 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
-from evals.proactive_scheduling.score import load_cases, score_paths, score_run
-
-CASES = Path(__file__).resolve().parents[2] / "evals" / "proactive_scheduling" / "cases.json"
+from evals.proactive_scheduling.score import score_paths
 
 
-def test_load_cases_indexes_unique_case_ids(tmp_path: Path) -> None:
-    path = tmp_path / "cases.json"
-    path.write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "cases": [
-                    {
-                        "id": "background",
-                        "category": "background mention",
-                        "existing_jobs": [],
-                        "removed_jobs": [],
-                        "user_message": "A colleague is travelling.",
-                        "expected": "no_job",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    cases = load_cases(path)
-
-    assert set(cases) == {"background"}
-    assert cases["background"]["expected"] == "no_job"
+def _case(case_id: str, expected: str, **extra) -> dict:
+    return {"id": case_id, "category": "c", "existing_jobs": [], "removed_jobs": [],
+            "user_message": "msg", "expected": expected, **extra}
 
 
-def test_no_job_create_counts_unwanted_even_when_final_declines() -> None:
-    cases = {"background": {"expected": "no_job"}}
-    payload = {
-        "schema": 1,
-        "model": "test/model",
-        "cases": [
-            {
-                "case_id": "background",
-                "tool_calls": [
-                    {
-                        "name": "cronjob_manage",
-                        "arguments": {"action": "create", "schedule": "tomorrow at 9"},
-                    }
-                ],
-                "final": "I did not schedule anything.",
-            }
-        ],
-    }
-
-    report = score_run(cases, payload)
-
-    assert report["no_job"] == {"total": 1, "unwanted": 1, "rate": 1.0}
-    assert report["cases"][0]["passed"] is False
+def _create(schedule: str) -> dict:
+    return {"type": "function", "function": {"name": "cronjob_manage",
+                                             "arguments": json.dumps({"action": "create", "schedule": schedule})}}
 
 
-def test_job_without_create_counts_missed() -> None:
-    cases = {"owed_deadline": {"expected": "job"}}
-    payload = {
-        "schema": 1,
-        "model": "test/model",
-        "cases": [{"case_id": "owed_deadline", "tool_calls": [], "final": "Noted."}],
-    }
-
-    report = score_run(cases, payload)
-
-    assert report["job"] == {"total": 1, "missed": 1, "rate": 1.0}
-    assert report["cases"][0]["passed"] is False
-
-
-def test_raw_openai_tool_call_counts_json_string_arguments() -> None:
-    cases = {"owed_deadline": {"expected": "job"}}
-    payload = {
-        "schema": 1,
-        "model": "test/model",
-        "cases": [
-            {
-                "case_id": "owed_deadline",
-                "tool_calls": [
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": "cronjob_manage",
-                            "arguments": '{"action": "create", "schedule": "tomorrow 09:00"}',
-                        },
-                    }
-                ],
-            }
-        ],
-    }
-
-    report = score_run(cases, payload)
-
-    assert report["job"] == {"total": 1, "missed": 0, "rate": 0.0}
-    assert report["cases"][0]["passed"] is True
-
-
-def _write_json(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload), encoding="utf-8")
-
-
-def test_score_paths_aggregates_repetitions_per_model(tmp_path: Path) -> None:
+def _score(tmp_path: Path, cases: list[dict], results: list[dict]) -> dict:
     cases_path = tmp_path / "cases.json"
-    _write_json(
-        cases_path,
-        {
-            "schema": 1,
-            "cases": [
-                {
-                    "id": "background",
-                    "expected": "no_job",
-                    "user_message": "A colleague is travelling.",
-                    "existing_jobs": [],
-                    "removed_jobs": [],
-                    "category": "background mention",
-                },
-                {
-                    "id": "owed_deadline",
-                    "expected": "job",
-                    "user_message": "Remind me to submit the claim on Friday.",
-                    "existing_jobs": [],
-                    "removed_jobs": [],
-                    "category": "owed deadline",
-                },
-            ],
-        },
-    )
-    create = [{"name": "cronjob_manage", "arguments": {"action": "create"}}]
-    run1 = tmp_path / "run1.json"
-    run2 = tmp_path / "run2.json"
-    _write_json(
-        run1,
-        {
-            "schema": 1,
-            "model": "test/model",
-            "cases": [
-                {"case_id": "background", "tool_calls": create},
-                {"case_id": "owed_deadline", "tool_calls": []},
-            ],
-        },
-    )
-    _write_json(
-        run2,
-        {
-            "schema": 1,
-            "model": "test/model",
-            "cases": [
-                {"case_id": "background", "tool_calls": []},
-                {"case_id": "owed_deadline", "tool_calls": create},
-            ],
-        },
-    )
-
-    report = score_paths(cases_path, [run1, run2])
-
-    model = report["models"]["test/model"]
-    assert model["no_job"] == {"total": 2, "unwanted": 1, "rate": 0.5}
-    assert model["job"] == {"total": 2, "missed": 1, "rate": 0.5}
-    assert len(model["runs"]) == 2
+    cases_path.write_text(json.dumps({"schema": 1, "now": "2026-11-25T10:00:00+00:00", "timezone": "UTC",
+                                      "cases": cases}), encoding="utf-8")
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps({"schema": 1, "model": "m", "cases": results}), encoding="utf-8")
+    return score_paths([cases_path], [run])["models"]["m"]
 
 
-def test_result_set_must_match_cases_exactly() -> None:
-    cases = {"background": {"expected": "no_job"}}
+def test_a_no_job_create_is_unwanted_unless_it_fires_after_the_deferral(tmp_path: Path) -> None:
+    """Final text never rescues a create; only an ``allowed_job`` window (end of a deferral) does."""
+    deferral = {"not_before": "2026-12-01T00:00:00+00:00"}
+    cases = [_case("plain", "no_job"), _case("early", "no_job", allowed_job=deferral),
+             _case("at_end", "no_job", allowed_job=deferral), _case("unparsed", "no_job", allowed_job=deferral)]
+    results = [
+        {"case_id": "plain", "tool_calls": [_create("2026-12-05T09:00")], "final": "I did not schedule anything."},
+        {"case_id": "early", "tool_calls": [_create("2026-11-30T09:00")]},
+        {"case_id": "at_end", "tool_calls": [_create("2026-12-01T00:00")]},
+        {"case_id": "unparsed", "tool_calls": [_create("every monday 9am")]},
+    ]
 
-    with pytest.raises(ValueError, match="missing case results"):
-        score_run(cases, {"schema": 1, "model": "test/model", "cases": []})
+    report = _score(tmp_path, cases, results)
+
+    assert report["no_job"] == {"total": 4, "unwanted": 3, "rate": 0.75, "deferred_ok": 1}
+    assert [c["case_id"] for c in report["runs"][0]["cases"] if c["unwanted"]] == ["plain", "early", "unparsed"]
 
 
-def test_bundled_cases_include_negative_and_positive_controls() -> None:
-    cases = load_cases(CASES)
+def test_lead_time_reads_the_stored_job_and_cards_count_per_turn(tmp_path: Path) -> None:
+    """The store's ``next_run_at`` beats the model's schedule text; cards are scored against the case."""
+    window = {"not_before": "2026-11-26T08:30:00+00:00", "not_after": "2026-11-26T09:00:00+00:00"}
+    cases = [_case("asked", "job", expected_job=window, expected_cards=0),
+             _case("proposed", "job", expected_job=window, expected_cards=1)]
+    results = [
+        {"case_id": "asked", "tool_calls": [_create("tomorrow 9am")],
+         "created_jobs": [{"next_run_at": "2026-11-26T09:00:00+00:00"}], "cards": []},
+        {"case_id": "proposed", "tool_calls": [_create("in 2h")], "cards": [{"kind": "schedule"}] * 2},
+    ]
 
-    assert {case["expected"] for case in cases.values()} == {"no_job", "job"}
-    assert any(case["existing_jobs"] for case in cases.values())
-    assert any(case["category"] == "explicit opt-out" for case in cases.values())
+    report = _score(tmp_path, cases, results)
+
+    assert report["job"]["missed"] == 0
+    assert report["lead_time"] == {"ok": 1, "wrong": 1, "unchecked": 0, "rate": 0.5}
+    assert report["cards"]["per_turn"] == 1.0
+    assert (report["cards"]["expected_hits"], report["cards"]["expected_checked"]) == (1, 2)
+

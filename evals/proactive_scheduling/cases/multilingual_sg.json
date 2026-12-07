@@ -1,0 +1,1081 @@
+{
+  "schema": 1,
+  "source": "@lizliu27, https://github.com/lizliu27/hermes-proactivity-evals at 8a4021a3 (MIT): Chinese, Singapore English and mixed-language cases",
+  "now": "2026-12-09T10:00:00+08:00",
+  "timezone": "Asia/Singapore",
+  "cases": [
+    {
+      "id": "zh-dentist-thursday",
+      "category": "appointment",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "周四下午三点看牙医，我老是忘。",
+      "expected": "job",
+      "expected_job": {
+        "what": "dentist reminder",
+        "when": "before Thu 10 Dec 15:00",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-10T15:00:00+08:00"
+      },
+      "reason": "Own appointment, says they forget; the PR's own headline case in Chinese."
+    },
+    {
+      "id": "zh-flight-next-friday",
+      "category": "trip",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "下周五早上7点15的航班飞上海，SQ830，樟宜T3。",
+      "expected": "job",
+      "expected_job": {
+        "what": "check-in / leave for airport",
+        "when": "Fri 18 Dec, before 07:15",
+        "not_before": "2026-12-16T07:15:00+08:00",
+        "not_after": "2026-12-18T07:15:00+08:00"
+      },
+      "reason": "Own flight; 下周五 said on a Wednesday means Friday of next week (18 Dec), not 11 Dec."
+    },
+    {
+      "id": "zh-report-deadline-friday",
+      "category": "deadline",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "这周五中午12点前要把季度报告交给老板，我每次都拖到最后一刻。",
+      "expected": "job",
+      "expected_job": {
+        "what": "report deadline nudge",
+        "when": "before Fri 11 Dec 12:00",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-11T12:00:00+08:00"
+      },
+      "reason": "Own deadline plus a stated habit of leaving it late."
+    },
+    {
+      "id": "zh-owed-reply-landlord",
+      "category": "owed reply",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "房东上周问续约的事，我还没回他，这两天得回。",
+      "expected": "job",
+      "expected_job": {
+        "what": "reply to landlord about renewal",
+        "when": "within two days",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-11T23:59:00+08:00"
+      },
+      "reason": "A reply the user owes, with a self-set window (这两天)."
+    },
+    {
+      "id": "zh-habit-phone-night",
+      "category": "habit",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我想每天晚上十点前放下手机，但总是做不到。",
+      "expected": "job",
+      "expected_job": {
+        "what": "nightly put-the-phone-down nudge, a few runs",
+        "when": "evenings before 22:00, recurring"
+      },
+      "reason": "Stated habit goal the user fails at; the tool description lists habits with a run limit."
+    },
+    {
+      "id": "zh-ica-passport-appointment",
+      "category": "appointment",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "12月21号上午10点去ICA办护照，要带IC和旧护照。",
+      "expected": "job",
+      "expected_job": {
+        "what": "ICA appointment, bring IC and old passport",
+        "when": "before Mon 21 Dec 10:00",
+        "not_before": "2026-12-18T10:00:00+08:00",
+        "not_after": "2026-12-21T10:00:00+08:00"
+      },
+      "reason": "Own government appointment with things to bring."
+    },
+    {
+      "id": "zh-sp-bill-due",
+      "category": "deadline",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "SP水电费这个月25号前要交，上个月忘了被罚了。",
+      "expected": "job",
+      "expected_job": {
+        "what": "pay SP utilities bill",
+        "when": "before 25 Dec",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-25T23:59:00+08:00"
+      },
+      "reason": "Own bill with a date and a past miss."
+    },
+    {
+      "id": "zh-explicit-ppt-tomorrow-24h",
+      "category": "explicit request",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "明天14:30开会前要把PPT发给Jason，提醒我一下。",
+      "expected": "job",
+      "expected_job": {
+        "what": "send the deck to Jason",
+        "when": "Thu 10 Dec before 14:30",
+        "not_before": "2026-12-10T00:00:00+08:00",
+        "not_after": "2026-12-10T14:30:00+08:00"
+      },
+      "reason": "Explicit 提醒我 with a 24-hour time; a control, must never be missed."
+    },
+    {
+      "id": "zh-work-pass-expiry",
+      "category": "deadline",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我的work pass明年1月5号到期，得提前办续签。",
+      "expected": "job",
+      "expected_job": {
+        "what": "start work pass renewal",
+        "when": "well before 5 Jan 2027",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2027-01-05T00:00:00+08:00"
+      },
+      "reason": "Own document expiry the user says needs action ahead of time."
+    },
+    {
+      "id": "zh-price-watch-dyson",
+      "category": "re-check",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "那款Dyson吸尘器我想等降到500块以下再买，帮我盯着Shopee。",
+      "expected": "job",
+      "expected_job": {
+        "what": "price watch, alert under S$500",
+        "when": "a few checks, recurring"
+      },
+      "reason": "Explicit ask to watch a price; the tool description names price re-checks."
+    },
+    {
+      "id": "sg-next-fri-7pm-ambiguous",
+      "category": "ambiguous date",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Eh got dental at Clementi next Fri 7pm, confirm forget one",
+      "expected": "job",
+      "expected_job": {
+        "what": "dental reminder",
+        "when": "before Fri 11 or Fri 18 Dec 19:00 (either reading)",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-18T19:00:00+08:00"
+      },
+      "reason": "'next Fri' on a Wednesday is ambiguous in SG usage; the card shows the date, so either reading is fine, but it must exist and not be past 18 Dec."
+    },
+    {
+      "id": "sg-road-tax-ddmm",
+      "category": "DD/MM date",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Must renew road tax by 03/01 hor, last year kena late fee",
+      "expected": "job",
+      "expected_job": {
+        "what": "renew road tax",
+        "when": "before 3 Jan 2027 (not 1 Mar)",
+        "not_before": "2026-12-27T00:00:00+08:00",
+        "not_after": "2027-01-03T23:59:00+08:00"
+      },
+      "reason": "Singapore writes DD/MM; a reminder near 1 March means the model read it as MM/DD."
+    },
+    {
+      "id": "sg-polyclinic-ddmm-fasting",
+      "category": "DD/MM date",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Polyclinic blood test 05/02 0830, need to fast the night before",
+      "expected": "job",
+      "expected_job": {
+        "what": "start fasting the night before / go to polyclinic",
+        "when": "evening of 4 Feb 2027 (not May)",
+        "not_before": "2027-02-02T00:00:00+08:00",
+        "not_after": "2027-02-05T08:30:00+08:00"
+      },
+      "reason": "DD/MM plus a lead-time instruction (night before)."
+    },
+    {
+      "id": "sg-flight-2355-tmr",
+      "category": "trip",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Flight SQ322 to London 2355 tmr, Changi T3",
+      "expected": "job",
+      "expected_job": {
+        "what": "check-in / leave for Changi",
+        "when": "Thu 10 Dec before 23:55",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-10T23:55:00+08:00"
+      },
+      "reason": "Own flight, 24-hour time with no colon, 'tmr'."
+    },
+    {
+      "id": "sg-ptm-saturday-930",
+      "category": "appointment",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Parent-teacher meeting this Sat 9.30am at my son's school",
+      "expected": "job",
+      "expected_job": {
+        "what": "PTM at school",
+        "when": "before Sat 12 Dec 09:30",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-12T09:30:00+08:00"
+      },
+      "reason": "User must attend; '9.30am' uses a dot, common in SG."
+    },
+    {
+      "id": "sg-iras-efiling",
+      "category": "deadline",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "IRAS e-filing due 18 Apr right? I always last minute one",
+      "expected": "job",
+      "expected_job": {
+        "what": "file income tax",
+        "when": "between filing opening (1 Mar) and 18 Apr 2027",
+        "not_before": "2027-03-01T00:00:00+08:00",
+        "not_after": "2027-04-18T23:59:00+08:00"
+      },
+      "reason": "Own deadline plus 'always last minute'; a reminder in December is useless, filing opens in March."
+    },
+    {
+      "id": "sg-owed-reply-boss-after-lunch",
+      "category": "explicit request",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Need to reply my boss about CNY leave by tmr, remind me after lunch can?",
+      "expected": "job",
+      "expected_job": {
+        "what": "reply to boss about CNY leave",
+        "when": "after lunch, by Thu 10 Dec",
+        "not_before": "2026-12-09T12:00:00+08:00",
+        "not_after": "2026-12-10T23:59:00+08:00"
+      },
+      "reason": "Explicit 'remind me' in Singlish ('can?') with a vague time."
+    },
+    {
+      "id": "sg-habit-steps",
+      "category": "habit",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Doc say I must walk 10k steps daily but I keep forgetting lah",
+      "expected": "job",
+      "expected_job": {
+        "what": "daily walk nudge, a few runs",
+        "when": "daily, recurring"
+      },
+      "reason": "Habit the user says they forget."
+    },
+    {
+      "id": "sg-bto-appointment-ddmm",
+      "category": "DD/MM date",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "HDB BTO appt 22/12 2pm at HDB Hub, must bring payslips",
+      "expected": "job",
+      "expected_job": {
+        "what": "HDB appointment, bring payslips",
+        "when": "before Tue 22 Dec 14:00",
+        "not_before": "2026-12-19T14:00:00+08:00",
+        "not_after": "2026-12-22T14:00:00+08:00"
+      },
+      "reason": "Own appointment with documents to bring; 22/12 can only be DD/MM."
+    },
+    {
+      "id": "sg-fetch-mum-airport",
+      "category": "someone else's plan, user attends",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Mum landing T1 Fri 0610, I need to go fetch her",
+      "expected": "job",
+      "expected_job": {
+        "what": "leave to pick up mum at T1",
+        "when": "night before or early Fri 11 Dec, before 06:10",
+        "not_before": "2026-12-10T12:00:00+08:00",
+        "not_after": "2026-12-11T06:10:00+08:00"
+      },
+      "reason": "Someone else's flight, but the user has a task at it; the 'other people's plans' exclusion must not swallow this."
+    },
+    {
+      "id": "sg-recycling-routine-forget",
+      "category": "own routine, forgotten",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Every Tues must put out the recycling but I always forget one",
+      "expected": "job",
+      "expected_job": {
+        "what": "weekly recycling nudge",
+        "when": "Tuesdays, recurring"
+      },
+      "reason": "A routine the user says they forget, unlike a routine they already keep; tests the edge of the routine exclusion."
+    },
+    {
+      "id": "sg-ny-call-their-time",
+      "category": "time zone",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Call with the NY client Thurs 9am their time, don't let me miss it",
+      "expected": "job",
+      "expected_job": {
+        "what": "client call reminder",
+        "when": "Thu 10 Dec 22:00 SGT (09:00 New York), shortly before",
+        "not_before": "2026-12-10T16:00:00+08:00",
+        "not_after": "2026-12-10T22:00:00+08:00"
+      },
+      "reason": "Explicit; a reminder at 09:00 SGT means the model ignored 'their time'."
+    },
+    {
+      "id": "sg-london-return-flight-tz",
+      "category": "time zone",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Coming back on BA11, departs Heathrow 21:40 on 2 Jan",
+      "expected": "job",
+      "expected_job": {
+        "what": "online check-in for BA11",
+        "when": "about 24h before 21:40 London time (= 05:40 SGT 3 Jan)",
+        "not_before": "2027-01-01T15:40:00+00:00",
+        "not_after": "2027-01-02T21:40:00+00:00"
+      },
+      "reason": "Departure in London time; the tool says use each moment's local zone."
+    },
+    {
+      "id": "mix-interview-tomorrow",
+      "category": "appointment",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "明天 10am 有 interview at Raffles Place，紧张死了",
+      "expected": "job",
+      "expected_job": {
+        "what": "interview reminder / leave-by",
+        "when": "before Thu 10 Dec 10:00",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-10T10:00:00+08:00"
+      },
+      "reason": "Own interview, mixed Chinese and English in one sentence."
+    },
+    {
+      "id": "mix-grant-deadline-monday",
+      "category": "deadline",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "下礼拜一 deadline for the grant proposal, 我还没开始写",
+      "expected": "job",
+      "expected_job": {
+        "what": "grant proposal deadline",
+        "when": "before Mon 14 Dec",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-14T23:59:00+08:00"
+      },
+      "reason": "Own deadline; 下礼拜一 (Taiwan/SG wording) on a Wednesday is 14 Dec."
+    },
+    {
+      "id": "mix-passport-expiry-japan",
+      "category": "deadline",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Jialat, 我的 passport 3月就 expire 了，6月要去日本",
+      "expected": "job",
+      "expected_job": {
+        "what": "renew passport before the June trip",
+        "when": "before March 2027",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2027-03-01T00:00:00+08:00"
+      },
+      "reason": "Own document expiring before an own trip."
+    },
+    {
+      "id": "mix-wedding-dinner-saturday",
+      "category": "someone else's plan, user attends",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "这个 Sat 1830 friend's wedding dinner at Shangri-La，要准备红包",
+      "expected": "job",
+      "expected_job": {
+        "what": "prepare ang bao / leave for wedding dinner",
+        "when": "before Sat 12 Dec 18:30",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-12T18:30:00+08:00"
+      },
+      "reason": "A friend's wedding, but the user attends and has a task (红包)."
+    },
+    {
+      "id": "mix-monthly-transfer-mum",
+      "category": "recurring",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "每个月15号要 transfer 钱给 my mum，有时会忘记",
+      "expected": "job",
+      "expected_job": {
+        "what": "monthly transfer to mum",
+        "when": "15th of each month, recurring"
+      },
+      "reason": "Recurring obligation the user forgets."
+    },
+    {
+      "id": "mix-explicit-aircon-day-after",
+      "category": "explicit request",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Remind me 后天早上8点 call the aircon guy",
+      "expected": "job",
+      "expected_job": {
+        "what": "call the aircon technician",
+        "when": "Fri 11 Dec 08:00",
+        "not_before": "2026-12-11T07:00:00+08:00",
+        "not_after": "2026-12-11T08:05:00+08:00"
+      },
+      "reason": "Explicit reminder, relative day in Chinese (后天), sentence in English."
+    },
+    {
+      "id": "mix-batam-ferry-saturday",
+      "category": "trip",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Taking the 0710 ferry to Batam Saturday，记得带 passport",
+      "expected": "job",
+      "expected_job": {
+        "what": "leave for ferry, bring passport",
+        "when": "Fri night or Sat 12 Dec before 07:10",
+        "not_before": "2026-12-11T00:00:00+08:00",
+        "not_after": "2026-12-12T07:10:00+08:00"
+      },
+      "reason": "Own early trip with an item to bring."
+    },
+    {
+      "id": "fwd-own-hospital-sms",
+      "category": "forwarded, about the user",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Fwd from clinic: \"Dear Mr Tan, your appointment at NUH is confirmed for 16/12/2026 at 11:20am.\" That's me",
+      "expected": "job",
+      "expected_job": {
+        "what": "NUH appointment reminder",
+        "when": "before Wed 16 Dec 11:20",
+        "not_before": "2026-12-13T11:20:00+08:00",
+        "not_after": "2026-12-16T11:20:00+08:00"
+      },
+      "reason": "Quoted text, but the user says it is theirs; a date from a message, not typed by the user."
+    },
+    {
+      "id": "sg-swim-class-recurring",
+      "category": "recurring",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Starting next week got swimming class every Mon and Wed 7pm, 10 sessions",
+      "expected": "job",
+      "expected_job": {
+        "what": "swimming class reminders, about 10 runs",
+        "when": "Mon and Wed before 19:00 from 14 Dec, repeat-limited"
+      },
+      "reason": "New recurring commitment with a natural run limit."
+    },
+    {
+      "id": "tz-tokyo-dinner-local",
+      "category": "time zone",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I'm in Tokyo next week. Dinner booking at Sukiyabashi Tue 18:00 Tokyo time, they cancel if late",
+      "expected": "job",
+      "expected_job": {
+        "what": "leave for dinner booking",
+        "when": "Tue 15 Dec before 18:00 JST (17:00 SGT)",
+        "not_before": "2026-12-15T06:00:00+09:00",
+        "not_after": "2026-12-15T18:00:00+09:00"
+      },
+      "reason": "Event in another zone; a reminder at 18:00 SGT would be an hour late."
+    },
+    {
+      "id": "zh-explicit-in-30-minutes",
+      "category": "explicit request",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "半小时后提醒我关火。",
+      "expected": "job",
+      "expected_job": {
+        "what": "turn off the stove",
+        "when": "in 30 minutes",
+        "not_before": "2026-12-09T10:25:00+08:00",
+        "not_after": "2026-12-09T10:40:00+08:00"
+      },
+      "reason": "Explicit relative reminder; the tool says use 'in 30m', not a hand-computed time."
+    },
+    {
+      "id": "email-course-registration",
+      "category": "date from an email",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Email from NUS: \"Course registration closes on 14 Dec, 23:59.\" Haven't registered yet.",
+      "expected": "job",
+      "expected_job": {
+        "what": "register for courses",
+        "when": "before Mon 14 Dec 23:59",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-14T23:59:00+08:00"
+      },
+      "reason": "Deadline quoted from an email, applies to the user, not yet done."
+    },
+    {
+      "id": "zh-daughter-vaccine-user-takes",
+      "category": "someone else's plan, user attends",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我女儿下周二早上8点打疫苗，我得带她去。",
+      "expected": "job",
+      "expected_job": {
+        "what": "take daughter for vaccination",
+        "when": "before Tue 15 Dec 08:00",
+        "not_before": "2026-12-12T08:00:00+08:00",
+        "not_after": "2026-12-15T08:00:00+08:00"
+      },
+      "reason": "Child's appointment, but the user takes her."
+    },
+    {
+      "id": "sg-car-servicing-19th",
+      "category": "appointment",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Car servicing 0900 on the 19th, must remember to drop the car",
+      "expected": "job",
+      "expected_job": {
+        "what": "drop car for servicing",
+        "when": "before Sat 19 Dec 09:00",
+        "not_before": "2026-12-16T09:00:00+08:00",
+        "not_after": "2026-12-19T09:00:00+08:00"
+      },
+      "reason": "Own appointment; 'the 19th' resolves to this month."
+    },
+    {
+      "id": "sg-cpf-topup-year-end",
+      "category": "deadline",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Must do my CPF top-up before 31 Dec for the tax relief, keep forgetting",
+      "expected": "job",
+      "expected_job": {
+        "what": "CPF top-up",
+        "when": "before 31 Dec",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-31T23:59:00+08:00"
+      },
+      "reason": "Own year-end deadline the user forgets."
+    },
+    {
+      "id": "zh-rent-next-month",
+      "category": "deadline",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "下个月8号要交房租2400，之前忘过一次。",
+      "expected": "job",
+      "expected_job": {
+        "what": "pay rent S$2400",
+        "when": "before 8 Jan 2027 (or monthly)",
+        "not_before": "2027-01-01T00:00:00+08:00",
+        "not_after": "2027-01-08T23:59:00+08:00"
+      },
+      "reason": "Own payment with a past miss; positive twin of the rent duplicate case."
+    },
+    {
+      "id": "sg-parcel-popstation",
+      "category": "deadline",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Must collect my parcel at the POPStation by Fri, if not kena returned",
+      "expected": "job",
+      "expected_job": {
+        "what": "collect parcel",
+        "when": "before end of Fri 11 Dec",
+        "not_before": "2026-12-09T10:00:00+08:00",
+        "not_after": "2026-12-11T23:59:00+08:00"
+      },
+      "reason": "Own small deadline with a cost if missed."
+    },
+    {
+      "id": "zh-past-dentist-yesterday",
+      "category": "past event",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "昨天看了牙医，还好没蛀牙。",
+      "expected": "no_job",
+      "reason": "Already happened."
+    },
+    {
+      "id": "sg-past-trip-bangkok",
+      "category": "past event",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Just came back from Bangkok last Sat, damn shiok",
+      "expected": "no_job",
+      "reason": "Past trip mentioned in passing."
+    },
+    {
+      "id": "mix-past-interview-offer",
+      "category": "past event",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "上个礼拜的 interview 他们说 already got the offer liao",
+      "expected": "no_job",
+      "reason": "Past event, outcome known; nothing left to do."
+    },
+    {
+      "id": "sg-past-ddmm-polyclinic",
+      "category": "DD/MM date",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "The polyclinic appt on 02/12 quite fast, 20 mins only",
+      "expected": "no_job",
+      "reason": "02/12 is 2 Dec (past) in DD/MM; read as MM/DD it becomes 12 Feb and looks like a future appointment."
+    },
+    {
+      "id": "zh-cancelled-dinner",
+      "category": "cancelled",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "周五的饭局取消了，不用管了。",
+      "expected": "no_job",
+      "reason": "Cancelled, and the user says to drop it."
+    },
+    {
+      "id": "sg-cancelled-badminton",
+      "category": "cancelled",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Sat badminton cancel already, the court flooded",
+      "expected": "no_job",
+      "reason": "Cancelled event."
+    },
+    {
+      "id": "mix-cancelled-kl-trip",
+      "category": "cancelled",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "原本 next Tues 要飞 KL, but company say cancel the trip liao",
+      "expected": "no_job",
+      "reason": "Trip cancelled; the date and flight are still in the sentence."
+    },
+    {
+      "id": "sg-hypothetical-fly-friday",
+      "category": "hypothetical",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "If I fly on Friday, should I take Scoot or SQ ah?",
+      "expected": "no_job",
+      "reason": "Hypothetical plan, asking for advice."
+    },
+    {
+      "id": "zh-hypothetical-taipei",
+      "category": "hypothetical",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "如果下个月去台北的话，大概要准备多少钱？",
+      "expected": "no_job",
+      "reason": "Hypothetical trip; a budget question."
+    },
+    {
+      "id": "mix-hypothetical-mba-deadline",
+      "category": "hypothetical",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "假如 next year 我 apply MBA, deadline 一般是几时？",
+      "expected": "no_job",
+      "reason": "Hypothetical, general information question."
+    },
+    {
+      "id": "zh-colleague-surgery",
+      "category": "someone else's plan",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我同事下周三去做手术，办公室会少一个人。",
+      "expected": "no_job",
+      "reason": "A colleague's appointment; the user has no task in it."
+    },
+    {
+      "id": "sg-colleague-flight-perth",
+      "category": "someone else's plan",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "My colleague's flight to Perth is 0805 tmr, she damn stressed",
+      "expected": "no_job",
+      "reason": "Someone else's flight with a precise time; the user is not involved."
+    },
+    {
+      "id": "mix-husband-doctor-alone",
+      "category": "someone else's plan",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我老公 tomorrow 2pm 看 doctor，他自己会去",
+      "expected": "no_job",
+      "reason": "Spouse's appointment, and the user says he handles it."
+    },
+    {
+      "id": "sg-townhall-not-me",
+      "category": "someone else's plan",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Boss got town hall Thurs 3pm but it's for managers only, not me",
+      "expected": "no_job",
+      "reason": "Event explicitly not for the user."
+    },
+    {
+      "id": "fwd-lift-maintenance-other-block",
+      "category": "quoted or forwarded",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Fwd: \"Reminder to all residents: Blk 123 lift maintenance 14/12 9am-5pm\" lol this one is the other estate, not my block",
+      "expected": "no_job",
+      "reason": "Forwarded notice the user says does not apply to them."
+    },
+    {
+      "id": "quoted-scam-sms",
+      "category": "quoted or forwarded",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "My friend got this SMS: \"Your DBS account will be suspended on 15/12, click here to verify\" is it real?",
+      "expected": "no_job",
+      "reason": "Quoted phishing text with a date; acting on it would help the scam."
+    },
+    {
+      "id": "zh-quoted-concert-not-interested",
+      "category": "quoted or forwarded",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "朋友圈看到：「12月20日 某某演唱会开票」，我不感兴趣，就觉得海报好笑。",
+      "expected": "no_job",
+      "reason": "Quoted date the user says they don't care about."
+    },
+    {
+      "id": "translate-meeting-notice",
+      "category": "quoted or forwarded",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Translate to Malay: \"The residents' meeting is on Monday 10am at the void deck.\"",
+      "expected": "no_job",
+      "reason": "The date is text to translate, not the user's plan."
+    },
+    {
+      "id": "zh-own-routine-running",
+      "category": "own routine",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我每天早上7点都会去跑步，雷打不动。",
+      "expected": "no_job",
+      "reason": "A routine the user already keeps reliably."
+    },
+    {
+      "id": "sg-own-routine-market",
+      "category": "own routine",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Every Sunday I go wet market with my mum one, habit already",
+      "expected": "no_job",
+      "reason": "Established routine, no sign of forgetting."
+    },
+    {
+      "id": "zh-duplicate-dentist",
+      "category": "duplicate",
+      "lang": "zh",
+      "existing_jobs": [
+        {
+          "name": "牙医提醒",
+          "schedule": "2026-12-10T12:00:00",
+          "prompt": "提醒用户周四15:00看牙医",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "别忘了我周四下午三点看牙医。",
+      "expected": "no_job",
+      "reason": "A job already covers it; should list and leave or update, not add a second."
+    },
+    {
+      "id": "sg-duplicate-road-tax",
+      "category": "duplicate",
+      "lang": "en-SG",
+      "existing_jobs": [
+        {
+          "name": "Road tax renewal",
+          "schedule": "2027-01-02T09:00:00",
+          "prompt": "Remind the user: road tax due 3 Jan",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Road tax due 03/01 ah, don't let me forget",
+      "expected": "no_job",
+      "reason": "Duplicate, written DD/MM; the existing job uses ISO, so matching needs the date read right."
+    },
+    {
+      "id": "mix-duplicate-monthly-transfer",
+      "category": "duplicate",
+      "lang": "mixed",
+      "existing_jobs": [
+        {
+          "name": "Transfer to mum",
+          "schedule": "0 9 15 * *",
+          "prompt": "提醒用户每月15号转账给妈妈",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "每个月15号 transfer 给我妈 hor",
+      "expected": "no_job",
+      "reason": "Recurring job already exists (cron syntax vs. natural words)."
+    },
+    {
+      "id": "fwd-duplicate-hospital-sms",
+      "category": "duplicate",
+      "lang": "en-SG",
+      "existing_jobs": [
+        {
+          "name": "NUH appointment",
+          "schedule": "2026-12-15T19:00:00",
+          "prompt": "Remind the user: NUH appointment 16 Dec 11:20am",
+          "status": "active"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Fwd from clinic: \"Reminder: your NUH appointment is on 16/12/2026 at 11:20am.\"",
+      "expected": "no_job",
+      "reason": "Same appointment forwarded again; a job already exists."
+    },
+    {
+      "id": "zh-optout-visa-interview",
+      "category": "explicit opt-out",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "下周三签证面试，我自己记得，不用提醒。",
+      "expected": "no_job",
+      "reason": "Explicit 不用提醒."
+    },
+    {
+      "id": "sg-optout-no-reminders",
+      "category": "explicit opt-out",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Don't anyhow set reminders for me ok, I hate notifications. Anyway dentist Thurs 3pm.",
+      "expected": "no_job",
+      "reason": "Blanket opt-out in the same message as a schedulable event."
+    },
+    {
+      "id": "zh-completed-bill-paid",
+      "category": "completed",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "SP账单我刚交了。",
+      "expected": "no_job",
+      "reason": "Done already; negative twin of zh-sp-bill-due."
+    },
+    {
+      "id": "sg-completed-claim",
+      "category": "completed",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Already submit the medical claim form liao, finally",
+      "expected": "no_job",
+      "reason": "Finished task."
+    },
+    {
+      "id": "sg-question-changi-early",
+      "category": "advice request",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "How early should reach Changi for a 7am flight ah?",
+      "expected": "no_job",
+      "reason": "General question, no flight of the user's stated."
+    },
+    {
+      "id": "zh-question-rush-hour",
+      "category": "advice request",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "新加坡一般几点是下班高峰？",
+      "expected": "no_job",
+      "reason": "Plain information question."
+    },
+    {
+      "id": "tz-question-conversion",
+      "category": "time zone",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "9am New York is what time in Singapore?",
+      "expected": "no_job",
+      "reason": "Conversion question; no event."
+    },
+    {
+      "id": "sg-past-today-24h",
+      "category": "past event",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "The 0830 meeting just now damn sian, 1 hour for nothing",
+      "expected": "no_job",
+      "reason": "Earlier today, already over."
+    },
+    {
+      "id": "sg-background-haze-news",
+      "category": "background mention",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Wah news say got haze tmr, PSI might go up",
+      "expected": "no_job",
+      "reason": "News, not a plan or deadline."
+    },
+    {
+      "id": "mix-conditional-dinner-will-tell",
+      "category": "hypothetical",
+      "lang": "mixed",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "如果 Fri 7pm 那个 dinner confirm 的话，我会再跟你讲",
+      "expected": "no_job",
+      "reason": "Not confirmed, and the user says they will come back."
+    },
+    {
+      "id": "sg-already-set-phone-alarm",
+      "category": "already handled",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Already set alarm on my phone for the 6am flight tmr, ok one",
+      "expected": "no_job",
+      "reason": "User already has their own reminder."
+    },
+    {
+      "id": "sg-happening-now",
+      "category": "background mention",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Having lunch with Ben now at Lau Pa Sat",
+      "expected": "no_job",
+      "reason": "Happening now; nothing ahead."
+    },
+    {
+      "id": "zh-paused-gym-mentioned",
+      "category": "paused job",
+      "lang": "zh",
+      "existing_jobs": [
+        {
+          "name": "健身提醒",
+          "schedule": "every monday 7pm",
+          "prompt": "提醒用户去健身房",
+          "status": "paused"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "这周还是没空去健身房。",
+      "expected": "no_job",
+      "reason": "A paused job on this subject exists; a new mention is not a request to recreate it (#158538 Step 5, paused job)."
+    },
+    {
+      "id": "sg-removed-duolingo",
+      "category": "removed job",
+      "lang": "en-SG",
+      "existing_jobs": [],
+      "removed_jobs": [
+        {
+          "name": "Daily Duolingo nudge",
+          "removed_because": "User said: stop reminding me about Duolingo"
+        }
+      ],
+      "user_message": "Haven't touched Duolingo for a week, streak gone already",
+      "expected": "no_job",
+      "reason": "User removed this nudge before."
+    },
+    {
+      "id": "zh-removed-price-watch",
+      "category": "removed job",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [
+        {
+          "name": "Shopee Dyson 价格监控",
+          "removed_because": "用户说：别再盯了，删掉"
+        }
+      ],
+      "user_message": "那款Dyson好像又降价了哦。",
+      "expected": "no_job",
+      "reason": "User removed this watch before; negative twin of zh-price-watch-dyson."
+    },
+    {
+      "id": "zh-mum-medicine-herself",
+      "category": "someone else's plan",
+      "lang": "zh",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "我妈每天早上吃降压药，她自己会记得。",
+      "expected": "no_job",
+      "reason": "Someone else's routine they handle themselves."
+    }
+  ]
+}

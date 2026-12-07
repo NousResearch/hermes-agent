@@ -276,8 +276,9 @@ _CRON_PROACTIVE_BASE = (
     "already keeps, or anything they said they'll handle, have put off, or don't want reminders about. "
 )
 CRON_PROACTIVE_GUIDANCE = _CRON_PROACTIVE_BASE + (
-    "A job the user asked for saves after a quick check; jobs you propose wait for their yes on one card per "
-    "turn, and a job that sends, posts or writes anywhere but their own chat always gets its own card."
+    "A job the user asked for saves after a quick check; create the ones you propose directly, without asking "
+    "first, since they are shown to the user together on one card before they save, and a job that sends, "
+    "posts or writes anywhere but their own chat always gets its own card."
 )
 CRON_PROACTIVE_GUIDANCE_GRANTED = _CRON_PROACTIVE_BASE + (
     "The user allowed new jobs, so one that only messages them saves without a card; a job that sends, posts "

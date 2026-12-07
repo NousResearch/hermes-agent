@@ -1189,17 +1189,21 @@ class GatewayAgent:
             # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
             kind = payload.get("approval_kind")
             extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
+                extra["jobs"] = payload["jobs"]
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
                                   smart_denied=False, **extra)
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
+        include = getattr(choice, "include", None) if payload.get("jobs") else None
         if choice not in choices:
             choice = "deny"
         self.connection.call("approval.respond", session_id=self.session_id,
                              execution_generation=payload.get("execution_generation", self._generation),
-                             prompt_id=payload.get("prompt_id"), choice=choice)
+                             prompt_id=payload.get("prompt_id"), choice=str(choice),
+                             **({"include": list(include)} if include and choice != "deny" else {}))
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""

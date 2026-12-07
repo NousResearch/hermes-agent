@@ -623,3 +623,23 @@ def test_resuming_a_job_the_user_paused_asks_first(cron_store, monkeypatch):
     result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
     assert result["declined"] is True and asked[0][0] == "schedule_edit" and "state: paused -> active" in asked[0][1]
     assert cron_store.effective_job_state(cron_store.load_jobs()[0]) == "paused"
+
+
+def test_a_target_with_no_destination_here_is_still_outward(cron_store, monkeypatch):
+    """``slack:#eng`` on a profile with no Slack resolves to no target; that is a post meant for
+    somewhere else, never "only the user", so it keeps its own card."""
+    from tools import cronjob_consent
+    monkeypatch.setattr(cronjob_consent, "_token_targets", lambda job, part: [])
+    job = {"deliver": "slack:#eng", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
+    assert any("posts to" in reason for reason in cronjob_consent.outward_reasons(job))
+
+
+@pytest.mark.parametrize("answer, verdict", [("APPROVE", "approve"), ("APPROVE.", "approve"),
+                                             ("ESCALATE\n\nIt also enables toolsets.", "escalate"),
+                                             ("DENY: not asked", "deny"), ("", "escalate")])
+def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
+    from agent import auxiliary_client
+    from approval import smart
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    assert smart.smart_job_review("remind me at 9", "job") == verdict

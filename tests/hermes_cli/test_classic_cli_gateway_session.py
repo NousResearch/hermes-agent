@@ -127,3 +127,25 @@ def test_a_bare_discard_prints_usage_and_calls_nothing(gateway, monkeypatch):
     getattr(HermesCLI, entry[0])(SimpleNamespace(session_id=SID), "/discard")
     assert printed == ["  Usage: /discard <admission_id>"]
     assert len(client.calls) == calls
+
+
+def test_a_batched_schedule_card_sends_back_only_the_kept_jobs(gateway, monkeypatch):
+    """The classic CLI answers through the gateway: the card's jobs reach the panel and the kept ones
+    ride back as ``include``, or Allow on a batched card would save every job."""
+    from hermes_cli.cli_approval_kinds import JobsChoice
+    from tools import terminal_tool
+    conn, client = gateway
+    seen = {}
+
+    def panel(command, description, *, kind="command", jobs=None, **_):
+        seen.update(kind=kind, jobs=jobs)
+        return JobsChoice("once", [2])
+    monkeypatch.setattr(terminal_tool, "_get_approval_callback", lambda: panel)
+    agent = GatewayAgent(connection=conn, session_id=SID)
+    jobs = [{"index": 1, "name": "Check-in", "summary": "a"}, {"index": 2, "name": "Pack", "summary": "b"}]
+    agent._on_approval({"prompt_id": "p1", "execution_generation": 7, "approval_kind": "schedule", "jobs": jobs,
+                        "command": "<cronjob_manage>", "description": "Schedule these 2 jobs",
+                        "choices": ["once", "deny", "session", "always"]}, None, None)
+    assert seen == {"kind": "schedule", "jobs": jobs}
+    answer = next(params for method, params in client.calls if method == "approval.respond")
+    assert answer["choice"] == "once" and answer["include"] == [2], answer

@@ -206,7 +206,10 @@ def _reaches_only_the_user(job: dict[str, Any], deliver: Any) -> bool:
     for part in _tokens(deliver):
         if part.lower() in _OWN_TOKENS:
             continue
-        for target in _token_targets(job, part):
+        targets = _token_targets(job, part)
+        if not targets:  # an explicit target with no destination here is still meant for somewhere else
+            return False
+        for target in targets:
             if not (_same_chat(origin, target) or target.get("_resolved_from") in ("origin", "origin_fallback", "home")):
                 return False
     return True

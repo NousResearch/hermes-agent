@@ -64,7 +64,8 @@ import {
   reportPrimaryGatewayState,
   type ScopedServerRequest,
   setPrimaryGateway,
-  setPrimaryGatewayConnection
+  setPrimaryGatewayConnection,
+  setPrimaryGatewayConnectionId
 } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
@@ -216,7 +217,9 @@ async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: s
   const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
 
   if (routes && !routes.some(route => normalizeProfileKey(route.profile) === normalizeProfileKey(profile))) {
-    console.warn(`[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`)
+    console.warn(
+      `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
+    )
     await desktop.profile?.remember?.(primary)
 
     return
@@ -603,9 +606,10 @@ export function useGatewayBoot({
           primaryConnection?.registryScoped && primaryConnection.connectionId
             ? (desktop.getConnectionFor?.({
                 connectionId: primaryConnection.connectionId,
-                profile: primaryConnection.profile
+                profile: primaryConnection.profile,
+                ...(source === 'manual' && { wake: true })
               }) ?? Promise.reject(new Error('Registry gateway connection is unavailable')))
-            : desktop.getConnection(primaryConnection?.profile),
+            : desktop.getConnection(primaryConnection?.profile, source === 'manual' ? { wake: true } : undefined),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           'Timed out reconnecting to Hermes backend'
         )
@@ -1835,7 +1839,12 @@ export function useGatewayBoot({
       } catch (err) {
         // A Cloud primary's refused Nous login: its one prompt, parked (no boot retry, no recovery
         // overlay, no automatic redial); the user's own open is what tries again.
-        if (!cancelled && cloudSignInRefusalOf(err) && primaryReauth.recordFailure(err)) {
+        const refused = cancelled ? null : cloudSignInRefusalOf(err)
+
+        if (refused && primaryReauth.recordFailure(err)) {
+          // The window's primary is that (remote) Cloud machine: owner routing and the first-run
+          // check read it as such, so neither waits behind a socket only the user's open retries.
+          setPrimaryGatewayConnectionId(refused.connectionId, 'remote')
           primaryReauth.finishBootOverlay()
           setSessionsLoading(false)
 

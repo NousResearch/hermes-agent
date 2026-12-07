@@ -40,7 +40,8 @@ declare global {
       // Resolve a backend connection. Omit `profile` (or pass the primary) for
       // the window's backend; pass a named profile to dial/reuse that profile's
       // cached gateway descriptor.
-      getConnection: (profile?: string | null) => Promise<HermesConnection>
+      /** `wake`: the user's own reconnect, which may re-ask a refused Cloud sign-in. */
+      getConnection: (profile?: string | null, opts?: { wake?: boolean }) => Promise<HermesConnection>
       // Registry-scoped backend resolution: dial (connectionId, profile). An
       // empty/local connectionId delegates to the legacy getConnection path.
       getConnectionFor?: (payload: {

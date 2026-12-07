@@ -49,12 +49,16 @@ export interface CloudRowIds {
 export interface GatewayCloudMachinesDeps {
   /** The local gateway's REST, or null when Desktop would have to spawn a backend to ask. */
   localGateway: () => LocalGatewayCall | null
+  /** The local gateway, started if it is not running: only a pass a Cloud row's dial needs asks for
+   *  it (a remote-primary desktop whose primary is a gateway-saved Cloud machine); never a listing. */
+  startLocalGateway?: () => LocalGatewayCall
   /** The machine-sync ids of the saved cloud row at this URL, or null. */
   rowIdsFor: (baseUrl: string) => CloudRowIds | null
   normalizeBaseUrl: (url: string) => string
   nowMs?: () => number
   log?: (line: string) => void
-  /** True while no user asked for the request (roster polling): a refused login is not re-asked. */
+  /** True unless the user's own open asked (a dial carrying `wake`): boot, polls, reconnect backoff
+   *  and REST reads never re-ask a refused login. */
   background?: () => boolean
 }
 
@@ -182,9 +186,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   }
 
   /** The cached listing, re-listed when older than `maxAgeMs`; null without a gateway. */
-  async function currentListing(maxAgeMs = LISTING_MAX_AGE_MS): Promise<Listing | null> {
-    const call = deps.localGateway()
-
+  async function currentListing(maxAgeMs = LISTING_MAX_AGE_MS, call = deps.localGateway()): Promise<Listing | null> {
     if (!call) {
       return null
     }
@@ -202,7 +204,11 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   }
 
   /** Whether the coordinator should mint this URL's bearer through the local gateway. */
-  const routes = (baseUrl: string) => deps.rowIdsFor(baseUrl) !== null && deps.localGateway() !== null
+  const routes = (baseUrl: string) =>
+    deps.rowIdsFor(baseUrl) !== null && (deps.localGateway() !== null || deps.startLocalGateway !== undefined)
+
+  /** The gateway a pass for a Cloud row asks: the running one, else started for that dial. */
+  const dialGateway = () => deps.localGateway() ?? deps.startLocalGateway?.() ?? null
 
   /** The exchange audience: the row's machine id, once its account's listing confirms it. */
   async function confirmedMachineId(baseUrl: string): Promise<null | string> {
@@ -212,11 +218,12 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return null
     }
 
-    let machine = listedAt(await currentListing(), ids, baseUrl)
+    const call = dialGateway()
+    let machine = listedAt(await currentListing(LISTING_MAX_AGE_MS, call), ids, baseUrl)
 
     // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
     if (!machine) {
-      machine = listedAt(await currentListing(CONFIRM_RELIST_MS), ids, baseUrl)
+      machine = listedAt(await currentListing(CONFIRM_RELIST_MS, call), ids, baseUrl)
     }
 
     if (machine === undefined) {
@@ -237,7 +244,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
    *  pass cache re-mints exactly that one. */
   async function mint(baseUrl: string, machineId: string, rejectedToken?: string): Promise<NativeTokenSet> {
     const ids = deps.rowIdsFor(baseUrl)
-    const call = deps.localGateway()
+    const call = dialGateway()
 
     if (!ids || ids.machineId !== machineId) {
       throw cloudAgentAccessLostError()
@@ -247,8 +254,9 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       throw cloudDiscoveryUnavailableError()
     }
 
-    // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
-    // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
+    // Parked like the Webapp's dial: a login the portal refused is re-asked only by the user's own
+    // open (a row click, a manual reconnect, Sign in to Nous then the next click), never by boot,
+    // background polls or automatic redials.
     // Keyed by the whole binding: the same machine reassigned to another account or row is a new ask.
     const binding = JSON.stringify([ids.accountId, machineId, ids.connectionId ?? ''])
     const parked = refusedLogins.get(binding)

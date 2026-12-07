@@ -157,7 +157,9 @@ export function GatewayConnectingOverlay() {
   // — soft gateway switches keep the shell and reskeleton the sidebar instead.
   const coldBootDoneRef = useRef(false)
 
-  if (!boot.running && boot.progress >= 100 && !boot.error) {
+  const bootDone = !boot.running && boot.progress >= 100 && !boot.error
+
+  if (bootDone) {
     coldBootDoneRef.current = true
   }
 
@@ -191,14 +193,18 @@ export function GatewayConnectingOverlay() {
       return () => window.clearTimeout(id)
     }
 
-    if (gatewayState === 'open' && shownRef.current && !onboardingHolds) {
+    // A booted window whose primary waits on the user (a Cloud machine's refused Nous login, parked
+    // on its Sign in again prompt) leaves too: boot is done, and the prompt must not sit behind this.
+    const ready = gatewayState === 'open' || bootDone
+
+    if (ready && shownRef.current && !onboardingHolds) {
       // Under reduced motion, skip the multi-phase exit choreography
       // (text-out → hold → overlay fade) and jump straight to gone so the
       // overlay unmounts the instant the gateway opens. E2E screenshots
       // rely on this to avoid catching the overlay mid-fade.
       setPhase(reduce ? 'gone' : 'text-out')
     }
-  }, [phase, previewing, gatewayState, onboardingHolds, reduce])
+  }, [phase, previewing, gatewayState, bootDone, onboardingHolds, reduce])
 
   // Advance the exit choreography: text-out -> overlay-out -> gone.
   useEffect(() => {

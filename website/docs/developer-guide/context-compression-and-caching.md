@@ -386,15 +386,16 @@ encrypted `reasoning_details` on a chat-completions relay (Claude through OpenRo
 Portal), and Codex encrypted items; images stripped at send time for a model that rejected them
 leave it too. A generic re-estimate of the messages skips those carriers, and
 the provider still counts them, so the gap read as about 2x density and halved the tail of every
-thinking session. The tail budget is divided by that ratio, so a compaction keeps the tail it
-intends in the server's tokens instead of twice that, which left a 65K local session at the window
-after every compaction, overflowing and auto-resetting on "cannot compress further" (#62605).
-Cloud tokenizers are denser too (claude-opus-5.5 counted a 72K-estimate request of developer docs
-as 106K, 1.46x), so their rough tail shrinks by the same factor. The ratio is floored at 1
-(an estimate that overcounts never grows the tail), a gap past 3x is ignored (that is content the
-estimator cannot see, such as image pricing or a provider-side prompt, not tokenizer density), and
-it is cleared with the rest of the per-model and per-session usage state (model switch, `/new`,
-session end).
+thinking session. Once the ratio reaches 1.75 the tail budget is divided by it, so a compaction
+keeps the tail it intends in the server's tokens instead of twice that, which left a 65K local
+session at the window after every compaction, overflowing and auto-resetting on "cannot compress
+further" (#62605); a 2x-dense tokenizer on llama.cpp or vLLM measures 2.03-2.06. Below 1.75 the
+ratio counts as 1 and the tail is the one Hermes has always kept: cloud tokenizers are milder
+(claude-opus-5.5 measures 1.09-1.55, e.g. a 72K-estimate request of developer docs counted as
+106K) and never overflowed at that tail. An estimate that overcounts never grows the tail, a gap
+past 3x is ignored (that is content the estimator cannot see, such as image pricing or a
+provider-side prompt, not tokenizer density), and the ratio is cleared with the rest of the
+per-model and per-session usage state (model switch, `/new`, session end).
 
 The lowered trigger is a durable ceiling on the compressor, so window corrections for the
 same model (a provider-reported limit, a grown local window) keep it. Whenever the main

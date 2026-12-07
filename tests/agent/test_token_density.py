@@ -48,7 +48,7 @@ def _agentic_transcript(rounds: int = 20) -> list[dict]:
     return msgs
 
 
-def _tail_kept_by_overflow_recovery(error_template: str, density: int) -> list[dict]:
+def _tail_kept_by_overflow_recovery(error_template: str, density: float) -> list[dict]:
     """Run overflow recovery on one agentic transcript whose rejection quotes ``density`` x the rough
     estimate of the rejected request; return the tail the real compressor's cut keeps."""
     compressor = _compressor()
@@ -71,7 +71,7 @@ def _tail_kept_by_overflow_recovery(error_template: str, density: int) -> list[d
         max_compression_attempts=3, messages=messages, active_system_prompt=None, conversation_history=None,
         approx_tokens=0, compression_attempts=0, sent_request_tokens=estimate_request_tokens_rough(api_messages),
     )
-    server_count = density * estimate_request_tokens_rough(api_messages)
+    server_count = round(density * estimate_request_tokens_rough(api_messages))
     with patch("agent.turn_overflow.time.sleep", lambda _: None):
         verdict = _recover_context_length(st, TurnRetryState(), error_template.format(n=server_count))
     assert verdict.action == "break" and kept
@@ -89,11 +89,15 @@ def _tail_kept_by_overflow_recovery(error_template: str, density: int) -> list[d
     "prompt is too long: {n} tokens > 65536 maximum",
 ])
 def test_overflow_quoting_a_denser_count_keeps_a_tail_that_fits_in_the_servers_tokens(error_template):
-    """The same overflow quoted at 2x the estimate keeps about half the rough-token tail of one quoted
-    at the estimate, so in the server's own count the compacted tail is the size compaction intends."""
-    plain = estimate_messages_tokens_rough(_tail_kept_by_overflow_recovery(error_template, density=1))
-    dense = estimate_messages_tokens_rough(_tail_kept_by_overflow_recovery(error_template, density=2))
-    assert dense <= 0.65 * plain
+    """The same overflow quoted at a Qwen-class 2x the estimate (2.03 measured on llama.cpp / vLLM)
+    keeps about half the rough-token tail of one quoted at the estimate, so in the server's own count
+    the compacted tail is the size compaction intends. A cloud tokenizer's milder density (Claude
+    measured 1.09-1.55) never overflowed at the old tail and keeps exactly that tail."""
+    plain = _tail_kept_by_overflow_recovery(error_template, density=1.0)
+    for claude_like in (1.09, 1.27, 1.46, 1.55):
+        assert _tail_kept_by_overflow_recovery(error_template, density=claude_like) == plain
+    dense = estimate_messages_tokens_rough(_tail_kept_by_overflow_recovery(error_template, density=2.03))
+    assert dense <= 0.65 * estimate_messages_tokens_rough(plain)
 
 
 def test_measured_density_is_forgotten_with_the_model_and_session_and_never_grows_the_tail():

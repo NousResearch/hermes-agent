@@ -253,8 +253,11 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     # shows the card, and a classic CLI is parked inside its modal callback. Withdraw it everywhere
     # with ``reason: resolved`` (``RequestCancelReason``) so each renderer closes the matching card and
     # the CLI's connection thread releases its modal (``hermes_cli.gateway_agent``). No answer rides it.
+    # A targeted request (the user's device) was never shown to anyone else: nothing to withdraw, and a
+    # frame per device.exec would crowd real events out of the replay ring.
     with contextlib.suppress(Exception):
-        events.publish(session_id, {"id": request_id, "method": method, "reason": "resolved"},
-                       event_type="request.cancel")
+        if target is None:
+            events.publish(session_id, {"id": request_id, "method": method, "reason": "resolved"},
+                           event_type="request.cancel")
     session_prompt_hooks.request_settled(hooked, "resolved")
     return pending

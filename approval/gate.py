@@ -1404,37 +1404,12 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
 def check_dangerous_command(command: str, env_type: str,
                             approval_callback=None,
                             has_host_access: bool = False) -> dict:
-    """Detect a dangerous command and handle approval (pattern layer only). ``has_host_access``:
-    a Docker sandbox that bind-mounts host paths must not skip approval.
-    Returns ``{"approved": True/False, "message": str or None, ...}``."""
-    if _should_skip_container_guards(env_type, has_host_access=has_host_access):
-        return _user_deny_block(command) or _approved()
-    blocked = _floor_block(command)
-    if blocked is not None:
-        return blocked
-    unread = hardline_scan_incomplete(command)
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
-        return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if unread:
-        _approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
-        if not (is_cli or is_gateway or is_ask):
-            return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
-    elif _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
-    session_key = get_current_session_key()
-    findings = _command_findings(command)
-    scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
-    pending = _pending_findings(findings, lambda key: scopes[key] is not None)
-    if pending is None:
-        return _approved_with_provenance(findings, scopes)
-    keys, description = pending
-    return _run_approval_gate(
-        pattern_key=keys[0], pattern_keys=keys, description=description, display_target=command,
-        approval_callback=approval_callback,
-        subject=f"Command flagged as dangerous ({description})", noun="dangerous commands",
-        advice="Find an alternative approach that avoids this command.",
-        autoapprove_log_prefix="AUTO-APPROVED dangerous command in non-interactive non-gateway context",
-    )
+    """The terminal guard's verdict for a caller outside the terminal tool (a plugin running
+    commands on another machine). Same floors, unattended modes and session grants as
+    :func:`check_all_command_guards`, which it differs from only by never consuming the terminal
+    tool's prepared batch verdict: a second entry point with looser rules is a bypass anyone can
+    reach by calling it. Returns ``{"approved": True/False, "message": str or None, ...}``."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
@@ -1505,13 +1480,20 @@ def check_all_command_guards(command: str, env_type: str,
     """Run all pre-exec security checks and return a single approval decision. Plugins that
     want to veto or escalate a command do it from ``pre_tool_call``.
     ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
+
+
+def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
+                    use_prepared: bool) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
-    from agent.terminal_approval_batch import consume_prepared_guard
-    prepared = consume_prepared_guard(command, env_type, has_host_access)
-    if prepared is not None:
-        return prepared
+    if use_prepared:
+        # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
+        from agent.terminal_approval_batch import consume_prepared_guard
+        prepared = consume_prepared_guard(command, env_type, has_host_access)
+        if prepared is not None:
+            return prepared
 
     approval_mode = approval_context._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,

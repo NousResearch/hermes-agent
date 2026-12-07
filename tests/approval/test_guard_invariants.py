@@ -399,25 +399,15 @@ def test_t7_pre_confirmation_is_never_stronger_than_yolo(trace):
             lambda s, o: not o.approved or trace[replace(s, entry="check_all", policy="yolo")].approved)
 
 
-# Where the pattern layer (``check_dangerous_command``, which the terminal tool does not call) may run a
-# command the full terminal guard refuses, and why each difference is by design.
-_PATTERN_LAYER_ONLY = {
-    # The `sudo -S` password-guessing block was added as a floor of the full guard only.
-    "sudo stdin floor": lambda s: s.command == "sudo_stdin",
-    # Refusing remote repository writes nobody asked for is a rule of the full guard's unattended branch.
-    "remote-write rule": lambda s: s.command == "remote_write" and s.context in HERMES_STARTED,
-    # The pattern layer's shared gate honours session grants everywhere; the full guard honours only
-    # permanent approvals in an unattended deny context.
-    "session grant": lambda s: s.unattended and s.ctx_mode == "deny" and STORES[s.stores][2],
-}
-
-
-def test_t8_the_pattern_layer_differs_from_the_full_guard_only_by_design(trace):
-    """T8: ``check_dangerous_command`` never runs a command the full terminal guard refuses in the same
-    state, except for the three documented differences above. Both share every other floor."""
-    _verify(trace, "T8", lambda s: s.entry == "check_dangerous",
-            lambda s, o: (not o.approved or trace[replace(s, entry="check_all")].approved
-                          or any(applies(s) for applies in _PATTERN_LAYER_ONLY.values())))
+def test_t8_the_plugin_entry_point_decides_exactly_like_the_terminal_guard(trace):
+    """T8: ``check_dangerous_command`` (the entry point plugins call to gate commands they run
+    elsewhere, e.g. on a paired device) gives the terminal guard's verdict in every state: same
+    approval, same prompts, same guardian calls. A second entry point with looser rules would be a
+    bypass anyone reaches by calling it."""
+    def same_as_terminal(s, o):
+        terminal = trace[replace(s, entry="check_all")]
+        return (o.approved, o.prompts, o.guardian) == (terminal.approved, terminal.prompts, terminal.guardian)
+    _verify(trace, "T8", lambda s: s.entry == "check_dangerous", same_as_terminal)
 
 
 def test_t9_isolated_sandboxes_skip_prompts_but_not_deny_rules(trace):

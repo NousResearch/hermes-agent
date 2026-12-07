@@ -81,3 +81,64 @@ it('a queued send to a restarted legacy backend recovers the session and is sent
   expect(admitted).toHaveLength(1)
   expect(admitted[0]).toMatchObject({ text: 'try again' })
 })
+
+// The legacy contract refuses unknown keys entirely (`extra="forbid"`), so the identityless
+// retry must also drop the canonical-only `attachments` key -- the staged image itself was
+// already queued on the session by the attach RPC before submit, so nothing is lost.
+it('a legacy backend admits an image send on the identityless retry without attachments', async () => {
+  const submits: Array<Record<string, unknown>> = []
+
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === 'image.attach' || method === 'image.attach_bytes') {
+      return { attached: true, path: '/cache/images/fixture.png', mime: 'image/png' } as never
+    }
+
+    if (method !== 'prompt.submit') {
+      return {} as never
+    }
+
+    submits.push(params!)
+
+    if ('submission_id' in params!) {
+      throw Object.assign(
+        new Error(
+          'invalid params for prompt.submit: submission_id: Extra inputs are not permitted'
+        ),
+        { code: 4000 }
+      )
+    }
+
+    if ('attachments' in params!) {
+      throw Object.assign(new Error('invalid params for prompt.submit: attachments: Extra inputs are not permitted'), {
+        code: 4000
+      })
+    }
+
+    return { status: 'streaming' } as never
+  })
+
+  let handle: HarnessHandle | null = null
+  await actRender(
+    <Harness
+      onReady={h => (handle = h)}
+      rawAdmissionReceipts
+      refreshSessions={async () => undefined}
+      requestGateway={requestGateway}
+    />
+  )
+
+  const image = {
+    id: 'image-1',
+    kind: 'image' as const,
+    label: 'fixture.png',
+    path: '/local/fixture.png',
+    mime: 'image/png'
+  }
+
+  expect(await handle!.submitText('Describe this image', { attachments: [image] })).toBe(true)
+
+  const admitted = submits.filter(params => !('submission_id' in params))
+  expect(admitted).toHaveLength(1)
+  expect(admitted[0]).not.toHaveProperty('attachments')
+  expect(admitted[0].text).toContain('Describe this image')
+})

@@ -14,6 +14,7 @@ from gateway.platforms.api_server_runs import _submit_api_worker
 from gateway.run import _resolve_gateway_model, _resolve_runtime_agent_kwargs
 from hermes_cli.runtime_provider import _get_model_config
 from hermes_cli.timeouts import get_provider_request_timeout
+from gateway.platforms.client_responses._provider_stream import chat_stream, codex_stream
 
 
 class _ClientFunctionCodexCompletions(_CodexCompletionsAdapter):
@@ -92,7 +93,7 @@ def _normalize(response, declared_names):
     }
 
 
-def _complete(adapter, client_input, route, overrides):
+def _complete(adapter, client_input, route, overrides, emit=None):
     model, runtime = _resolve_runtime(adapter, route, overrides)
     request = {"model": model, "messages": client_input.messages, "stream": False}
     timeout = get_provider_request_timeout(runtime.get("provider") or "", model)
@@ -112,14 +113,28 @@ def _complete(adapter, client_input, route, overrides):
             _ClientFunctionCodexCompletions(client, model)
             if runtime.get("api_mode") == "codex_responses" else client.chat.completions
         )
-        response = completion.create(**request)
+        if emit is None:
+            response = completion.create(**request)
+        elif runtime.get("api_mode") == "codex_responses":
+            response = codex_stream(completion, request, emit)
+        else:
+            response = chat_stream(client, request, emit)
     return _normalize(response, {tool["function"]["name"] for tool in client_input.tools})
 
 
 async def infer(adapter, client_input, *, route, overrides):
-    """Collect one complete provider result. SSE callers emit it after collection."""
+    """Collect one complete provider result for a JSON response."""
     def run():
         return _complete(adapter, client_input, route, overrides)
 
     context = copy_context()
     return await _submit_api_worker(asyncio.get_running_loop(), lambda: context.run(run))
+
+
+async def infer_stream(adapter, client_input, *, route, overrides, emit):
+    """Forward provider deltas from the worker thread while collecting the final result."""
+    context = copy_context()
+    return await _submit_api_worker(
+        asyncio.get_running_loop(),
+        lambda: context.run(_complete, adapter, client_input, route, overrides, emit),
+    )

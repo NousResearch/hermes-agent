@@ -327,9 +327,10 @@ not execute the function. A function name such as `terminal` belongs to the clie
 This mode supports stateless text and function calls via Chat Completions and Codex Responses
 upstreams. Use `store: false` and replay the full input history. Stored-response continuation,
 Hermes session headers, server tools and non-function tools are unavailable in this mode.
-JSON and SSE output use the same Responses items. SSE events are emitted after the upstream
-turn completes. Identical requests with the same profile, credentials, and `Idempotency-Key`
-are deduplicated in the current process. Use a fresh key if the input changes. There is one
+JSON and SSE output use the same Responses items. An original streaming request receives text
+and function arguments incrementally, before the upstream turn completes. Identical requests
+with the same profile, credentials, and `Idempotency-Key` are deduplicated in the current process.
+A duplicate can replay the completed response. Use a fresh key if the input changes. There is one
 configured upstream attempt, without agent-managed retries or failover after that attempt.
 Other API routes continue using their existing execution mode.
 

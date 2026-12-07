@@ -117,11 +117,22 @@ async def test_responses_round_trip_translates_client_function_through_provider(
     }
 
     async def completion(request):
-        upstream_requests.append((await request.json(), request.headers.get("Authorization")))
+        body = await request.json()
+        upstream_requests.append((body, request.headers.get("Authorization")))
         first_turn = len(upstream_requests) == 1
         message = first_message if first_turn else {
             "role": "assistant", "content": "The workspace name is workspace.",
         }
+        if body.get("stream"):
+            delta = {**message, "tool_calls": [{"index": 0, **message["tool_calls"][0]}]}
+            payload = {
+                "id": "chatcmpl-test", "object": "chat.completion.chunk", "created": 1, "model": "test-model",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 17, "completion_tokens": 4, "total_tokens": 21},
+            }
+            return web.Response(
+                text=f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n", content_type="text/event-stream",
+            )
         return web.json_response({
             "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "test-model",
             "choices": [{"index": 0, "message": message,

@@ -1331,9 +1331,11 @@ class OpenAICompatRoutesMixin:
             await response.write(_sse_frame(data, event=event_type))
         return response
 
-    async def _run_client_responses_inference(self, client_input, *, route, overrides):
-        from gateway.platforms.client_responses.inference import infer
+    async def _run_client_responses_inference(self, client_input, *, route, overrides, emit=None):
+        from gateway.platforms.client_responses.inference import infer, infer_stream
 
+        if emit is not None:
+            return await infer_stream(self, client_input, route=route, overrides=overrides, emit=emit)
         return await infer(self, client_input, route=route, overrides=overrides)
 
     async def _responses_durable_replay(self, request: web.Request, body: dict[str, Any], stream: bool) -> tuple:

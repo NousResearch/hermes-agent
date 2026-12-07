@@ -41,8 +41,8 @@ export const credentialPlaceholder = (key: string, info: EnvVarInfo, label: stri
       : translateNow('settings.credentials.optional')
 
 // A single credential field: a set key shows as a filled read-only input
-// (redacted value) that edits in place on click. Save appears once typed; a set
-// key also offers Remove, and Esc cancels without closing the overlay.
+// (redacted value) that edits in place on click. Save appears once typed; a
+// stored key also offers Remove, and Esc cancels without closing the overlay.
 // `revealable` adds an eye toggle that swaps the mask for the stored value.
 export function KeyField({
   expanded = false,
@@ -51,6 +51,7 @@ export function KeyField({
   removeControl = true,
   revealable = false,
   rowProps,
+  stored = info.is_set,
   varKey,
   editKey = varKey
 }: {
@@ -67,6 +68,9 @@ export function KeyField({
   removeControl?: boolean
   revealable?: boolean
   rowProps: KeyRowProps
+  /** Whether the key exists on disk, so Remove has something to delete. A stored custom `NAME=`
+   * is unset (empty value) yet stored. */
+  stored?: boolean
   varKey: string
 }) {
   const { t } = useI18n()
@@ -126,9 +130,9 @@ export function KeyField({
       {/* Inline trailing controls — mirrors SearchField's inline clear button.
           No floating hint row that reflows the grid or overlaps the card body;
           Esc still cancels via keydown. */}
-      {editing && (dirty || (info.is_set && removeControl)) && (
+      {editing && (dirty || (stored && removeControl)) && (
         <div className="flex items-center gap-1">
-          {info.is_set && removeControl && (
+          {stored && removeControl && (
             <Button
               aria-label={t.settings.credentials.remove}
               className="text-muted-foreground hover:text-destructive"
@@ -232,6 +236,7 @@ export function CredentialKeyCard({
   onToggle,
   placeholder,
   rowProps,
+  stored,
   varKey
 }: CredentialKeyCardProps) {
   const redesign = usePortalShell()
@@ -316,6 +321,7 @@ export function CredentialKeyCard({
             placeholder={placeholder}
             revealable
             rowProps={rowProps}
+            stored={stored}
             varKey={varKey}
           />
         </div>
@@ -514,6 +520,8 @@ interface CredentialKeyCardProps {
   onToggle: () => void
   placeholder: string
   rowProps: KeyRowProps
+  /** See KeyField `stored`; defaults to `info.is_set`. */
+  stored?: boolean
   varKey: string
 }
 

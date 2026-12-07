@@ -299,6 +299,26 @@ describe('KeysSettings', () => {
     expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
   })
 
+  it('offers Remove for a stored custom key with an empty value, never for an unsaved draft', async () => {
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    getEnvVars.mockResolvedValue({ EMPTY_TOKEN: envVar('custom', { is_set: false }) })
+    await renderKeysSettings('custom')
+
+    // An unsaved draft is not on disk: there is nothing to remove, Esc discards it.
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'draft_key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.focus(await screen.findByPlaceholderText('Paste draft_key key'))
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull()
+    fireEvent.keyDown(screen.getByPlaceholderText('Paste draft_key key'), { key: 'Escape' })
+
+    fireEvent.focus(screen.getByPlaceholderText('Paste EMPTY_TOKEN key'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    })
+    expect(deleteEnvVar).toHaveBeenCalledWith('EMPTY_TOKEN', 'default')
+    await waitFor(() => expect(screen.queryByText('EMPTY_TOKEN')).toBeNull())
+  })
+
   it('drops an abandoned custom-key draft on Esc so the name can be added again', async () => {
     await renderKeysSettings('custom')
 

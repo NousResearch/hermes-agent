@@ -28,6 +28,7 @@ class AccountStatus:
     wakes: set = field(default_factory=set)
     cap_holds: int = 0
     over_triage_limit: int = 0
+    dropped: int = 0
     notices: int = 0
     cost_usd: float = 0.0
 
@@ -57,6 +58,10 @@ def _triage_limit(row: AccountStatus, event: dict) -> None:
     row.over_triage_limit += int(event["items"])
 
 
+def _dropped(row: AccountStatus, event: dict) -> None:
+    row.dropped += int(event["items"])
+
+
 def _notice(row: AccountStatus, event: dict) -> None:
     row.notices += 1
 
@@ -69,6 +74,7 @@ _COUNT = {
     "wake": lambda row, event: row.wakes.add(event["ref"]),
     "cap_hold": _cap_hold,
     "triage_limit": _triage_limit,
+    "dropped": _dropped,
     "notice": _notice,
 }
 
@@ -95,6 +101,8 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
             count(row, event)
     for account, n in queue.count_changes_since(since).items():
         rows.setdefault(account, AccountStatus(account)).queued = n
+    for row in rows.values():
+        row.queued += row.dropped  # queued counts what arrived; dropped says how much was not kept
     day = local_day_start(now).isoformat()
     wakes_today = len({e["ref"] for e in queue.events_since(day) if e["kind"] == "wake"})
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))

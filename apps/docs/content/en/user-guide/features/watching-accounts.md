@@ -167,7 +167,8 @@ hermes awareness status --json
 ```
 
 prints, per watched account: changes seen, filtered out, queued, triage calls, items left unsorted by
-the triage limits, wakes, items the cap held back, broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
+the triage limits, wakes, items the cap held back, items dropped by the queue bound (more than 5000
+waiting rows per account, or waiting over 30 days), broken-watcher notices and model cost. Cost is what each call recorded for itself: triage
 and digest calls in the Awareness session's usage, a wake's turn cost from its own run. A call that
 covered several accounts is split by each account's share of its items.
 

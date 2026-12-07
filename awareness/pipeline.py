@@ -222,6 +222,19 @@ def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
         store.close()
 
 
+def _instant(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp)
+
+
+def _digest_cutoff(event: dict) -> str:
+    """A digest event's proposal cutoff (its ref), or its own time for a ref that is not a timestamp."""
+    try:
+        _instant(str(event["ref"]))
+    except ValueError:
+        return str(event["at"])
+    return str(event["ref"])
+
+
 def run_digest(*, now: Optional[datetime] = None) -> str:
     from awareness.digest import DigestInput, compose_digest, proposals_from
     from awareness.notices import open_watcher_incidents
@@ -231,11 +244,15 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
     store = open_store()
     try:
         session_id = ensure_session(store)
-        last = max((e["at"] for e in queue.events_since((now - timedelta(days=30)).isoformat())
-                    if e["kind"] == "digest"), default=(now - timedelta(days=30)).isoformat())
+        # Each digest covers proposals up to the cutoff captured before reading them (kept in its event's
+        # ref), so one written while this digest is composed lands in the next digest, never in none.
+        cutoff = _hermes_now().isoformat()
+        month = queue.events_since((now - timedelta(days=30)).isoformat())
+        last = max((_digest_cutoff(e) for e in month if e["kind"] == "digest"),
+                   default=(now - timedelta(days=30)).isoformat(), key=_instant)
         items = tuple(queue.list_in_states(ChangeState.digest))
-        data = DigestInput(items=items, broken=tuple(open_watcher_incidents()),
-                           proposals=proposals_from(queue.events_since(last)))
+        window = [e for e in queue.events_since(last) if _instant(e["at"]) < _instant(cutoff)]
+        data = DigestInput(items=items, broken=tuple(open_watcher_incidents()), proposals=proposals_from(window))
         if data.empty:
             return ""
         check_run()
@@ -245,7 +262,7 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
         # Saved before its inputs are consumed: a crash after this point keeps the message.
         _save_notes(store, [text])
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
-        queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=str(data.held_by_cap))
+        queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
         return _deliver(store, resolve_target(store), text)
     finally:
         store.close()

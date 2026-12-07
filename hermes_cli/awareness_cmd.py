@@ -50,11 +50,11 @@ def _status(args) -> int:
     if not report.accounts:
         print("No accounts are watched (hermes connectors watch <account> on).")
         return 0
-    header = ("account", "seen", "filtered", "queued", "triage calls", "unsorted", "wakes", "cap holds", "notices",
-              "cost")
+    header = ("account", "seen", "filtered", "queued", "triage calls", "unsorted", "wakes", "cap holds", "dropped",
+              "notices", "cost")
     table = [header] + [(r.account, str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
-                         str(r.over_triage_limit), str(len(r.wakes)), str(r.cap_holds), str(r.notices),
-                         f"${r.cost_usd:.4f}")
+                         str(r.over_triage_limit), str(len(r.wakes)), str(r.cap_holds), str(r.dropped),
+                         str(r.notices), f"${r.cost_usd:.4f}")
                         for r in report.accounts]
     widths = [max(len(row[i]) for row in table) for i in range(len(header))]
     for row in table:

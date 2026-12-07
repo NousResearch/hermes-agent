@@ -127,3 +127,21 @@ def test_important_senders_match_the_address_never_the_display_name():
     assert plan_wake(crafted, now=night, settings=settings, wakes_today=0).wake == ()
     real = [item("e", **{"from": "The Boss <BOSS@example.com>"}), item("f", user_id="u024be7lh")]
     assert [i.item_id for i in plan_wake(real, now=night, settings=settings, wakes_today=0).wake] == ["e", "f"]
+
+
+def test_a_proposal_written_while_the_digest_is_composed_lands_in_the_next_digest(monkeypatch):
+    from awareness import digest, pipeline
+
+    seen: list[tuple[str, ...]] = []
+
+    def compose(data):
+        seen.append(data.proposals)
+        if len(seen) == 1:  # a wake finishes while this digest's aux call runs
+            queue.record_event("proposal", ref="Remind me to call Dana at 9")
+        return "digest text", True
+
+    monkeypatch.setattr(digest, "compose_digest", compose)
+    queue.record_event("proposal", ref="Watch the build")
+    pipeline.run_digest()
+    pipeline.run_digest()
+    assert seen == [("Watch the build",), ("Remind me to call Dana at 9",)]

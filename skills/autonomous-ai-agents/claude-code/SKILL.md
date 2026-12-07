@@ -45,7 +45,7 @@ terminal(command="claude -p 'Add error handling to all API calls in src/' --allo
 - Piped input processing (`cat file | claude -p "analyze this"`)
 - Any task where you don't need multi-turn conversation
 
-**Print mode skips ALL interactive dialogs** — no workspace trust prompt, no permission confirmations. This makes it ideal for automation.
+**Print mode never shows interactive dialogs** — no workspace trust prompt and no permission prompts. It does **not** auto-approve tools: a tool call that the permission settings don't already allow is denied, and the denial is listed in `permission_denials` of the JSON result. Grant exactly what the task needs with `--allowedTools` (e.g. `"Bash(npm test*)"`) and/or `--permission-mode acceptEdits`, and check `permission_denials` afterwards — otherwise a delegated edit task can report back without having changed anything.
 
 ### Mode 2: Interactive PTY via tmux — Multi-Turn Sessions
 
@@ -600,12 +600,12 @@ Configure in `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 {
   "hooks": {
     "PostToolUse": [{
-      "matcher": "Write(*.py)",
-      "hooks": [{"type": "command", "command": "ruff check --fix $CLAUDE_FILE_PATHS"}]
+      "matcher": "Write|Edit",
+      "hooks": [{"type": "command", "command": "jq -r '.tool_input.file_path // empty' | grep '\\.py$' | while read -r f; do ruff check --fix \"$f\"; done"}]
     }],
     "PreToolUse": [{
       "matcher": "Bash",
-      "hooks": [{"type": "command", "command": "if echo \"$CLAUDE_TOOL_INPUT\" | grep -q 'rm -rf'; then echo 'Blocked!' && exit 2; fi"}]
+      "hooks": [{"type": "command", "command": "if jq -r '.tool_input.command' | grep -q 'rm -rf'; then echo 'Blocked!' >&2; exit 2; fi"}]
     }],
     "Stop": [{
       "hooks": [{"type": "command", "command": "echo 'Claude finished a response' >> ~/.hermes/cache/scratch/claude-activity.log"}]
@@ -614,31 +614,33 @@ Configure in `.claude/settings.json` (project) or `~/.claude/settings.json` (glo
 }
 ```
 
-### All 8 Hook Types
+### How hooks receive input
+- Command hooks get the event as **JSON on stdin** (e.g. `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`); parse it with `jq` or a script. There are no `CLAUDE_TOOL_INPUT` / `CLAUDE_FILE_PATHS` environment variables.
+- `matcher` matches the **tool name** (exact name, `|`-list, or regex such as `Write|Edit`), not permission-rule patterns. To filter on arguments, add the per-handler `if` field, which uses permission-rule syntax (`"if": "Bash(git *)"`, `"if": "Edit(*.ts)"`).
+- Exit code `2` from a `PreToolUse` hook blocks the call; stderr is shown to Claude.
+- Environment: `CLAUDE_PROJECT_DIR` (project root), plus `CLAUDE_PLUGIN_ROOT` / `CLAUDE_PLUGIN_DATA` for plugin hooks.
+
+### Common Hook Events
+Claude Code has many more events than listed here (e.g. `PermissionDenied`, `StopFailure`, `SubagentStart`, `Setup`); see the [hooks reference](https://code.claude.com/docs/en/hooks) for the full list and input schemas.
+
 | Hook | When it fires | Common use |
 |------|--------------|------------|
+| `SessionStart` / `SessionEnd` | When a session begins or resumes / ends | Load dev context (e.g., `git status`), cleanup |
 | `UserPromptSubmit` | Before Claude processes a user prompt | Input validation, logging |
 | `PreToolUse` | Before tool execution | Security gates, block dangerous commands (exit 2 = block) |
+| `PermissionRequest` | When a tool call needs a permission decision | Auto-allow/deny by policy |
 | `PostToolUse` | After a tool finishes | Auto-format code, run linters |
 | `Notification` | On permission requests or input waits | Desktop notifications, alerts |
 | `Stop` | When Claude finishes a response | Completion logging, status updates |
 | `SubagentStop` | When a subagent completes | Agent orchestration |
-| `PreCompact` | Before context memory is cleared | Backup session transcripts |
-| `SessionStart` | When a session begins | Load dev context (e.g., `git status`) |
-
-### Hook Environment Variables
-| Variable | Content |
-|----------|---------|
-| `CLAUDE_PROJECT_DIR` | Current project path |
-| `CLAUDE_FILE_PATHS` | Files being modified |
-| `CLAUDE_TOOL_INPUT` | Tool parameters as JSON |
+| `PreCompact` | Before context compaction | Backup session transcripts |
 
 ### Security Hook Examples
 ```json
 {
   "PreToolUse": [{
     "matcher": "Bash",
-    "hooks": [{"type": "command", "command": "if echo \"$CLAUDE_TOOL_INPUT\" | grep -qE 'rm -rf|git push.*--force|:(){ :|:& };:'; then echo 'Dangerous command blocked!' && exit 2; fi"}]
+    "hooks": [{"type": "command", "command": "if jq -r '.tool_input.command' | grep -qE 'rm -rf|git push.*--force'; then echo 'Dangerous command blocked!' >&2; exit 2; fi"}]
   }]
 }
 ```
@@ -662,8 +664,8 @@ terminal(command="claude mcp add puppeteer -- npx @anthropic-ai/server-puppeteer
 | Flag | Scope | Storage |
 |------|-------|---------|
 | `-s user` | Global (all projects) | `~/.claude.json` |
-| `-s local` | This project (personal) | `.claude/settings.local.json` (gitignored) |
-| `-s project` | This project (team-shared) | `.claude/settings.json` (git-tracked) |
+| `-s local` | This project (personal) | `~/.claude.json` under `projects[<abs path>]` |
+| `-s project` | This project (team-shared) | `.mcp.json` in repo root (git-tracked) |
 
 ### MCP in Print/CI Mode
 ```
@@ -731,7 +733,7 @@ Use `/context` in interactive mode to see a colored grid of context usage. Key t
 2. **The `--dangerously-skip-permissions` warning dialog defaults to "No, exit"** — that default is the safe answer; only send Down then Enter when you deliberately opted into the bypass in an isolated environment. Print mode (`-p`) skips the dialog entirely.
 3. **`--max-budget-usd` minimum is ~$0.05** — system prompt cache creation alone costs this much. Setting lower will error immediately.
 4. **`--max-turns` is print-mode only** — ignored in interactive sessions.
-5. **Claude may use `python` instead of `python`** — on systems without a `python` symlink, Claude's bash commands will fail on first try but it self-corrects.
+5. **Claude may use `python` instead of `python3`** — on systems without a `python` symlink, Claude's bash commands will fail on first try but it self-corrects.
 6. **Session resumption requires same directory** — `--continue` finds the most recent session for the current working directory.
 7. **`--json-schema` needs enough `--max-turns`** — Claude must read files before producing structured output, which takes multiple turns.
 8. **Trust dialog only appears once per directory** — first-time only, then cached.

@@ -304,6 +304,81 @@ describe('ZoomableImage gallery', () => {
 
   const shown = () => (within(screen.getByRole('dialog')).getByRole('img') as HTMLImageElement).src
 
+  // The viewer owns the sideways arrows while open: a key it uses (or ignores
+  // at the gallery's end, or with no gallery) never reaches the page or dialog
+  // that rendered the thumbnails, where it would page the plugin catalog.
+  it('keeps every sideways arrow inside the viewer', async () => {
+    const outer = vi.fn()
+
+    await renderWithI18n(
+      <div onKeyDown={event => outer(event.key)}>
+        <section data-lightbox-gallery="">
+          <ZoomableImage alt="first" src="https://e.x/a.png" />
+          <ZoomableImage alt="second" src="https://e.x/b.png" />
+        </section>
+        <ZoomableImage alt="alone" src="https://e.x/z.png" />
+      </div>
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('first').closest('button')!)
+    })
+
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowRight']) {
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key })
+      })
+    }
+
+    expect(shown()).toBe('https://e.x/b.png')
+    await act(async () => {
+      fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('alone').closest('button')!)
+    })
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/z.png')
+    expect(outer).not.toHaveBeenCalledWith('ArrowLeft')
+    expect(outer).not.toHaveBeenCalledWith('ArrowRight')
+  })
+
+  // Closing lands on the thumbnail of the image the user stepped to, not on
+  // the page body (the first image's dialog, and the opener it captured, are gone).
+  it.each(['Escape', 'image click'] as const)('returns focus to the stepped-to thumbnail after %s', async closeWith => {
+    await renderWithI18n(
+      <section data-lightbox-gallery="">
+        <ZoomableImage alt="first" src="https://e.x/a.png" />
+        <ZoomableImage alt="second" src="https://e.x/b.png" />
+      </section>
+    )
+
+    const first = screen.getByAltText('first').closest('button')!
+    first.focus()
+    await act(async () => {
+      fireEvent.click(first)
+    })
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/b.png')
+
+    await act(async () => {
+      if (closeWith === 'Escape') {
+        fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+      } else {
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('img'))
+      }
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(globalThis.document.activeElement).toBe(screen.getByAltText('second').closest('button'))
+    })
+  })
+
   // A plugin's screenshots: the open viewer steps to the neighbouring images
   // of its own gallery; an image outside any gallery gets no step arrows.
   it('steps through the images of its gallery with the arrows, keys and a sideways swipe', async () => {

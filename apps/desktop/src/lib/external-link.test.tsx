@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { RouteTilePane } from '@/app/chat/route-tile'
+import { registry } from '@/contrib/registry'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { setAlwaysExternalLinks } from '@/store/external-links'
 import { $previewTabs, closeRightRail } from '@/store/preview'
@@ -152,6 +155,42 @@ describe('external link helpers', () => {
       await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/plugin/repo'))
       expect($previewTabs.get()).toHaveLength(0)
     } finally {
+      window.location.hash = ''
+    }
+  })
+
+  // The page a link sits in decides, not the window's route: a page tile
+  // docked beside a chat (its portaled dialogs too) is a page, so its links
+  // reach the OS browser even while the window's own route is the chat.
+  it('opens an Electron web link from a page tile beside the chat in the OS browser', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })
+    window.location.hash = '#/'
+
+    const dispose = registry.register({
+      id: 'docs-page',
+      area: 'routes',
+      title: 'Docs page',
+      data: { path: '/docs-page' },
+      render: () =>
+        createPortal(<ExternalLink href="https://example.com/plugin/docs">Docs</ExternalLink>, globalThis.document.body)
+    })
+
+    try {
+      render(<RouteTilePane path="/docs-page" />)
+      fireEvent.click(screen.getByRole('link', { name: 'Docs' }))
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/plugin/docs'))
+      expect($previewTabs.get()).toHaveLength(0)
+
+      // The chat itself keeps the in-app browser.
+      openExternal.mockClear()
+      render(<ExternalLink href="https://example.com/chat/link">Chat link</ExternalLink>)
+      fireEvent.click(screen.getByRole('link', { name: 'Chat link' }))
+      await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('https://example.com/chat/link'))
+      expect(openExternal).not.toHaveBeenCalled()
+    } finally {
+      dispose()
       window.location.hash = ''
     }
   })

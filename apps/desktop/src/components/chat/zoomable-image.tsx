@@ -71,6 +71,7 @@ export function ZoomableImage({
   const lightboxOpen = openSrc !== null && openSrc === fullSrc
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
+  const thumbnailRef = useRef<HTMLButtonElement>(null)
   // Neighbours are read from the DOM when this image's lightbox opens: an
   // image inside a gallery container (a plugin's screenshots) steps through
   // its siblings; any other image has none.
@@ -104,6 +105,7 @@ export function ZoomableImage({
           )}
           disabled={!canOpen}
           onClick={() => canOpen && openTranscriptLightbox(fullSrc)}
+          ref={thumbnailRef}
           type="button"
         >
           <img alt={alt ?? ''} className={className} src={src} {...props} />
@@ -120,6 +122,10 @@ export function ZoomableImage({
           onClick={download}
           onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
           open={lightboxOpen}
+          // Closing returns to this image's own thumbnail, also when the
+          // viewer was opened on another one and stepped here. A step away
+          // hands the open viewer to the next image, which keeps focus.
+          returnFocus={() => ($transcriptLightbox.get() === null ? thumbnailRef.current : null)}
           saving={saving}
           src={fullSrc}
         />
@@ -135,6 +141,7 @@ export function ImageLightbox({
   onClick,
   onOpenChange,
   open,
+  returnFocus,
   saving,
   src
 }: {
@@ -145,6 +152,8 @@ export function ImageLightbox({
   onClick: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
+  /** Where focus goes on close (null: leave it to the viewer that replaced this one); defaults to the opener. */
+  returnFocus?: () => HTMLElement | null
   saving: boolean
   src: string
 }) {
@@ -241,14 +250,23 @@ export function ImageLightbox({
         // the real opener instead of letting Radix's missing trigger lose focus.
         onCloseAutoFocus={event => {
           event.preventDefault()
-          const opener = openerRef.current
+          const opener = returnFocus ? returnFocus() : openerRef.current
 
           if (opener?.isConnected) {
             opener.focus({ preventScroll: true })
           }
         }}
         onKeyDown={event => {
-          if (hasGallery && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+            return
+          }
+
+          // The viewer is modal and owns the sideways arrows, used or not (a
+          // gallery's end, a lone image): React bubbles portal events to the
+          // thumbnail's ancestors, and the plugin catalog dialog pages on them.
+          event.stopPropagation()
+
+          if (hasGallery) {
             event.preventDefault()
             step(event.key === 'ArrowLeft' ? gallery?.previous : gallery?.next)
           }

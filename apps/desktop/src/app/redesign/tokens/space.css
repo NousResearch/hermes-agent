@@ -54,6 +54,10 @@
   --portal-sheet-panel-max-width: calc(100vw - 3.5rem - var(--portal-rail-width));
   /* The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. */
   --portal-touch-target: 2.75rem;
+  /* The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at
+     least 24px square, however small its glyph; a dense row keeps its rhythm with negative block
+     margins rather than a shrunken target. */
+  --portal-target-min: 1.5rem;
   /* A phone's tighter rhythm (compact and short windows): the composer's padding and gaps, its dock's
      floor, and on touch its control rows, whose 44px targets overlap the padding. */
   --portal-space-compact: 0.75rem;

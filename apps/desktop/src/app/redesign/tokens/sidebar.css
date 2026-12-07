@@ -46,8 +46,9 @@
   /* The 5px leading dot, 12px before the title (16px past its box in Figma's item). */
   --portal-sidebar-dot: 0.3125rem;
   --portal-sidebar-dot-gap: 0.75rem;
-  /* Tags, ages and statuses: Figma's Nous/Uppercase, the mono signal font at 10px, 0.6px tracking. */
-  --portal-sidebar-caption: 0.625rem;
+  /* Tags, ages and statuses: Figma's Nous/Uppercase at 0.6px tracking, on the shared 12px meta step
+     (LB-08, HADESK-322: no redesign label under the 11px floor; Figma draws 10). */
+  --portal-sidebar-caption: var(--portal-type-meta-size);
   --portal-sidebar-caption-tracking: 0.06em;
   --portal-sidebar-meta-font: var(--portal-font-signal);
   /* Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where

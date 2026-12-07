@@ -318,3 +318,36 @@ async def test_extensionless_local_path_falls_back_to_file_name_suffix(simplex, 
     await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
 
     assert [(e.message_type.value, e.media_urls) for e in events] == [("voice", [str(stored)])]
+
+
+@pytest.mark.asyncio
+async def test_zero_byte_file_without_status_is_delivered_as_before(simplex, tmp_path):
+    adapter, sent, events = simplex
+    empty = tmp_path / "empty.txt"
+    empty.write_bytes(b"")
+    item = _chat_item(OWNER, file_id=96, file_name="empty.txt", text="")
+    item["chatItem"]["file"]["fileSource"] = {"filePath": str(empty)}
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+
+    assert sent == []
+    assert adapter._pending_file_transfers == {}
+    assert [(e.message_type.value, e.media_urls) for e in events] == [("document", [str(empty)])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["rcvInvitation", "rcvAccepted", "rcvProgress"])
+async def test_incomplete_status_is_deferred(simplex, tmp_path, status):
+    adapter, sent, events = simplex
+    target = tmp_path / "late.txt"
+    target.write_bytes(b"")  # 0-byte placeholder, transfer still in flight
+    item = _chat_item(OWNER, file_id=97, file_name="late.txt", text="")
+    item["chatItem"]["file"]["fileSource"] = {"filePath": str(target)}
+    item["chatItem"]["file"]["fileStatus"] = {"type": status}
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+
+    assert sent == ["/freceive 97"]
+    assert events == []
+    assert f"direct:{OWNER}:97" in adapter._pending_file_transfers
+    await adapter.disconnect()

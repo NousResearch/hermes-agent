@@ -533,6 +533,8 @@ class TestTeamsMessageHandling:
             conversation_type="groupChat",
             activity_id="remember-me",
         )
+        activity.entities = [SimpleNamespace(
+            type="mention", mentioned=SimpleNamespace(id="28:bot-id"))]
 
         await adapter._on_message(self._make_ctx(activity))
 
@@ -582,6 +584,10 @@ class TestTeamsMessageHandling:
         other_person_mention.entities = [SimpleNamespace(
             type="mention", mentioned=SimpleNamespace(id="29:someone-else"))]
         await adapter._on_message(self._make_ctx(other_person_mention))
+        text_only_tag = self._make_activity(
+            text="<at>Alex</at> hello", from_aad_id="55555555-6666-7777-8888-999999999999",
+            conversation_id=target, conversation_type="groupChat", activity_id="text-only-at-tag")
+        await adapter._on_message(self._make_ctx(text_only_tag))
         dm = self._make_activity(
             text="<at>Hermes</at> hello", from_aad_id="33333333-4444-5555-6666-777777777777",
             conversation_id="19:personal@thread.v2", conversation_type="personal", activity_id="dm")
@@ -1182,6 +1188,31 @@ class TestTeamsStandaloneSend:
         assert "<at>Bot</at>" not in unsafe
         assert "unsafe to render" in unsafe
 
+    def test_explicit_uuid_mention_requires_unique_cached_identity(self, tmp_path, monkeypatch):
+        target = "19:authorized@thread.v2"
+        cache_path = tmp_path / "teams-mention-identities.json"
+        monkeypatch.setattr(_teams_mod, "_mention_cache_path", lambda: cache_path)
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        token = f"[[teams-mention:{aad_id}|Jane Doe]]"
+
+        unknown = _teams_mod._group_mentions(f"Hi {token}", "tenant", target)
+        assert unknown.startswith("Hi @Jane Doe")
+        assert "plain text and did not notify/tag anyone" in unknown
+
+        _teams_mod._remember_group_member("tenant", target, aad_id, "Jane Doe")
+        assert _teams_mod._group_mentions(token, "tenant", target) == token
+
+        mismatched = _teams_mod._group_mentions(
+            f"[[teams-mention:{aad_id}|Other Person]]", "tenant", target)
+        assert mismatched.startswith("@Other Person")
+        assert "plain text and did not notify/tag anyone" in mismatched
+
+        _teams_mod._remember_group_member(
+            "tenant", target, "22222222-3333-4444-5555-666666666666", "Jane Doe")
+        ambiguous = _teams_mod._group_mentions(token, "tenant", target)
+        assert ambiguous.startswith("@Jane Doe")
+        assert "plain text and did not notify/tag anyone" in ambiguous
+
     def test_mention_cache_path_uses_active_hermes_home(self, tmp_path, monkeypatch):
         home = tmp_path / "profile-home"
         monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
@@ -1269,14 +1300,18 @@ class TestTeamsStandaloneSend:
         ) == {"text": "[[teams-mention:not-an-aad-id|周祖昊]]"}
 
     @pytest.mark.asyncio
-    async def test_live_send_uses_activity_entities_for_native_mention(self, monkeypatch):
-        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={}))
+    async def test_live_send_uses_activity_entities_for_native_mention(self, tmp_path, monkeypatch):
+        target = "19:abc@thread.skype"
+        cache_path = tmp_path / "teams-mention-identities.json"
+        monkeypatch.setattr(_teams_mod, "_mention_cache_path", lambda: cache_path)
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        _teams_mod._remember_group_member("tenant", target, aad_id, "周祖昊")
+        adapter = TeamsAdapter(_make_config(client_id="bot", client_secret="secret", tenant_id="tenant"))
         adapter._app = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id="live-mention")))
         message_activity_input = MagicMock()
         monkeypatch.setattr(sys.modules["microsoft_teams.api"], "MessageActivityInput", message_activity_input)
-        aad_id = "11111111-2222-3333-4444-555555555555"
 
-        result = await adapter.send("19:abc@thread.skype", f"Hi [[teams-mention:{aad_id}|周祖昊]]!", reply_to="42")
+        result = await adapter.send(target, f"Hi [[teams-mention:{aad_id}|周祖昊]]!", reply_to="42")
 
         assert result.success is True
         activity = adapter._app.send.call_args.args[1]
@@ -1324,19 +1359,23 @@ class TestTeamsStandaloneSend:
         assert "entities" not in activity_kwargs["json"]
 
     @pytest.mark.asyncio
-    async def test_standalone_send_posts_explicit_native_mention_entity(self, monkeypatch):
+    async def test_standalone_send_posts_explicit_native_mention_entity(self, tmp_path, monkeypatch):
         monkeypatch.setenv("TEAMS_CLIENT_ID", "client-id")
         monkeypatch.setenv("TEAMS_CLIENT_SECRET", "secret")
         monkeypatch.setenv("TEAMS_TENANT_ID", "tenant")
+        target = "19:abc@thread.skype"
+        cache_path = tmp_path / "teams-mention-identities.json"
+        monkeypatch.setattr(_teams_mod, "_mention_cache_path", lambda: cache_path)
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        _teams_mod._remember_group_member("tenant", target, aad_id, "周祖昊")
         session = _FakeAiohttpSession([
             _FakeAiohttpResponse(200, {"access_token": "the-token"}),
             _FakeAiohttpResponse(200, {"id": "msg-mention"}),
         ])
         _install_fake_aiohttp(monkeypatch, session)
-        aad_id = "11111111-2222-3333-4444-555555555555"
 
         result = await _teams_mod._standalone_send(
-            PlatformConfig(enabled=True, extra={}), "19:abc@thread.skype",
+            PlatformConfig(enabled=True, extra={}), target,
             f"Hi [[teams-mention:{aad_id}|周祖昊]]!",
         )
 

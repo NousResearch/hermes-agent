@@ -167,12 +167,34 @@ def _remember_group_member(tenant_id: str, chat_id: str, aad_id: str, display_na
 def _group_mentions(message: str, tenant_id: str, chat_id: str) -> str:
     cache = _load_mention_cache()
     records = cache.get("groups", {}).get(_mention_group_key(tenant_id, chat_id), [])
+    degraded = False
+    direct_replacements = []
+    for match in _TEAMS_MENTION_TOKEN_RE.finditer(message):
+        aad_id, name = match.group(1), match.group(2).strip()
+        safe_name = _safe_mention_name(name)
+        same_name = [record for record in records if isinstance(record, dict)
+                     and isinstance(record.get("display_name"), str)
+                     and record["display_name"].casefold() == safe_name.casefold()]
+        found = [record for record in same_name if isinstance(record.get("aad_id"), str)
+                 and record["aad_id"].casefold() == aad_id.casefold()
+                 and _AAD_OBJECT_ID_RE.fullmatch(record["aad_id"])]
+        if safe_name and len(same_name) == 1 and len(found) == 1:
+            record = found[0]
+            replacement = f"[[teams-mention:{record['aad_id']}|{record['display_name']}]]"
+        else:
+            replacement = f"@{safe_name}" if safe_name else "@recipient"
+            degraded = True
+        direct_replacements.append((match, replacement))
+    for match, replacement in reversed(direct_replacements):
+        message = message[:match.start()] + replacement + message[match.end():]
+
     additions = []
     for match in _TEAMS_MENTION_NAME_TOKEN_RE.finditer(message):
         name = match.group(1).strip()
         safe_name = _safe_mention_name(name)
         if not safe_name:
             additions.append((match, "@recipient"))
+            degraded = True
             continue
         found = [r for r in records if isinstance(r, dict) and r.get("display_name", "").casefold() == safe_name.casefold()
                  and isinstance(r.get("aad_id"), str) and _AAD_OBJECT_ID_RE.fullmatch(r["aad_id"])]
@@ -181,9 +203,10 @@ def _group_mentions(message: str, tenant_id: str, chat_id: str) -> str:
             additions.append((match, f"[[teams-mention:{found[0]['aad_id']}|{canonical_name}]]"))
         else:
             additions.append((match, f"@{safe_name}"))
+            degraded = True
     for match, replacement in reversed(additions):
         message = message[:match.start()] + replacement + message[match.end():]
-    if any(value.startswith("@") for _, value in additions):
+    if degraded or any(value.startswith("@") for _, value in additions):
         message += "\n\nNote: @Name is plain text and did not notify/tag anyone because Hermes has no unique, safely renderable learned identity for this name in this group. The person may not have directly spoken to Hermes here yet, the name may be ambiguous, or the supplied name may be unsafe to render."
     return message
 
@@ -700,7 +723,7 @@ class TeamsAdapter(BasePlatformAdapter):
                 and getattr(conv, "conversation_type", None) == "groupChat"
                 and not is_bot_sender
                 and _AAD_OBJECT_ID_RE.fullmatch(aad_object_id) and sender_name
-                and (self._activity_mentions_bot(activity, bot_ids, getattr(activity, "text", "") or "")
+                and (self._activity_has_verified_bot_mention(activity, bot_ids)
                      or getattr(activity, "reply_to_id", None) in self._sent_ids)
                 and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
             try:
@@ -718,6 +741,14 @@ class TeamsAdapter(BasePlatformAdapter):
         await self.handle_message(MessageEvent(
             text=text, source=source, message_type=msg_type, message_id=msg_id,
             media_urls=[path for path, _, _ in media], media_types=[mt for _, mt, _ in media]))
+
+    @staticmethod
+    def _activity_has_verified_bot_mention(activity: Any, bot_ids: set) -> bool:
+        """Require a structured Teams mention entity targeting this bot; rendered ``<at>`` text alone
+        cannot establish which participant was mentioned and must not authorize identity learning.
+        """
+        mentions = [e for e in getattr(activity, "entities", None) or [] if getattr(e, "type", None) == "mention"]
+        return any(str(getattr(getattr(e, "mentioned", None), "id", "")) in bot_ids for e in mentions)
 
     @staticmethod
     def _activity_mentions_bot(activity: Any, bot_ids: set, text: str) -> bool:
@@ -1089,6 +1120,7 @@ def register(ctx) -> None:
             "authorized sender identities learned from that group; it never queries the roster or "
             "infers an ID. A unique known name becomes a native mention. An unknown or ambiguous name "
             "becomes plain @Name with a note that no notification was sent. The private per-profile "
-            "cache is also used for scheduled Cron delivery to that group. A verified UUID token "
-            "[[teams-mention:<exact AAD object UUID>|<exact display name>]] remains supported. "
-            "Plain @Name by itself is never a native mention."))
+            "cache is also used for scheduled Cron delivery to that group. An explicit UUID token "
+            "[[teams-mention:<exact AAD object UUID>|<exact display name>]] is accepted only when "
+            "that exact pair is uniquely present in the destination group's learned cache; otherwise "
+            "it falls back to plain text with a no-notification note. Plain @Name by itself is never a native mention."))

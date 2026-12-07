@@ -342,6 +342,23 @@ class TestMatrixTypingIndicator:
 
 
 # ---------------------------------------------------------------------------
+# mxc:// URL conversion
+# ---------------------------------------------------------------------------
+
+class TestMatrixMxcToHttp:
+    def setup_method(self):
+        self.adapter = _make_adapter()
+
+
+    def test_mxc_with_different_server(self):
+        """mxc:// from a different server should still use our homeserver."""
+        mxc = "mxc://other.server/media456"
+        result = self.adapter._mxc_to_http(mxc)
+        assert result.startswith("https://matrix.example.org/")
+        assert "other.server/media456" in result
+
+
+# ---------------------------------------------------------------------------
 # DM detection
 # ---------------------------------------------------------------------------
 
@@ -1873,10 +1890,13 @@ class TestMatrixImageOnlyMediaNormalization:
     def setup_method(self):
         self.adapter = _make_adapter()
         self.adapter._client = MagicMock()
-        self.adapter._client.download_media = AsyncMock(return_value=None)
+        self.adapter._client.versions = AsyncMock(side_effect=RuntimeError("no homeserver"))  # first mxc-read step
         self.adapter._is_dm_room = AsyncMock(return_value=True)
         self.adapter._get_display_name = AsyncMock(return_value="Alice")
         self.adapter._background_read_receipt = MagicMock()
+        self.adapter._mxc_to_http = (
+            lambda url: "https://matrix.example.org/_matrix/media/v3/download/example/30.png"
+        )
 
     @pytest.mark.asyncio
     async def test_image_only_filename_body_is_not_forwarded_as_text(self):
@@ -1905,11 +1925,11 @@ class TestMatrixImageOnlyMediaNormalization:
 
         assert captured_event is not None
         assert captured_event.text == ""
-        # Caching failed (download_media → None): the attachment is skipped, but the message —
-        # and its text — still dispatches instead of failing ingress admission on a remote URL.
-        assert captured_event.media_urls is None
+        assert captured_event.media_urls == [
+            "https://matrix.example.org/_matrix/media/v3/download/example/30.png"
+        ]
         assert captured_event.message_type == MessageType.PHOTO
-
+        self.adapter._client.versions.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_inbound_oversized_media_is_rejected(self):
@@ -1938,14 +1958,14 @@ class TestMatrixImageOnlyMediaNormalization:
         )
 
         assert captured_event is None
-        self.adapter._client.download_media.assert_not_called()
+        self.adapter._client.versions.assert_not_called()
 
 
     @pytest.mark.asyncio
     async def test_external_media_download_follows_safe_redirect(self, monkeypatch):
         """A redirect to another allowed URL is followed and its body returned."""
         import aiohttp
-        from tools import url_safety
+        from utils import url_safety
 
         class _Content:
             async def iter_chunked(self, _size):
@@ -2013,7 +2033,7 @@ class TestMatrixImageOnlyMediaNormalization:
     @pytest.mark.asyncio
     async def test_send_image_failure_log_redacts_signed_url(self, caplog, monkeypatch):
         from gateway.platforms.base import SendResult
-        from tools import url_safety
+        from utils import url_safety
 
         signed_url = "https://example.com/image.png?signature=secret-token#frag"
         self.adapter._download_external_media_with_cap = AsyncMock(
@@ -2032,7 +2052,7 @@ class TestMatrixImageOnlyMediaNormalization:
     @pytest.mark.asyncio
     async def test_send_image_failure_response_preserves_caption(self, monkeypatch):
         from gateway.platforms.base import SendResult
-        from tools import url_safety
+        from utils import url_safety
 
         signed_url = "https://example.com/image.png?signature=secret-token#fragment"
         self.adapter._download_external_media_with_cap = AsyncMock(
@@ -2366,7 +2386,7 @@ class TestMatrixClockSkewWarning:
                 )
                 await self.adapter._on_room_message(ev)
 
-        # Backfill drops are silent — no clock-skew warning fired.
+        # Backfill drops never fire the clock-skew warning (the initial-sync summary is separate).
         assert self.adapter._clock_skew_warned is False
         skew_warnings = [
             r for r in caplog.records

@@ -37,6 +37,18 @@ def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _containment_root(anchor: Path, directory: Path) -> Path:
+    """Directory a context/hint file found in *directory* must resolve inside: *anchor* (the project's git
+    root or the session's working dir), unless *anchor* is ``$HOME`` or above. A dotfiles repo at ``$HOME``,
+    or a session rooted at ``$HOME`` or ``/``, contains every file below it, including a download the agent
+    unpacked, so such a file must stay inside its own *directory*."""
+    try:
+        wide = Path.home().resolve().is_relative_to(anchor)
+    except (OSError, RuntimeError):  # no resolvable home: fail closed
+        wide = True
+    return directory if wide else anchor
+
+
 def _resolved_hint_target(hint_path: Path, working_dir: Path) -> Optional[Path]:
     """Resolved hint-file target, or None when the file must not be loaded.
 
@@ -144,7 +156,7 @@ class SubdirectoryHintTracker:
         # ``enabled=False`` mirrors ``skip_context_files``: a session that opted out of
         # AGENTS.md/CLAUDE.md injection at startup must not get the same files spliced into
         # tool results later — cron jobs relaying exact stdout leaked them to chat (#9441).
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("subdirectory_hints"):
             # Hosted: the working dir names the agent's sandbox. Nothing is resolved or read here.
             self.enabled, self.working_dir, self._home_is_working_dir = False, Path(working_dir or "/"), True
@@ -171,7 +183,7 @@ class SubdirectoryHintTracker:
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("subdirectory_hints"):
             return
         try:
@@ -196,7 +208,7 @@ class SubdirectoryHintTracker:
     def check_tool_call(self, tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
         """Return formatted hint text for newly visited directories, or None."""
         from agent.safe_worker_policy import safe_worker_enabled
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
 
         if not self.enabled or safe_worker_enabled() or not host_feature_enabled("subdirectory_hints"):
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
@@ -300,7 +312,7 @@ class SubdirectoryHintTracker:
                     continue
             except OSError:
                 continue
-            if (target := _resolved_hint_target(hint_path, self.working_dir)) is None:
+            if (target := _resolved_hint_target(hint_path, _containment_root(self.working_dir, directory))) is None:
                 continue
             try:
                 content = (_read_text_with_timeout(target) or "").strip()

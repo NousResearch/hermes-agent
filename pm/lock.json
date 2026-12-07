@@ -40,60 +40,60 @@
     "chromium": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "3dbf04e28a02079148e9c7417840a0c1d3903361eceeee7e7eb59ef77021bdb2",
-          "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/mac-arm64/chrome-mac-arm64.zip"
+          "sha256": "6caf16b007aafaf6d4a4db252262be8ebbf0d91a2af005257e388996dbe463d6",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/mac-arm64/chrome-mac-arm64.zip"
         },
         "darwin-x64": {
-          "sha256": "0de8f876af53a93f8832e54490ff7de41a9b6648211590280cb50289ed45f240",
-          "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/mac-x64/chrome-mac-x64.zip"
+          "sha256": "4529a2bdbea10cf69f79b8b0ff43a5a23e8dc8b033da85cbe873afb81855579a",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/mac-x64/chrome-mac-x64.zip"
         },
         "linux-arm64": {
-          "sha256": "70b4620521b1ada360475e1059dfe9d549a6461a79b9342f85b7d47e44123077",
-          "url": "https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1208/chromium-linux-arm64.zip"
+          "sha256": "91669b5de79af808d498037dd974e4b09461776a1b5240b3bb656abd17e5d3ab",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/linux-arm64/chrome-linux-arm64.zip"
         },
         "linux-x64": {
-          "sha256": "b5e3195041af345a668d110f5daf5581961fa3608626ea588c97dd0fe81c4e38",
-          "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/linux64/chrome-linux64.zip"
+          "sha256": "59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/linux64/chrome-linux64.zip"
         },
         "win32-arm64": {
-          "sha256": "08476e6fe550ccbc0d11d1ab030292fc4e32d4987400c77b2d1905a6bd13b4f6",
-          "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/win64/chrome-win64.zip"
+          "sha256": "fda73ca9ffc7f02c5c85165cb472152540a76a7cecd8ec11314ea781e4454109",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/win64/chrome-win64.zip"
         },
         "win32-x64": {
-          "sha256": "08476e6fe550ccbc0d11d1ab030292fc4e32d4987400c77b2d1905a6bd13b4f6",
-          "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/win64/chrome-win64.zip"
+          "sha256": "fda73ca9ffc7f02c5c85165cb472152540a76a7cecd8ec11314ea781e4454109",
+          "url": "https://cdn.playwright.dev/builds/cft/158.0.8127.88/win64/chrome-win64.zip"
         }
       },
-      "version": "1208+145.0.7632.6"
+      "version": "1254+158.0.8127.88"
     },
     "cua-driver": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "f827a393c0dae24943ddb454d85abb6b592d8636e6a99f6c349f81f5f516975f",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-darwin-universal.tar.gz"
+          "sha256": "19e5e652db83cc0324e7a3898ee875b87b265ad7e1c09fd862ef78869480f61d",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-darwin-universal.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "f827a393c0dae24943ddb454d85abb6b592d8636e6a99f6c349f81f5f516975f",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-darwin-universal.tar.gz"
+          "sha256": "19e5e652db83cc0324e7a3898ee875b87b265ad7e1c09fd862ef78869480f61d",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-darwin-universal.tar.gz"
         },
         "linux-arm64": {
-          "sha256": "6b3a308c6741dd8291aad22a308bd2ec8eb52eab64687be007ac86ceaf7e3307",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-linux-arm64-binary.tar.gz"
+          "sha256": "5c7d0a36c0e368fb2847f226ca1435c60bfb79ac3968d9b08a94d82c97da880a",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-linux-arm64-binary.tar.gz"
         },
         "linux-x64": {
-          "sha256": "cf29bfaad16737e31e72f38dad2a6424f24b21a4ac2edea885e83cb9d5034135",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-linux-x86_64-binary.tar.gz"
+          "sha256": "55c99ec4177170b1a440a5efd41e55bacae1e9fe257c96dcd9e5b81ef9085036",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-linux-x86_64-binary.tar.gz"
         },
         "win32-arm64": {
-          "sha256": "79caf7e4f55cdab08533abf7ead4038132aa070040669238d806d057f648cc5f",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-windows-arm64-binary.zip"
+          "sha256": "73e0a7daae34b81a15aa16d3827cb44b975254130906f99dfcd49ea4c518d40c",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-windows-arm64-binary.zip"
         },
         "win32-x64": {
-          "sha256": "d63f6a78e65afc06524048f5557fed36cdf01f0a8a680236e93c9a2fb3587f44",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.21.0/cua-driver-rs-0.21.0-windows-x86_64-binary.zip"
+          "sha256": "788178cbdcce4de0121f6d04ef6cb5e9d512503371e60a70563aa6f69cdd50af",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-windows-x86_64-binary.zip"
         }
       },
-      "version": "0.21.0"
+      "version": "0.52.0"
     },
     "dmgbuild": {
       "artifacts": {
@@ -181,15 +181,15 @@
     "git": {
       "artifacts": {
         "win32-arm64": {
-          "sha256": "0db54010054c01f35501cf69e1e32d3710138ecb934d188bd77093afed24300e",
-          "url": "https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.3/PortableGit-2.53.0.3-arm64.7z.exe"
+          "sha256": "0dca0d9f760924a7e6752235d7dd6eb1a9b508ee714b6ed15d89252e5a58c5c9",
+          "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/PortableGit-2.56.1-arm64.7z.exe"
         },
         "win32-x64": {
-          "sha256": "b365da794b1d2225eb24d5f5e09ef7792cfd5fa26c3a3586210280c80dff3a2a",
-          "url": "https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.3/PortableGit-2.53.0.3-64-bit.7z.exe"
+          "sha256": "9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7",
+          "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/PortableGit-2.56.1-64-bit.7z.exe"
         }
       },
-      "version": "2.53.0+3"
+      "version": "2.56.1+1"
     },
     "iron-proxy": {
       "artifacts": {
@@ -348,17 +348,17 @@
     "llamacpp-cpu": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "0f9c093f77b9c194f2f097df6204d9f5f8758968815e7db0374e98b0485ef9df",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-macos-arm64.tar.gz"
+          "sha256": "e0cc727cd259ab9d6019c42fac923bada1ea6b99399922ee80b0ade3f4ed61f9",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-arm64.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "d664a72c4c716e6fb0b90d4b2bf1c8dc2e6cff083cdbee26294fcc4f8d89366d",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-macos-x64.tar.gz"
+          "sha256": "4f721762584e9b7d237e82dbec634aad57b80c05ac9723948316ad5f413c3185",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-x64.tar.gz"
         },
         "linux-arm64": [
           {
-            "sha256": "18709d3ae6152d486e8c4ef1f6768a15918a57a1ecf331315e0964d69b838525",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-arm64.tar.gz"
+            "sha256": "fb1c8c29ffc6c9caa23ada6b3c0263179e74f49a79f6332195ac2c9a6e159a0a",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -367,8 +367,8 @@
         ],
         "linux-x64": [
           {
-            "sha256": "e4120fe6742ce204891496deb95fa49453bdb400ed85807474dbe470f98d45bd",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-x64.tar.gz"
+            "sha256": "12681bb29e1691d88f2687f7aaed3fae4a22195fa47c395335b12ec57c0dec86",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -377,8 +377,8 @@
         ],
         "win32-arm64": [
           {
-            "sha256": "80bae6519b3f8bd1e637789cbd3f65ce2112e60b50fb7f934fa1ef34e31f1b54",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-cpu-arm64.zip"
+            "sha256": "904ac36a348feb6d2be5f3c58b0251d37fd3245f6ef18e658499cf8841952df5",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-cpu-arm64.zip"
           },
           {
             "sha256": "4090d939c83e50ba36a3023bd46c7ea622082fadd88a42bd0a9bba445ff710c8",
@@ -387,8 +387,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "a9a407979a351add66016ffb558a53de8b6655fed1eec362591d66ea671fec81",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-cpu-x64.zip"
+            "sha256": "c0a96cbe0db84bcaf9f7cd3d45b564320a33b5cfb44f3ddd258faa57fb0fe0e7",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-cpu-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -396,18 +396,18 @@
           }
         ]
       },
-      "version": "11671"
+      "version": "12969"
     },
     "llamacpp-cuda": {
       "artifacts": {
         "linux-arm64": [
           {
-            "sha256": "8fc0aec7102cd409ffe5ede190d1033b7b8b99e59451b5341b5ff28d7b49bcf2",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-cuda-13.4-arm64.tar.gz"
+            "sha256": "4e7d0d69608bbf77483c2aac2467954cae470ad8c1888fdee03ed7bce10a7c48",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           },
           {
-            "sha256": "6ab33295c35d08bfecee9b661d61b128d1315fe54cb8628a274400e198f84d00",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/cudart-llama-b11671-bin-ubuntu-cuda-13.4-arm64.tar.gz"
+            "sha256": "b56484991c53b766871eb243caa7e057bcbeae857d36709fc4fde55c0d00012e",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/cudart-llama-b12969-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -416,12 +416,12 @@
         ],
         "linux-x64": [
           {
-            "sha256": "af2fc371cc8a6ce772df19854c51dbcaad1800ed17ebf02d021a3fed444ca994",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-cuda-13.4-x64.tar.gz"
+            "sha256": "bbdfa1bd5bf4dd879d522d209f6ea125c96ca9ab5df790ce1f63e2ad6f08c636",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-cuda-13.5-x64.tar.gz"
           },
           {
-            "sha256": "b508877abc64d0773e3ecd2c5d43367fb9b3a864a2f21214cdb669a214f396eb",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/cudart-llama-b11671-bin-ubuntu-cuda-13.4-x64.tar.gz"
+            "sha256": "943dc0fdd2fe3118c9aa81d868f1bdf22065195acc47038a65f6447c7b9e6031",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/cudart-llama-b12969-bin-ubuntu-cuda-13.5-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -430,12 +430,12 @@
         ],
         "win32-arm64": [
           {
-            "sha256": "565549012530e481632e441c7a88b7c170717e4d4cda13c448cc44b7bf89b13f",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-cuda-13.4-arm64.zip"
+            "sha256": "287c72b2f9a0458470e65eadd002f38804535a8b829d0b8e220fe317b6f3faba",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-cuda-13.5-arm64.zip"
           },
           {
-            "sha256": "642dcde8805b3e3165ca710a5443b3b4044b27d96bd3ee3132473988c9bcb774",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/cudart-llama-bin-win-cuda-13.4-arm64.zip"
+            "sha256": "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/cudart-llama-bin-win-cuda-13.5-arm64.zip"
           },
           {
             "sha256": "4090d939c83e50ba36a3023bd46c7ea622082fadd88a42bd0a9bba445ff710c8",
@@ -444,12 +444,12 @@
         ],
         "win32-x64": [
           {
-            "sha256": "e1aef5883990f5ca4a71d9733f53538ddcb907bbb27e905bf39e148e0daa46eb",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-cuda-13.4-x64.zip"
+            "sha256": "47f40ffa82e8cff8ce8f9d05e98662485ce3c4a6ebe780e7931e4827509af07b",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-cuda-13.5-x64.zip"
           },
           {
-            "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/cudart-llama-bin-win-cuda-13.4-x64.zip"
+            "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/cudart-llama-bin-win-cuda-13.5-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -457,14 +457,14 @@
           }
         ]
       },
-      "version": "11671"
+      "version": "12969"
     },
     "llamacpp-hip": {
       "artifacts": {
         "linux-x64": [
           {
-            "sha256": "e5f4edae147c7067ff46a804660547d291bdbab073e00fce0a07434255a43000",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-rocm-10.0-x64.tar.gz"
+            "sha256": "37ef37f57854f4ad1a70eed2f4daef16841f007d803f0b627cec7f1501e7910e",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-rocm-10.0-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -473,8 +473,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "8fccdbf3081ba8140daaea20b6aaa31b9f16300487d274b32dc6ab94456e7300",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-rocm-10.0-x64.zip"
+            "sha256": "b45f1b2cd2d05445102a91b9bb8b8f31d530678eba189fdc98e5ae4a128561d1",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-rocm-10.0-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -482,27 +482,27 @@
           }
         ]
       },
-      "version": "11671"
+      "version": "12969"
     },
     "llamacpp-metal": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "0f9c093f77b9c194f2f097df6204d9f5f8758968815e7db0374e98b0485ef9df",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-macos-arm64.tar.gz"
+          "sha256": "e0cc727cd259ab9d6019c42fac923bada1ea6b99399922ee80b0ade3f4ed61f9",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-arm64.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "d664a72c4c716e6fb0b90d4b2bf1c8dc2e6cff083cdbee26294fcc4f8d89366d",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-macos-x64.tar.gz"
+          "sha256": "4f721762584e9b7d237e82dbec634aad57b80c05ac9723948316ad5f413c3185",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-x64.tar.gz"
         }
       },
-      "version": "11671"
+      "version": "12969"
     },
     "llamacpp-vulkan": {
       "artifacts": {
         "linux-arm64": [
           {
-            "sha256": "9d03bf6bbb5f5debb5901730bda5cfffa4a150bc42aa0eda48fd606a25f7de82",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-vulkan-arm64.tar.gz"
+            "sha256": "26d20d0bbfa1b2cd758107dbf92551f497f7e2247d4245daa0ac30530e594b0f",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-vulkan-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -511,8 +511,8 @@
         ],
         "linux-x64": [
           {
-            "sha256": "fb449c1564dda0cdbfcc68d46bf9929b337e41fe76d5c512877cdec62c487cf3",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-ubuntu-vulkan-x64.tar.gz"
+            "sha256": "0c2a4668bb8d1dc2cf968796620966e73faaae23dc652b279cc718fa538e3da0",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-ubuntu-vulkan-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -521,8 +521,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "53758a131e48b51b284a41cec997a89446286b90340dd30f33f7e2532d1b7195",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b11671/llama-b11671-bin-win-vulkan-x64.zip"
+            "sha256": "3fee05b4c7123a20a4a4c314b117ad87c31191565ed5baf84af90ee0766a344f",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-win-vulkan-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -530,7 +530,7 @@
           }
         ]
       },
-      "version": "11671"
+      "version": "12969"
     },
     "node": {
       "artifacts": {
@@ -576,11 +576,11 @@
     "npm": {
       "artifacts": {
         "any": {
-          "sha256": "5dbb86c71d07a1957f2e90734092dd6a58bdcd9ebc2d8d41ca1c6e6a21d364e1",
-          "url": "https://registry.npmjs.org/npm/-/npm-12.0.2.tgz"
+          "sha256": "07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c",
+          "url": "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz"
         }
       },
-      "version": "12.0.2"
+      "version": "12.2.2"
     },
     "pnpm": {
       "artifacts": {

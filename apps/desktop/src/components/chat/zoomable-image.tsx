@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
+  /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
+  buttonClassName?: string
   containerClassName?: string
   slot?: string
   /** Full-resolution source for the lightbox and download. When set, the inline
@@ -30,6 +32,7 @@ export interface ImageActionCopy {
 }
 
 export function ZoomableImage({
+  buttonClassName,
   className,
   containerClassName,
   src,
@@ -62,7 +65,10 @@ export function ZoomableImage({
       >
         <button
           aria-label={canOpen ? copy.openImage : undefined}
-          className="block max-w-full focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+          className={cn(
+            'block max-w-full focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2',
+            buttonClassName
+          )}
           disabled={!canOpen}
           onClick={() => canOpen && openTranscriptLightbox(fullSrc)}
           type="button"
@@ -171,7 +177,7 @@ export function ImageLightbox({
             </div>
           )
         }
-        className="w-auto max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] border-0 bg-transparent! shadow-none!"
+        className="w-auto max-h-[calc(100vh-5rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-12rem)] sm:max-w-[calc(100vw-12rem)]"
         // The media-lightbox shell variant. styles.css paints every
         // [data-slot='dialog-content'] with the themed elevated background +
         // --shadow-md — fine for opaque dialogs, but this shell is meant to be
@@ -196,14 +202,14 @@ export function ImageLightbox({
           const opener = globalThis.document.activeElement
           openerRef.current = opener instanceof HTMLElement ? opener : null
         }}
-        overlayClassName="bg-black/60"
+        overlayClassName="media-lightbox-overlay bg-black/60"
         showCloseButton={false}
       >
         <div className="group/lightbox relative inline-block">
           <img
             alt={alt ?? ''}
             className={cn(
-              'block max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] select-none rounded-lg object-contain shadow-2xl',
+              'block max-h-[calc(100vh-5rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-12rem)] sm:max-w-[calc(100vw-12rem)]',
               panning && 'cursor-grabbing'
             )}
             onClick={onImageClick}

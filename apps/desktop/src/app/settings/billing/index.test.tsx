@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { formatMoney } from './billing-amounts'
 import {
@@ -68,6 +69,8 @@ function renderBilling(initialEntries: string[] = ['/settings?tab=billing']) {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's Plan & credits card is covered in its own test.
+  $shellChoice.set(false)
   apiMocks.fetchBillingState.mockResolvedValue(okBilling(todayBillingState))
   apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(todaySubscriptionState))
   Object.defineProperty(window, 'hermesDesktop', {
@@ -80,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -414,6 +418,103 @@ describe('BillingSettings', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing', 'subscription'] }))
   })
 
+  it('folds the plan into a Plan row in the redesign and still undoes a scheduled downgrade', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['pending-downgrade']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.resumeSubscription.mockResolvedValue({ data: { ok: true }, ok: true })
+
+    renderBilling()
+
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.getByText(/Changes to Free on Aug 15\./)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(apiMocks.resumeSubscription).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows Back to billing in the redesign when Plans is opened from Overview and returns to Overview', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['free-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+
+    renderBilling()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'View plans' }))
+
+    expect(await screen.findByText('Current plan')).toBeTruthy()
+    const back = screen.getByRole('button', { name: 'Back to billing' })
+    fireEvent.click(back)
+
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'View plans' })).toBeTruthy()
+  })
+
+  it('omits Back to billing in the redesign when Plans is opened directly, while a scheduled downgrade still returns to Overview', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['subscriber-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.previewSubscriptionChange.mockResolvedValue({
+      data: {
+        effect: 'scheduled',
+        effective_at: '2026-08-15T00:00:00Z',
+        monthly_credits_delta: '-88',
+        ok: true,
+        target_tier_name: 'Free'
+      },
+      ok: true
+    })
+    apiMocks.scheduleSubscriptionChange.mockResolvedValue({ data: { ok: true }, ok: true })
+
+    renderBilling(['/settings?tab=billing&bview=plans'])
+
+    expect(await screen.findByText('Current plan')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Back to billing' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Downgrade' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm downgrade' }))
+
+    await waitFor(() => expect(apiMocks.scheduleSubscriptionChange).toHaveBeenCalledWith('cltier000free0000personal'))
+    expect(await screen.findByRole('heading', { name: 'Plan & credits' })).toBeTruthy()
+  })
+
+  it('locks out Back to billing in the redesign while a schedule opened from Overview is in flight', async () => {
+    $shellChoice.set(true)
+    const fixture = billingDevFixtures['subscriber-personal']
+
+    apiMocks.fetchBillingState.mockResolvedValue(fixture.billing)
+    apiMocks.fetchSubscriptionState.mockResolvedValue(fixture.subscription)
+    apiMocks.previewSubscriptionChange.mockResolvedValue({
+      data: { effect: 'scheduled', effective_at: '2026-08-15T00:00:00Z', ok: true, target_tier_name: 'Free' },
+      ok: true
+    })
+
+    let settleSchedule: (value: unknown) => void = () => {}
+    apiMocks.scheduleSubscriptionChange.mockReturnValue(
+      new Promise(resolve => {
+        settleSchedule = resolve
+      })
+    )
+
+    renderBilling()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Change plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Downgrade' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm downgrade' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Back to billing' }).hasAttribute('disabled')).toBe(true)
+    )
+
+    settleSchedule({ data: { ok: true }, ok: true })
+  })
+
   it('locks out the other downgrade tiles and Back while a schedule is in flight', async () => {
     // Current = Ultra so Free/Plus/Super are all downgrades (three tiles).
     apiMocks.fetchBillingState.mockResolvedValue(billingDevFixtures['subscriber-personal'].billing)
@@ -630,6 +731,6 @@ describe('BillingSettings', () => {
     expect(apiMocks.openExternal).not.toHaveBeenCalled()
     $freeTierSignIn.set({ status: 'closed' })
     expect(screen.queryByText('Payment method')).toBeNull()
-    expect(screen.queryByText('Usage')).toBeNull()
+    expect(screen.queryByText('Plan limits')).toBeNull()
   })
 })

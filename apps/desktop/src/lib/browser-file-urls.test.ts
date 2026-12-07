@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 

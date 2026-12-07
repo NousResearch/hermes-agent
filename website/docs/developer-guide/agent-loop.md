@@ -140,7 +140,7 @@ When the model returns tool calls:
 for each tool_call in response.tool_calls:
     1. Resolve handler from tools/registry.py
     2. Fire pre_tool_call plugin hook
-    3. Check if dangerous command (tools/approval.py)
+    3. Check if dangerous command (approval/gate.py)
        - If dangerous: invoke approval_callback, wait for user
     4. Execute handler with args + task_id
     5. Fire post_tool_call plugin hook
@@ -182,7 +182,7 @@ These tools modify agent state directly and return synthetic tool results withou
 The agent tracks iterations via `IterationBudget`:
 
 - Default: 500 iterations (configurable via `agent.max_turns`)
-- Each agent gets its own budget. Subagents get independent budgets capped at `delegation.max_iterations` (default 50) — total iterations across parent + subagents can exceed the parent's cap
+- Each agent gets its own budget. Subagents get independent budgets from `delegation.max_iterations`, parsed by the same `resolve_turn_limit` as `agent.max_turns` (default unlimited; a positive integer caps) — total iterations across parent + subagents can exceed the parent's cap
 - At 100%, the agent stops and returns a summary of work done
 
 ### Fallback Model
@@ -215,7 +215,7 @@ The fallback system also covers auxiliary tasks independently — vision, compre
 ### Session Persistence
 
 After each turn:
-- Messages are saved to the session store (SQLite via `hermes_state.py`)
+- Messages are saved to the session store (SQLite through the storage interface in `persistence/`)
 - Memory changes are flushed to `MEMORY.md` / `USER.md`
 - The session can be resumed later via `/resume` or `hermes chat --resume`
 
@@ -232,7 +232,7 @@ After each turn:
 | `agent/context_compressor.py` | Default engine — lossy summarization algorithm |
 | `agent/prompt_caching.py` | Anthropic prompt caching markers and cache metrics |
 | `agent/auxiliary_client.py` | Auxiliary LLM client for side tasks (vision, summarization) |
-| `model_tools.py` | Tool schema collection, `handle_function_call()` dispatch |
+| `tools/schemas.py`, `tools/calls.py` | Tool schema collection, `handle_function_call()` dispatch |
 
 ## Related Docs
 

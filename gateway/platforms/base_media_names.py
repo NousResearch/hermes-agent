@@ -9,31 +9,37 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
 
-MAX_DOCUMENT_NAME = 80
+from gateway.platforms.event import clean_attachment_filename
+
+# The caller adds the 17-byte doc_<uuid12>_ prefix.
+_MAX_DOCUMENT_NAME_BYTES = 79
+_WINDOWS_FORBIDDEN = str.maketrans({ch: "_" for ch in '<>:"|?*'})
 
 
 def safe_cache_extension(ext: str) -> str:
-    """Last alphanumeric suffix of ``ext`` (max 10 chars), dot-prefixed; ``""`` when there is none."""
-    tail = str(ext).strip().rsplit(".", 1)[-1]
-    alnum = "".join(ch for ch in tail if ch.isalnum())[:10]
+    """Return the final suffix with up to ten ASCII alphanumeric characters."""
+    tail = ext.strip().rsplit(".", 1)[-1]
+    alnum = "".join(ch for ch in tail if ch.isascii() and ch.isalnum())[:10]
     return f".{alnum}" if alnum else ""
 
 
 def capped_document_name(filename: str) -> str:
-    """``filename`` reduced to one path component, bounded in length, and openable on Windows."""
-    name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
-    if not name or name in {".", ".."}:
-        name = "document"
-    if len(name) > MAX_DOCUMENT_NAME:
-        stem, dot, suffix = name.rpartition(".")
-        if not dot or len(suffix) > 10:
-            stem, suffix = name, ""
-        else:
-            suffix = f".{suffix}"
-        digest = hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:12]
-        name = f"{stem[:60]}_{digest}{suffix}"
-    if os.name == "nt":  # ``:`` turns the name into an alternate data stream open() cannot read
-        name = name.replace(":", "_")
-    return name
+    """Return one filename component with room for the random cache prefix."""
+    name = clean_attachment_filename(filename).encode("utf-8", "ignore").decode("utf-8")
+    if os.name == "nt":
+        # A colon would open an NTFS alternate stream instead of a regular file.
+        name = name.translate(_WINDOWS_FORBIDDEN).rstrip(" .")
+    name = name or "document"
+    encoded = name.encode("utf-8")
+    if len(encoded) <= _MAX_DOCUMENT_NAME_BYTES:
+        return name
+
+    stem, dot, extension = name.rpartition(".")
+    if not stem or not dot or len(extension.encode("utf-8")) > 10:
+        stem, dot, extension = name, "", ""
+    digest = hashlib.sha256(encoded).hexdigest()[:12]
+    ending = f"_{digest}{dot}{extension}"
+    budget = _MAX_DOCUMENT_NAME_BYTES - len(ending.encode("utf-8"))
+    short_stem = stem.encode("utf-8")[:budget].decode("utf-8", "ignore")
+    return f"{short_stem}{ending}"

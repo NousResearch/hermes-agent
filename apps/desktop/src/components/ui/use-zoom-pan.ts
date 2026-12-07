@@ -181,7 +181,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
   // hijacks wheel events when the lightbox/dialog is closed. The handler's
   // `fittedRef.current = false` is not an atom-mirror — a one-way gesture flag
   // marking the view as manually zoomed.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     if (!node || !enabled) {
       return

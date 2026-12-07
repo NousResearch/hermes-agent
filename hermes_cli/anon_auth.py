@@ -215,6 +215,19 @@ def free_inference_active(state: Any = None) -> bool:
     return is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
 
 
+def own_trial_active(profile_only: bool = False) -> bool:
+    """:func:`free_inference_active` for readiness checks. ``profile_only`` reads this profile's own
+    auth.json only: a named profile must not look ready on the default profile's trial
+    (``current_nous_state`` falls back to the root store)."""
+    if not profile_only:
+        return free_inference_active()
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+    try:
+        return free_inference_active(_provider_state_in(_load_auth_store(), "nous") or {})
+    except OSError:  # unreadable store: ``_load_auth_store`` already logged it
+        return False
+
+
 def trial_model() -> str:
     """The last rung of model resolution, below every model the user named (``model.default``, a cron
     or task pin): ``nous/welcome`` while the welcome trial carries inference, else ''. Never written to
@@ -448,13 +461,13 @@ def exchange_anon_jwt(
 def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) -> None:
     """Write a fresh exchange result into a guest state in place: an inference token (token, expiry,
     routing) into the state itself, a connectors-only one into ``connectors_token`` beside it."""
-    from hermes_cli.auth_nous import _validate_nous_inference_url_from_network
+    from hermes_cli.auth_nous import _nous_jwt_deadline, _validate_nous_inference_url_from_network
     access_token = exchanged["access_token"]
     claims = _decode_jwt_claims(access_token)
     now = datetime.now(UTC)
-    exp = claims.get("exp")
-    if isinstance(exp, (int, float)):
-        expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+    deadline = _nous_jwt_deadline(claims, now.isoformat())
+    if deadline is not None:
+        expires_at = datetime.fromtimestamp(deadline, tz=UTC)
     else:
         expires_at = now + timedelta(seconds=int(exchanged.get("expires_in") or 900))
     if is_connectors_only(access_token):
@@ -621,7 +634,9 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
        that differs from the profile's, the profile adopts it (a stale guest never outlives a
-       sibling profile's sign-in, and never overwrites it).
+       sibling profile's sign-in, and never overwrites it). A shared guest never replaces a
+       profile's account, signed in or awaiting re-login: the store keeps a guest beside an
+       account's renewals, and adopting it would drop the user to the free tier unannounced.
     2. Otherwise the profile's own identity stands.
     3. Nothing anywhere: mint, persisting the credential before exchanging it.
     """
@@ -637,7 +652,8 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
         profile_state = _load_provider_state(auth_store, "nous")
         with _nous_shared_store_lock(timeout_seconds=max(timeout_seconds, 5.0)):
             shared = _read_shared_nous_state()
-            if shared and _shared_identity_key(shared) != _shared_identity_key(profile_state):
+            account_kept = profile_state and not is_guest_state(profile_state) and is_guest_state(shared)
+            if shared and not account_kept and _shared_identity_key(shared) != _shared_identity_key(profile_state):
                 state = {k: v for k, v in shared.items() if k != _SHARED_RENEWAL_KEY}  # another account's tokens
                 _store_provider_state(auth_store, "nous", state, set_active=not is_guest_state(state))
                 _save_auth_store(auth_store)
@@ -1029,11 +1045,15 @@ def _account_state_from_token(
 ) -> dict[str, Any]:
     """The ``providers.nous`` shape for the signed-in account (same fields the device-code login writes)."""
     from hermes_cli.auth import PROVIDER_REGISTRY, _coerce_ttl_seconds, _optional_base_url, _tls_state_from_verify
-    from hermes_cli.auth_nous import _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, refresh_nous_oauth_from_state
+    from hermes_cli.auth_nous import (
+        _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, _validate_nous_inference_url_from_network,
+        nous_refresh_expires_at, refresh_nous_oauth_from_state)
     now = datetime.now(UTC)
     ttl = _coerce_ttl_seconds(token_data.get("expires_in", 0))
+    # The token response is network input and this URL receives the account bearer: same allowlist
+    # as the device-code login and refresh; a refused value falls back to the registry default.
     inference_url = (
-        _optional_base_url(token_data.get("inference_base_url"))
+        _validate_nous_inference_url_from_network(_optional_base_url(token_data.get("inference_base_url")))
         or PROVIDER_REGISTRY["nous"].inference_base_url.rstrip("/"))
     state = {
         "portal_base_url": portal_base_url, "inference_base_url": inference_url,
@@ -1041,6 +1061,9 @@ def _account_state_from_token(
         "token_type": token_data.get("token_type", "Bearer"),
         "access_token": token_data["access_token"], "refresh_token": token_data.get("refresh_token"),
         "obtained_at": now.isoformat(), "expires_at": _iso_after(now, ttl), "expires_in": ttl,
+        # A device-code approval starts a new grant: its own clock, never moved by a refresh (#135518).
+        "grant_obtained_at": now.isoformat(),
+        "refresh_expires_at": nous_refresh_expires_at(token_data, now),
         "tls": _tls_state_from_verify(verify), **_NOUS_EMPTY_AGENT_KEY_FIELDS}
     state = refresh_nous_oauth_from_state(state, timeout_seconds=timeout_seconds, force_refresh=False)
     state["auth_method"] = UPGRADED_AUTH_METHOD
@@ -1142,6 +1165,7 @@ from hermes_cli.anon_sign_in import (
     Waiting,
     _default_persist_guard,
     format_wait_line,
+    holds_signed_in_account,
     run_sign_in,
 )
 from hermes_cli.anon_sign_in_cli import (

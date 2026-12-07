@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import Field
 
+from hermes_cli.profile_provision import ProfileCreateReceipt
+
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionParams, SubagentStatus
 from .config_free_tier_control import ModelOptionProvider
@@ -202,6 +204,11 @@ class ProfilesCreateParams(ProfileParams):
     provider: str | None = None
     share_auth: bool | str | None = None
     mirror_credentials: bool | str | None = None
+    # ``hermes profile create`` through the gateway: ``--clone`` (copy the caller's profile),
+    # ``--sync-imports``, and ``report`` (return the receipt the CLI prints).
+    clone_config: bool | str | None = None
+    sync_imports: bool | str | None = None
+    report: bool | str | None = None
 
 
 class ProfileMirrored(Result):
@@ -222,6 +229,8 @@ class ProfilesCreateResult(Result):
     model_set: bool = False
     mirrored: ProfileMirrored
     warnings: list[str] = []  # best-effort steps that did not fully apply (create still succeeded)
+    # With ``report``: what ``hermes profile create`` prints. One definition, shared with the CLI that reads it.
+    receipt: ProfileCreateReceipt | None = None
 
 
 method("profiles.create", params=ProfilesCreateParams, result=ProfilesCreateResult,
@@ -358,11 +367,12 @@ method("profiles.get_asset", params=ProfilesGetAssetParams, result=ProfilesGetAs
 # ── onboarding (methods_onboarding) ───────────────────────────────────────────────────────────
 
 
-class OnboardingStateParams(Params):
+class OnboardingStateParams(ProfileParams):
     """``assume_fresh``: the unpackaged desktop's ``--fresh-install`` launch; the backend treats this
     machine as one that never used Hermes. Packaged builds never send it."""
 
     assume_fresh: bool = False
+    sessionless: bool = False
 
 
 class OnboardingRunStateResult(Result):
@@ -376,18 +386,23 @@ class OnboardingRunStateResult(Result):
     eligible: bool
     session_id: str | None = None
     run_id: str | None = None
+    step: Literal["preferences", "model"] = "preferences"
+    started: bool = False
 
 
 method("onboarding.state", params=OnboardingStateParams, result=OnboardingRunStateResult,
        doc="Whether desktop first-run onboarding is due, and the chat in progress; reads the root profile's config.")
 
 
-class OnboardingSetRunParams(Params):
+class OnboardingSetRunParams(ProfileParams):
     """``mark_profile_offered`` also latches ``onboarding.seen.profile_build_offered`` in the root config,
     so the first chat after onboarding gets the plain intro instead of the profile offer."""
 
     run: bool
     mark_profile_offered: bool = False
+    sessionless: bool = False
+    step: Literal["preferences", "model"] | None = None
+    restart: bool = False
 
 
 method("onboarding.set_run", params=OnboardingSetRunParams, result=OnboardingRunStateResult,
@@ -679,7 +694,7 @@ class SubagentSnapshot(Result):
 
 
 class FailedDelegation(Result):
-    """``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation."""
+    """``agent.subagents.background.failed_delegations_for_session`` row: one failed task of an async delegation."""
 
     delegation_id: str
     task_index: int = 0
@@ -701,10 +716,20 @@ method("subagent.list", params=SessionParams, result=SubagentListResult,
        doc="Live children owned by this session (other sessions' children never leak).")
 
 
+class SubagentRosterTask(Result):
+    """One live top-level child on ``subagent.roster`` (sidebar hover/focus popover)."""
+
+    subagent_id: str
+    goal: str
+    status: SubagentStatus
+    started_at: float
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
     background: int = 0
+    tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):

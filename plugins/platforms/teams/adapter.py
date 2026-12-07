@@ -48,10 +48,23 @@ def _probe_teams_sdk_available() -> bool:
 
 TEAMS_SDK_AVAILABLE = _probe_teams_sdk_available()
 # SDK symbols stay None until check_teams_requirements() binds them (via _SDK_IMPORTS below).
-ClientOptions = App = ActivityContext = MessageActivity = ConversationReference = None  # type: ignore[assignment,misc]
-TypingActivityInput = AdaptiveCardInvokeActivity = AdaptiveCardActionCardResponse = None  # type: ignore[assignment,misc]
-AdaptiveCardActionMessageResponse = AdaptiveCardInvokeResponse = InvokeResponse = None  # type: ignore[assignment,misc]
-HttpRequest = HttpResponse = HttpRouteHandler = AdaptiveCard = ExecuteAction = TextBlock = None  # type: ignore[assignment,misc]
+ClientOptions: Any = None
+App: Any = None
+ActivityContext: Any = None
+MessageActivity: Any = None
+ConversationReference: Any = None
+TypingActivityInput: Any = None
+AdaptiveCardInvokeActivity: Any = None
+AdaptiveCardActionCardResponse: Any = None
+AdaptiveCardActionMessageResponse: Any = None
+AdaptiveCardInvokeResponse: Any = None
+InvokeResponse: Any = None
+HttpRequest: Any = None
+HttpResponse: Any = None
+HttpRouteHandler: Any = None
+AdaptiveCard: Any = None
+ExecuteAction: Any = None
+TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
@@ -64,7 +77,7 @@ from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     coerce_port, extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
-    seed_extra_from_env as _seed_extra_from_env, send_error
+    request_never_left, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 
 logger = logging.getLogger(__name__)
@@ -199,7 +212,8 @@ async def _standalone_send(
     extra = getattr(pconfig, "extra", {}) or {}
     client_id, client_secret, tenant_id = _credentials(pconfig)
     if not (client_id and client_secret and tenant_id):
-        return send_error("Teams standalone send: TEAMS_CLIENT_ID, TEAMS_CLIENT_SECRET, and TEAMS_TENANT_ID are all required")
+        return send_error("Teams standalone send: TEAMS_CLIENT_ID, TEAMS_CLIENT_SECRET, and TEAMS_TENANT_ID are all required",
+                          nothing_sent=True)
     raw_service_url = extra.get("service_url") or _get_scoped_secret("TEAMS_SERVICE_URL", "") or _DEFAULT_TEAMS_SERVICE_URL
     service_url = _validate_teams_service_url(raw_service_url)
     for failed, error in (
@@ -210,7 +224,7 @@ async def _standalone_send(
         (not _TEAMS_CONV_ID_RE.match(tenant_id), "TEAMS_TENANT_ID contains characters outside the expected set"),
         (not AIOHTTP_AVAILABLE, "aiohttp not installed")):
         if failed:
-            return send_error(f"Teams standalone send: {error}")
+            return send_error(f"Teams standalone send: {error}", nothing_sent=True)
     token_url, token_form = _bf_token_request(tenant_id, client_id, client_secret)
     activities_url = f"{service_url}v3/conversations/{chat_id}/activities"
     try:
@@ -224,11 +238,12 @@ async def _standalone_send(
             ) as token_resp:
                 if token_resp.status >= 400:
                     body = await token_resp.text()
-                    return send_error(f"Teams standalone send: token request failed ({token_resp.status}): {body[:300]}")
+                    return send_error(f"Teams standalone send: token request failed ({token_resp.status}): {body[:300]}",
+                                      nothing_sent=True)  # the activity was never posted
                 token_payload = await token_resp.json()
             access_token = token_payload.get("access_token")
             if not access_token:
-                return send_error("Teams standalone send: token response missing access_token")
+                return send_error("Teams standalone send: token response missing access_token", nothing_sent=True)
             async with session.post(
                 activities_url, json={"type": "message", "text": message, "textFormat": "markdown"},
                 headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
@@ -243,7 +258,8 @@ async def _standalone_send(
         raise
     except Exception as e:
         logger.debug("Teams standalone send raised", exc_info=not (shown := describe_proxy_error(e, env_proxy_for_redaction(token_url, activities_url, trust_env=gateway_trust_env()))))
-        return send_error(f"Teams standalone send failed: {shown or e}")  # the text may echo the proxy URL
+        # the text may echo the proxy URL
+        return send_error(f"Teams standalone send failed: {shown or e}", nothing_sent=request_never_left(e))
 
 
 # SDK module → names rebound into this module's globals by check_teams_requirements().
@@ -279,11 +295,12 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     if original is None:
         yield
         return
-    _dotenv.load_dotenv = lambda *args, **kwargs: False  # type: ignore[assignment]
+    dotenv_mod: Any = _dotenv
+    dotenv_mod.load_dotenv = lambda *args, **kwargs: False
     try:
         yield
     finally:
-        _dotenv.load_dotenv = original  # type: ignore[assignment]
+        dotenv_mod.load_dotenv = original
 
 
 def check_teams_requirements() -> bool:
@@ -357,7 +374,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # Kept on the instance: ``platforms.teams.extra.*`` keys are read after construction too.
         self._extra: dict[str, Any] = config.extra or {}
         self._client_id, self._client_secret, self._tenant_id = _credentials(config)
-        # (token, expiry monotonic ts) for connector attachment auth; refreshed under
+        # (token, suspend-inclusive expiry ts) for connector attachment auth; refreshed under
         # _bf_token_lock so concurrent attachments can't stampede the STS.
         self._bf_token_cache: Optional[tuple] = None
         self._bf_token_lock: Optional[asyncio.Lock] = None
@@ -453,29 +470,33 @@ class TeamsAdapter(BasePlatformAdapter):
         """Bot Framework bearer token (client credentials), cached until ~5 min before expiry; connector
         attachments are NOT pre-authenticated, unlike SharePoint downloadUrls. The lock is created lazily
         because ``asyncio.Lock()`` in __init__ may bind the wrong loop."""
-        import time
+        from hermes_time import deadline_clock
         import httpx
         if self._bf_token_lock is None:
             self._bf_token_lock = asyncio.Lock()
         async with self._bf_token_lock:
             cached = self._bf_token_cache
-            if cached and cached[1] > time.monotonic() + 300:
+            if cached and cached[1] > deadline_clock() + 300:
                 return cached[0]
             if not (self._client_id and self._client_secret and self._tenant_id):
                 raise ValueError("Missing TEAMS_CLIENT_ID/SECRET/TENANT_ID for attachment auth")
             token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
+            # expires_in counts from the request, so a suspend mid-request spends the lifetime.
+            started = deadline_clock()
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(token_url, data=token_form)
                 resp.raise_for_status()
                 payload = resp.json()
-            expires_in = float(payload.get("expires_in", 3600) or 3600)
-            self._bf_token_cache = (payload["access_token"], time.monotonic() + expires_in)
+            expires_at = started + float(payload.get("expires_in", 3600) or 3600)
+            if deadline_clock() >= expires_at:
+                raise ValueError("Bot Framework token expired while it was being requested")
+            self._bf_token_cache = (payload["access_token"], expires_at)
             return self._bf_token_cache[0]
 
     async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:
         """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token;
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
-        from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
@@ -528,7 +549,12 @@ class TeamsAdapter(BasePlatformAdapter):
             user_name=getattr(from_account, "name", None) or "",
             guild_id=getattr(conv, "tenant_id", None) or self._tenant_id,
             message_id=msg_id)
-        media: list = [m for m in [await self._cache_attachment(a) for a in getattr(activity, "attachments", None) or []] if m]
+        # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
+        # permits it. The message still dispatches so the runner applies denial/pairing.
+        attachments = getattr(activity, "attachments", None) or []
+        if attachments and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
+            attachments = []
+        media: list = [m for m in [await self._cache_attachment(a) for a in attachments] if m]
         media_kinds = [kind for _, _, kind in media]  # media items are (path, media_type, kind)
         msg_type = next((t for kind, t in _MEDIA_KIND_PRECEDENCE if kind in media_kinds), MessageType.TEXT)
         await self.handle_message(MessageEvent(
@@ -610,6 +636,8 @@ class TeamsAdapter(BasePlatformAdapter):
 
     async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
         """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+        if self._app is None:
+            raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
         if conv_ref:
             result = await self._app.activity_sender.send(activity, conv_ref)
@@ -636,7 +664,7 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _on_card_action(
         self, ctx: ActivityContext[AdaptiveCardInvokeActivity]
     ) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
-        from tools.approval import has_blocking_approval, resolve_gateway_approval_card
+        from approval.gate import has_blocking_approval, resolve_gateway_approval_card
 
         data = ctx.activity.value.action.data or {}
         hermes_action = data.get("hermes_action", "")

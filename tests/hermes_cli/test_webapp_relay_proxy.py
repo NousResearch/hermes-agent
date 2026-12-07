@@ -21,6 +21,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from hermes_cli import webapp_relay_target
 from hermes_cli.web_routers import webapp_relay_proxy
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
 from tests.waiting import wait_until
@@ -98,6 +99,58 @@ def test_a_saved_connection_is_reached_with_its_saved_credential_and_never_the_b
     for header in ("cookie", "authorization", "x-forwarded-for", "origin", "referer"):
         assert header not in sent, header
     assert "set-cookie" not in reached.headers
+
+
+def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):
+    """``X-Hermes-Background: 1`` is the Webapp's roster marking a read no user asked for. The relay
+    answers ``machine_asleep`` instead of waking a sleeping Cloud machine for it; every other request
+    is relayed, the marker stripped; and this gateway's own routes ignore it (served as on main)."""
+    from hermes_cli.cloud_agents import passes
+
+    def asleep(_entry, background=False):
+        if background:
+            raise passes.MachineAsleep('"Other" is asleep; it wakes when you open it.')
+
+    monkeypatch.setattr(passes, "check_dialable", asleep)
+    marked = {"X-Hermes-Background": "1"}
+    skipped = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles", headers=marked)
+    assert skipped.status_code == 409 and skipped.json()["error"] == "machine_asleep"
+    assert not webapp.seen.get("requests")  # nothing reached the sleeping machine
+    reached = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert reached.status_code == 200, reached.text
+    assert "x-hermes-background" not in webapp.seen["requests"][-1]
+    own = webapp.browser.get("/api/status", headers=marked)
+    assert own.status_code == 200 and set(own.json()) == set(webapp.browser.get("/api/status").json())
+
+
+@pytest.mark.parametrize("reason", ["insufficient_scope", "portal_signin_required", "org_selection_required"])
+def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_again(webapp, monkeypatch, reason):
+    """The portal refusing this install's Nous login a machine pass (no Cloud scope, an expired
+    login, no team) is answered promptly and typed with its cause, never sent on and never a
+    generic reconnect."""
+    from hermes_cli.cloud_agents import passes
+
+    def refused(_entry, background=False):
+        raise passes.PassRefused("Refused", reason)
+
+    monkeypatch.setattr(passes, "check_dialable", refused)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/status")
+    assert answer.status_code == 409
+    assert (answer.json()["error"], answer.json()["reason"]) == ("cloud_signin_required", reason)
+    assert not webapp.seen.get("requests")
+
+
+def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
+    """When the remote rejects a cached pass with 401 and the forced re-mint is refused for scope,
+    the relay answers ``409 cloud_signin_required`` instead of generic ``relay_reconnect``."""
+    async def resolve(_state, connection_id, *, rejected=None, background=False):
+        if rejected is not None:
+            raise webapp_relay_target.SignInRequired("Insufficient scope")
+        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale-pass"})
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
 
 
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):

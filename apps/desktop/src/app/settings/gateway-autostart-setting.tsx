@@ -99,6 +99,26 @@ export function GatewayAutostartSetting() {
     }
   }, [bridge, bumpRevision, copy.loadFailed])
 
+  const reconcile = useCallback(
+    async (version: number) => {
+      if (!bridge) {
+        return
+      }
+
+      try {
+        const next = await bridge.get()
+
+        if (revision.current === version) {
+          setStatus(next)
+          setLoadFailed(false)
+        }
+      } catch {
+        // Best-effort reconciliation after a failed save: keep the rollback and original error toast.
+      }
+    },
+    [bridge]
+  )
+
   useEffect(() => {
     if (!bridge || !local) {
       return
@@ -128,7 +148,7 @@ export function GatewayAutostartSetting() {
     }
 
     const previous = status
-    const version = ++revision.current
+    const version = bumpRevision()
     setSaving(true)
     setStatus({ ...status, enabled, installed: enabled ? true : status.installed })
 
@@ -141,6 +161,7 @@ export function GatewayAutostartSetting() {
     } catch (error) {
       if (revision.current === version) {
         setStatus(previous)
+        void reconcile(version)
       }
 
       notifyError(error, copy.saveFailed)

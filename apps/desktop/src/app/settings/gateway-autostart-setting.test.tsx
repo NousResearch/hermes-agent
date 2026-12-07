@@ -181,3 +181,85 @@ test('a temporary status failure offers Retry instead of locking the switch', as
   expect(toggle.hasAttribute('disabled')).toBe(false)
   expect(screen.queryByRole('button', { name: en.settings.screenshot.retry })).toBeNull()
 })
+
+test('reconciles the switch when set fails after the change already landed', async () => {
+  const { api } = bridge(status())
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+
+  api.set.mockRejectedValueOnce(new Error('hermes gateway service-status timed out after 20000ms'))
+  api.get.mockResolvedValueOnce(status({ installed: true, enabled: true, choice: 'install' }))
+
+  await act(async () => {
+    fireEvent.click(toggle)
+  })
+
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.any(Error), copy.saveFailed))
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  expect(api.get).toHaveBeenCalledTimes(2)
+  expect(errors).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: en.settings.screenshot.retry })).toBeNull()
+})
+
+test('keeps the rolled-back state without Retry or a second toast when reconciliation also fails', async () => {
+  const { api } = bridge(status())
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+
+  api.set.mockRejectedValueOnce(new Error('systemd is not running'))
+  api.get.mockRejectedValueOnce(new Error('hermes gateway service-status timed out after 20000ms'))
+
+  await act(async () => {
+    fireEvent.click(toggle)
+  })
+
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.any(Error), copy.saveFailed))
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+  await act(async () => undefined)
+
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(toggle.hasAttribute('disabled')).toBe(false)
+  expect(errors).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: en.settings.screenshot.retry })).toBeNull()
+})
+
+test('ignores a stale reconciliation read that resolves after a newer onChanged update', async () => {
+  const { api, listeners } = bridge(status())
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+
+  let resolveReconcile!: (next: GatewayServiceStatus) => void
+  api.set.mockRejectedValueOnce(new Error('hermes gateway service-status timed out after 20000ms'))
+  api.get.mockImplementationOnce(
+    () =>
+      new Promise<GatewayServiceStatus>(resolve => {
+        resolveReconcile = resolve
+      })
+  )
+
+  await act(async () => {
+    fireEvent.click(toggle)
+  })
+
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.any(Error), copy.saveFailed))
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+
+  act(() => {
+    listeners.forEach(listener => listener(status({ installed: true, enabled: true, choice: 'install' })))
+  })
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+
+  await act(async () => {
+    resolveReconcile(status({ installed: false, enabled: false, choice: null }))
+  })
+
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  expect(errors).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('button', { name: en.settings.screenshot.retry })).toBeNull()
+})

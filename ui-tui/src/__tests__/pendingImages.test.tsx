@@ -141,6 +141,30 @@ it('a submit-time clear does not detach: those images ride along with the turn',
   expect(h.detachPaths()).toEqual([])
 })
 
+it('drops only the newest image and leaves the typed draft alone', async () => {
+  const h = mount()
+  await settle()
+  await h.attach(['/a.png', '/b.png'])
+  await settle()
+  h.composer.actions.setInput(`${h.composer.state.input} look at these`)
+  await settle()
+
+  expect(h.composer.actions.dropLastImage()).toBe(true)
+  await settle()
+
+  expect(h.composer.state.input).toBe('[[ Image 1 ]] look at these')
+  expect(h.composer.refs.tokensRef.current.map(token => token.path)).toEqual(['/a.png'])
+  expect(h.detachPaths()).toEqual(['/b.png'])
+
+  expect(h.composer.actions.dropLastImage()).toBe(true)
+  await settle()
+
+  expect(h.composer.state.input).toBe('look at these')
+  expect(h.detachPaths()).toEqual(['/b.png', '/a.png'])
+
+  expect(h.composer.actions.dropLastImage()).toBe(false)
+})
+
 const twoImages = ['/a.png', '/b.png']
 
 /** `/images` works from the images the submitted draft carried; no backend lookup needed. */

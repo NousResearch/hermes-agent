@@ -63,7 +63,7 @@ function mount(queueEditIdx: null | number) {
     useInputHandlers({
       actions: { countPrompts: () => 2, openBacktrack, sys: vi.fn() },
       composer: {
-        actions: { clearIn, discardDraft },
+        actions: { clearIn, discardDraft, dropLastImage: vi.fn(() => false) },
         refs: {},
         state: { completions: [], input: '', inputBuf: [], queueEditIdx, tokens: [] }
       },

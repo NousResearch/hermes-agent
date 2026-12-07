@@ -329,12 +329,21 @@ delegation:
           model: claude-opus-5
           reasoning_effort: high
           service_tier: fast            # optional; refused at spawn if this route has no fast tier
+        - name: scout
+          description: Read-only reconnaissance; give it one question about the repo.
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          instructions: |               # optional: standing instructions for every task on this route
+            Never create, edit or delete files. Answer with path:line anchors, not whole files.
+          toolsets: [file, web]         # optional: narrows the child's tools (never adds one)
       default: fast                     # optional: option for tasks that set none
     profile_routes:                     # read when backend: profile_routes
       profiles:
         - name: coder
           description: Writes and refactors code; runs tests.
 ```
+
+A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task.
 
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or profile name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 

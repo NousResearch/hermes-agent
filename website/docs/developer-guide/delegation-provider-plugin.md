@@ -123,8 +123,18 @@ A route is a dict with any of:
   session database (it is the parent's work) and it keeps the parent's toolset. Other route keys are
   ignored on a profile route.
 - `label`: short text identifying the route (an option title, a profile name).
+- `instructions`: the route's standing instructions, added to the child's system prompt for every task
+  on that route (what to focus on, what to produce, how to report back). The task's goal and context
+  still arrive as its first user turn. Children on one route share one system prompt, so siblings keep
+  reading each other's prompt cache.
+- `toolsets`: a non-empty list of toolset names that **narrows** the child's tools. Core intersects it
+  with the parent's toolsets, so a route can take tools away and never add one; a list that leaves the
+  child no tool (every listed toolset is missing from or disabled on the parent) refuses that task alone,
+  like any other route refusal. The parent's MCP toolsets stay unless
+  `delegation.inherit_mcp_toolsets: false` (the same rule as any narrowed child). A malformed
+  `instructions` or `toolsets` value refuses the task rather than running it uncapped.
 
-Unknown keys are dropped. On a profile route, `service_tier` and `reasoning_effort` are ignored too.
+Unknown keys are dropped. On a profile route, `service_tier`, `reasoning_effort`, `instructions` and `toolsets` are ignored too (the profile's own `SOUL.md` and toolset config decide them).
 
 A non-profile route without `fallback_providers` of its own gets `delegation.fallback_providers`; return
 `"fallback_providers": []` to disable fallback for a route. A profile route keeps its profile's chain.

@@ -120,3 +120,43 @@ describe('SessionRelay close codes (4513 / 4514)', () => {
     expect(client.connectionState).toBe('closed')
   })
 })
+
+describe('JsonRpcGatewayClient.connect synchronous socketFactory failure (#162473)', () => {
+  it('transitions to error instead of wedging in connecting so a later dial to a new port opens', async () => {
+    const dialedUrls: string[] = []
+    let openedSocket!: StuckSocket
+
+    const client = new JsonRpcGatewayClient({
+      connectTimeoutMs: 1000,
+      heartbeatDeadlineMs: 0,
+      heartbeatIntervalMs: 0,
+      socketFactory: url => {
+        dialedUrls.push(url)
+
+        if (!new URL(url).searchParams.get('ticket')) {
+          throw new Error('Native gateway requires a fresh private ticket')
+        }
+
+        openedSocket = new StuckSocket()
+
+        return openedSocket as unknown as WebSocket
+      }
+    })
+
+    await expect(client.connect('ws://127.0.0.1:41001/api/ws?native_dial=unminted')).rejects.toThrow(
+      'Native gateway requires a fresh private ticket'
+    )
+    expect(client.connectionState).toBe('error')
+
+    const nextDial = client.connect('ws://127.0.0.1:41002/api/ws?native_dial=nonce-2&ticket=fresh-2')
+    expect(dialedUrls).toEqual([
+      'ws://127.0.0.1:41001/api/ws?native_dial=unminted',
+      'ws://127.0.0.1:41002/api/ws?native_dial=nonce-2&ticket=fresh-2'
+    ])
+    openedSocket.readyState = 1
+    openedSocket.dispatchEvent(new Event('open'))
+    await nextDial
+    expect(client.connectionState).toBe('open')
+    client.close()
+  })
+})

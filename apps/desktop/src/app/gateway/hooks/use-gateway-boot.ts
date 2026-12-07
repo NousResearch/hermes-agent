@@ -127,6 +127,7 @@ import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway
 import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
+import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { redialMovedProfile } from './redial-moved-profile'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -546,14 +547,11 @@ export function useGatewayBoot({
 
         const budget = cloudPrimary.primaryAttemptClock(source)
 
-        const conn = await withTimeout(
-          primaryConnection?.registryScoped && primaryConnection.connectionId
-            ? (desktop.getConnectionFor?.({
-                connectionId: primaryConnection.connectionId,
-                profile: primaryConnection.profile,
-                ...userWakeOpts(source)
-              }) ?? Promise.reject(new Error('Registry gateway connection is unavailable')))
-            : desktop.getConnection(primaryConnection?.profile, userWakeOpts(source)),
+        const fetchPrimaryConnection = () =>
+          fetchPrimaryRouteConnection(desktop, primaryConnection, userWakeOpts(source))
+
+        let conn = await withTimeout(
+          fetchPrimaryConnection(),
           budget(),
           'Timed out reconnecting to Hermes backend'
         )
@@ -566,7 +564,7 @@ export function useGatewayBoot({
         }
 
         recordPrimaryConnection(conn)
-        const dialRevision = primaryRouteRevision
+        let dialRevision = primaryRouteRevision
 
         // Only publish the primary descriptor when the primary is active.
         // Otherwise a background-profile view would inherit the primary's
@@ -591,6 +589,28 @@ export function useGatewayBoot({
 
         // Same fence after the mint: an apply that landed while the ticket was
         // in flight owns the socket, and its socket may already have dropped.
+        if (cancelled || dialRevision !== primaryRouteRevision) {
+          return
+        }
+
+        // A restarted local canonical gateway listens on a new loopback port:
+        // minting above re-ensured main's descriptor, so re-read and publish it
+        // when the minted origin moved (#162473).
+        conn = await syncMovedPrimaryConnection({
+          budget,
+          conn,
+          fetchPrimaryConnection,
+          isCurrent: () => !cancelled && dialRevision === primaryRouteRevision,
+          onRefreshed: refreshed => {
+            recordPrimaryConnection(refreshed)
+            dialRevision = primaryRouteRevision
+            if (isActivePrimary()) {
+              publish(refreshed)
+            }
+          },
+          wsUrl
+        })
+
         if (cancelled || dialRevision !== primaryRouteRevision) {
           return
         }

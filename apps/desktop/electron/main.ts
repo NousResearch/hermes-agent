@@ -11331,7 +11331,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     // on "session expired" until a full restart, defeating reconnect, the
     // "Sign out & sign in" reload, and the wake-recovery revalidate path.
     // A supervisor-owned respawn never latches (see the predicate).
-    if (shouldLatchBackendStartFailure({ attemptedRemote })) {
+    if (shouldLatchBackendStartFailure({ attemptedRemote, canonicalReattach: getFirstRunSetupGate().wasLocalGatewayReady() })) {
       backendStartFailure = error instanceof Error ? error : new Error(message)
     }
 

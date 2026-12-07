@@ -54,12 +54,33 @@ KANBAN_SHOW_SCHEMA = _schema(
         "It also carries the title and recent events. Use this to (re)orient yourself before "
         "starting work, especially on retries. The response includes a "
         "pre-formatted ``worker_context`` string suitable for inclusion "
-        "verbatim in your reasoning. Outside a dispatcher-spawned worker "
+        "verbatim in your reasoning; it carries the newest comments' text, "
+        "so ``comments`` lists only their id, author and time, and "
+        "``comments_omitted`` counts older ones; ``runs`` holds the newest attempts "
+        "with long fields capped and ``runs_omitted`` counts older ones. "
+        "On a long-lived card the full view can be 100+ KB. For a status check "
+        "(status, block kind, current run, latest comments/runs/events) or when "
+        "resuming from your own handoff notes, pass compact=true instead: it "
+        "leaves out worker_context and the body and returns only the newest few "
+        "items, each list with an *_omitted count and a note on how to read more. "
+        "Outside a dispatcher-spawned worker "
         "there is no default task: a bare call returns a pointer to "
         "``kanban_list`` instead of task state."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+        "include_all_comments": _prop("boolean", "Return every comment with its full, untruncated body; omitted by default."),
+        "compact": {**_prop("boolean", (
+            "Status view: no worker_context or body; only the newest `limit` "
+            "comments (with text), runs and events.")), "default": False},
+        "limit": {**_prop("integer", (
+            "How many of the newest comments, runs and events to return. Without "
+            "it, compact returns 5 of each and the full view its usual caps.")),
+            "minimum": 1, "maximum": 50},
+        "comments_after": _prop("integer", (
+            "Return the full text of the comments whose id is greater than this "
+            "(oldest first, up to `limit`); `next_comments_after` continues. Use it "
+            "to read one known comment or everything since the last one you saw.")),
     },
     [],
 )

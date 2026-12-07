@@ -572,7 +572,7 @@ class GatewayPlatformReconcileMixin:
         """Blocking. Under multiplex, runs inside the primary profile's runtime scope so ``check_fn``
         sees that profile's ``get_hermes_home()`` and secrets at boot and on reconcile alike."""
         home = self._primary_platform_home()
-        if self._multiplex_on():
+        if self._multiplex_on():  # ty: ignore[missing-attribute]
             from gateway.run import _profile_runtime_scope
             with _profile_runtime_scope(home):
                 return platform_build_print(platform, platform_config, home)

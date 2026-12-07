@@ -73,7 +73,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { AGENT_DIALOG_CLASS, agentDialogStyle, FieldHint, labeled } from './dialog-parts'
+import { AGENT_DIALOG_CLASS, FieldHint, labeled } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
@@ -1103,7 +1103,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }}
       open={open}
     >
-      <DialogContent className={AGENT_DIALOG_CLASS} style={agentDialogStyle(advanced)}>
+      <DialogContent className={AGENT_DIALOG_CLASS}>
         <DialogHeader>
           <DialogTitle>{b.bot.newTitle}</DialogTitle>
           <DialogDescription>{b.editor.newDescription}</DialogDescription>

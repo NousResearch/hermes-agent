@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+/**
+ * Edit Profile and New Agent are fixed-width dialogs. The native CSS resize
+ * grip (and the resizable Capabilities viewport inside Edit Profile) is gone:
+ * dragging it was laggy, and the dialog used to jump sideways when Advanced
+ * expanded. These tests pin the replacement contract — no resize affordance,
+ * one shared width, unchanged when Advanced opens.
+ */
+
+import type * as HermesSdk from '@hermes/plugin-sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import { registerPluginLocales } from '@/i18n/plugin-i18n'
+import { $imagenAvailable } from '@/plugins/hermes-bots/avatar-image'
+import { CreateAgentDialog } from '@/plugins/hermes-bots/create-dialog'
+import { AGENT_DIALOG_CLASS, CapabilitiesFrame } from '@/plugins/hermes-bots/dialog-parts'
+import { EditProfileDialog } from '@/plugins/hermes-bots/edit-profile-dialog'
+import { BOTS_LOCALES } from '@/plugins/hermes-bots/i18n'
+import { translateBotsIn } from '@/plugins/hermes-bots/i18n-test-helper'
+import type * as ProfileConfig from '@/plugins/hermes-bots/profile-config'
+
+// The real advanced editor dials a bot socket and paints model pickers; this
+// test is about the DIALOG's shell, so a marker keeps Advanced cheap and makes
+// the open state unambiguous.
+vi.mock('./profile-config', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileConfig>()),
+  AdvancedProfileConfig: () => <div data-testid="advanced-config" />
+}))
+
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof HermesSdk>()
+
+  return {
+    ...sdk,
+    host: {
+      ...sdk.host,
+      connections: vi.fn(async () => []),
+      request: vi.fn(async () => ({ skills: [], toolsets: [], mcp_servers: [] }))
+    }
+  }
+})
+
+let dispose: (() => void) | undefined
+
+function mount(children: React.ReactNode) {
+  dispose = registerPluginLocales('hermes-bots', BOTS_LOCALES)
+
+  return render(
+    <I18nProvider configClient={null} initialLocale="zh">
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        {children}
+      </QueryClientProvider>
+    </I18nProvider>
+  )
+}
+
+function dialogContent() {
+  const content = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')
+
+  if (!content) {
+    throw new Error('dialog content not rendered')
+  }
+
+  return content
+}
+
+function expectNoResizeAffordance(content: HTMLElement) {
+  // The native grip is a CSS `resize` property; the old frame additionally
+  // carried a `resize-y` class. Neither may survive.
+  expect(content.style.resize).toBe('')
+  expect(content.className).not.toMatch(/\bresize(-[xy])?\b/)
+  expect(content.querySelector('[class*="resize-"]')).toBeNull()
+  expect(content.querySelector('[style*="resize"]')).toBeNull()
+}
+
+function expectSharedWidth(content: HTMLElement) {
+  expect(content.className).toContain(AGENT_DIALOG_CLASS)
+  // Generous fixed width, capped by a 2rem viewport gutter on narrow screens.
+  expect(AGENT_DIALOG_CLASS).toContain('48rem')
+  expect(AGENT_DIALOG_CLASS).toContain('calc(100vw_-_2rem)')
+}
+
+const editBot = { connectionId: 'local', name: 'fixture-bot' } as const
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = () => undefined
+  $imagenAvailable.set(false)
+})
+
+afterEach(() => {
+  cleanup()
+  dispose?.()
+})
+
+describe('Edit Profile dialog sizing', () => {
+  it('renders at the shared width with no drag/resize handle', () => {
+    mount(<EditProfileDialog bot={editBot} onClose={() => undefined} open />)
+
+    expectNoResizeAffordance(dialogContent())
+    expectSharedWidth(dialogContent())
+  })
+
+  it('keeps the exact same width when Advanced expands', async () => {
+    mount(<EditProfileDialog bot={editBot} onClose={() => undefined} open />)
+    const zh = translateBotsIn('zh')
+    const content = dialogContent()
+    const widthBefore = content.className
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh('bot.advancedHint') }))
+    })
+
+    expect(screen.getByTestId('advanced-config')).toBeTruthy()
+    expect(dialogContent().className).toBe(widthBefore)
+    expectSharedWidth(dialogContent())
+    expectNoResizeAffordance(dialogContent())
+  })
+})
+
+describe('New Agent dialog sizing', () => {
+  it('renders at the shared width with no drag/resize handle', () => {
+    mount(<CreateAgentDialog onClose={() => undefined} open roster={[{ connectionId: 'local', name: 'default' }]} />)
+
+    expectNoResizeAffordance(dialogContent())
+    expectSharedWidth(dialogContent())
+  })
+
+  it('keeps the exact same width when Advanced expands', async () => {
+    mount(<CreateAgentDialog onClose={() => undefined} open roster={[{ connectionId: 'local', name: 'default' }]} />)
+    const zh = translateBotsIn('zh')
+    const content = dialogContent()
+    const widthBefore = content.className
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh('bot.advanced') }))
+    })
+
+    expect(await screen.findByText(zh('editor.cloneFrom'))).toBeTruthy()
+    expect(dialogContent().className).toBe(widthBefore)
+    expectSharedWidth(dialogContent())
+    expectNoResizeAffordance(dialogContent())
+  })
+})
+
+describe('embedded Capabilities frame', () => {
+  it('scrolls at a fixed height instead of offering a resize grip', () => {
+    render(
+      <CapabilitiesFrame>
+        <div>capabilities</div>
+      </CapabilitiesFrame>
+    )
+
+    const frame = screen.getByText('capabilities').parentElement
+
+    expect(frame).toBeTruthy()
+    expect(frame!.className).not.toMatch(/\bresize(-[xy])?\b/)
+    expect(frame!.style.resize).toBe('')
+    // jsdom drops `min()` values from the CSSOM; the raw attribute still shows
+    // the fixed min-height, and the absence of `resize` is the real contract.
+    expect(frame!.getAttribute('style')).toContain('min-height: 360px')
+  })
+})

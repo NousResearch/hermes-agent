@@ -722,8 +722,8 @@ Under **Settings → Gateways → Saved connections**, the registry manages a na
 Side-by-side routing is live: each registered gateway dials its own backends and sockets on demand (keyed per connection + profile), the plugin SDK exposes the union agent roster (`host.agents()` / `host.ensureAgent()`), and **Update all instances** on the Gateways page dispatches `hermes update` to every eligible gateway at once — Hermes Cloud entries are skipped (the platform updates them), and each instance reports its own result.
 
 
-:::info The remote backend is a running `hermes serve` process
-"Remote backend" means a **`hermes serve`** server running on the remote machine — that is the process the desktop app connects to. Nothing in this section works unless that backend is actually up and reachable. The desktop app does not start it for you; you (or a `systemd` service) keep `hermes serve` running on the remote host, and the app attaches to it. If you also use messaging channels (Telegram, Discord, etc.), the **gateway** is a *separate* long-running process you start independently — see the note after the setup steps.
+:::info The remote backend is the running Hermes gateway
+"Remote backend" means the **Hermes gateway** running on the remote machine with the Webapp listener enabled (`hermes webapp --host 0.0.0.0 --no-open`, default port `9120`). The desktop app does not start a remote gateway for you; keep it running under `systemd`, `launchd`, or Docker (`hermes gateway install`), and the app attaches to it. Legacy standalone `hermes serve` processes (port `9119`, deprecated) use the same sign-in settings if you are still migrating off them.
 :::
 
 The connection has two halves: on the backend you protect it with an **auth provider**, and in the app you enter the backend's URL and sign in. Binding the backend to a non-loopback address automatically engages its auth gate, and the provider you configure is what lets the desktop app through.
@@ -762,7 +762,7 @@ There are two ways in, both under **Settings → Gateways**.
 **Add a saved connection** — **Saved connections → Add connection**, then choose **Remote gateway**:
 
 1. Enter a unique **Name** and the **Gateway URL**, such as
-   `http://<backend-host>:9119` (reverse-proxy path prefixes such as `/hermes`
+   `http://<backend-host>:9120` (reverse-proxy path prefixes such as `/hermes`
    work).
 2. Under **Authentication**, choose **Session token** (the default) or **Sign in**.
    These are the only two controls; the form has no username or password fields.

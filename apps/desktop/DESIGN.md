@@ -1312,6 +1312,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
 | `--portal-device-dot` | `0.375rem` | ″ | Device row (HADESK-435): a 6px dot, the name, the folded count, a reserved 88px status slot, New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and 36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. |
+| `--portal-device-heading-gap` | `0.25rem` | ″ | `(max-width: 639.98px)`: `0.125rem`. |
 | `--portal-device-status-slot` | `5.5rem` | ″ | `(hover: none), (pointer: coarse)`: `1.75rem`. |
 | `--portal-device-menu-width` | `18.75rem` | ″ |  |
 | `--portal-device-menu-radius` | `var(--portal-sidebar-popover-radius)` | ″ |  |

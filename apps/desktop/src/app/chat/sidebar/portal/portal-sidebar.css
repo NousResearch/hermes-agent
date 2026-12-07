@@ -1074,7 +1074,7 @@ button.portal-section-title:hover {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.25rem;
+  gap: var(--portal-device-heading-gap);
   border-radius: var(--portal-sidebar-row-radius);
   padding-inline-end: 0;
 }
@@ -2155,10 +2155,6 @@ button.portal-section-title:hover {
 
   .portal-sidebar-head [data-slot='portal-sidebar-head-actions'] {
     margin-inline-start: auto;
-  }
-
-  .portal-sidebar [data-slot='gateway-heading'] {
-    gap: 0.125rem;
   }
 
   .portal-agent-sessions .portal-session-meta {

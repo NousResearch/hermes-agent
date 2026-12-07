@@ -43,3 +43,8 @@ def test_terminal_diagnostic_lines_mask_numeric_credentials_but_source_lines_sta
         assert str(SECRET) not in redact_terminal_output(line, "python app.py", force=True)
     kept = "ValueError: {'max_tokens': 4096, 'port': 8080}\nconfig = {'api_key': 918273645546372819}"
     assert redact_terminal_output(kept, "python app.py", force=True) == kept
+
+
+def test_structured_masks_int_too_long_for_text_without_raising():
+    out = redact_structured({"api_key": 10**5000, "count": 10**5000, "port": 8080})
+    assert out == {"api_key": "***", "count": "***", "port": 8080}

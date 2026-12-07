@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
+from agent.token_density import note_response_density
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
@@ -205,6 +206,7 @@ def check_api_response(
         api_duration=api_duration, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts,
     )
+    note_response_density(agent, response, api_messages)
     compression_attempts = _usage_outcome.compression_attempts
     if _usage_outcome.rearmed:
         _preflight_compression_blocked = False

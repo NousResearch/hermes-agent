@@ -373,6 +373,21 @@ recomputes `threshold_tokens × target_ratio` (102,400 tokens at 512K × 0.20).
 These are tail-selection budgets, not strict limits on the entire compacted context:
 protected messages, boundary alignment, summaries, and anchors can add tokens.
 
+The budgets are counted with the rough estimator (~4 characters per token), but the window is
+counted by the server's tokenizer, and a local model's tokenizer can be about twice as dense
+(Qwen). So the compressor keeps the latest measured **server token density**
+(`agent/token_density.py`): the server's own prompt count for a request, from a response's
+`usage.prompt_tokens` or the count an overflow error quotes (llama.cpp
+`request (N tokens) exceeds…`, vLLM `(N in the messages, …)`, Anthropic `prompt is too long: N
+tokens`, OpenAI, SGLang, Gemini), divided by the rough estimate of that same request. The tail
+budget is divided by that ratio, so a compaction keeps the tail it intends in the server's tokens
+instead of twice that, which left a 65K local session at the window after every compaction,
+overflowing and auto-resetting on "cannot compress further" (#62605). The ratio is floored at 1
+(an estimate that overcounts never grows the tail), a gap past 3x is ignored (that is content the
+estimator cannot see, such as image pricing or a provider-side prompt, not tokenizer density), and
+it is cleared with the rest of the per-model and per-session usage state (model switch, `/new`,
+session end).
+
 The lowered trigger is a durable ceiling on the compressor, so window corrections for the
 same model (a provider-reported limit, a grown local window) keep it. Whenever the main
 runtime changes — `/model`, fallback activation, or the restore back to the primary — the

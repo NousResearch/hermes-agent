@@ -2136,7 +2136,8 @@ class ContextCompressor(
             if self.context_length > 0:
                 budget = min(budget, int(self.context_length * TAIL_MAX_CONTEXT_FRACTION))
             self._tail_token_budget = max(1, budget)
-        return self._tail_token_budget
+        # The tail is walked in rough tokens: against a denser server tokenizer keep its share of the real window.
+        return max(1, int(self._tail_token_budget / self.server_token_ratio))
 
     @tail_token_budget.setter
     def tail_token_budget(self, value: int) -> None:
@@ -2156,22 +2157,14 @@ class ContextCompressor(
         """Clear all per-session compaction state at a real session boundary.
         Session end (CLI exit, gateway expiry, id rotation) — NOT /new or /reset. Every per-session
         flag/counter can contaminate the next live session (suppressed compression, stale cooldowns,
-        misleading warnings), so the whole surface is reset here.
-
-        Session end (CLI exit, gateway expiry, session-id rotation) goes through this method rather than
-        ``on_session_reset()`` (/new, /reset). The original fix (#38788) only cleared ``_previous_summary``,
-        but the same cross-session contamination risk applies to every per-session variable that
-        ``on_session_reset()`` clears: stale ``_ineffective_compression_count`` can suppress compression in
-        a subsequent live session; ``_summary_failure_cooldown_until`` can block summary generation;
-        ``_last_compress_aborted`` can make callers think compression is still aborted;
-        ``_last_aux_model_failure_*`` can surface stale error warnings; ``_last_summary_dropped_count`` /
-        ``_last_summary_fallback_used`` can produce misleading user warnings.
+        misleading warnings), so the whole surface is reset here (#38788 cleared only ``_previous_summary``).
         """
         self._reset_session_compaction_state()
 
     def _reset_real_usage_pairing(self) -> None:
-        """Forget the real-usage state read by real_usage_pending()."""
+        """Forget the real-usage state read by real_usage_pending() and the measured token density."""
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
+        self.server_token_ratio = 1.0
         self.awaiting_real_usage_after_compression = self._provider_omits_usage = False
 
     def _reset_session_compaction_state(self) -> None:
@@ -2588,6 +2581,8 @@ class ContextCompressor(
 
     # When the MINIMUM_CONTEXT_LENGTH floor binds on a small window, trigger near the top instead.
     _MIN_CTX_TRIGGER_RATIO = 0.85
+    # Server tokens per rough-estimator token, measured per request (agent/token_density.py).
+    server_token_ratio = 1.0
 
     # Anti-thrash recovery: after this long blocked, allow ONE probe (counters drop to 1 strike).
     # Anti-thrash recovery window (#14694): once the ineffective breaker trips, automatic

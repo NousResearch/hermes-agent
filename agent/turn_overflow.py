@@ -27,6 +27,7 @@ from agent.model_metadata import (
     parse_available_output_tokens_from_error,
 )
 from agent.process_transport import is_local_server
+from agent.token_density import note_server_token_count, server_prompt_tokens
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_retry_state import TurnRetryState
 
@@ -357,6 +358,16 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     return None
 
 
+def _calibrated_request_tokens(st: _Recovery, error_msg: str) -> int:
+    """The rejected request's rough size, after teaching the compressor how the server counts it: the
+    count the error quotes against the estimate of the same request sizes this pass's tail (#62605)."""
+    estimated = st.request_tokens()
+    measured = server_prompt_tokens(error_msg)
+    if measured:
+        note_server_token_count(st.agent.context_compressor, measured, estimated)
+    return estimated
+
+
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
     """Context-length error. Two shapes: "prompt too long" = INPUT overflows the window
     (shrink context_length + compress); "max_tokens too large" = input fits but
@@ -430,7 +441,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         tokens=st.approx_tokens, attempt=st.compression_attempts, cap=st.max_compression_attempts,
     ))
 
-    deferred, shrank, new_tokens = st.compress_scored_by_tokens(st.request_tokens(), fail_on_timeout=True)
+    deferred, shrank, new_tokens = st.compress_scored_by_tokens(_calibrated_request_tokens(st, error_msg), fail_on_timeout=True)
     if deferred is not None:
         return deferred
     st.approx_tokens = new_tokens
@@ -442,7 +453,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         _retry.restart_with_compressed_messages = True
         return st.done("break")
 
-    # Can't compress further and already at minimum tier.
+    # Can't compress further and already at minimum tier. Report the size in the server's tokens.
+    new_tokens = round(new_tokens * getattr(agent.context_compressor, "server_token_ratio", 1.0))
     return st.fail_turn(
         site_copy("context_overflow", model=agent.model),
         notices=(

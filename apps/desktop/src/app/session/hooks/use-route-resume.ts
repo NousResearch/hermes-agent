@@ -106,18 +106,30 @@ function isRoutedSessionAlreadyActive(
   )
 }
 
+function isPendingResumeRequest(
+  sessionResumeRequest: SessionResumeRequest | null,
+  routedSessionId: string | null,
+  handledSequence: number
+): boolean {
+  return Boolean(
+    routedSessionId &&
+      sessionResumeRequest?.sessionId === routedSessionId &&
+      sessionResumeRequest.sequence > handledSequence
+  )
+}
+
 function syncRoutedBrowserUrl(
   currentView: string,
   routedSessionId: string | null,
   sessionResumeRequest: SessionResumeRequest | null,
-  routeOwner: SessionProfileRoute | null
+  routeOwner: SessionProfileRoute | null,
+  explicitlyRequested: boolean
 ): void {
   if (currentView !== 'chat' || !routedSessionId) {
     return
   }
 
-  const urlOwner =
-    (sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined) ?? routeOwner
+  const urlOwner = (explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ?? routeOwner
 
   if (urlOwner) {
     clearStaleBrowserProfileSearch(urlOwner)
@@ -134,7 +146,7 @@ function dispatchRouteResume(
   explicitlyRequested: boolean
 ): void {
   const ownerRoute =
-    (sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined) ??
+    (explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ??
     secondaryWindowOwnerRoute() ??
     routeOwner ??
     relayedWindowOwnerRoute() ??
@@ -252,11 +264,16 @@ export function useRouteResume({
     // already open is not mistaken for "became open" and does not double-resume with the
     // pathname-driven initial resume below.
     const gatewayBecameOpen = seenGatewayStateRef.current && !wasGatewayOpenRef.current && gatewayOpen
+    const explicitlyRequested = isPendingResumeRequest(
+      sessionResumeRequest,
+      routedSessionId,
+      handledResumeRequestRef.current
+    )
     lastPathnameRef.current = locationPathname
     lastRouteOwnerKeyRef.current = currentRouteOwnerKey
     seenGatewayStateRef.current = true
     wasGatewayOpenRef.current = gatewayOpen
-    syncRoutedBrowserUrl(currentView, routedSessionId, sessionResumeRequest, currentRouteOwner)
+    syncRoutedBrowserUrl(currentView, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
 
     if (currentView !== 'chat' || !gatewayOpen) {
       return
@@ -272,10 +289,6 @@ export function useRouteResume({
         cachedRuntime,
         activeSessionIdRef.current
       )
-
-      const explicitlyRequested =
-        sessionResumeRequest?.sessionId === routedSessionId &&
-        sessionResumeRequest.sequence > handledResumeRequestRef.current
 
       // Self-heal a desynced view: the route points at a session that isn't the
       // loaded one. A create/stream race can leave selected/active null while
@@ -323,7 +336,7 @@ export function useRouteResume({
       // a dead id ("session not found"). An explicit plugin reselect similarly
       // bypasses the warm-id skip when the focused transcript disappeared.
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
-        if (explicitlyRequested) {
+        if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
         }
 

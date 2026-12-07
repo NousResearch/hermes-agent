@@ -236,7 +236,7 @@ it('HADESK-439: keeps the active remote connection as owner when apiRequestScope
   } as never)
   $apiRequestScope.set({ connectionId: 'remote-1', profile: 'default' })
 
-  const { result } = renderHook(() => useSimplifiedAgents([]))
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
   expect(result.current.owner).toBe('remote-1')
   expect(result.current.agents.map(a => a.connectionId)).toEqual(['remote-1'])
 
@@ -246,6 +246,7 @@ it('HADESK-439: keeps the active remote connection as owner when apiRequestScope
 
   expect(result.current.owner).toBe('remote-1')
   expect(result.current.agents.map(a => a.connectionId)).toEqual(['remote-1'])
+  unmount()
 })
 
 it('HADESK-439: merges local profiles with roster local agents even before owner resolves from null', () => {
@@ -265,8 +266,32 @@ it('HADESK-439: merges local profiles with roster local agents even before owner
   } as unknown as NonNullable<typeof $fleetRoster.value>)
   $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
 
-  const { result } = renderHook(() => useSimplifiedAgents([]))
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents).toHaveLength(1)
   expect(result.current.agents[0].connectionId).toBe('local')
+  unmount()
+})
+
+it('HADESK-439: preserves distinct listed rows when a roster alias targets the same backend profile', () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $fleetRoster.set({
+    agents: [
+      {
+        connectionId: 'local',
+        connectionKind: 'local',
+        connectionLabel: 'This device',
+        handle: 'research',
+        profile: 'research',
+        targetProfile: 'default'
+      }
+    ],
+    sources: [{ connectionId: 'local', kind: 'local', label: 'This device', reachable: true }]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+
+  const { result, unmount } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.map(a => a.profile)).toEqual(['default', 'research'])
+  unmount()
 })

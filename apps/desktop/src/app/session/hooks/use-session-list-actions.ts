@@ -278,6 +278,29 @@ function shouldRaiseSessionsLoading(snapshot: RefreshSnapshot): boolean {
   return ($sessions.get().length === 0 && !snapshot.live) || snapshot.painted
 }
 
+/** Whether a hard failure or retryable scan error should surface the Retry
+ *  banner: any refresh over an empty list (including a previously settled empty
+ *  list) or over provisional cache-painted rows must still offer Retry, whereas
+ *  failures over already-populated live rows leave those rows undisturbed. */
+function shouldOfferEmptyListRetry(showLoading: boolean): boolean {
+  return showLoading || $sessions.get().length === 0
+}
+
+/** Arm the sidebar's loading/error flags before a refresh leaves. */
+function beginRefreshLoadingUi(showLoading: boolean, surfaceEmptyError: boolean, shouldPublish: () => boolean): void {
+  if (!shouldPublish()) {
+    return
+  }
+
+  if (surfaceEmptyError) {
+    setSessionsLoadError(false)
+  }
+
+  if (showLoading) {
+    setSessionsLoading(true)
+  }
+}
+
 /** Cache-painted failure surface: a provisional list must still surface a hard
  *  failure instead of silently keeping stale rows. */
 function noteSnapshotFailure(owns: boolean, showLoading: boolean, snapshot: RefreshSnapshot): void {
@@ -597,11 +620,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // A cache-painted page is provisional: until a live page lands, a hard
       // failure still needs the retry surface, hence the painted arm.
       const showLoading = shouldRaiseSessionsLoading(snapshot)
-
-      if (showLoading && shouldPublish()) {
-        setSessionsLoadError(false)
-        setSessionsLoading(true)
-      }
+      const surfaceEmptyError = shouldOfferEmptyListRetry(showLoading)
+      beginRefreshLoadingUi(showLoading, surfaceEmptyError, shouldPublish)
 
       const owns = () =>
         shouldPublish() &&
@@ -687,7 +707,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setCorruptSessionStores(result.storage)
           setSessionsLoadError(
             shouldSurfaceSessionsLoadError({
-              loading: showLoading,
+              loading: surfaceEmptyError,
               recentsErrors,
               recentsSessions: recents.sessions,
               scopedRetry,
@@ -866,7 +886,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setMessagingTruncated(prev => (messagingErrors?.length ? prev : messagingCapped))
         }
       } catch (error) {
-        noteSnapshotFailure(owns(), showLoading, snapshot)
+        noteSnapshotFailure(owns(), surfaceEmptyError, snapshot)
 
         throw error
       } finally {

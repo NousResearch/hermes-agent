@@ -1509,4 +1509,47 @@ describe('Portal sidebar', () => {
       $sessionsLoading.set(false)
     }
   })
+
+  it('HADESK-439: never renders session skeletons beneath search results while the unarchived pool is empty and loading', async () => {
+    $sessions.set([])
+    $cronSessions.set([])
+    $messagingSessions.set([])
+    $sessionsLoading.set(true)
+    const apiSpy = vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        {
+          last_active: 1000,
+          message_count: 2,
+          profile: 'default',
+          session_id: 'search-hit-1',
+          source: 'desktop',
+          started_at: 900,
+          title: 'Search match'
+        }
+      ]
+    })
+
+    try {
+      const view = mount()
+      searchFor('Search match')
+      await waitFor(() => expect(screen.getAllByText('Search match').length).toBeGreaterThan(0))
+      expect(view.container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0)
+    } finally {
+      apiSpy.mockRestore()
+      $sessionsLoading.set(false)
+    }
+  })
+
+  it('HADESK-439: clicking an untagged pin re-expands a collapsed local device heading under canonical key', () => {
+    const view = mount()
+    const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
+
+    // Collapse the local device heading (writes canonical ["gateway","local"]: false).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
+    expect(heading()?.getAttribute('data-open')).toBe('false')
+
+    // Clicking the untagged pinned chat must re-expand the local device heading.
+    fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
+    expect(heading()?.getAttribute('data-open')).toBe('true')
+  })
 })

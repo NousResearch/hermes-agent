@@ -14,7 +14,7 @@ import threading
 from typing import Optional
 
 from tools.terminal_tool import _qualify_task_key, _resolve_container_alias
-from tools.user_device.routes import DeviceRoute, set_env_route
+from tools.user_device.routes import DeviceRoute, route_for_env_key, set_env_route
 
 _lock = threading.Lock()
 _turn_routes: dict[str, DeviceRoute] = {}
@@ -55,3 +55,8 @@ def device_env_key(route: DeviceRoute, task_id: str) -> str:
 
 def register_env_route(env_task_id: str, route: DeviceRoute) -> None:
     set_env_route(_qualify_task_key(env_task_id), route)
+
+
+def env_route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
+    """The route of a device task key (the task id a ``device="user"`` call runs under), else None."""
+    return route_for_env_key(_qualify_task_key(task_id)) if task_id else None

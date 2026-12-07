@@ -65,6 +65,7 @@ _DESCRIBE: dict[str, Callable[[dict], tuple[str, str]]] = {
     "patch": _patch_call,
     "search_files": lambda a: (f"Search {a.get('path') or '.'} for {a.get('pattern') or ''}",
                                json.dumps(a, ensure_ascii=False)),
+    "computer_use": lambda a: (f"Use your screen: {a.get('action') or ''}", json.dumps(a, ensure_ascii=False)),
 }
 
 

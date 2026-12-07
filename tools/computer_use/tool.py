@@ -24,6 +24,7 @@ from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.cua_backend_device import device_backend, device_task_for
 
 logger = logging.getLogger(__name__)
 
@@ -182,23 +183,24 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     except Exception as e:
         on_error(e)
 
-def _scoped_sid(session_id: str) -> str:
+def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     """Cache key for one Hermes session's backend. Outside a served-profile scope it is the bare id
     (legacy keys byte-identical); under a multiplexed turn the routed profile's home key is appended
     so two profiles that share a session id (or a DISPLAY) never share one cua-driver (#110032).
     Every cache path — lookup, install, release — goes through this, so release finds what lookup made."""
     from hermes_constants import get_hermes_home_override, hermes_home_key
-    sid = str(session_id or "")
+    sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "") -> ComputerUseBackend:
-    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id)
+def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
             if (cached := _backends.get(sid)) is None:
-                backend = _new_backend(permission_mode)
+                # device="user": the user's computer's driver, through its device environment
+                backend = device_backend(device_task, permission_mode) if device_task else _new_backend(permission_mode)
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
                 return _install_backend(sid, backend, permission_mode)
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
@@ -211,7 +213,7 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "") -> Generator[ComputerUseBackend, None, None]:
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -220,9 +222,9 @@ def _backend_for_call(session_id: str = "") -> Generator[ComputerUseBackend, Non
     """
     from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
 
-    sid = _scoped_sid(session_id)
+    sid = _scoped_sid(session_id, device_task)
     while True:
-        backend = _get_backend(session_id=session_id)
+        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
         with _backend_lock:
             if _backends.get(sid) is not backend:
                 continue
@@ -247,13 +249,18 @@ def release_computer_use_session(session_id: str) -> bool:
     grants are not touched here: they live in the shared store and die with ``approval.gate.clear_session``."""
     sid = _scoped_sid(session_id)
     _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
+    # The session's backends on the user's computer (``#<device task>`` keys) go with it.
+    head, _, scope = sid.partition("@")
     with _backend_lock:
-        backend, call_lock = _detach_locked(sid)
-    if backend is None:
-        return False
-    _stop_backend(backend, call_lock,
-                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
-    return True
+        keys = [key for key in _backends if key == sid or (
+            key.partition("@")[0].startswith(f"{head}#") and key.partition("@")[2] == scope)]
+        detached = list(map(_detach_locked, keys))
+    for backend, call_lock in detached:
+        if backend is None:
+            continue
+        _stop_backend(backend, call_lock,
+                      lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
+    return any(backend is not None for backend, _ in detached)
 
 @atexit.register
 def _shutdown_backend_atexit() -> None:
@@ -303,7 +310,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id))
+        backend = call.enter_context(_backend_for_call(session_id, device_task_for(kwargs.get("task_id"))))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "

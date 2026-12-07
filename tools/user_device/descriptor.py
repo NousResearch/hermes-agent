@@ -36,8 +36,11 @@ def device_fingerprint(descriptor: Optional[Mapping[str, Any]]) -> str:
 
 
 def device_tool_names(descriptor: Optional[Mapping[str, Any]]) -> tuple[str, ...]:
-    """The tools a ``device`` parameter is offered on for *descriptor* (none without a device)."""
-    return DEVICE_TOOL_NAMES if descriptor else ()
+    """The tools a ``device`` parameter is offered on for *descriptor* (none without a device);
+    ``computer_use`` only when the app found cua-driver on that computer."""
+    if not descriptor:
+        return ()
+    return (*DEVICE_TOOL_NAMES, "computer_use") if descriptor.get("computer_use") else DEVICE_TOOL_NAMES
 
 
 @contextlib.contextmanager

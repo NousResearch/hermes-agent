@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.platforms.base import ssrf_redirect_guard
+from plugins.platforms.slack.adapter_file_urls import is_slack_file_url
 
 
 def _ensure_slack_mock():
@@ -162,6 +163,17 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
     ("https://slack.com/files-pri/T1-F1/..;/..;/intl/en-gb/api/auth.test", False),
     ("https://api.slack.com/scim/v2/Users", False),
     ("https://files.slack.com/report.pdf", False),
+    # unquote() and urlsplit() under a file root: %-encoded dots, and a ";" hiding the rest.
+    ("https://slack.com/files-pri/T1-F1/%2e%2e/%2e%2e/api/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1;\\..\\..\\api\\auth.test", False),
+    # A bare or ";"-prefixed root reaches Slack's web app, not the file service.
+    ("https://slack.com/files-pri", False),
+    ("https://files.slack.com/files-tmb/", False),
+    ("https://slack.com/;/files-pri/T1-F1/x.png", False),
+    # A file path is not enough: the host must still be Slack's, over https.
+    ("https://evil.example.com/files-pri/T0123-F0456/image.png", False),
+    ("https://files.slack.com.evil.example.com/files-pri/T0123-F0456/image.png", False),
+    ("http://files.slack.com/files-pri/T0123-F0456/image.png", False),
     ("https://files.slack.com/files-pri/T0123-F0456/api.pdf", True),
     ("https://files.slack.com/files-pri/T0123-F0456/download/report.pdf", True),
     ("https://files-origin.slack.com/files-pri/T0123-F0456/image.png", True),
@@ -169,7 +181,7 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
 ])
 def test_cdn_allowlist_refuses_web_api_paths(url, allowed):
     """The bot token goes to Slack file paths only, never to a Web API method (centaur#2164)."""
-    assert SlackAdapter._is_slack_cdn_url(url) is allowed
+    assert is_slack_file_url(url) is allowed
 
 
 # ---------------------------------------------------------------------------

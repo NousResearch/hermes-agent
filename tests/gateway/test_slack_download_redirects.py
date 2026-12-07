@@ -72,8 +72,11 @@ def test_enterprise_grid_redirect_retains_bearer(adapter, install_transport, sta
 
 
 @pytest.mark.parametrize("target", [
-    "https://evil.example.com/file", "https://files.slack.com.evil.example.com/file",
-    "http://files-origin.slack.com/file", "https://169.254.169.254/latest/meta-data/",
+    # A Slack file path on each, so only the host/scheme check can refuse them.
+    "https://evil.example.com/files-pri/TSECOND-F123/image.png",
+    "https://files.slack.com.evil.example.com/files-pri/TSECOND-F123/image.png",
+    "http://files-origin.slack.com/files-pri/TSECOND-F123/image.png",
+    "https://169.254.169.254/latest/meta-data/",
 ])
 def test_redirect_refuses_untrusted_target(adapter, install_transport, target):
     requests = []
@@ -116,7 +119,8 @@ def test_every_redirect_checks_cdn_allowlist(adapter, install_transport):
     def serve(request):
         requests.append(request)
         assert request.url.host in {"files.slack.com", "files-origin.slack.com"}
-        target = ORIGIN if str(request.url) == START else "https://evil.example.com/file"
+        target = (ORIGIN if str(request.url) == START
+                  else "https://evil.example.com/files-pri/TSECOND-F123/image.png")
         return httpx.Response(302, headers={"location": target})
 
     install_transport(serve)

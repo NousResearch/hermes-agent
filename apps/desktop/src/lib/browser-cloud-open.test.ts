@@ -6,11 +6,11 @@ import type { HermesApiRequest } from '@/global'
 import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
 import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 
-import { offerNousSignIn, reachCloudMachine } from './browser-cloud-open'
+import { reachCloudMachine } from './browser-cloud-open'
 import { createBrowserSavedConnections } from './browser-saved-connections'
 import type { BrowserBootstrap } from './browser-transport'
 import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
-import { onCloudSignInRefused } from './cloud-signin-refusal'
+import { listenForCloudSignIn, offerNousSignIn } from './cloud-signin'
 
 const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
 
@@ -26,7 +26,7 @@ const ROWS = {
 let unsubscribe: () => void = () => undefined
 
 beforeEach(() => {
-  unsubscribe = onCloudSignInRefused(offerNousSignIn)
+  unsubscribe = listenForCloudSignIn()
 })
 
 afterEach(() => {
@@ -150,3 +150,28 @@ it('stops the open on this page’s own expired sign-in instead of dialing on', 
   await relays.gateways()
   await expect(reachCloudMachine(relays, 'owl')).rejects.toBeInstanceOf(BrowserReauthRequiredError)
 })
+
+// Desktop's main process raises the same refusal (the relay's body as its message; an IPC rejection
+// keeps only the message): the user sees the identical prompt, never the remote-gateway OAuth text.
+it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required'])(
+  'shows Desktop’s %s refusal as the very prompt the Webapp shows for it',
+  async reason => {
+    const { relays } = relaysAnswering(() => Promise.resolve(refused(reason)))
+    await relays.gateways()
+    const webapp = await browserApi(relays.bootstrapFor('owl'), { path: '/api/status' }).catch((e: unknown) => e)
+    notifyError(webapp, 'Chat unavailable')
+    const webappPrompt = $notifications.get().map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+    clearNotifications()
+
+    const body = JSON.stringify({ error: 'cloud_signin_required', connection_id: 'owl', detail: 'refused', reason })
+    notifyError(new Error(`Error invoking remote method 'hermes:connection:for': Error: 409: ${body}`), 'Chat unavailable')
+    const desktopPrompt = $notifications.get().map(({ action, id, kind, message, title }) => ({ id, kind, message, title, label: action?.label }))
+
+    expect(desktopPrompt).toEqual(webappPrompt)
+    expect(desktopPrompt).toEqual([expect.objectContaining({ id: 'cloud-signin:owl', label: 'Sign in to Nous', title: 'Sign in again' })])
+    $notifications.get()[0].action!.onClick()
+    expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'default' })
+    closeManualOnboarding()
+  }
+)
+

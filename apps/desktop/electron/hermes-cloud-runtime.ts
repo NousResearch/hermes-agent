@@ -122,7 +122,9 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
             cloudMachineLink(entry) !== null && typeof entry.url === 'string' && deps.normalizeUrl(entry.url) === url
         )
 
-      return cloudMachineLink(row)
+      const link = cloudMachineLink(row)
+
+      return link && { ...link, connectionId: String(row?.id ?? '') }
     },
     normalizeBaseUrl: deps.normalizeUrl,
     log: deps.log

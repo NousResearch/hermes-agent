@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
-import { isCloudRateLimited } from './cloud-auth-errors'
+import { isCloudRateLimited, isCloudSignInRequired } from './cloud-auth-errors'
 import { isGatewayAuthRejection, withTransientRetries } from './connection-config'
 import { type NativeAccessTokenOptions, NativeAuthChangedError } from './native-access-token'
 import { shouldRotateNativeTokenAfterRejection } from './native-auth-decisions'
@@ -13,8 +13,9 @@ export interface OauthRestRequestDeps<T> {
 }
 
 async function cookieFallback<T>(request: () => Promise<T>, nativeError: unknown): Promise<T> {
-  // An old request must not cross into a newly selected identity's cookie jar.
-  if (nativeError instanceof NativeAuthChangedError) {
+  // An old request must not cross into a newly selected identity's cookie jar, and a Cloud
+  // machine's refused Nous login has no cookie session to fall back to.
+  if (nativeError instanceof NativeAuthChangedError || isCloudSignInRequired(nativeError)) {
     throw nativeError
   }
 
@@ -221,6 +222,9 @@ export function mintGatewayWsTicketWithRetries(
   return withTransientRetries(() => mintGatewayWsTicket(baseUrl, deps, headers), {
     ...retry,
     isRetryable: (error: unknown) =>
-      !(error instanceof NativeAuthChangedError) && !isGatewayAuthRejection(error) && !isCloudRateLimited(error)
+      !(error instanceof NativeAuthChangedError) &&
+      !isGatewayAuthRejection(error) &&
+      !isCloudRateLimited(error) &&
+      !isCloudSignInRequired(error)
   })
 }

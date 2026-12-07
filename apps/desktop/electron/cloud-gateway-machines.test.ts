@@ -23,7 +23,7 @@ import { type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
 import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-deps'
 
 const URL_A = 'https://m1.cloud.example.test'
-const ROW_A: CloudRowIds = { accountId: 'u1:org1', machineId: 'm1' }
+const ROW_A: CloudRowIds = { accountId: 'u1:org1', machineId: 'm1', connectionId: 'night-owl' }
 
 interface Machine {
   id: string
@@ -273,32 +273,55 @@ test('a non-HTTPS remote dashboardUrl in the listing does not confirm or mint a 
 })
 
 test.each([
-  ['portal_signin_required', 409, isCloudLoginRequired],
-  ['exchange_unsupported', 409, isCloudLoginRequired],
-  ['insufficient_scope', 403, isCloudLoginRequired],
-  ['cloud_scope_required', 502, isCloudLoginRequired],
-  ['org_selection_required', 502, isCloudLoginRequired],
-  ['invalid_target', 404, isCloudAgentAccessLost],
-  ['invalid_grant', 403, isCloudAgentAccessLost],
-  ['unknown_account', 404, isCloudAgentAccessLost]
-])(
-  'a local gateway %s (%i) token refusal classifies as auth rejection and clears the stale bearer',
-  async (code, status, predicate) => {
-    let failNext = false
-    const h = harness({
-      tokenError: () =>
-        failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
-    })
+  ['invalid_target', 404],
+  ['invalid_grant', 403],
+  ['unknown_account', 404]
+])('a local gateway %s (%i) token refusal is lost access and clears the stale bearer', async (code, status) => {
+  let failNext = false
+  const h = harness({
+    tokenError: () =>
+      failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
+  })
 
-    await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
-    expect(h.store.has(URL_A)).toBe(true)
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
 
-    failNext = true
-    await expect(h.machines.mint(URL_A, 'm1', 'PASS-1')).rejects.toSatisfy(predicate)
-    await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBeNull()
-    expect(h.store.has(URL_A)).toBe(false)
-  }
-)
+  failNext = true
+  await expect(h.machines.mint(URL_A, 'm1', 'PASS-1')).rejects.toSatisfy(isCloudAgentAccessLost)
+  await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBeNull()
+  expect(h.store.has(URL_A)).toBe(false)
+})
+
+// A login the portal refuses a pass to (made before the Cloud consent, expired, no team) reaches the
+// caller as the Webapp relay's own refusal: same code, the row's id, the portal's reason. Swallowed
+// into "not signed in", the dial fell back to the machine's cookie and showed a hand-added gateway's
+// "uses OAuth, but you are not signed in" instead of the Nous sign-in prompt.
+test.each([
+  ['portal_signin_required', 409],
+  ['exchange_unsupported', 409],
+  ['insufficient_scope', 403],
+  ['cloud_scope_required', 502],
+  ['org_selection_required', 502]
+])('a local gateway %s (%i) token refusal surfaces as cloud_signin_required and clears the bearer', async (code, status) => {
+  let failNext = false
+  const h = harness({
+    tokenError: () =>
+      failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+
+  failNext = true
+  const error = await h.coordinator
+    .ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })
+    .catch((e: unknown) => e)
+
+  expect(isCloudLoginRequired(error)).toBe(true)
+  const body = JSON.parse((error as Error).message.slice((error as Error).message.indexOf('{')))
+  expect(body).toMatchObject({ error: 'cloud_signin_required', connection_id: 'night-owl', reason: code })
+  expect(h.store.has(URL_A)).toBe(false)
+  // A first exchange with nothing stored says the same, never "not signed in".
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+})
 
 test('a local gateway slow_down (429) token refusal stays transient with the gateway backoff', async () => {
   const h = harness({

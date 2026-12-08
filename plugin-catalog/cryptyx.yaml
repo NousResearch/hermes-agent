@@ -1,0 +1,35 @@
+name: cryptyx
+title: CRYPTYX
+repo: https://github.com/cryptyx-ai/cryptyx-agents
+sha: 429b0e481c7bb25c887831d65949ac2e76f18af2
+description: >-
+  Institutional-grade quant intelligence for digital assets. Scan the market on hundreds of metrics,
+  study every prior instance of a move, and test the rules your agent runs on years of history,
+  through the CRYPTYX hosted MCP server (Streamable HTTP, OAuth 2.1 with dynamic client
+  registration and PKCE), with workflow skills bundled. Portable Agent Plugins v1 package
+  (plugin.json + mcp.json + skills/). Disclosure — hosted-only connector with no local code: every
+  tool call goes to the CRYPTYX MCP server at mcp.cryptyx.ai, signed in as the user through CRYPTYX
+  sign-in. A first sign-in creates a free CRYPTYX account. Asset symbols and the read requested
+  are sent to CRYPTYX, never balances, position sizes or account identifiers; results are pulled
+  into the session context, so they reach the user's model provider. Every tool is read-only: none
+  places an order, moves funds or changes the user's account. The overview, asset study, episode
+  study, coverage and data freshness are free with daily limits; scans and backtests are on Pro.
+  The tool list comes from the CRYPTYX server at run time, so the pinned commit doesn't cover it.
+  Not investment advice. Connect with
+  `hermes mcp add cryptyx --url https://mcp.cryptyx.ai/api/mcp --auth oauth --connect-timeout 300`
+  (Hermes stores and refreshes the OAuth tokens); the bundled mcp.json alone yields 401.
+maintainer: cryptyx-ai
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/cryptyx-ai/cryptyx-agents/blob/429b0e481c7bb25c887831d65949ac2e76f18af2/README.md
+version: "0.8.2"
+image: https://raw.githubusercontent.com/cryptyx-ai/cryptyx-agents/429b0e481c7bb25c887831d65949ac2e76f18af2/assets/catalog-card.png
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add cryptyx --url https://mcp.cryptyx.ai/api/mcp --auth oauth --connect-timeout 300"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

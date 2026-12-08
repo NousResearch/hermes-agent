@@ -265,7 +265,13 @@ def _configure_manual_guard(monkeypatch, approval_module, manager, *, fallback=N
     )
     monkeypatch.setattr(approval_module, "is_approved", lambda *args: False)
     monkeypatch.setattr(approval_prompt, "get_plugin_manager", lambda: manager)
-    monkeypatch.setattr(approval_context, "_get_approval_transport_config", lambda: ("phone", fallback))
+    monkeypatch.setattr(
+        approval_context,
+        "_get_transport_snapshot",
+        lambda: approval_context._TransportConfigSnapshot(
+            "phone", fallback, (), True, None
+        ),
+    )
 
 
 def test_cli_selected_transport_replaces_builtin_prompt(monkeypatch):
@@ -337,7 +343,11 @@ def test_execute_code_gateway_uses_selected_transport(monkeypatch):
     monkeypatch.setattr(approval, "is_approved", lambda *args: False)
     monkeypatch.setattr(approval_prompt, "get_plugin_manager", lambda: manager)
     monkeypatch.setattr(
-        approval_context, "_get_approval_transport_config", lambda: ("phone", None)
+        approval_context,
+        "_get_transport_snapshot",
+        lambda: approval_context._TransportConfigSnapshot(
+            "phone", None, (), True, None
+        ),
     )
     monkeypatch.setattr(approval, "_gateway_notify_cbs", {})
 
@@ -568,3 +578,45 @@ def test_hardline_blocks_before_selected_transport(monkeypatch):
 
     assert result["approved"] is False
     assert calls == []
+
+
+def test_transport_worker_inherits_caller_secret_scope():
+    """Presentation runs in the caller's context: a transport reading a
+    credential through agent.secret_scope resolves the calling profile's
+    value on the worker thread."""
+    from agent.secret_scope import get_secret, reset_secret_scope, set_secret_scope
+    from hermes_cli.approval_transport import invoke_approval_transport
+
+    token = set_secret_scope({"TRANSPORT_TEST_TOKEN": "scoped-value"})
+    try:
+
+        def present(request):
+            resolved = get_secret("TRANSPORT_TEST_TOKEN", None)
+            return request.respond("once" if resolved == "scoped-value" else "deny")
+
+        result = invoke_approval_transport(present, _request(), timeout_seconds=5)
+    finally:
+        reset_secret_scope(token)
+    assert result.failure is None
+    assert result.choice == "once"
+
+
+def test_transport_worker_unscoped_secret_read_fails_closed():
+    """Under multiplexing with no scope bound, a transport's secret read
+    raises inside the worker and the host records a transport failure —
+    the request is denied, never silently unauthenticated."""
+    from agent.secret_scope import get_secret, set_multiplex_active
+    from hermes_cli.approval_transport import invoke_approval_transport
+
+    set_multiplex_active(True)
+    try:
+
+        def present(request):
+            get_secret("TRANSPORT_TEST_TOKEN")
+            return request.respond("once")
+
+        result = invoke_approval_transport(present, _request(), timeout_seconds=5)
+    finally:
+        set_multiplex_active(False)
+    assert result.choice == "deny"
+    assert result.failure == "error"

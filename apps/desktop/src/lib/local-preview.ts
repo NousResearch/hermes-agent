@@ -194,15 +194,43 @@ function neutralizeStyleMarkupTokens(css: string): string {
   return out
 }
 
-function hasForbiddenStyleAncestor(node: Node): boolean {
-  for (let parent = node.parentNode; parent; parent = parent.parentNode) {
-    if (parent.nodeType !== 1) {
+interface StyleDomGetters {
+  getLocalName: (element: Element) => string
+  getNamespaceURI: (element: Element) => string | null
+  getNodeType: (node: Node) => number
+  getParentNode: (node: Node) => ParentNode | null
+}
+
+function createStyleDomGetters(win: Window & typeof globalThis): StyleDomGetters | null {
+  const parentNodeGetter = Object.getOwnPropertyDescriptor(win.Node.prototype, 'parentNode')?.get
+  const nodeTypeGetter = Object.getOwnPropertyDescriptor(win.Node.prototype, 'nodeType')?.get
+  const namespaceURIGetter = Object.getOwnPropertyDescriptor(win.Element.prototype, 'namespaceURI')?.get
+  const localNameGetter = Object.getOwnPropertyDescriptor(win.Element.prototype, 'localName')?.get
+
+  if (!parentNodeGetter || !nodeTypeGetter || !namespaceURIGetter || !localNameGetter) {
+    return null
+  }
+
+  return {
+    getLocalName: element => localNameGetter.call(element) as string,
+    getNamespaceURI: element => namespaceURIGetter.call(element) as string | null,
+    getNodeType: node => nodeTypeGetter.call(node) as number,
+    getParentNode: node => parentNodeGetter.call(node) as ParentNode | null
+  }
+}
+
+function hasForbiddenStyleAncestor(node: Node, getters: StyleDomGetters): boolean {
+  for (let parent = getters.getParentNode(node); parent; parent = getters.getParentNode(parent)) {
+    if (getters.getNodeType(parent) !== 1) {
       continue
     }
 
     const element = parent as Element
 
-    if (element.namespaceURI !== HTML_NAMESPACE || FORBIDDEN_STYLE_ANCESTORS.has(element.localName)) {
+    if (
+      getters.getNamespaceURI(element) !== HTML_NAMESPACE ||
+      FORBIDDEN_STYLE_ANCESTORS.has(getters.getLocalName(element))
+    ) {
       return true
     }
   }
@@ -210,13 +238,13 @@ function hasForbiddenStyleAncestor(node: Node): boolean {
   return false
 }
 
-function hasOnlyTextChildren(element: Element): boolean {
+function hasOnlyTextChildren(element: Element, getters: StyleDomGetters): boolean {
   if (element.firstElementChild !== null) {
     return false
   }
 
   for (const child of Array.from(element.childNodes)) {
-    if (child.nodeType !== 3) {
+    if (getters.getNodeType(child) !== 3) {
       return false
     }
   }
@@ -234,38 +262,41 @@ function getRemoteHtmlPurifier(): ReturnType<typeof DOMPurify> {
   }
 
   const purifier = DOMPurify(window)
+  const getters = createStyleDomGetters(window)
 
-  purifier.addHook('uponSanitizeElement', (currentNode, hookEvent) => {
-    if (
-      hookEvent.tagName !== 'style' ||
-      currentNode.nodeType !== 1 ||
-      (currentNode as Element).namespaceURI !== HTML_NAMESPACE
-    ) {
-      return
-    }
-
-    const element = currentNode as Element
-
-    if (!hasOnlyTextChildren(element) || hasForbiddenStyleAncestor(element)) {
-      return
-    }
-
-    const raw = element.textContent
-
-    if (typeof raw !== 'string') {
-      return
-    }
-
-    const rewritten = neutralizeStyleMarkupTokens(raw)
-
-    if (rewritten !== raw) {
-      if (element.childNodes.length === 1 && element.firstChild?.nodeType === 3) {
-        ;(element.firstChild as Text).data = rewritten
-      } else {
-        element.textContent = rewritten
+  if (getters) {
+    purifier.addHook('uponSanitizeElement', (currentNode, hookEvent) => {
+      if (
+        hookEvent.tagName !== 'style' ||
+        getters.getNodeType(currentNode) !== 1 ||
+        getters.getNamespaceURI(currentNode as Element) !== HTML_NAMESPACE
+      ) {
+        return
       }
-    }
-  })
+
+      const element = currentNode as Element
+
+      if (!hasOnlyTextChildren(element, getters) || hasForbiddenStyleAncestor(element, getters)) {
+        return
+      }
+
+      const raw = element.textContent
+
+      if (typeof raw !== 'string') {
+        return
+      }
+
+      const rewritten = neutralizeStyleMarkupTokens(raw)
+
+      if (rewritten !== raw) {
+        if (element.childNodes.length === 1 && element.firstChild && getters.getNodeType(element.firstChild) === 3) {
+          ;(element.firstChild as Text).data = rewritten
+        } else {
+          element.textContent = rewritten
+        }
+      }
+    })
+  }
 
   remoteHtmlPurifiers.set(window, purifier)
 

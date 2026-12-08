@@ -41,16 +41,20 @@ function stubGateway(processes: object[]) {
   $gatewayState.set('open')
 }
 
-function renderStack() {
-  return render(
+function stack(sessionId: string) {
+  return (
     <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <PaneVisibleContext.Provider value>
-          <ComposerStatusStack queue={null} sessionId={SID} />
+          <ComposerStatusStack queue={null} sessionId={sessionId} />
         </PaneVisibleContext.Provider>
       </I18nProvider>
     </MemoryRouter>
   )
+}
+
+function renderStack() {
+  return render(stack(SID))
 }
 
 describe('Simple layout tasks-running line', () => {
@@ -80,7 +84,7 @@ describe('Simple layout tasks-running line', () => {
     upsertSubagent(SID, { goal: 'Research the docs', subagent_id: 'sub-1' })
     renderStack()
 
-    const line = await screen.findByRole('button', { name: /2 tasks running/ })
+    const line = await screen.findByRole('button', { name: /^2 tasks running$/ })
     expect(line.getAttribute('aria-expanded')).toBe('false')
     expect(screen.queryByText('1 Background')).toBeNull()
     expect(screen.queryByText('Research the docs')).toBeNull()
@@ -111,5 +115,20 @@ describe('Simple layout tasks-running line', () => {
     act(() => upsertSubagent(SID, { status: 'completed', subagent_id: 'sub-2' }, false, 'subagent.complete'))
     await waitFor(() => expect(screen.queryByRole('button', { name: /tasks? running/ })).toBeNull())
     expect(screen.queryByText('Summarise')).toBeNull()
+  })
+  it('starts collapsed again when the user comes back from another chat', async () => {
+    stubGateway([])
+    upsertSubagent(SID, { goal: 'Alpha', subagent_id: 'a1' })
+    upsertSubagent('sess-other', { goal: 'Beta', subagent_id: 'b1' })
+    const view = render(stack(SID))
+    fireEvent.click(await screen.findByRole('button', { name: /1 task running/ }))
+    expect(screen.getByText('Alpha')).toBeTruthy()
+
+    view.rerender(stack('sess-other'))
+    expect(screen.queryByText('Beta')).toBeNull()
+
+    view.rerender(stack(SID))
+    expect(screen.getByRole('button', { name: /1 task running/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Alpha')).toBeNull()
   })
 })

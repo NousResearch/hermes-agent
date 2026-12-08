@@ -346,6 +346,36 @@ async def test_sibling_profile_staged_images_stay_profile_scoped(tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_populated_legacy_image_cache_stages_where_admission_looks(tmp_path, monkeypatch):
+    """#165780: a populated legacy ``image_cache/`` must not split staging from admission."""
+    root, ops_home = tmp_path / 'root', tmp_path / 'root' / 'profiles' / 'ops'
+    for home in (root, ops_home):
+        (home / 'image_cache').mkdir(parents=True)
+        (home / 'image_cache' / 'old.png').write_bytes(PNG)
+    monkeypatch.setenv('HERMES_HOME', str(root))
+    monkeypatch.setattr('hermes_constants.get_default_hermes_root', lambda: root)
+    with open_persistence(profile_scope(home=root)) as root_db, open_persistence(profile_scope(home=ops_home)) as ops_db:
+        runner = SimpleNamespace(_draining=False, config=SimpleNamespace(multiplex_profiles=True))
+        primary_auth = _make_authority(root, root_db, monkeypatch, runner=runner)
+        ops_auth = _make_authority(ops_home, ops_db, monkeypatch, runner=runner)
+        runner.session_authorities = registry = SessionAuthorities(root, multiplexed=True)
+        registry.add(root, primary_auth, name='default')
+        registry.add(ops_home, ops_auth, name='ops')
+        primary = _attach_connection(primary_auth, extra_identity={'profile_scope': 'host'})
+        ops_conn = primary._sibling_for('ops')
+        ops_auth.sessions['s'] = LiveSession(SimpleNamespace(platform=Platform.LOCAL, user_id=ops_conn.actor.subject), 'route')
+        ops_conn.subscriptions['s'] = 'ops-viewer'
+        ops_auth.sessions['s'].subscribers['ops-viewer'] = ops_conn.actor
+        for home, db, extra in ((root, root_db, {}), (ops_home, ops_db, {'profile': 'ops'})):
+            uploaded = await _upload(primary, PNG, 'shot.png', **extra)
+            submitted = await _submit(primary, f'legacy-{home.name}', **extra)
+            assert 'result' in submitted, submitted
+            assert Path(uploaded['result']['path']).parent == home / 'image_cache', uploaded
+            assert _admission_payload(db, f'legacy-{home.name}')['attachments_v1']['media_types'] == ['image/png']
+        await primary.close()
+
+
+@pytest.mark.asyncio
 async def test_canonical_clients_never_auto_attach_deleted_staged_images(tmp_path, monkeypatch):
     """TUI (runtime.describe) and desktop/webapp/tui clients manage attachments explicitly."""
     home = tmp_path / 'home'

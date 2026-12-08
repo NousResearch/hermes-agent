@@ -1,4 +1,4 @@
-"""Per-request ``model_options`` decoding, lifted from ``platforms/api_server.py``.
+"""Per-request ``model_options`` and turn identity decoding, lifted from ``platforms/api_server.py``.
 
 Keeps the api_server facade under its frozen line cap (root AGENTS.md god-file
 guidance: move code into a topical sibling). ``api_server.py`` re-exports
@@ -73,3 +73,47 @@ def _request_agent_overrides(
     if isinstance(model_options, dict):
         overrides["model_options"] = dict(model_options)
     return overrides
+
+
+def _request_turn_author(body: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Normalized body ``author``, None when absent or null, ValueError when not an object. It only labels memory."""
+    raw = body.get("author")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("author must be an object")
+    from agent.turn_author import parse_turn_author
+    return parse_turn_author(raw)
+
+
+_TURN_ACTOR_HEADERS = (("id", "X-Hermes-User-Id"), ("name", "X-Hermes-User-Name"), ("chat_type", "X-Hermes-Chat-Type"))
+
+
+def _request_turn_actor(adapter: Any, request: Any, prior_error: Any = None) -> tuple:
+    """``X-Hermes-User-Id`` / ``X-Hermes-User-Name`` / ``X-Hermes-Chat-Type`` -> ``(actor_or_None, error_or_None)``.
+
+    A multi-user client behind one API key names who sent this turn and in what kind of chat; the turn
+    binds them as ``HERMES_SESSION_ACTOR_ID`` / ``_ACTOR_NAME`` / ``_CHAT_TYPE`` the way a messaging
+    adapter binds its sender. Trusted only when the server requires the API key (the same gate as
+    ``X-Hermes-Session-Key``): without one, anyone reaching the port could claim any user. No headers
+    -> ``(None, None)``: the turn binds what an API turn always did. ``prior_error`` (an earlier header
+    check's refusal) passes through first so a handler keeps one error branch.
+    """
+    from gateway.platforms.api_server import _error_response, _invalid_request
+    from gateway.session_api_turn import normalize_turn_actor
+
+    if prior_error is not None:
+        return None, prior_error
+    raw = {key: request.headers.get(header) for key, header in _TURN_ACTOR_HEADERS}
+    raw = {key: value for key, value in raw.items() if value is not None}
+    if not any(value.strip() for value in raw.values()):
+        return None, None
+    if not adapter._api_key:
+        return None, _error_response(
+            "X-Hermes-User-Id, X-Hermes-User-Name and X-Hermes-Chat-Type require API key "
+            "authentication. Configure API_SERVER_KEY to enable this feature.", 403)
+    try:
+        actor = normalize_turn_actor(raw)
+    except ValueError as exc:
+        return None, _invalid_request(f"Invalid turn actor header: {exc}")
+    return actor, None

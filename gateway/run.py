@@ -3739,13 +3739,13 @@ class GatewayRunner(
         # Can async tools wake a later turn here? Default True (CLI/unknown); api_server declares False.
         _adapter = (getattr(self, "adapters", None) or {}).get(source.platform)
         _async_delivery = getattr(_adapter, "supports_async_delivery", True)
-        # #98619: an admitted API turn carries its session-id provenance; other platforms leave it unset.
+        # #98619: an admitted API turn carries its session-id provenance (and a caller-named chat type); others don't.
         from gateway.session_api_turn import api_session_vars
-        _history_delivery = api_session_vars().get("session_history_delivery")
+        _api_vars = api_session_vars()
         return set_session_vars(
             platform=source.platform.value,
             chat_id=source.chat_id,
-            chat_type=str(source.chat_type) if source.chat_type else "",
+            chat_type=_api_vars.get("chat_type") or (str(source.chat_type) if source.chat_type else ""),
             chat_name=source.chat_name or "",
             thread_id=str(source.thread_id) if source.thread_id else "",
             user_id=str(source.user_id) if source.user_id else "",
@@ -3760,7 +3760,7 @@ class GatewayRunner(
             session_id=context.session_id or "",
             message_id=str(source.message_id) if source.message_id else "",
             profile=getattr(source, "profile", "") or "",
-            async_delivery=_async_delivery, cron_session="", session_history_delivery=_history_delivery)
+            async_delivery=_async_delivery, cron_session="", session_history_delivery=_api_vars.get("session_history_delivery"))
 
     def _clear_session_env(self, tokens: list) -> None:
         """Restore session context variables to their pre-handler values."""

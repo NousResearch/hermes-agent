@@ -30,6 +30,9 @@ _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provid
                  'requested_runtime', 'route_source', 'room_dispatch', 'room_execution_policy',
                  'session_history_delivery')
 _OWNER_SCOPE_RE = re.compile(r'[0-9a-f]{64}')
+# Who sent this turn, from an authenticated caller's X-Hermes-User-Id / -User-Name / -Chat-Type headers.
+TURN_ACTOR_CHAT_TYPES = ('dm', 'group', 'channel', 'thread')
+_TURN_ACTOR_MAX_LEN = 256
 
 
 class AdmissionQueued(AuthorityRefusal):
@@ -61,8 +64,9 @@ def check_api_turn(authority, ref, payload):
         # 'browser_control' is accepted and ignored: admissions persisted while the removed
         # browser-extension control existed may carry it and must still recover.
         if (set(data) - {'history', 'settings', 'turn_author', 'media', 'run_owner_scope', 'browser_control',
-                         'relay_metadata', 'resume_unanswered'}
+                         'relay_metadata', 'resume_unanswered', 'turn_actor'}
                 or data.get('resume_unanswered', True) is not True
+                or ('turn_actor' in data and not _valid_turn_actor(data['turn_actor']))
                 or not {'history', 'settings'} <= set(data)
                 or not isinstance(data.get('relay_metadata', {}), dict)
                 or (data['history'] is not None and not isinstance(data['history'], list))
@@ -79,13 +83,62 @@ def _valid_owner_scope(value):
     return isinstance(value, str) and _OWNER_SCOPE_RE.fullmatch(value) is not None
 
 
+def _valid_turn_actor(value):
+    try:
+        return value is not None and normalize_turn_actor(value) == value
+    except ValueError:
+        return False
+
+
+def normalize_turn_actor(raw):
+    """``{"id", "name", "chat_type"}`` with empty fields dropped, ``None`` when nothing is left;
+    ``ValueError`` for a value that is not a string, carries control characters, is too long, names
+    an unknown chat type, or a name / chat type without an id. Callers decide what an error means (400 at the door, refusal on replay)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {'id', 'name', 'chat_type'}:
+        raise ValueError('turn actor must be an object with id, name and chat_type')
+    actor = {}
+    for key in ('id', 'name', 'chat_type'):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or re.search(r'[\x00-\x1f\x7f]', value):
+            raise ValueError(f'invalid turn actor {key}')
+        value = value.strip()
+        if len(value) > _TURN_ACTOR_MAX_LEN:
+            raise ValueError(f'turn actor {key} too long')
+        if value:
+            actor[key] = value
+    if actor.get('chat_type', 'dm') not in TURN_ACTOR_CHAT_TYPES:
+        raise ValueError('unknown turn actor chat_type')
+    if actor and 'id' not in actor:
+        raise ValueError('turn actor name and chat_type require an id')
+    return actor or None
+
+
+def turn_actor_session_vars(actor):
+    """``set_session_vars`` keywords a turn actor supplies: the turn's ACTOR (not the stored route user)
+    and its chat type. ``{}`` without an actor, so a request without the headers binds what it always did."""
+    if not actor:
+        return {}
+    bound = {'actor_id': actor['id'], 'actor_name': actor.get('name', '')}
+    if 'chat_type' in actor:
+        bound['chat_type'] = actor['chat_type']
+    return bound
+
+
 def api_session_vars():
     """Session-context fields an executing API admission binds beyond the shared source:
-    #98619 history-delivery provenance. ``{}`` when no API admission is executing."""
+    #98619 history-delivery provenance and, when the authenticated caller sent one, the turn's
+    ``chat_type`` (its actor rides the turn's event, see ``session_ingress``). ``{}`` when no API
+    admission is executing."""
     current = api_execution.get()
     if current is None:
         return {}
-    return {'session_history_delivery': current['settings'].get('session_history_delivery') or ''}
+    actor = current.get('turn_actor') or {}
+    return {'session_history_delivery': current['settings'].get('session_history_delivery') or '',
+            **({'chat_type': actor['chat_type']} if 'chat_type' in actor else {})}
 
 
 def check_api_settings(adapter, settings):
@@ -188,6 +241,14 @@ def admit_api_steps(adapter, **kwargs):
         if author is None:
             raise AuthorityRefusal('invalid_params')
         payload['api_turn_v1']['turn_author'] = author
+    if kwargs.get('turn_actor'):
+        # Validated at the door; normalized again so the persisted shape is the one replay accepts.
+        try:
+            actor = normalize_turn_actor(kwargs['turn_actor'])
+        except ValueError:
+            raise AuthorityRefusal('invalid_params') from None
+        if actor is not None:
+            payload['api_turn_v1']['turn_actor'] = actor
     if kwargs.get('resume_unanswered_turn'):
         # The session-chat door's one policy-gated re-run (#115325): its failed attempt left this text as
         # the transcript's unanswered tail, which the turn adopts instead of appending it again.
@@ -489,6 +550,7 @@ def prepare_api_execution(authority, ref, payload):
         content = restore_api_images(content, data.get('media') or [])
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
             'content': content, 'turn_author': data.get('turn_author') if data else None,
+            'turn_actor': data.get('turn_actor') if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered'))}
 

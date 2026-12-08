@@ -774,6 +774,22 @@ Rules: max 256 chars, control characters (`\r`, `\n`, `\x00`) are rejected, and 
 
 Automatic recall follows the **transcript**: the memory provider is initialised once per session and kept across requests, so a continued session (`X-Hermes-Session-Id`, `previous_response_id`, or a declared `X-Hermes-Session-Key` conversation) receives the recall the provider prepared after the previous turn, exactly like a Telegram or Discord chat does. A request without any continuation starts a fresh session and, like the first turn of any new CLI session, has nothing queued yet. Idle sessions release their provider after the same idle TTL as the gateway agent cache (`agent.agent_cache.idle_ttl_secs`, default one hour).
 
+## Turn sender and chat type (`X-Hermes-User-Id`, `X-Hermes-Chat-Type`)
+
+A multi-user client behind one `API_SERVER_KEY` (a team chat bridge, a web app with its own accounts) can name who sent a turn and in what kind of chat. Pass these on `/api/sessions/{id}/chat`, `/api/sessions/{id}/chat/stream`, or `/v1/runs`:
+
+```http
+POST /api/sessions/sess-1/chat/stream HTTP/1.1
+Authorization: Bearer ***
+X-Hermes-User-Id: user-42
+X-Hermes-User-Name: Alice
+X-Hermes-Chat-Type: group
+```
+
+The turn binds them the way a messaging adapter binds its sender: `HERMES_SESSION_ACTOR_ID` / `HERMES_SESSION_ACTOR_NAME` (what tools, plugins and exec approvals read as "who asked") and `HERMES_SESSION_CHAT_TYPE` (`dm`, `group`, `channel` or `thread`). The session itself is unchanged: its stored route, transcript and `HERMES_SESSION_USER_ID` stay the API session's own, so one session can carry turns from several people.
+
+Rules: the headers require API key authentication (`403` without `API_SERVER_KEY`, since any caller could otherwise claim any user); `X-Hermes-User-Name` and `X-Hermes-Chat-Type` require `X-Hermes-User-Id`; values are at most 256 characters with no control characters; an unknown chat type is rejected (`400`). On `/v1/runs` the sender is part of the `Idempotency-Key` fingerprint, so the same key and body sent for two users conflict instead of replaying. Without the headers a turn binds exactly what it did before. `/v1/capabilities` lists them under `"turn_actor_headers"`.
+
 ## System Prompt Handling
 
 When a frontend sends a `system` message (Chat Completions) or `instructions` field (Responses API), hermes-agent **layers it on top** of its core system prompt. Your agent keeps all its tools, memory, and skills — the frontend's system prompt adds extra instructions.

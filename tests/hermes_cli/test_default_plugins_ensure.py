@@ -561,10 +561,10 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
     assert pc.live_fetch_recently_failed() is True
 
 
-def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_refreshes_in_background(
-        tmp_path, monkeypatch, capsys):
-    """The first start after the 6 h catalog TTL (every morning) must not wait on the catalog download:
-    a settled default set answers from the stale copy and one background pass refreshes it."""
+def _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys) -> tuple[Path, Path, Path, float]:
+    """A home whose defaults settled on a catalog cache now past its TTL (within the stale window), with
+    the catalog download and the foreground installer child failing the test if a start reaches them.
+    Returns ``(home, cache_file, settled_marker, stale_mtime)``."""
     home = tmp_path / "home"
     cache = home / "cache"
     cache.mkdir(parents=True)
@@ -595,6 +595,14 @@ def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_ref
                         lambda _httpx: pytest.fail("the start must not download the catalog"))
     monkeypatch.setattr(default_plugins, "_launch_ensure_child",
                         lambda *_a: pytest.fail("the start must not wait on an installer child"))
+    return home, cache_file, settled, stale_mtime
+
+
+def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_refreshes_in_background(
+        tmp_path, monkeypatch, capsys):
+    """The first start after the 6 h catalog TTL (every morning) must not wait on the catalog download:
+    a settled default set answers from the stale copy and one background pass refreshes it."""
+    _home, cache_file, settled, stale_mtime = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
     refreshes: list[list[str]] = []
     monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: refreshes.append(argv) or SimpleNamespace(pid=0, wait=lambda: 0))
 
@@ -605,6 +613,21 @@ def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_ref
 
     # A cache refreshed (and re-dated) by another reader is still answered from its parsed default set.
     os.utime(cache_file, (stale_mtime - 60, stale_mtime - 60))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled(tmp_path, monkeypatch, capsys):
+    """A gateway boot while the refresh holds the installer lock must not unsettle the revision under
+    it: the refresh re-marks it when it finishes, and a start meanwhile still answers at once."""
+    home, _cache_file, settled, _stale = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    lock = default_plugins._state(home, "lock")
+    lock.write_text(f"{os.getppid()}\n", encoding="utf-8")  # a live process other than this one holds it
+    monkeypatch.setattr(default_plugins, "_popen_detached",
+                        lambda argv: pytest.fail("a pass is in flight; nothing else may start"))
+
+    assert default_plugins.step_install_default_plugins()["owed"] is True
+    assert settled.is_file()
     assert default_plugins.main(["ensure", "--json"]) == 0
     assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
 

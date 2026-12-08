@@ -80,17 +80,22 @@ const POST_PLAYBACK_ECHO_WINDOW_MS = 3_000
  *  capture can hold audio from this long before the trip. */
 const BARGE_ECHO_WINDOW_MS = 5_000
 
-/** A take whose transcript is reply audio that was audible just before it
- *  (its tail heard over speakers), not something the user said. Only text
- *  whose playback actually started counts (voice-audible-speech). */
-function heardOwnReply(transcript: string, listenStartedAt: number) {
+/** A take whose transcript is reply audio that was audible just before the
+ *  take heard it (its tail over speakers), not something the user said. Only
+ *  text whose playback actually started counts (voice-audible-speech), and
+ *  the window is measured from when speech was captured, not when the mic
+ *  opened: an answer given 8 s into a take is the user's, whatever it says. */
+function heardOwnReply(transcript: string, take: MicRecording, takeEndedAt: number) {
   // A short answer is never treated as echo here, even when the reply was the
   // same word ("Yes." → "yes"): that is a genuine reply, not the tail.
   if (transcript.trim().length < MIN_FRAGMENT_LENGTH_FOR_ECHO) {
     return false
   }
 
-  const audible = audibleSpeechBetween(listenStartedAt - POST_PLAYBACK_ECHO_WINDOW_MS, listenStartedAt)
+  // Unknown onset (dead meter, forced take): only a take that ENDED inside
+  // the window is certain to have been captured inside it.
+  const heardAt = take.speechStartedAt ?? takeEndedAt
+  const audible = audibleSpeechBetween(heardAt - POST_PLAYBACK_ECHO_WINDOW_MS, heardAt)
 
   return Boolean(audible) && isTtsEcho(transcript, audible)
 }
@@ -158,7 +163,6 @@ export function useVoiceConversation({
   // Reply text that was playing when the barge tripped ('' for a
   // generation-phase trip: nothing audible, so nothing to echo).
   const bargeEchoTextRef = useRef('')
-  const listenStartedAtRef = useRef(0)
   const speechStartSequenceRef = useRef(0)
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
@@ -268,6 +272,7 @@ export function useVoiceConversation({
 
       try {
         const result = await handle.stop()
+        const takeEndedAt = Date.now()
 
         if (!conversation || !live()) {
           return // ended while the recorder stopped
@@ -317,7 +322,7 @@ export function useVoiceConversation({
           // Silence, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          if (!transcript || heardOwnReply(transcript, listenStartedAtRef.current)) {
+          if (!transcript || heardOwnReply(transcript, result, takeEndedAt)) {
             if (enabledRef.current) {
               pendingStartRef.current = true
             }
@@ -443,7 +448,6 @@ export function useVoiceConversation({
         return
       }
 
-      listenStartedAtRef.current = Date.now()
       setStatus('listening')
       // Same warm-up as push-to-talk dictation: a cold local model loads while
       // the user speaks instead of inside the transcription timeout (#105955).

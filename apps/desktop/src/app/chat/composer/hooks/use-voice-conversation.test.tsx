@@ -523,7 +523,8 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     micHandle.stop.mockResolvedValueOnce({
       audio: new Blob(['t'], { type: 'audio/webm' }),
       durationMs: 1_200,
-      heardSpeech: true
+      heardSpeech: true,
+      speechStartedAt: Date.now()
     })
     await act(async () => {
       hook.result.current.stopTurn()
@@ -561,6 +562,47 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     })
     await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
+  })
+
+  // HADESK-565 review: the post-playback window is measured from when speech
+  // was captured, not when the mic opened. The mic re-opens right after the
+  // question; the user answers eight seconds later, in the reply's own words.
+  it.each<[string, number, boolean]>([
+    ['at mic open', 0, false],
+    ['eight seconds later', 8_000, true]
+  ])('a take whose speech starts %s (+%i ms) after the reply is submitted: %s', async (_label, onsetMs, submitted) => {
+    const question = 'Should I use the staging server or production?'
+    const answer = 'Use the staging server'
+
+    playSpeechTextMock.mockImplementationOnce(async () => {
+      playSentence(question)
+
+      return true
+    })
+
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(answer, question)
+
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    const openedAt = Date.now()
+
+    vi.setSystemTime(openedAt + onsetMs + 1_000)
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['t'], { type: 'audio/webm' }),
+      durationMs: onsetMs + 1_000,
+      heardSpeech: true,
+      speechStartedAt: openedAt + onsetMs
+    })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+
+    if (submitted) {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(answer))
+    } else {
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onSubmit).not.toHaveBeenCalledWith(answer)
+    }
   })
 })
 

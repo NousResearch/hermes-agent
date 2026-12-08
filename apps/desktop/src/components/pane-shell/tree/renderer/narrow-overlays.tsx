@@ -25,7 +25,7 @@ import { $userSessionOpenRevision, LAUNCH_USER_SESSION_OPEN } from '@/store/sess
 import { usePortalShell } from '@/store/shell-variant'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
@@ -165,6 +165,7 @@ export function NarrowOverlays() {
   const overlayRef = useRef<HTMLDivElement>(null)
   const outsidePress = useRef<{ id: number; x: number; y: number } | null>(null)
   const wcOverlap = useWindowControlsOverlap(overlayRef, reveal !== null)
+  const wcDragOverlap = windowControlsDragOverlap(wcOverlap)
 
   const onMouseLeave = useCallback<MouseEventHandler<HTMLDivElement>>(event => {
     // The overlay's chrome and its stable guest are DOM siblings, but one
@@ -406,11 +407,11 @@ export function NarrowOverlays() {
             wcOverlap
           })}
         >
-          {wcOverlap && (
+          {wcDragOverlap && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
-              style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
+              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
+              style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
             />
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip

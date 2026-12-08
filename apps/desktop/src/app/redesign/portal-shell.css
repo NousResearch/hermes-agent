@@ -83,11 +83,12 @@
 
   /* Self-drawn - □ × (Windows/Linux/WSLg): seat the cluster inside the rounded workspace
      card's top-right corner, spanning the 48px chat bar. The card draws a 1px stroke inside its
-     6px inset, so the cluster starts on that stroke and clears the 14px corner radius with it:
-     vertical centre = 6px inset + 1px stroke + 48 / 2 = 31px, exactly the header row's controls. */
+     6px inset, so the cluster starts ON the stroke's inner edge on both axes and clears the 14px
+     corner radius concentrically: vertical centre = 6px inset + 1px stroke + 48 / 2 = 31px,
+     exactly the header row's controls, and the outer 15px corner wraps the cluster's 14px one. */
   :root[data-shell='portal'][data-window-controls-end] [data-window-controls] {
     top: calc(var(--portal-workspace-inset-top) + 1px);
-    right: var(--portal-workspace-inset-end);
+    right: calc(var(--portal-workspace-inset-end) + 1px);
     height: var(--portal-chat-bar-height);
     /* token-exempt: clip the red close hover inside the frame's 1px stroke. */
     border-start-end-radius: calc(var(--portal-radius-frame) - 1px);

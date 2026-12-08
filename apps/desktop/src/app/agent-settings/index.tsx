@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
@@ -33,13 +34,7 @@ import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { LeaveInstructionsDialog } from './instructions-dialog'
-import {
-  clearPendingInstructionsNavigation,
-  discardInstructionsNavigation,
-  pendingInstructionsNavigation,
-  setInstructionsDirtyUrl,
-  subscribeInstructionsGuard
-} from './instructions-guard'
+import { armInstructionsGuard, type InstructionsGuard } from './instructions-guard'
 import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
@@ -209,45 +204,32 @@ function AgentSettingsContent({
   }, [pageKey])
 
   const instructions = useContext(AgentInstructionsDraftContext)
-  const dirty = Boolean(instructions?.[0].text !== null)
+  // The editor stores `null` whenever its text matches the saved SOUL.md (settings-general.tsx).
+  const dirty = Boolean(instructions && instructions[0].text !== null)
   const [leaveTarget, setLeaveTarget] = useState<null | string>(null)
   const [blockedNavigation, setBlockedNavigation] = useState(0)
-  const instructionsUrl = useRef<null | string>(null)
+  const guard = useRef<InstructionsGuard | null>(null)
   const here = location.pathname + search
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the last Instructions URL is a navigation checkpoint, not an atom mirror
-  useEffect(() => {
-    if (route.kind === 'instructions') {
-      instructionsUrl.current = here
-    }
-  }, [here, route.kind])
-
   // The router's own navigation runs through window.history; the guard module stops it before
-  // React Router renders the next route and tells this page to ask. The draft never unmounts.
+  // React Router renders the next route and asks THIS page, through the callback it armed with.
+  // The draft never unmounts. Another mounted agent page arms and releases only its own entry.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the ref holds this page's guard release handle, not an atom mirror
   useEffect(() => {
     if (!dirty) {
-      setInstructionsDirtyUrl(null)
-
       return
     }
 
-    setInstructionsDirtyUrl(window.location.href)
+    const armed = armInstructionsGuard(window.location.href, () => setBlockedNavigation(value => value + 1))
+    guard.current = armed
 
-    return () => setInstructionsDirtyUrl(null)
+    return armed.release
   }, [dirty, here])
 
-  useEffect(
-    () =>
-      subscribeInstructionsGuard(() => {
-        if (pendingInstructionsNavigation()) {
-          setBlockedNavigation(value => value + 1)
-        }
-      }),
-    []
-  )
-
+  // Electron shows no dialog for a refused unload: a guarded reload or window close would just do
+  // nothing, so only a browser tab (which asks natively) keeps the unload prompt.
   useEffect(() => {
-    if (!dirty) {
+    if (!dirty || !isBrowserHostedDesktop()) {
       return
     }
 
@@ -276,17 +258,17 @@ function AgentSettingsContent({
 
     // Replay the blocked navigation first: it owns its own native history call and must run before
     // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
-    if (pendingInstructionsNavigation()) {
+    if (guard.current?.hasPending()) {
       setLeaveTarget(null)
       setBlockedNavigation(0)
-      discardInstructionsNavigation()
+      guard.current.discard()
 
       return
     }
 
     const target = leaveTarget
     setLeaveTarget(null)
-    setInstructionsDirtyUrl(null)
+    guard.current?.release()
     void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null }))
   }
 
@@ -374,7 +356,7 @@ function AgentSettingsContent({
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
         onKeepEditing={() => {
-          clearPendingInstructionsNavigation()
+          guard.current?.keepEditing()
           setLeaveTarget(null)
           setBlockedNavigation(0)
         }}

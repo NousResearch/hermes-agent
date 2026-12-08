@@ -1,6 +1,7 @@
 """Nous Portal's agent API, called with one account's bearer (:class:`Session`).
 
-List (``GET /api/agents``, plus the 409 team picker), start, and the
+List (``GET /api/agents``, plus the 409 team picker), read one, start, create (with the
+eligibility check before it), and the
 RFC 8693 exchange that mints the agent-audience token (a "machine pass") a client connects with.
 
 Portal refusals keep the portal's status and its ``error`` string as ``code`` (402 keeps
@@ -70,11 +71,12 @@ def checked_agent_id(agent_id: str) -> str:
     return agent_id
 
 
-def _send(session: Session, method: str, path: str, **kwargs: Any) -> httpx.Response:
+def _send(session: Session, method: str, path: str, headers: Optional[dict[str, str]] = None,
+          **kwargs: Any) -> httpx.Response:
     try:
         with httpx.Client(timeout=_TIMEOUT_S) as client:
             return client.request(method, f"{session.portal}{path}",
-                                  headers={"Authorization": f"Bearer {session.token}"}, **kwargs)
+                                  headers={**(headers or {}), "Authorization": f"Bearer {session.token}"}, **kwargs)
     except httpx.HTTPError as exc:
         raise CloudAgentsError(f"Could not reach Nous Portal: {exc}", 502, "portal_unreachable") from None
 
@@ -210,3 +212,25 @@ def start_agent(session: Session, agent_id: str) -> tuple[int, dict[str, Any]]:
     agent_id = checked_agent_id(agent_id)
     response, body = _call(session, "POST", f"/api/agents/{agent_id}/start")
     return response.status_code, {"agent": _agent_detail(body)}
+
+
+def get_agent(session: Session, agent_id: str) -> dict[str, Any]:
+    """One agent as ``GET /api/agents/{id}`` answers it (404 ``agent_not_found`` once it is gone)."""
+    return _agent_detail(_call(session, "GET", f"/api/agents/{checked_agent_id(agent_id)}")[1])
+
+
+def eligibility(session: Session) -> dict[str, Any]:
+    """``GET /api/agents/eligibility``'s ``{eligibility}``: ``canCreate``, ``blockedReason``,
+    ``minBalanceUsd``, ``options``."""
+    found = _call(session, "GET", "/api/agents/eligibility")[1].get("eligibility")
+    if not isinstance(found, dict):
+        raise CloudAgentsError("Nous Portal answered without the eligibility check.", 502, "portal_error")
+    return found
+
+
+def create_agent(session: Session, name: str, idempotency_key: str) -> dict[str, Any]:
+    """``POST /api/agents`` with the portal's default size, model and region. A retry of one create
+    sends the same *idempotency_key*, so it never makes a second agent."""
+    _, body = _call(session, "POST", "/api/agents", json={"name": name},
+                    headers={"Idempotency-Key": idempotency_key})
+    return _agent_detail(body)

@@ -3791,6 +3791,9 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
+        # Clear any prior server-error abort before recording this fresh attempt's outcome;
+        # cooldown early-returns bypass _on_summary_failure so they retain the prior flag.
+        self._last_summary_server_failure = False
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
         # RuntimeErrors are transient and must get the main-model retry below first (#11978, #11914).
         if isinstance(e, RuntimeError) and "no llm provider configured" in str(e).lower():

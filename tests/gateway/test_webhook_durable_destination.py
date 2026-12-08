@@ -113,6 +113,51 @@ async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path
         close_stores_under(owner)
 
 
+def test_dynamic_webhook_routes_follow_pinned_launch_home_under_mirrored_env_and_scope(tmp_path, monkeypatch):
+    """Mirrored HERMES_HOME + pin_process_hermes_home() and routed-profile overrides keep the launch registry."""
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
+    from gateway.platforms.webhook_delivery import route_digest
+    from hermes_constants import (
+        pin_process_hermes_home,
+        reset_hermes_home_override,
+        set_hermes_home_override,
+    )
+
+    launch = (tmp_path / "launch").resolve()
+    routed = launch / "profiles" / "worker"
+    routed.mkdir(parents=True)
+    dynamic_route = {"profile": "worker", "secret": "launch-secret", "prompt": "{text}", "deliver": "log"}
+    static_route = {"secret": "static-secret", "prompt": "{text}", "deliver": "log"}
+    (launch / "webhook_subscriptions.json").write_text(
+        json.dumps({"dyn-route": dynamic_route}),
+        encoding="utf-8",
+    )
+    expected_digest = hashlib.sha256(
+        json.dumps(dynamic_route, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    chat_id = _WebhookDeliveryIdentity.from_parts("worker", "dyn-route", "d1").session_chat_id
+
+    monkeypatch.setenv("HERMES_HOME", str(routed))
+    pin_process_hermes_home(launch)
+    try:
+        adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"routes": {"static-route": static_route}}))
+        adapter._reload_dynamic_routes()
+        assert "dyn-route" in adapter._dynamic_routes
+        assert set(adapter._routes) == {"dyn-route", "static-route"}
+        assert route_digest(adapter, chat_id) == expected_digest
+
+        token = set_hermes_home_override(routed)
+        try:
+            adapter._reload_dynamic_routes()
+            assert "dyn-route" in adapter._dynamic_routes
+            assert set(adapter._routes) == {"dyn-route", "static-route"}
+            assert route_digest(adapter, chat_id) == expected_digest
+        finally:
+            reset_hermes_home_override(token)
+    finally:
+        pin_process_hermes_home(None)
+
+
 @pytest.mark.asyncio
 async def test_later_automation_completion_keeps_original_destination_resolvable():
     """F28: a process/watch completion admitted for the same webhook chat never competes with the signed origin."""

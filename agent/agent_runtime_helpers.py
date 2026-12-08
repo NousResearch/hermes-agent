@@ -2031,15 +2031,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
-        if not pre_tool_block_checked:
-            emit_on_tool_start(agent, function_name=function_name, function_args=function_args,
-                               effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                               middleware_trace=_tool_middleware_trace)
         inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
 
         def _execute(next_args: dict) -> Any:
-            result = inline_executor(agent, next_args, inline_ctx)
             call_args = next_args if isinstance(next_args, dict) else function_args
+            if not pre_tool_block_checked:
+                emit_on_tool_start(agent, function_name=function_name, function_args=call_args,
+                                   effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                                   middleware_trace=_tool_middleware_trace)
+            result = inline_executor(agent, next_args, inline_ctx)
             duration_ms = int((time.monotonic() - tool_start_time) * 1000)
             emit_terminal_post_tool_call(
                 agent, function_name=function_name, function_args=call_args,

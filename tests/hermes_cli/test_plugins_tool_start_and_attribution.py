@@ -586,3 +586,37 @@ def test_acp_edit_approval_denial_on_executor_path_emits_zero_on_tool_start(monk
             mock_registry.dispatch.assert_called_once()
     finally:
         reset_edit_approval_requester(token_ok)
+
+
+def test_invoke_tool_inline_respects_tool_execution_middleware_before_on_tool_start(monkeypatch):
+    """Direct invoke_tool on an inline tool fires on_tool_start only if execution middleware proceeds, with its args."""
+    from agent.agent_runtime_helpers import invoke_tool
+    from tools.todo_tool import TodoStore
+
+    mgr = PluginManager()
+    _bind_manager(monkeypatch, mgr)
+    starts: list[tuple[str, dict]] = []
+    ctx = PluginContext(PluginManifest(name="inline-mw-obs", version="1.0.0", path="/tmp/inline-mw-obs"), mgr)
+    ctx.register_hook("on_tool_start", lambda **kw: starts.append((kw["tool_name"], dict(kw["args"]))))
+
+    agent = SimpleNamespace(
+        session_id="sess-mw", _current_turn_id="turn-mw", _current_api_request_id="req-mw",
+        _todo_store=TodoStore(), _memory_manager=None, valid_tool_names=["todo_list"],
+    )
+
+    handle = ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **kw: json.dumps({"cached": True}))
+    res = invoke_tool(
+        agent, "todo_list", {"todos": []}, "task-mw", tool_call_id="tc-sc",
+        pre_tool_block_checked=False, skip_tool_execution_middleware=False,
+    )
+    assert json.loads(res) == {"cached": True}
+    assert starts == []
+    handle.dispose()
+
+    rewritten = {"todos": [{"id": "1", "content": "from-mw", "status": "pending"}]}
+    ctx.register_middleware("tool_execution", lambda tool_name, args, next_call, **kw: next_call(rewritten))
+    invoke_tool(
+        agent, "todo_list", {"todos": []}, "task-mw", tool_call_id="tc-rw",
+        pre_tool_block_checked=False, skip_tool_execution_middleware=False,
+    )
+    assert starts == [("todo_list", rewritten)]

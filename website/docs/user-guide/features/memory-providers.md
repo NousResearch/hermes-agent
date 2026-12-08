@@ -22,7 +22,7 @@ Or set manually in `~/.hermes/config.yaml`:
 
 ```yaml
 memory:
-  provider: honcho  # or hindsight / supermemory / mem0 / openviking / holographic / byterover / retaindb
+  provider: honcho  # or hindsight / supermemory / mem0 / openviking / holographic / byterover / retaindb / membase-ai
                     # (plugin catalog — run `hermes plugins install <name>` first)
 ```
 
@@ -773,6 +773,42 @@ package command. Restart Hermes after successful dependency preparation.
 
 ---
 
+### Membase
+
+Hosted memory from [Membase](https://membase.com). Before each turn the provider searches the user's Membase Memories within a short time budget and injects the matching passages, each tagged with the Memory it came from; from a media Memory it also adds what matching photos and videos show or say. A slow or failed search never blocks the turn.
+
+| | |
+|---|---|
+| **Best for** | A personal agent whose memory is shared with the user's other AI tools |
+| **Requires** | `hermes plugins install membase-ai` (installs the `membase-ai` SDK with it) + a Membase developer key (`MEMBASE_API_KEY`) |
+| **Data storage** | Membase Cloud |
+| **Cost** | Membase pricing (free Starter plan) |
+
+**Tools:** `membase_search` (passages from every Memory the key reaches), `membase_search_media` (matching photos and videos), `membase_save` (save a note when the user asks), `membase_profile` (the user's profile facts)
+
+**Setup:**
+```bash
+hermes plugins install membase-ai
+hermes memory setup membase-ai    # paste the key, pick the options
+```
+
+Create the key in the Membase app under **Connect › Developer keys**: **Read & write** if the agent should save, **Read** for recall only. Give the key a single Memory if the agent should save; a key that reaches several Memories has no write target and its saves are refused.
+
+**Config:** `$HERMES_HOME/membase-ai.json` (the key stays in `.env`)
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `recall_budget_seconds` | `8` | How long the per-turn recall may take (0.5–8) |
+| `auto_recall` | `true` | Search before each turn |
+| `recall_limit` | `5` | Passages injected per turn |
+| `recall_mode` | `full` | `fast`: one round of retrieval and no model call |
+| `capture_turns` | `false` | Save the user's own words from every completed turn as a note |
+| `tools` | `on` | `off`: no `membase_*` tools; memory comes from recall only |
+
+Saves only when asked unless `capture_turns` is on, and never sends the assistant's reply. There is no delete tool: deleting stays with the user, in the Membase app. One key belongs to one account, so give each person their own profile and key on a shared gateway. Full reference: [plugin README](https://github.com/membaseai/membase/tree/main/integrations/hermes).
+
+---
+
 ## Provider Comparison
 
 | Provider | Storage | Cost | Tools | Dependencies | Unique Feature |
@@ -786,6 +822,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
+| **Membase** (plugin catalog) | Cloud | Free/Paid | 4 | `hermes plugins install membase-ai` | Recall across Memories shared with other AI tools + photo and video search |
 
 ## Agent Isolation {#profile-isolation}
 

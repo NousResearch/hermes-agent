@@ -677,10 +677,17 @@ def _relaunch_bare(entry: dict) -> int:
     logs = Path(entry["home"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     env = _bare_replay_env(entry["home"])
+    from hermes_cli.update_pause_record import install_root
     with open(logs / "gateway-update-resume.log", "ab") as log:
-        proc = subprocess.Popen(list(entry["argv"]), env=env, stdin=subprocess.DEVNULL, stdout=log,
+        proc = subprocess.Popen(list(entry["argv"]), cwd=str(install_root()), env=env,
+                                stdin=subprocess.DEVNULL, stdout=log,
                                 # detached-spawn: ok — resumes the paused gateway after an update; it must outlive the updater
                                 stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+        # The recorded argv is `python -m hermes_cli.main …`: -m resolves from the CWD, and the
+        # replay env carries no PYTHONPATH by policy (the child-env scrub strips it) — so the
+        # replay boots only from the checkout. Inheriting the recoverer's CWD (a cron job, $HOME,
+        # any directory but this install) died with `No module named 'hermes_cli'` and left the
+        # paused gateway stopped; pin the directory the argv was recorded to import from.
     deadline = time.monotonic() + _READY_TIMEOUT_S
     while time.monotonic() < deadline:
         if (pid := _gateway_on_home(entry["home"], {int(entry["pid"])})) is not None:

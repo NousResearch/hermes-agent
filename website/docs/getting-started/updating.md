@@ -203,7 +203,7 @@ For an admitted source checkout, `hermes update` runs these phases:
 On Linux and macOS, `hermes update` stops every gateway running from this install right before it first changes the checkout, and starts exactly that set again on the new code once the dependencies are prepared (before the web UI, TUI and Desktop builds, which can take minutes). Your bots are offline for that window: typically the git update plus the dependency sync. Before this, a gateway kept running old code while git rewrote the files under it, and any module it imported lazily in that window came from the new code.
 
 - The update prints one line naming what it paused (`⏸ Paused for the update: hermes-gateway.service`) and one when it is back (`▶ Restarted paused gateway(s): …`).
-- systemd units and launchd agents are stopped and started through systemd/launchd, so the service manager cannot restart them on old code mid-update. A gateway you started by hand (`hermes gateway run`) is drained and then started again in the background from the same command line and Hermes home; its output goes to `logs/gateway-update-resume.log` in that home instead of your terminal.
+- systemd units and launchd agents are stopped and started through systemd/launchd, so the service manager cannot restart them on old code mid-update. A gateway you started by hand (`hermes gateway run`) is drained and then started again in the background from the same command line and Hermes home; its output goes to `logs/gateway-update-resume.log` in that home instead of your terminal. The replay reuses that command line verbatim, so it resolves Hermes's modules from the working directory of the process that resumes the paused set — if those gateways stay down with `No module named 'hermes_cli'`, see [Standalone profile gateways stay down after an update](#standalone-profile-gateways-stay-down-after-an-update).
 - `/update` from chat survives the pause: when the update runs inside the gateway's own systemd unit, it first moves itself into a scope of its own. A prompt asked while the gateways are paused takes its default immediately, because no gateway can relay it.
 - The paused set is recorded in the Hermes home before the first stop. If the update is killed, the next `hermes` command (or `hermes update`) starts exactly those gateways again. A failed update that never changed the checkout restarts them on the old code. If the dependency sync fails after the checkout moved, they restart on the new code with the previous dependencies (the ones a `hermes` command runs on while its sync keeps failing), and the update says so before restarting them. They stay on those dependencies until they restart, even after a later `hermes update` finishes the sync: run `hermes update` again, then `hermes gateway restart`.
 - A gateway the updater cannot stop through its supervisor (an s6 or custom systemd unit, `--external-supervisor`, a launchd job that started this update) is left running and refreshed after the update, as before.
@@ -516,6 +516,64 @@ A failed historical receipt alone does not prove that gateways are still stale. 
 A pending restart marker records its own pre-update runtime inventory and target commit. Recovery checks that inventory, never an older receipt's inventory. Settlement requires a nonempty verified current fleet, a successor at the target commit for every recorded gateway agent, and successful handling of any identified manual backend obligations. A manual backend that is still alive or whose liveness is unknown needs a saved reminder; a confirmed exited process needs no reminder. Missing gateways, unsupported runtimes, or failed reminder writes keep the marker pending.
 
 Legacy markers without an inventory, and malformed or unsupported inventories, cannot be automatically cleared by startup or catch-up reconciliation. Restarting all visible gateways is not enough to establish what that update owed. The warning remains until a later update completes with a new marker containing its own inventory and settles successfully.
+
+### Standalone profile gateways stay down after an update
+
+On a host that runs one standalone gateway per profile (`gateway.standalone: true`), gateways paused for an update can stay down with the restart follow-up refusing to settle when the launch that recovers the paused set does not run from the checkout. The replay log of each affected home, `logs/gateway-update-resume.log` under `~/.hermes/profiles/<name>/`, ends with:
+
+```text
+…/.hermes/tools/python-<version>-darwin-arm64/bin/python3: Error while finding module specification for
+'hermes_cli.main' (ModuleNotFoundError: No module named 'hermes_cli')
+```
+
+and the durable pause record (`~/.hermes/.hermes-update-paused-gateways.<install key>.json*.claim`) keeps the set owed, retrying on every later launch once per backoff window (doubling, up to an hour).
+
+The replay of a hand-started gateway reuses its recorded command line verbatim — the managed Python from `~/.hermes/tools/` invoked as `python3 -m hermes_cli.main gateway run --quiet` — under the recorded Hermes home. `python -m` resolves the module from the working directory of the process that spawns the replay, and the replay's child environment carries no `PYTHONPATH` by policy (`_finalize_child_env` strips Hermes-owned PYTHONPATH and venv markers from every child env, `terminal_backends/local.py`), so the replay boots only when the recovering process's working directory is the checkout. An update launched from the install directory resumes cleanly; a recovering launch from any other directory — a cron job, an SSH session, a terminal in `$HOME` — replays a Python that cannot import Hermes, exits 1, and the record counts it as a failed attempt and backs off.
+
+Two macOS-specific shapes compound it:
+
+- The one-off launchd jobs the restart watcher submits for unsupervised gateways (`com.nousresearch.hermes.runtime.*`) can exit with status 75 on purpose: a transient-state guard refuses to double-bind a profile's platforms while the host gateway has not yet published its served set. Those jobs carry no `KeepAlive` by design, so nothing retries them once the host settles.
+- A gateway that does come back still holds the paused update's pending-restart marker and takes its self-restart at the first idle moment; a hand-started gateway that exits that way needs starting again (see [why the gateway restart can take a while](#why-the-gateway-restart-can-take-a-while)), so expect one churn cycle before the fleet settles.
+
+Recovery, verified on a nine-profile standalone fleet (macOS):
+
+1. Run every command from the checkout — this alone makes the replay resolve:
+
+   ```bash
+   cd ~/.hermes/hermes-agent
+   ```
+
+2. Finish the update; it retries the owed restart even when the checkout is already current (see [Interrupted gateway restarts](#interrupted-gateway-restarts)):
+
+   ```bash
+   hermes update
+   ```
+
+3. Reload the default gateway service if follow-up retries left it unloaded (expected output: `↻ launchd job was unloaded; reloading service definition`):
+
+   ```bash
+   hermes gateway start
+   ```
+
+4. Bring the one-off runtime jobs back — list them, confirm which profile each serves (`launchctl print gui/$(id -u)/<label>` shows its `HERMES_HOME`), then kickstart each now that the default gateway is up and serving:
+
+   ```bash
+   launchctl list | grep com.nousresearch.hermes.runtime
+   launchctl kickstart "gui/$(id -u)/com.nousresearch.hermes.runtime.<label>"
+   ```
+
+   A job that exits 75 again has just hit the transient guard: wait a minute and kickstart it once more.
+
+5. A profile whose gateway had already exited before the pause — so no pause entry and no runtime job covers it — needs a direct start:
+
+   ```bash
+   nohup hermes -p <profile> gateway run --quiet \
+     >> ~/.hermes/profiles/<profile>/logs/gateway-stdio.log 2>&1 & disown
+   ```
+
+6. Verify with `hermes gateway status`, and each home's `gateway_state.json` naming a live PID. Once every profile serves the current code, the host restart debt settles without a further update (see [Update receipts and the fleet version check](#update-receipts-and-the-fleet-version-check)).
+
+While the claim file lingers, a retry whose home is already served exits 1 with `A gateway is already running (PID …)`: the boot guard sees the serving gateway where the replay's adoption check (`gateway.status.live_gateway_pid_for_home`) does not, so duplicate pause entries cannot retire by adoption. That state is inert — the retries exit immediately, nothing is double-bound, the bots are online — and the next full `hermes update` pauses and resumes the fleet in one verified pass, which rewrites the record. The replay itself should not depend on its caller's working directory: `_relaunch_bare` (`hermes_cli/update_cmd_posix_pause.py`) spawns the recorded argv without a working directory, so passing `cwd=install_root()`, or replaying through the launcher's `--run-module` form, removes the failure mode.
 
 ### Full pre-update backup: `--backup`
 

@@ -914,9 +914,7 @@
 :root[data-shell='portal'] .discovery-landing-greeting {
   display: flex;
   flex-direction: column;
-  /* token-exempt: Figma's 60px spacer and 24px gap above the composer (18695:18388), plus the 24 the
-     retired eyebrow stood on */
-  margin-block-end: 6.75rem;
+  margin-block-end: var(--portal-page-rhythm);
   padding-inline: 5px;
   text-align: start;
 }
@@ -955,6 +953,10 @@
 /* Compact (< 640, breakpoints.ts): the heading steps down so the greeting still reads as one block on
    a narrow stage instead of breaking mid-phrase. */
 @media (max-width: 639.98px) {
+  :root[data-shell='portal'] .discovery-landing-greeting {
+    margin-block-end: 1rem;
+  }
+
   :root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-welcome-title {
     font-size: var(--portal-type-display-lg-size);
   }

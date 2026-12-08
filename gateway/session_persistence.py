@@ -945,7 +945,7 @@ class SessionPersistenceMixin:
                     return False
                 serialized = dict(entry_data) if entry_data is not None else entry.to_dict()
                 # The O(n) full snapshot is deferred to the fallback branch.
-                entry_json, revision = json.dumps(serialized), self._next_routing_generation_locked()
+                entry_json, revision = json.dumps(serialized), self._bump_key_revision_locked(session_key)
         store = self._routing_persistence
         if store is not None:
             try:
@@ -964,9 +964,10 @@ class SessionPersistenceMixin:
                     "gateway.session: single-entry routing save failed for %r (%s); falling back "
                     "to full index rewrite", session_key, exc)
         if entry_data is not None:
-            # Full-snapshot fallback carrying the candidate transition (fenced by revision).
+            # Full-snapshot fallback carrying the candidate transition (fenced by per-key revision).
             with guard:
-                if getattr(self, "_routing_generation", 0) != revision:
+                key_revs = getattr(self, "_key_revisions", None) or {}
+                if key_revs.get(session_key, revision) != revision:
                     return False
                 fallback_data = self._routing_data_locked()
             fallback_data[session_key] = dict(entry_data)
@@ -974,3 +975,65 @@ class SessionPersistenceMixin:
             return True
         self._save_entries()
         return True
+
+    def _key_write_lock(self, session_key: str) -> threading.Lock:
+        """Per-key lock serializing durable-before-publish candidate writes without blocking other sessions."""
+        with self._lock:
+            return self._lazy("_entry_write_locks", dict).setdefault(session_key, threading.Lock())
+
+    def _bump_key_revision_locked(self, session_key: str) -> int:
+        """Allocate the next routing generation and record it as *session_key*'s current revision. Lock held."""
+        rev = self._next_routing_generation_locked()
+        self._lazy("_key_revisions", dict)[session_key] = rev
+        return rev
+
+    def _fence_key_persistence(self, session_key: str, revision: int) -> None:
+        """Advance *session_key*'s fast-persistence watermark under ``_save_lock`` (never holding ``_lock``)
+        so any in-flight older candidate save for *session_key* skips its SQLite UPSERT."""
+        with self._lazy("_save_lock", threading.Lock):
+            fast_persisted = self._lazy("_fast_persisted_entries", dict)
+            persisted = fast_persisted.get(session_key)
+            if persisted is None or persisted[0] < revision:
+                fast_persisted[session_key] = (revision, "")
+
+    def publish_external_route(self, entry: SessionEntry) -> None:
+        """Publish an independently committed route (reset/compress/API restore) into memory and
+        advance its persistence watermark so older off-lock candidates cannot overwrite it on disk."""
+        with self._lock:
+            self._entries[entry.session_key] = entry
+            rev = self._bump_key_revision_locked(entry.session_key)
+        self._fence_key_persistence(entry.session_key, rev)
+
+    def _persist_entry_candidate(self, session_key: str, prepare_locked, publish_locked) -> bool:
+        """Shared durable-before-publish protocol for per-entry candidate writes (turn markers,
+        prompt pins) without holding ``_lock`` across SQLite I/O.
+
+        ``prepare_locked(entry)`` runs under ``_lock`` and returns:
+        - ``("abort", None, None)`` -> return False without writing
+        - ``("noop", None, None)`` -> already matches; return True without writing
+        - ``("write", candidate_dict, token_state)`` -> persist candidate off-lock, then call
+          ``publish_locked(current_entry, token_state)`` under ``_lock`` if the entry is unchanged.
+        """
+        with self._key_write_lock(session_key):
+            self._ensure_loaded()
+            while True:
+                with self._lock:
+                    entry = self._entries.get(session_key)
+                    if entry is None:
+                        return False
+                    action, candidate, state = prepare_locked(entry)
+                    if action == "abort":
+                        return False
+                    if action == "noop":
+                        return True
+                    observed = entry
+                    revision = self._bump_key_revision_locked(session_key)
+                saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                with self._lock:
+                    current = self._entries.get(session_key)
+                    if current is not observed:
+                        return False
+                    key_rev = (getattr(self, "_key_revisions", None) or {}).get(session_key)
+                    if saved is False or key_rev != revision:
+                        continue  # concurrent write on THIS key; re-snapshot and retry
+                    return bool(publish_locked(current, state))

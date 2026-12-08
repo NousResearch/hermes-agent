@@ -40,7 +40,7 @@ class DeviceEnvironment(BaseEnvironment):
 
     def __init__(self, route: DeviceRoute, cwd: str, timeout: int):
         self._route = route
-        self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's device's temp dir (NOSONAR -- descriptor-supplied, on the user's own device)
+        self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # NOSONAR -- descriptor-supplied temp dir on the user's own device; no-tmp: ok — the user's device's temp dir
         super().__init__(cwd=cwd or str(route.descriptor.get("cwd") or "~"), timeout=timeout)
         self.init_session()
 

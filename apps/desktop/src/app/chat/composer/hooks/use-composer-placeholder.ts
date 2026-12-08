@@ -102,7 +102,7 @@ export function useComposerPlaceholder({
   const prevSessionIdRef = useRef(sessionId)
   const createdScopeRef = useRef<null | string>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevSessionIdRef.current
     prevSessionIdRef.current = sessionId
@@ -112,7 +112,7 @@ export function useComposerPlaceholder({
     }
   }, [sessionId])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevIdentityRef.current
     prevIdentityRef.current = identity

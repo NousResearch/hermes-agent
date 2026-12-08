@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -54,6 +55,27 @@ afterEach(() => {
 })
 
 describe('useContextBreakdown (#94001)', () => {
+  it('a compaction this window did not run retires the old breakdown and measures the new transcript', async () => {
+    // The gateway's cache-edge pass, another viewer, or a resume/reconnect hydrating a newer count: whatever
+    // path brought the higher count, the 954k reading is the pre-compaction size.
+    const pending = deferred<ContextBreakdown>()
+    const requestGateway = vi
+      .fn()
+      .mockResolvedValueOnce(PRE_COMPRESSION_BREAKDOWN)
+      .mockReturnValueOnce(pending.promise) as unknown as GatewayRequester
+    const props = { busy: false, compressions: 2, enabled: true, requestGateway, sessionId: 's1' as null | string }
+    const { result, rerender } = renderHook(p => useContextBreakdown(p), { initialProps: props })
+    await flushAsync()
+    expect(result.current.breakdown).toEqual(PRE_COMPRESSION_BREAKDOWN)
+
+    rerender({ ...props, compressions: 3 })
+    expect(result.current.breakdown).toBeNull() // the gauge falls back to the compacted figure, never 954k
+
+    await act(async () => pending.resolve(LIVE_BREAKDOWN))
+    expect(result.current.breakdown).toEqual(LIVE_BREAKDOWN)
+    expect(requestGateway).toHaveBeenCalledTimes(2)
+  })
+
   it('caches a live breakdown keyed by session and serves it across busy toggles', async () => {
     const requestGateway = vi.fn().mockResolvedValue(LIVE_BREAKDOWN) as unknown as GatewayRequester
 

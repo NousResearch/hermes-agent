@@ -17,6 +17,7 @@
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
 - ``git_options``: git global-option grammar for the destructive-git rules.
 - ``self_repo_guard``: git operations that can rewrite the checkout backing this process.
+- ``remote_vcs``: remote repository writes (merge, release, ``gh api`` write, default-branch push) refused with nobody present.
 - ``applescript``: AppleScript / JXA (``osascript``) classification.
 - ``windows_hardline``: Windows hardline rules.
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.

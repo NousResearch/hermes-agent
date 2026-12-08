@@ -376,6 +376,7 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
 
     # Cloud / CDP-override sessions get the supervisor here (dialogs, frame tree, vault fill). Local
     # browsers are attached by browser_exec per call under the task id.
+    assert session_info is not None
     if not (session_info.get("features") or {}).get("local"):
         ensure_cdp_supervisor(key)
     return session_info

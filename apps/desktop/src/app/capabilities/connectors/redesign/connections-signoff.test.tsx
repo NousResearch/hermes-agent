@@ -50,7 +50,6 @@ function pluginCard(localOverrides: Partial<NonNullable<ConnectorCardModel['ways
       hosted: null,
       local: {
         authType: 'none',
-        installed: true,
         plugin: 'meshy',
         serverEnabled: true,
         serverName: 'meshy',
@@ -81,12 +80,10 @@ const sheetElement = (props: Partial<ConnectionSheetProps>) => (
         card={pluginCard()}
         controller={makeController()}
         hosted={HOSTED}
-        installing={false}
         onClose={vi.fn()}
         onConnect={ok}
         onDisconnectApp={ok}
         onGiveUp={vi.fn()}
-        onInstall={vi.fn()}
         onOpenToolsPage={vi.fn()}
         onReconnect={vi.fn()}
         onRemoveAccount={fail}
@@ -133,7 +130,7 @@ describe('Desktop Connections sign-off contracts', () => {
     expect(screen.getByText('Destructive')).toBeTruthy()
   })
 
-  it('unlocks plugin MCP tool switches and surfaces save errors in ToolsSaveBar', async () => {
+  it('unlocks plugin MCP tool switches and surfaces save errors inline', async () => {
     const setServerTools = vi.fn(async () => false)
 
     render(
@@ -157,6 +154,7 @@ describe('Desktop Connections sign-off contracts', () => {
             hosted={HOSTED}
             onBack={vi.fn()}
             onDisconnect={vi.fn()}
+            onOpenApp={vi.fn()}
             onReconnect={vi.fn()}
             profile="default"
           />
@@ -167,10 +165,10 @@ describe('Desktop Connections sign-off contracts', () => {
     const toggle = screen.getByRole('switch', { name: 'Turn Delete model off' })
     expect(toggle.hasAttribute('disabled')).toBe(false)
     fireEvent.click(toggle)
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(setServerTools).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Those tool rules were not saved.'))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
 
   it('shows plugin provenance with Plugins link and exposes Reconnect on connected OAuth HTTP servers', async () => {
@@ -195,5 +193,16 @@ describe('Desktop Connections sign-off contracts', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'More options' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Reconnect' }))
     expect(authenticate).toHaveBeenCalledWith('meshy')
+  })
+
+  it('allows pausing a plugin MCP server from the Connections sheet', () => {
+    const setServerEnabled = vi.fn(async () => undefined)
+
+    render(sheetElement({ controller: makeController({ setServerEnabled }) }))
+
+    const toggle = screen.getByRole('switch', { name: /Available/i })
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(toggle)
+    expect(setServerEnabled).toHaveBeenCalledWith('meshy', false)
   })
 })

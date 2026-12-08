@@ -234,7 +234,7 @@ def test_host_gateway_start_blocked_but_container_exec_allowed():
 
 def test_subprocess_run_string_shell_true_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        subprocess.run(
+        subprocess.run(  # noqa: S602 -- the guard's refusal of this exact call is what the test asserts
             "systemctl --user restart hermes-gateway",
             shell=True,
             check=False,
@@ -263,12 +263,12 @@ def test_subprocess_check_output_systemctl_blocked():
 
 def test_subprocess_getoutput_systemctl_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        subprocess.getoutput("systemctl --user restart hermes-gateway")
+        subprocess.getoutput("systemctl --user restart hermes-gateway")  # noqa: S605 -- the guard's refusal of this exact call is what the test asserts
 
 
 def test_subprocess_getstatusoutput_systemctl_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        subprocess.getstatusoutput("systemctl --user restart hermes-gateway")
+        subprocess.getstatusoutput("systemctl --user restart hermes-gateway")  # noqa: S605 -- the guard's refusal of this exact call is what the test asserts
 
 
 # ──────────────────── os.system / os.popen ────────────────────
@@ -276,12 +276,12 @@ def test_subprocess_getstatusoutput_systemctl_blocked():
 
 def test_os_system_systemctl_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        os.system("systemctl --user restart hermes-gateway")
+        os.system("systemctl --user restart hermes-gateway")  # noqa: S605 -- the guard's refusal of this exact call is what the test asserts
 
 
 def test_os_popen_systemctl_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        os.popen("systemctl --user restart hermes-gateway")
+        os.popen("systemctl --user restart hermes-gateway")  # noqa: S605 -- the guard's refusal of this exact call is what the test asserts
 
 
 # ──────────────────── pty.spawn ────────────────────────────────

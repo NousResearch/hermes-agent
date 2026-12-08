@@ -52,7 +52,7 @@ function escHarness(messages: unknown[] = rows) {
   const gw = gateway(messages)
   const prompts = messages.filter((row: any) => row.role === 'user').length
   const actions = { appendMessage: vi.fn(), countPrompts: () => prompts, openBacktrack: vi.fn(), sys: vi.fn() } as any
-  const cActions = { clearIn: vi.fn(), pushHistory: vi.fn() } as any
+  const cActions = { clearIn: vi.fn(), discardDraft: vi.fn(), dropLastImage: vi.fn(() => false), pushHistory: vi.fn() } as any
   const cState = { input: '', inputBuf: [], queueEditIdx: null } as any
 
   const esc = (over: Record<string, unknown> = {}) =>
@@ -144,7 +144,7 @@ describe('Esc backtrack prime', () => {
     expect(esc()).toBe(false)
     expect(esc({ isDouble: true })).toBe(true)
     expect(cActions.pushHistory).toHaveBeenCalledWith('draft')
-    expect(cActions.clearIn).toHaveBeenCalled()
+    expect(cActions.discardDraft).toHaveBeenCalled()
     expect(actions.openBacktrack).not.toHaveBeenCalled()
     expect($backtrackPrime.get()).toBeNull()
   })

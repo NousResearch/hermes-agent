@@ -433,9 +433,31 @@ export interface ComposerActions {
   /** Attach several images in order to the destination current at the call; stops on any change. */
   attachImagePaths: (paths: readonly string[], options?: { followTyping?: boolean }) => Promise<void>
   clearIn: () => void
-  stage?: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem
+  /** Clear the composer, releasing any pending images at the gateway first. */
+  discardDraft: () => void
+  /** Drop only the most recent image chip; false when the draft holds none. */
+  dropLastImage: () => boolean
+  /** Pending image tokens in attach order (index 0 renders as `[[ Image 1 ]]`). */
+  pendingImages: () => ComposerToken[]
+  /** Drop one pending image: its chip, its text label, and the gateway's staged copy. */
+  removeImageAt: (index: number) => boolean
+  /** Drop every pending image; returns how many were dropped. */
+  clearImages: () => number
+  stage?: (
+    text: string,
+    display?: string,
+    destination?: SubmissionDestination,
+    attachments?: QueueItem['attachments'],
+    images?: QueueItem['images']
+  ) => QueueItem
   dequeue: (retry?: boolean) => QueueItem | undefined
-  enqueue: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem | void
+  enqueue: (
+    text: string,
+    display?: string,
+    destination?: SubmissionDestination,
+    attachments?: QueueItem['attachments'],
+    images?: QueueItem['images']
+  ) => QueueItem | void
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   openEditor: () => Promise<void>
   prependQueue: (item: QueueItem, destination?: SubmissionDestination) => void
@@ -592,6 +614,9 @@ export interface GatewayEventHandlerContext {
 export interface SlashSubmission {
   attachments: Array<{ path: string; mime: string }>
   expand: (text: string) => string
+  /** The images the draft was carrying, in chip order, each with the session it was staged in.
+   *  A command that manages attachments works from these rather than from the MIME-gated list. */
+  images?: Array<{ path: string; sid?: string }>
 }
 
 /** `typed` is false for programmatic calls (a picker re-issuing `/model <x>`, the backend's alias
@@ -605,10 +630,13 @@ export interface SlashHandlerContext {
     appendPaste: ComposerActions['appendPaste']
     appendText: ComposerActions['appendText']
     attachImagePaths: ComposerActions['attachImagePaths']
+    clearImages: ComposerActions['clearImages']
     enqueue: ComposerActions['enqueue']
     hasSelection: boolean
     openEditor: () => Promise<void>
+    pendingImages: ComposerActions['pendingImages']
     queueRef: MutableRefObject<QueueItem[]>
+    removeImageAt: ComposerActions['removeImageAt']
     restoreDraft?: ComposerActions['restoreDraft']
     selection: SelectionApi
     setInput: StateSetter<string>
@@ -637,7 +665,7 @@ export interface SlashHandlerContext {
     page: (text: string, title?: string) => void
     panel: (title: string, sections: PanelSection[]) => void
     send: (text: string, showUserMessage?: boolean, displayText?: string, expandOverride?: (value: string) => string,
-      submitOpts?: { attachments?: Array<{ path: string; mime: string }> }) => void
+      submitOpts?: { attachments?: Array<{ path: string; mime: string }>; images?: Array<{ path: string; sid?: string }> }) => void
     setHistoryItems: StateSetter<Msg[]>
     sys: (text: string) => void
     trimLastExchange: (items: Msg[]) => Msg[]
@@ -751,5 +779,14 @@ export interface AppOverlaysProps {
  * path, used to detach the image when its token is deleted.
  */
 export type ComposerToken =
-  | { index: number; kind: 'image'; label: string; path: string; mime?: string; text?: undefined }
+  | {
+      index: number
+      kind: 'image'
+      label: string
+      path: string
+      mime?: string
+      /** Session the image was staged in, so a drop still targets it after a session switch. */
+      sid?: string
+      text?: undefined
+    }
   | { index?: undefined; kind: 'paste'; label: string; path?: string; text: string }

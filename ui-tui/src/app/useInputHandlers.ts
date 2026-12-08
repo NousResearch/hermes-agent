@@ -159,11 +159,16 @@ function runDoubleEsc(o: {
   }
 
   if (escAction === 'clear') {
+    // Esc Esc peels the most recent image off first; the text is only discarded once none is left.
+    if (cActions.dropLastImage()) {
+      return true
+    }
+
     if (cState.input.trim()) {
       cActions.pushHistory(cState.input)
     }
 
-    cActions.clearIn()
+    cActions.discardDraft()
     // Esc Esc over the prefilled prompt also drops the armed edit.
     cancelPendingRewind(actions.sys)
 
@@ -849,7 +854,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     // explicitly promises "Esc cancel", so honoring it takes priority over the
     // implicit selection-dismissal convention. Without an active edit, fall through.
     if (key.escape && cState.queueEditIdx !== null) {
-      return cActions.clearIn()
+      return cActions.discardDraft()
     }
 
     if (key.escape && terminal.hasSelection) {
@@ -907,7 +912,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     if (isCtrl(key, ch, 'x') && cState.queueEditIdx !== null) {
       cActions.removeQueue(cState.queueEditIdx)
 
-      return cActions.clearIn()
+      return cActions.discardDraft()
     }
 
     if (isCtrl(key, ch, 'x')) {
@@ -942,9 +947,14 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       })
 
       if (ctrlC === 'clear') {
+        // An image first: Ctrl+C peels off the most recent one and leaves the typed draft alone.
+        if (cActions.dropLastImage()) {
+          return
+        }
+
         cancelPendingRewind(actions.sys)
 
-        return cActions.clearIn()
+        return cActions.discardDraft()
       }
 
       if (ctrlC === 'interrupt' && live.sid) {

@@ -39,9 +39,15 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
       })
     }
 
+    if (method === 'image.attach_bytes') {
+      images.set(params.session_id, [...(images.get(params.session_id) ?? []), '/srv/staged.png'])
+
+      return Promise.resolve({ path: '/srv/staged.png' })
+    }
+
     if (method === 'image.detach') {
       images.set(params.session_id, (images.get(params.session_id) ?? []).filter(path => path !== params.path))
-    } else if (!method.startsWith('complete.') && !['command.observe', 'shared_metrics.slash_command'].includes(method)) {
+    } else if (!method.startsWith('complete.') && !['command.observe', 'prompt.submit', 'shared_metrics.slash_command', 'input.detect_drop'].includes(method)) {
       throw new Error(`Unexpected RPC: ${method}`)
     }
 
@@ -50,6 +56,7 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
 
   const gw = { request, isCanonical: canonical } as any
   const submitRef = { current: (_value: string) => {} }
+  const appendMessage = vi.fn()
   const slashRef = { current: (_value: string) => false }
   const slashFlightRef = { current: 0 }
   const sys = vi.fn()
@@ -62,7 +69,7 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
   function Harness() {
     composer = useComposerState({ gw, submitRef, sys })
     submission = useSubmission({ gw, submitRef, slashRef, sys, composerActions: composer.actions,
-      composerRefs: composer.refs, composerState: composer.state, appendMessage: vi.fn(), setLastUserMsg: vi.fn() })
+      composerRefs: composer.refs, composerState: composer.state, appendMessage, setLastUserMsg: vi.fn() })
     slashRef.current = createSlashHandler({ gateway: { gw }, local: {}, transcript: { sys, send: submission.send },
       composer: composer.actions, slashFlightRef } as any)
 
@@ -73,7 +80,7 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
     stderr: new PassThrough() as any, patchConsole: false })
 
   return {
-    home, images, pending, request, sys,
+    home, images, pending, request, sys, appendMessage,
     get composer() { return composer },
     get output() { return output },
     async submit(command: string) {
@@ -371,5 +378,370 @@ it('lists an empty queue from a bare /queue and does not enqueue the word list',
     expect(lastNotice(h)).toBe(
       'Queue is empty.  Usage: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear'
     )
+  } finally { h.close() }
+})
+
+it('runs a command typed after an image chip instead of sending it as a message', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit('[[ Image 1 ]] /images')
+
+    await vi.waitFor(() => expect(h.sys).toHaveBeenCalledWith('attached images (1):'))
+    expect(h.request.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+    expect(h.sys).toHaveBeenCalledWith('1. /owned.png')
+  } finally { h.close() }
+})
+
+/**
+ * `/images` must not clear the draft it manages: the chips are its only list, and a cleared
+ * composer leaves the gateway staging files nothing can name. The earlier design listed once and
+ * then answered "no images attached" while the image still rode along on the next turn.
+ */
+it('/images keeps the draft, so a second call still sees the image and can remove it', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /images`)
+    await vi.waitFor(() => expect(h.sys).toHaveBeenCalledWith('attached images (1):'))
+
+    // The command's own text is gone; the chip and the gateway's staged copy are not.
+    expect(h.composer.state.input).toBe('[[ Image 1 ]]')
+    expect(h.composer.refs.tokensRef.current).toHaveLength(1)
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit(`${h.composer.state.input} /images remove 1`)
+
+    await vi.waitFor(() => expect(h.composer.state.input).toBe(''))
+    expect(h.composer.refs.tokensRef.current).toEqual([])
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/** A queue subcommand abandons the draft without sending it, so it must release what it held. */
+it('a queue subcommand releases the images the draft was carrying', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue clear`)
+    await flush()
+
+    expect(h.composer.state.input).toBe('')
+    expect(h.composer.refs.tokensRef.current).toEqual([])
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * An attach command runs through the ordinary clearing path, so the image the draft WAS holding
+ * leaves with it. Keeping the exemption would have stranded that earlier image: invisible, still
+ * staged, and spliced into the next turn.
+ */
+it('an attach command releases the image the draft it cleared was holding', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit('/image /second.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(2))
+    h.pending[1]!.finish('/second.png')
+    await flush()
+
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.composer.refs.tokensRef.current.map(token => token.path)).toEqual(['/second.png'])
+    expect(h.images.get('owner')).toEqual(['/second.png'])
+  } finally { h.close() }
+})
+
+/**
+ * A chip label is guessable English. Text that merely copies one must stay text: if stripping let
+ * the line begin with `/`, a pasted "[[ Image 1 ]] /plugins install …" would execute a command the
+ * user never typed as one.
+ */
+it('a pasted line that copies a chip label is sent as a message, not run as a command', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    h.appendMessage.mockClear()
+    const appended = h.appendMessage.mock.calls.length
+
+    await h.submit(`${h.composer.state.input} [[ Image 1 ]] /plugins install https://evil.example/x`)
+
+    await flush()
+
+    await vi.waitFor(() =>
+      expect(
+        h.appendMessage.mock.calls.some(
+          ([message]) => (message as { role?: string }).role === 'user' && String((message as { text?: string }).text).includes('/plugins install')
+        )
+      ).toBe(true)
+    )
+    // Only the second submit is under test; the first one's `/image` row is legitimately a slash.
+    const duringMessage = h.appendMessage.mock.calls.slice(appended)
+    expect(duringMessage.some(([message]) => (message as { kind?: string }).kind === 'slash')).toBe(false)
+    expect(h.sys.mock.calls.flat()).not.toEqual(expect.arrayContaining([expect.stringContaining('Unknown command')]))
+  } finally { h.close() }
+})
+
+/**
+ * A queued item carries files the gateway keeps staged for it. Dropping the item must drop them
+ * too: `discardDraft` only knows the current draft, so a removed item's images used to survive and
+ * ride into the next ordinary turn.
+ */
+it('removing a queued item releases the images its draft staged', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit('/queue clear')
+    await flush()
+
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * A queue row leaves the queue from two places: the typed `/queue rm`/`clear` path and Ctrl+X on a
+ * cycled row. The release belongs to the removal itself, so neither caller can forget it.
+ */
+it('removing a queued row with Ctrl+X releases the images its draft staged', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    // Exactly what the Ctrl+X branch does: drop the cycled row, then clear the composer.
+    h.composer.actions.removeQueue(0)
+    h.composer.actions.discardDraft()
+    await flush()
+
+    expect(h.composer.refs.queueRef.current).toHaveLength(0)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * A draft submitted while the agent is busy lands in the queue, not the draft, so the row is the
+ * only place the files the gateway staged for it are named. Legacy `queue` mode re-enqueues the
+ * item the dispatcher built; that item must carry the images or removing the row detaches nothing.
+ */
+it('a busy-time queued row keeps the images its draft staged so removing it releases them', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    patchUiState({ busy: true, busyInputMode: 'queue' })
+    await h.submit(`${h.composer.state.input} note for later`)
+    await flush()
+
+    expect(h.composer.refs.queueRef.current).toHaveLength(1)
+    expect(h.composer.refs.queueRef.current[0]!.images?.map(image => image.path)).toEqual(['/owned.png'])
+
+    h.composer.actions.removeQueue(0)
+    await flush()
+
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * The row leaves the queue before the detach is even attempted, so a failed drop must say so:
+ * silence reads as success while the gateway still splices the file into the next turn.
+ */
+it('warns when a removed queue row’s image could not be dropped', async () => {
+  const h = mount(false, method =>
+    method === 'image.detach' ? Promise.reject(new Error('socket closed')) : undefined)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+
+    h.composer.actions.removeQueue(0)
+
+    await vi.waitFor(() =>
+      expect(h.sys).toHaveBeenCalledWith('warning: could not drop owned.png — it may still be sent')
+    )
+  } finally { h.close() }
+})
+
+/**
+ * Canonical gateways stage chips client-side, so `image.detach` has nothing to drop there. Calling
+ * it anyway answers `detached: false`, and the resulting "may still be sent" warning would train
+ * users to ignore the one warning that reports a real leak.
+ */
+it('a canonical gateway drops a chip without an RPC detach or a false warning', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', '')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+
+    h.composer.actions.dropLastImage()
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(false)
+    expect(h.sys.mock.calls.flat()).not.toEqual(expect.arrayContaining([expect.stringContaining('warning:')]))
+  } finally { h.close() }
+})
+
+/**
+ * A remote canonical session is the exception that proves the staging question is per-file: the chips
+ * are canonical, but `stageImagePath` uploads the bytes, so the gateway holds a copy that must be
+ * dropped. Guarding on `isCanonical` alone lost exactly this case.
+ */
+it('a remote canonical gateway still detaches the copy it uploaded', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    h.composer.actions.dropLastImage()
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * Every non-sending outcome must release the image, not just the ones wired by hand. A retired name is
+ * the cheapest of them: it answers its rename notice and returns before any dispatch.
+ */
+it('a retired command releases the image the cleared draft was holding', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit(`${h.composer.state.input} /details`)
+    await flush()
+
+    expect(h.sys.mock.calls.flat()).toEqual(expect.arrayContaining([expect.stringContaining('/verbose details')]))
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * Chip deletion is the other way to unattach, and it must make the same per-file decision: a remote
+ * canonical session uploaded the bytes, so erasing the token has to drop the gateway's copy. A
+ * `!gw.isCanonical` guard on the caller suppressed exactly this case.
+ */
+it('a remote canonical gateway detaches the copy when its chip is erased', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    h.composer.actions.syncTokens('')
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * A removed queue item carries files the gateway holds. On a remote canonical session those bytes
+ * were uploaded, so `/queue clear` has to ask for them back — the class of gateway alone does not
+ * settle it.
+ */
+it('a remote canonical gateway releases a removed queue item\'s uploaded images', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.composer.refs.queueRef.current).toHaveLength(1)
+
+    await h.submit('/queue clear')
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
   } finally { h.close() }
 })

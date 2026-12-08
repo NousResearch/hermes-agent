@@ -54,6 +54,7 @@ afterEach(() => {
 /** The real input handler on an idle, canonical session with two earlier prompts on screen. */
 function mount(queueEditIdx: null | number) {
   const clearIn = vi.fn()
+  const discardDraft = vi.fn()
   const openBacktrack = vi.fn()
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
@@ -62,7 +63,7 @@ function mount(queueEditIdx: null | number) {
     useInputHandlers({
       actions: { countPrompts: () => 2, openBacktrack, sys: vi.fn() },
       composer: {
-        actions: { clearIn },
+        actions: { clearIn, discardDraft, dropLastImage: vi.fn(() => false) },
         refs: {},
         state: { completions: [], input: '', inputBuf: [], queueEditIdx, tokens: [] }
       },
@@ -79,29 +80,29 @@ function mount(queueEditIdx: null | number) {
 
   unmount = () => instance.unmount()
 
-  return { clearIn, openBacktrack, stdin }
+  return { clearIn, discardDraft, openBacktrack, stdin }
 }
 
 it('one Esc cancels a queue edit whose text was erased, and does not prime backtrack', async () => {
-  const { clearIn, stdin } = mount(0)
+  const { discardDraft, stdin } = mount(0)
 
   await wait()
   stdin.send('\x1b')
   await wait()
   await wait()
 
-  expect(clearIn).toHaveBeenCalledTimes(1)
+  expect(discardDraft).toHaveBeenCalledTimes(1)
   expect($backtrackPrime.get()).toBeNull()
 })
 
 it('without a queue edit the same Esc still primes backtrack', async () => {
-  const { clearIn, stdin } = mount(null)
+  const { discardDraft, stdin } = mount(null)
 
   await wait()
   stdin.send('\x1b')
   await wait()
   await wait()
 
-  expect(clearIn).not.toHaveBeenCalled()
+  expect(discardDraft).not.toHaveBeenCalled()
   expect($backtrackPrime.get()).toEqual({ count: 2, sid: 'owner' })
 })

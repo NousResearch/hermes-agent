@@ -1,6 +1,7 @@
 import { billingCommands } from './commands/billing.js'
 import { coreCommands } from './commands/core.js'
 import { debugCommands } from './commands/debug.js'
+import { imagesCommands } from './commands/images.js'
 import { opsCommands } from './commands/ops.js'
 import { sessionCommands } from './commands/session.js'
 import { setupCommands } from './commands/setup.js'
@@ -12,6 +13,7 @@ import type { SlashCommand } from './types.js'
 export const SLASH_COMMANDS: SlashCommand[] = [
   ...coreCommands,
   ...billingCommands,
+  ...imagesCommands,
   ...sessionCommands,
   ...opsCommands,
   ...wakeCommands,

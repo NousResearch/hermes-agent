@@ -13,7 +13,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
-import { droppedTokens, imageToken, nextImageIndex } from '../domain/attachments.js'
+import { droppedTokens, imageName, imageToken, isServerStaged, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 import { useInputHistory } from '../hooks/useInputHistory.js'
@@ -240,7 +240,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     removeQ,
     setQueueEdit,
     takeQ
-  } = useQueue(gw)
+  } = useQueue(gw, sys)
 
   const { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory } = useInputHistory()
   const { completions, compIdx, setCompIdx, compReplace } = useCompletion(input, isBlocked, gw)
@@ -256,6 +256,41 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     setHistoryIdx(null)
     historyDraftRef.current = ''
   }, [historyDraftRef, setComposerTokens, setHistoryIdx, setInput, setInputBuf, setPasteSpan, setQueueEdit])
+
+  /**
+   * Drop one staged image at the gateway and tell the user when that did not work. The chip is
+   * already gone from the draft by then, so a silent failure reads as success while the gateway
+   * still splices the file into the next turn.
+   */
+  const detachImage = useCallback(
+    (path: string, sid?: string | null) => {
+      // Only a server-side copy needs asking. A local canonical chip is a client-cache file, so a
+      // detach there answers `detached: false` and reports a leak that cannot happen — but a remote
+      // canonical session uploads through `image.attach_bytes`, and those bytes must be dropped.
+      if (!isServerStaged(gw)) {
+        return Promise.resolve()
+      }
+
+      const target = sid ?? getUiState().sid
+
+      if (!target) {
+        return Promise.resolve()
+      }
+
+      const name = imageName(path)
+
+      return gw.request<{ detached?: boolean }>('image.detach', { path, session_id: target })
+        .then(reply => {
+          if (reply?.detached === false) {
+            sys(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+          }
+        })
+        .catch(() => {
+          sys(`warning: could not drop ${name} — it may still be sent`)
+        })
+    },
+    [gw, sys]
+  )
 
   /**
    * Fold the expanded paste back into a chip; its payload is the text as
@@ -331,15 +366,15 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       }
 
       for (const token of gone) {
-        if (token.kind === 'image' && !gw.isCanonical) {
-          void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
+        if (token.kind === 'image') {
+          void detachImage(token.path, token.sid)
         }
       }
 
       gone.forEach(token => unlanded.current.delete(token))
       setComposerTokens(prev => prev.filter(token => !gone.includes(token)))
     },
-    [gw, setComposerTokens]
+    [detachImage, setComposerTokens]
   )
 
   const discardToken = useCallback(
@@ -347,12 +382,89 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       setComposerTokens(prev => prev.filter(t => t !== token))
       const shared = tokensRef.current.some(t => t.kind === 'image' && t.path === token.path)
 
-      if (token.kind === 'image' && !shared && !gw.isCanonical) {
-        void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
+      if (token.kind === 'image' && !shared) {
+        void detachImage(token.path, token.sid)
       }
     },
-    [gw, setComposerTokens]
+    [detachImage, setComposerTokens]
   )
+
+  /**
+   * Drop the most recently attached image — its chip, its label, and the gateway's staged copy —
+   * and leave the rest of the draft alone. Ctrl+C / Esc Esc take this step before they clear
+   * anything, so a paste you regret costs one image, not the message you had already typed.
+   * Returns false when the draft holds no image.
+   */
+  const dropLastImage = useCallback((): boolean => {
+    const images = tokensRef.current.filter(token => token.kind === 'image')
+    const token = images[images.length - 1]
+
+    if (!token) {
+      return false
+    }
+
+    void detachImage(token.path, token.sid)
+    setComposerTokens(prev => prev.filter(candidate => candidate !== token))
+    setInput(prev => stripImageLabels(prev, [token]))
+
+    return true
+  }, [detachImage, setComposerTokens, setInput])
+
+  /** The draft's pending images in attach order — what `/images` lists. */
+  const pendingImages = useCallback(
+    () => tokensRef.current.filter(token => token.kind === 'image'),
+    []
+  )
+
+  /** Drop the image at a 0-based attach index: chip, label text, and staged copy. */
+  const removeImageAt = useCallback(
+    (index: number): boolean => {
+      const token = tokensRef.current.filter(candidate => candidate.kind === 'image')[index]
+
+      if (!token) {
+        return false
+      }
+
+      void detachImage(token.path, token.sid)
+      setComposerTokens(prev => prev.filter(candidate => candidate !== token))
+      setInput(prev => stripImageLabels(prev, [token]))
+
+      return true
+    },
+    [detachImage, setComposerTokens, setInput]
+  )
+
+  /** Drop every pending image. The text around them stays; returns how many went. */
+  const clearImages = useCallback((): number => {
+    const images = tokensRef.current.filter(token => token.kind === 'image')
+
+    for (const token of images) {
+      void detachImage(token.path, token.sid)
+    }
+
+    if (images.length > 0) {
+      setComposerTokens(prev => prev.filter(candidate => candidate.kind !== 'image'))
+      setInput(prev => stripImageLabels(prev, images))
+    }
+
+    return images.length
+  }, [detachImage, setComposerTokens, setInput])
+
+  /**
+   * Abandon the draft AND release what it was holding. Ctrl+C / Esc Esc / a cancelled queue edit
+   * use this; a submit does not — its attachments ride along to the turn, so `clearIn` stays the
+   * plain reset there. Left staged, an image the user believed they had thrown away rides along
+   * on the next ordinary turn instead.
+   */
+  const discardDraft = useCallback(() => {
+    for (const token of tokensRef.current) {
+      if (token.kind === 'image') {
+        void detachImage(token.path, token.sid)
+      }
+    }
+
+    clearIn()
+  }, [clearIn, detachImage])
 
   /**
    * A result inserting `text` at `cursor` of the draft it started on. Other
@@ -438,7 +550,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         kind: 'image',
         label,
         path: attached.path ?? '',
-        ...(attached.mime ? { mime: attached.mime } : {})
+        ...(attached.mime ? { mime: attached.mime } : {}),
+        ...(getUiState().sid ? { sid: getUiState().sid! } : {})
       }
 
       setComposerTokens(prev => trimTokens([...prev, token]))
@@ -950,7 +1063,12 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       appendText,
       attachImagePaths,
       clearIn,
+      clearImages,
       collapsePaste,
+      discardDraft,
+      dropLastImage,
+      pendingImages,
+      removeImageAt,
       stage,
       dequeue,
       enqueue,
@@ -978,6 +1096,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       appendText,
       attachImagePaths,
       clearIn,
+      discardDraft,
+      dropLastImage,
       stage,
       dequeue,
       enqueue,

@@ -1199,10 +1199,13 @@ export function useMainApp(gw: GatewayClient) {
           appendPaste: composerActions.appendPaste,
           appendText: composerActions.appendText,
           attachImagePaths: composerActions.attachImagePaths,
+          clearImages: composerActions.clearImages,
           enqueue: composerActions.enqueue,
           hasSelection,
           openEditor: composerActions.openEditor,
+          pendingImages: composerActions.pendingImages,
           queueRef: composerRefs.queueRef,
+          removeImageAt: composerActions.removeImageAt,
           restoreDraft: composerActions.restoreDraft,
           selection,
           setInput: composerActions.setInput

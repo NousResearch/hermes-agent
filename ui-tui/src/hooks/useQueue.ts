@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isServerQueued } from '../app/pendingBubbles.js'
 import { captureDestination, type SubmissionDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
+import { imageName, isServerStaged } from '../domain/attachments.js'
 import { t } from '../i18n/runtime.js'
 import {
   loadPendingInputs,
@@ -27,6 +28,9 @@ export interface QueueItem {
   inFlight?: boolean
   failed?: boolean
   attachments?: Array<{ path: string; mime: string }>
+  /** Files the gateway is still staging for this item's draft (no MIME hint, so they ride via
+   *  `attached_images`). Removing the item must detach them, or they surface on the next turn. */
+  images?: Array<{ path: string; sid?: string }>
   controlMethod?: 'session.steer' | 'session.redirect'
   executionGeneration?: number
   preparedText?: string
@@ -105,7 +109,10 @@ function nextQueueCreatedAt(floor = 0): number {
 // `gw` owns server-queued rows: the authority's pending fanout is rendered
 // after this client's unconfirmed local items, and deleting/editing one goes
 // through `prompt.cancel` — the next fanout, not a local splice, retires it.
-export function useQueue(gw?: { request: (method: string, params: Record<string, unknown>) => Promise<unknown> }) {
+export function useQueue(gw?: {
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>
+  isCanonical?: boolean
+}, sys?: (message: string) => void) {
   const ui = useStore($uiState)
   const queues = useRef(new Map<string, PendingQueue>())
   const unbound = useRef<PendingQueue>({ edit: null, items: [] })
@@ -272,13 +279,20 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   )
 
   const draft = useCallback(
-    (text: string, display: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => {
+    (
+      text: string,
+      display: string,
+      destination?: SubmissionDestination,
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
       const owner = pendingInputOwner(destination ?? captureDestination())
       const queue = getQueue(owner)
 
       const item: QueueItem = {
         ...queueItem(text, display),
         ...(attachments?.length ? { attachments } : {}),
+        ...(images?.length ? { images } : {}),
         submissionId: randomUUID(),
         destination: owner,
         createdAt: nextQueueCreatedAt(queue.items.at(-1)?.createdAt)
@@ -290,8 +304,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   )
 
   const enqueue = useCallback(
-    (text: string, display = text, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => {
-      const { queue, item } = draft(text, display, destination, attachments)
+    (
+      text: string,
+      display = text,
+      destination?: SubmissionDestination,
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
+      const { queue, item } = draft(text, display, destination, attachments, images)
       savePendingInput(item)
       queue.items.push(item)
       syncQueue()
@@ -393,8 +413,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   // One durable write: the row joins the queue only once its attempt is journaled,
   // so a failed write leaves the composer as the draft's only copy.
   const stage = useCallback(
-    (text: string, display = text, destination = captureDestination(), attachments?: QueueItem['attachments']) => {
-      const { queue, item } = draft(text, display, destination, attachments)
+    (
+      text: string,
+      display = text,
+      destination = captureDestination(),
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
+      const { queue, item } = draft(text, display, destination, attachments, images)
       item.queued = false
       claim(queue, item)
       queue.items.push(item)
@@ -483,6 +509,46 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     [getQueue, claim, cancelServerRow, draft, serverRowAt, syncQueue]
   )
 
+  /**
+   * Ask the gateway to forget the files it staged for a queued item's draft. An item leaves the
+   * queue for reasons other than sending — Ctrl+X, `/queue rm`, `/queue clear` — and the files it
+   * holds are only on the item, never in the composer, so `discardDraft` cannot reach them. Left
+   * staged, an image the user deleted rides into the next ordinary turn.
+   *
+   * A failed drop is reported: the row is already gone from the queue by then, so silence reads as
+   * success while the gateway still holds the file.
+   */
+  const releaseItemImages = useCallback(
+    (item?: QueueItem) => {
+      // A local canonical chip is a client-cache file, but a remote canonical session uploads
+      // through `image.attach_bytes`; ask the gateway whenever it could hold the bytes.
+      if (!item?.images?.length || !gw || !isServerStaged(gw)) {
+        return
+      }
+
+      for (const image of item.images) {
+        const target = image.sid ?? getUiState().sid
+
+        if (!target) {
+          continue
+        }
+
+        const name = imageName(image.path)
+
+        void gw.request('image.detach', { path: image.path, session_id: target })
+          .then(reply => {
+            if ((reply as { detached?: boolean } | undefined)?.detached === false) {
+              sys?.(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+            }
+          })
+          .catch(() => {
+            sys?.(`warning: could not drop ${name} — it may still be sent`)
+          })
+      }
+    },
+    [gw, sys]
+  )
+
   const removeQ = useCallback(
     (i: number) => {
       const server = serverRowAt(i)
@@ -498,13 +564,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       const item = queueRef.current[i]
 
       if (item) {
+        releaseItemImages(item)
         removePendingInput(item)
       }
 
       removeAtInPlace(queueRef.current, i)
       syncQueue()
     },
-    [queueRef, syncQueue, cancelServerRow, serverRowAt]
+    [queueRef, syncQueue, releaseItemImages, cancelServerRow, serverRowAt]
   )
 
   return {

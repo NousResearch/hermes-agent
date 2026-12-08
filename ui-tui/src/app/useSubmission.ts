@@ -5,7 +5,7 @@ import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
-import { expandTokens, imageAttachments } from '../domain/attachments.js'
+import { expandTokens, hasImageLabel, imageAttachments, stripImageLabels } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
@@ -132,7 +132,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
       showUserMessage = true,
       displayText?: string,
       expandOverride?: (value: string) => string,
-      submitOpts: { attachments?: Array<{ path: string; mime: string }>; skipDetectDrop?: boolean; destination?: SubmissionDestination; queueItem?: QueueItem; behindTurn?: boolean } = {}
+      submitOpts: {
+        attachments?: Array<{ path: string; mime: string }>
+        images?: QueueItem['images']
+        skipDetectDrop?: boolean
+        destination?: SubmissionDestination
+        queueItem?: QueueItem
+        behindTurn?: boolean
+      } = {}
     ) => {
       // Read tokens off the ref, not render state: a paste immediately followed
       // by Enter submits before React has re-rendered with the new token.
@@ -141,7 +148,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const destination = submitOpts.destination ?? captureDestination()
 
       const item =
-        submitOpts.queueItem ?? (destination.sid ? composerActions.stage?.(text, displayText, destination, submitOpts.attachments) : undefined)
+        submitOpts.queueItem ??
+        (destination.sid ? composerActions.stage?.(text, displayText, destination, submitOpts.attachments, submitOpts.images) : undefined)
 
       submitPrompt(
         text,
@@ -292,12 +300,12 @@ export function useSubmission(opts: UseSubmissionOptions) {
         if (opts.fallbackToFront) {
           composerActions.prependQueue(item, destination)
         } else {
-          composerActions.enqueue(item.text, item.display, destination)
+          composerActions.enqueue(item.text, item.display, destination, item.attachments, item.images)
         }
       }
 
       if (gw.isCanonical && mode !== 'queue') {
-        const staged = item.settle ? item : composerActions.stage?.(item.text, item.display, destination)
+        const staged = item.settle ? item : composerActions.stage?.(item.text, item.display, destination, item.attachments, item.images)
 
         if (!staged) { return }
         staged.controlMethod ??= mode === 'steer' ? 'session.steer' : 'session.redirect'
@@ -314,7 +322,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         // running turn. Legacy gateways keep the renderer-side queue.
         if (gw.isCanonical) {
           return send(item.text, true, item.display, value => value, {
-            destination, behindTurn: true, queueItem: item.settle ? item : undefined, attachments: item.attachments })
+            destination, behindTurn: true, queueItem: item.settle ? item : undefined, attachments: item.attachments, images: item.images })
         }
 
         return enqueueText()
@@ -328,7 +336,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // the agent is in model generation, tool execution, or an older runtime.
       // Reuse the normal submit pipeline so the correction gets its user bubble
       // and file-drop interpolation exactly once.
-      send(item.text, true, item.display, value => value, { destination, queueItem: item.settle ? item : undefined, attachments: item.attachments })
+      send(item.text, true, item.display, value => value, { destination, queueItem: item.settle ? item : undefined, attachments: item.attachments, images: item.images })
     },
     [composerActions, gw, send]
   )
@@ -355,6 +363,22 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const submissionTokens = [...composerRefs.tokensRef.current]
       const submission = prepareSubmission(full, submissionTokens)
       const toHistory = submission.text
+
+      // A chip is ordinary text in the draft, so a command typed after one does not start the
+      // line. Slash-ness is decided on the text without the chips; pastes keep their collapsed
+      // form so the transcript row stays compact.
+      //
+      // Only a draft whose chips are unambiguous may be promoted to a command: if a label survives
+      // the strip, the user typed or pasted a literal that looks like a chip, and the line is sent
+      // as a message rather than executing whatever follows it.
+      const commandText = stripImageLabels(full, submissionTokens).trim()
+      const isCommand = looksLikeSlashCommand(commandText) && !hasImageLabel(commandText, submissionTokens)
+
+      // The gateway-staged images of this draft. `attachments` cannot carry them (no MIME hint), so
+      // anything that must remember them later — a queued item above all — takes this list.
+      const stagedImages = submissionTokens
+        .filter(token => token.kind === 'image')
+        .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
 
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
@@ -386,13 +410,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         }
       }
 
-      if (looksLikeSlashCommand(full)) {
-        const slash = prepareSlashSubmission(full, submissionTokens)
+      if (isCommand) {
+        const slash = prepareSlashSubmission(commandText, submissionTokens)
 
         appendMessage({ kind: 'slash', role: 'system', text: slash.display })
         composerActions.pushHistory(toHistory)
 
-        const parsed = parseSlashCommand(full)
+        const parsed = parseSlashCommand(commandText)
 
         if (parsed.name === 'queue' || parsed.name === 'q') {
           // The catalog advertises list/edit/rm/move/clear. Enqueueing those words
@@ -404,29 +428,55 @@ export function useSubmission(opts: UseSubmissionOptions) {
             const preview = plan.display.slice(0, 50)
 
             const saved = journaled(() =>
-              composerActions.enqueue(plan.text, plan.display, destination, submission.attachments)
+              composerActions.enqueue(plan.text, plan.display, destination, submission.attachments, stagedImages)
             )
 
             if (saved) {
               sys(`queued: "${preview}${plan.display.length > 50 ? '…' : ''}"`)
             }
           } else {
-            composerActions.clearIn()
+            // A queue subcommand abandons the draft without sending it, so it must release what
+            // the draft was holding — `clearIn` alone leaves the files staged and invisible, and
+            // the next ordinary turn splices them in.
+            composerActions.discardDraft()
             sys(
               applyQueuePlan(plan, {
                 items: composerRefs.queueRef.current,
                 refresh: () => composerActions.setQueueEdit(null),
-                removeAt: index => composerActions.removeQueue(index),
+                removeAt: index => {
+                  // `removeQueue` releases the item's own staged files before it leaves the queue:
+                  // `discardDraft` covers the current draft only.
+                  composerActions.removeQueue(index)
+                },
                 rows: composerState.queuedDisplay
               })
             )
           }
+        } else if (parsed.name === 'images') {
+          // `/images` edits the images the DRAFT is carrying, so it must not clear it first: the
+          // chips are both the user's record and this command's only list, and a cleared composer
+          // would leave the gateway staging files nothing can name. The command removes its own
+          // text from the draft instead.
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            images: submissionTokens
+              .filter(token => token.kind === 'image')
+              .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
+          })
+          composerActions.setInput(prev => prev.replace(commandText, '').trim())
         } else {
           // Attachment commands capture the cleared composer's revision.
           composerActions.clearIn()
           // Image tokens are labels in the command; the descriptors and their
           // expander ride along so a skill/alias send still carries the image.
-          slashRef.current(slash.command, { attachments: submission.attachments, expand: expandTokens(submissionTokens) })
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            images: submissionTokens
+              .filter(token => token.kind === 'image')
+              .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
+          })
         }
 
         return
@@ -451,7 +501,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       if (unbound) {
         composerActions.pushHistory(toHistory)
-        journaled(() => composerActions.enqueue(submission.text, submission.display, destination, submission.attachments))
+        journaled(() => composerActions.enqueue(submission.text, submission.display, destination, submission.attachments, stagedImages))
 
         return
       }
@@ -496,7 +546,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       if (getUiState().busy) {
         return void journaled(() =>
-          handleBusyInput({ ...queueItem(submission.text, submission.display), attachments: submission.attachments }))
+          handleBusyInput({
+            ...queueItem(submission.text, submission.display),
+            attachments: submission.attachments,
+            ...(stagedImages.length ? { images: stagedImages } : {})
+          }))
       }
 
       if (shouldInterpolateSubmission(full)) {
@@ -518,7 +572,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         )
       }
 
-      journaled(() => send(submission.text, true, submission.display, value => value, { attachments: submission.attachments }))
+      journaled(() => send(submission.text, true, submission.display, value => value, { attachments: submission.attachments, images: stagedImages }))
     },
     [
       appendMessage,

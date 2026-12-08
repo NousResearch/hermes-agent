@@ -2,6 +2,7 @@ import type { SlashExecResponse } from '@hermes/shared/gateway-types'
 import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
+import { imageName, isServerStaged } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { launchWidget } from '../sdk/host.js'
@@ -79,12 +80,6 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     // Ink's own folded names (/details, /density) answer here either way.
     const retiredNotice = retiredSlashNotice(parsed.name, catalog)
 
-    if (retiredNotice) {
-      sys(retiredNotice)
-
-      return true
-    }
-
     const countTyped = () => {
       if (typed) {
         reportSlashCommand(gw, parsed.name, sid)
@@ -92,6 +87,60 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     const stale = () => flight !== ctx.slashFlightRef.current || !isCurrentDestination(destination)
+
+    // A pending image rides on this submission, but only a skill/send dispatch actually sends it.
+    // Every other outcome — a local command, an exec read, a prefill, an error — ends with the
+    // composer cleared and the image still staged, and the next ordinary turn would send an image
+    // the user believed they had thrown away. `/images` is the one exception: it runs against the
+    // draft itself (see the `images` branch in `useSubmission`), so its chips are still there and
+    // the command, not this release, is what drops an image. The attach commands clear the draft
+    // like any other command, so their submission's images go with it.
+    const keepsStaged = parsed.name === 'images'
+    let released = false
+
+    const releaseStaged = () => {
+      // Idempotent: several outcomes call it (a refusal, then the fallback's own error), and a second
+      // detach would report `detached: false` for a file that was already dropped.
+      if (released || keepsStaged || !sid || !isServerStaged(gw)) {
+        released = true
+        return
+      }
+
+      released = true
+
+      // By PATH, not by `attachments`: that list is built by `imageAttachments`, which drops every
+      // token without a MIME hint — and the gateway's attach replies carry none. `images` also
+      // remembers which session each was staged in, so a switch or fork cannot mis-target the drop.
+      // A refusal is reported: the composer is already cleared, so silence would read as success.
+      for (const image of submission?.images ?? []) {
+        const target = image.sid ?? sid
+
+        if (!target) {
+          continue
+        }
+
+        const name = imageName(image.path)
+
+        void gw.request<{ detached?: boolean }>('image.detach', { path: image.path, session_id: target })
+          .then(reply => {
+            if (reply?.detached === false) {
+              sys(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+            }
+          })
+          .catch(() => {
+            sys(`warning: could not drop ${name} — it may still be sent`)
+          })
+      }
+    }
+
+    // A retired name answers with its notice and runs nothing — including nothing that would send the
+    // pending image, so it is released like any other non-sending outcome.
+    if (retiredNotice) {
+      sys(retiredNotice)
+      releaseStaged()
+
+      return true
+    }
 
     const guarded =
       <T>(fn: (r: T) => void) =>
@@ -102,6 +151,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
 
     const guardedErr = (e: unknown) => {
+      releaseStaged()
+
       if (!stale()) {
         sys(isUnsupportedCommand(e) ? describeSlashExecError(parsed.name, e) : `error: ${rpcErrorMessage(e)}`)
       }
@@ -110,7 +161,17 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     const offers = (command: string) =>
       gw?.isCanonical ? tuiOffersSlashCommand(command, catalog, findSlashCommand) : !isRetiredSlashCommand(command, catalog)
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
+    const runCtx: SlashRunCtx = {
+      ...ctx,
+      flight,
+      guarded,
+      guardedErr,
+      images: submission?.images ?? [],
+      offers,
+      sid,
+      stale,
+      ui
+    }
 
     const found = findSlashCommand(parsed.name)
 
@@ -118,6 +179,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       countTyped()
       // A programmatic call (a picker's re-issue, an alias re-dispatch) is not the user's command.
       found.run(parsed.arg, typed ? { ...runCtx, ran: observer(gw, parsed.name, parsed.arg, sid) } : runCtx, cmd)
+
+      releaseStaged()
 
       return true
     }
@@ -132,6 +195,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       if (err) {
         sys(err)
       }
+
+      releaseStaged()
 
       return true
     }
@@ -172,6 +237,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
         if (matches.length > 1) {
           sys(`ambiguous command: ${matches.slice(0, 6).join(', ')}${matches.length > 6 ? ', …' : ''}`)
+          releaseStaged()
 
           return true
         }
@@ -189,12 +255,16 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       const d = parseCommandDispatch(raw)
 
       if (!d) {
+        releaseStaged()
+
         return sys('error: invalid response: command.dispatch')
       }
 
       if (d.type === 'exec' || d.type === 'plugin') {
         // The shared owner answers its slash.exec reads as `{type: 'exec'}`; they page like
         // main's bare `{output}` did. command.dispatch output keeps its system line.
+        releaseStaged()
+
         return fromExec && d.output ? showOutput(d.output) : sys(d.output || '(no output)')
       }
 
@@ -212,16 +282,20 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         const shown = display?.trim()
 
         if (submission) {
-          return send(message, true, shown || undefined, submission.expand, { attachments: submission.attachments })
+          return send(message, true, shown || undefined, submission.expand, { attachments: submission.attachments, images: submission.images })
         }
 
         return shown ? send(message, true, shown) : send(message)
       }
 
       if (d.type === 'skill') {
-        return d.message?.trim()
-          ? sendDispatch(d.display, d.message)
-          : sys(`/${parsed.name}: skill payload missing message`)
+        if (!d.message?.trim()) {
+          releaseStaged()
+
+          return sys(`/${parsed.name}: skill payload missing message`)
+        }
+
+        return sendDispatch(d.display, d.message)
       }
 
       if (d.type === 'send') {
@@ -229,7 +303,13 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
           sys(d.notice)
         }
 
-        return d.message?.trim() ? sendDispatch(d.display, d.message) : sys(`/${parsed.name}: empty message`)
+        if (!d.message?.trim()) {
+          releaseStaged()
+
+          return sys(`/${parsed.name}: empty message`)
+        }
+
+        return sendDispatch(d.display, d.message)
       }
 
       if (d.type === 'prefill') {
@@ -239,6 +319,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         if (d.notice?.trim()) {
           sys(d.notice)
         }
+
+        // Nothing is sent, so a pending image has nowhere to go.
+        releaseStaged()
 
         if (d.message) {
           ctx.composer.setInput(d.message)
@@ -259,6 +342,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
         const body = r?.output || `/${parsed.name}: no output`
 
+        releaseStaged()
         showOutput(r?.warning ? `warning: ${r.warning}\n${body}` : body)
       })
       .catch((execErr: unknown) => {
@@ -271,12 +355,19 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         // be shown as itself — the fallback's "not a quick/plugin/bundle/skill
         // command" refusal used to bury the real cause and imply the command
         // did not exist.
+        // The shared owner's client-local refusals (`reason: unsupported_command`)
+        // never dispatch, so the composer's images would stay staged at the gateway
+        // and ride the user's next ordinary turn. Release them like every other
+        // non-sending outcome.
         if (isUnsupportedCommand(execErr)) {
+          releaseStaged()
+
           return sys(describeSlashExecError(parsed.name, execErr))
         }
 
         if (!shouldFallbackToDispatch(execErr)) {
           sys(`error: ${describeSlashExecError(parsed.name, execErr)}`)
+          releaseStaged()
 
           return
         }

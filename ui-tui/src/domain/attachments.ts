@@ -17,6 +17,18 @@ import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
  */
 export const imageToken = (index: number) => t('libText.attachments.imageToken', index)
 
+/** The file name of a staged image, for messages that must stay one line. */
+export const imageName = (path: string) => path.split(/[\\/]/).pop() || path
+
+/**
+ * True when the attached file lives on the gateway, so dropping the chip must ask the gateway to
+ * forget it. A legacy gateway stages every attach (`image.attach`). A canonical one stages into the
+ * client cache — except on a remote connection, where `stageImagePath` uploads the bytes with
+ * `image.attach_bytes` and the gateway holds them. Gateway class alone is the wrong question.
+ */
+export const isServerStaged = (gw?: { isCanonical?: boolean }): boolean =>
+  !gw?.isCanonical || Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+
 export const imageAttachments = (value: string, tokens: ComposerToken[]): ImageAttachment[] =>
   tokens.flatMap(token => token.kind === 'image' && token.mime && value.includes(token.label)
     ? [{ path: token.path, mime: token.mime }] : [])
@@ -64,3 +76,45 @@ export const expandTokens = (tokens: ComposerToken[]) => {
       })
       .trim()
 }
+
+/**
+ * Remove each image token's label from `value`, taking one adjacent space with it so no gap is
+ * left behind. A chip is ordinary text, so a command typed after one does not begin the line;
+ * stripping the labels is how `/images` after an attachment is still recognised as a command.
+ *
+ * Exactly ONE occurrence per token is removed — the chip's own. Removing every textual match would
+ * delete text the user pasted that merely looks like a chip, and could leave the line starting with
+ * `/` where it did not before (`hasImageLabel` is the guard that keeps that from becoming a command).
+ */
+export const stripImageLabels = (value: string, tokens: readonly ComposerToken[]): string => {
+  let out = value
+
+  for (const token of tokens) {
+    if (token.kind !== 'image' || !token.label) {
+      continue
+    }
+
+    const at = out.indexOf(token.label)
+
+    if (at < 0) {
+      continue
+    }
+
+    const before = at > 0 && (out[at - 1] === ' ' || out[at - 1] === '\t')
+    const end = at + token.label.length
+    const after = !before && (out[end] === ' ' || out[end] === '\t')
+    const start = before ? at - 1 : at
+
+    out = out.slice(0, start) + out.slice(after ? end + 1 : end)
+  }
+
+  return out.trim()
+}
+
+/**
+ * True when `value` still carries an image chip label after stripping — meaning the draft held a
+ * literal copy of one. Such text must never be promoted to a command: a pasted line beginning with
+ * `[[ Image 1 ]] /something` would otherwise execute instead of being sent as a message.
+ */
+export const hasImageLabel = (value: string, tokens: readonly ComposerToken[]): boolean =>
+  tokens.some(token => token.kind === 'image' && !!token.label && value.includes(token.label))

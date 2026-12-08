@@ -1508,6 +1508,139 @@ describe('createSlashHandler', () => {
     // /clear is Ink's own; /handoff is the classic CLI's and the owner refuses it.
     expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual(['/status', '/clear', '/my-skill'])
   })
+
+  it('drops the images a non-sending command was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) =>
+            method === 'slash.exec' ? Promise.resolve({ type: 'exec', output: 'done' }) : Promise.resolve({})
+          )
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    // The real shape on a legacy gateway: the attach reply has no MIME hint, so `attachments` is
+    // empty and only the image list is complete. It also carries the session it was staged in, so
+    // a session switch cannot mis-target the drop.
+    createSlashHandler(ctx)('/zzz', {
+      attachments: [],
+      expand: (text: string) => text,
+      images: [{ path: '/a.png', sid: 'staged-in' }]
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'staged-in' })
+    })
+  })
+
+  it('warns when a non-sending command cannot drop the image it was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) => {
+            if (method === 'slash.exec') {
+              return Promise.resolve({ type: 'exec', output: 'done' })
+            }
+
+            return method === 'image.detach' ? Promise.reject(new Error('socket closed')) : Promise.resolve({})
+          })
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    createSlashHandler(ctx)('/zzz', {
+      attachments: [],
+      expand: (text: string) => text,
+      images: [{ path: '/a.png', sid: 'sess' }]
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.sys).toHaveBeenCalledWith('warning: could not drop a.png — it may still be sent')
+    })
+  })
+
+  it('drops the image a refused command was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    // Remote canonical: stageImagePath uploaded the bytes, so the gateway holds a copy even though
+    // the chips were client-side. A client-local refusal (`unsupported_command`) never reaches
+    // command.dispatch, so nothing else on this path would release the staged file.
+    vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'wss://owner.example/ws')
+
+    try {
+      const ctx = buildCtx({
+        gateway: {
+          gw: {
+            getLogTail: vi.fn(() => ''),
+            isCanonical: true,
+            request: vi.fn((method: string) => {
+              if (method === 'slash.exec') {
+                return Promise.reject(
+                  new JsonRpcGatewayError('unsupported_command', {
+                    code: 4001,
+                    data: { reason: 'unsupported_command' }
+                  })
+                )
+              }
+
+              return Promise.resolve({})
+            })
+          },
+          rpc: vi.fn(() => Promise.resolve({}))
+        }
+      })
+
+      createSlashHandler(ctx)('/zzz', {
+        attachments: [],
+        expand: (text: string) => text,
+        images: [{ path: '/staged.png', sid: 'sess' }]
+      })
+
+      await vi.waitFor(() => {
+        expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', {
+          path: '/staged.png',
+          session_id: 'sess'
+        })
+      })
+
+      expect(ctx.transcript.sys.mock.calls.flat().join(' ')).toContain('not available')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('keeps the images a sending command carries into the turn', async () => {
+    patchUiState({ sid: 'sess' })
+    const ctx = buildCtx({
+      gateway: {
+        gw: {
+          getLogTail: vi.fn(() => ''),
+          request: vi.fn((method: string) =>
+            method === 'slash.exec' ? Promise.resolve({ type: 'send', message: 'hi' }) : Promise.resolve({})
+          )
+        },
+        rpc: vi.fn(() => Promise.resolve({}))
+      }
+    })
+
+    createSlashHandler(ctx)('/a-skill', {
+      attachments: [{ mime: 'image/png', path: '/a.png' }],
+      expand: (text: string) => text,
+      images: [{ path: '/a.png' }]
+    })
+
+    await vi.waitFor(() => {
+      expect(ctx.transcript.send).toHaveBeenCalled()
+    })
+
+    expect(gatewayWork(ctx).filter(([method]) => method === 'image.detach')).toEqual([])
+  })
 })
 
 const buildCatalog = (overrides: Partial<SlashCatalog>): SlashCatalog => ({
@@ -1575,11 +1708,14 @@ const buildComposer = () => ({
   attachClipboardImage: vi.fn(),
   attachImagePath: vi.fn(),
   attachImagePaths: vi.fn(async () => {}),
+  clearImages: vi.fn(() => 0),
   enqueue: vi.fn(),
   hasSelection: false,
   openEditor: vi.fn(async () => {}),
   paste: vi.fn(),
+  pendingImages: vi.fn(() => []),
   queueRef: { current: [] as QueueItem[] },
+  removeImageAt: vi.fn(() => false),
   selection: {
     captureScrolledRows: vi.fn(),
     clearSelection: vi.fn(),

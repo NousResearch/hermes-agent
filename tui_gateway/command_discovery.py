@@ -12,11 +12,13 @@ logger = logging.getLogger(__name__)
 _TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "approve", "deny"})
 
 _TUI_EXTRA: list[tuple[str, str, str]] = [
+    ("/images", "List, remove or clear images waiting to be sent [list|remove <n>|clear]", "TUI"),
     ("/logs", "Show recent gateway log lines", "TUI"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]", "TUI"),
 ]
 
 _SLASH_EXTRAS = [
+    ("/images", "List, remove or clear images waiting to be sent [list|remove <n>|clear]"),
     ("/logs", "Show recent gateway log lines"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]")]
 

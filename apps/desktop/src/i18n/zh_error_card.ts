@@ -1,12 +1,20 @@
 import type { Translations } from './types'
+import type { DataPolicyErrorCopy } from './types_data_policy'
 
 type ThreadCopy = Translations['assistant']['thread']
 
-// The error card's layer fallbacks (lib/error-surface-copy.ts): used when a failure code has no own entry.
+// Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
+// failure code has no own entry, and the data_policy_denied free-model card with its action labels.
 // Partial like the rest of this locale: an untranslated layer falls back to English.
-export const zhErrorLayers: {
+export const zhErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy> & {
   [K in 'errorLayerBodies' | 'errorLayers']: Partial<ThreadCopy[K]>
 } = {
+  errorUpgradePlan: '升级套餐',
+  errorChooseCompressionModel: '选择压缩模型',
+  errorDataPolicyFreeModel: {
+    title: '免费模型无法读取此聊天',
+    body: '此聊天包含来自已连接应用的结果，而免费模型可能会用你的数据进行训练。升级套餐后即可使用不训练的模型，或新建一个不含该结果的聊天。'
+  },
   errorLayers: {
     auth: '认证错误',
     billing: '额度不足',

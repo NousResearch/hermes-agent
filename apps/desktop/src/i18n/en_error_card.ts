@@ -1,9 +1,19 @@
 import type { Translations } from './types'
+import type { DataPolicyErrorCopy } from './types_data_policy'
 
 type ThreadCopy = Translations['assistant']['thread']
 
-// The error card's layer fallbacks (lib/error-surface-copy.ts): used when a failure code has no own entry.
-export const enErrorLayers: Pick<ThreadCopy, 'errorLayerBodies' | 'errorLayers'> = {
+type ErrorCardCopyKey = 'errorLayerBodies' | 'errorLayers' | keyof DataPolicyErrorCopy
+
+// Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
+// failure code has no own entry, and the data_policy_denied free-model card with its action labels.
+export const enErrorCard: Pick<ThreadCopy, ErrorCardCopyKey> = {
+  errorUpgradePlan: 'Upgrade plan',
+  errorChooseCompressionModel: 'Choose compression model',
+  errorDataPolicyFreeModel: {
+    title: "Free models can't read this chat",
+    body: "This chat holds a result from a connected app, and free models may train on your data. Upgrade to use a model that doesn't, or start a new chat without that result."
+  },
   errorLayers: {
     auth: 'Sign-in problem',
     billing: 'Out of credits',

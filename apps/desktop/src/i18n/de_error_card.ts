@@ -1,9 +1,17 @@
 import type { Translations } from './types'
+import type { DataPolicyErrorCopy } from './types_data_policy'
 
 type ThreadCopy = Translations['assistant']['thread']
 
-// The error card's layer fallbacks (lib/error-surface-copy.ts): used when a failure code has no own entry.
-export const deErrorLayers: Pick<ThreadCopy, 'errorLayerBodies' | 'errorLayers'> = {
+// Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
+// failure code has no own entry, and the data_policy_denied free-model card with its action labels.
+export const deErrorCard: Pick<ThreadCopy, 'errorLayerBodies' | 'errorLayers' | keyof DataPolicyErrorCopy> = {
+  errorUpgradePlan: 'Tarif upgraden',
+  errorChooseCompressionModel: 'Komprimierungsmodell wählen',
+  errorDataPolicyFreeModel: {
+    title: 'Kostenlose Modelle können diesen Chat nicht lesen',
+    body: 'Dieser Chat enthält ein Ergebnis aus einer verbundenen App, und kostenlose Modelle trainieren möglicherweise mit Ihren Daten. Upgraden Sie Ihren Tarif, um ein Modell zu nutzen, das das nicht tut, oder starten Sie einen neuen Chat ohne dieses Ergebnis.'
+  },
   errorLayers: {
     auth: 'Problem bei der Anmeldung',
     billing: 'Kein Guthaben mehr',

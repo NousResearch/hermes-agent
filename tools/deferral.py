@@ -444,7 +444,10 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 # list in DEFAULT_CONFIG so config discovery and runtime behavior cannot drift. An explicit
 # ``defer`` list replaces this wholesale ([] = everything eager). ``clarify`` is deliberately
 # absent: A/B showed deferring it collapsed structured-clarify usage (18/18 -> 7/18) — the
-# ask-the-user affordance must be ambient, a stub is not enough. ``manage_connections`` is
+# ask-the-user affordance must be ambient, a stub is not enough. ``process_manage`` is
+# absent: ``terminal`` tells the model to call it by name, and a stub makes that call
+# undeclared, so a server that only accepts declared tools returns it as text and the
+# turn ends (#160749). ``manage_connections`` is
 # deferred only because its catalog line names both of its jobs: with the old first sentence a
 # weak model installed MCP servers through the terminal (18/20 -> 10/20); with the line naming
 # MCP installs it matched eager (18/20, evals/tts_connections_deferral). Keep that sentence.

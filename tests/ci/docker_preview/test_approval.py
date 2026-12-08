@@ -122,3 +122,10 @@ def test_the_approval_step_fails_when_nobody_approved(tmp_path):
 
     assert ran.returncode != 0
     assert output == ""
+
+
+def test_the_approval_step_outputs_the_approvers(tmp_path):
+    ran, output = approval_cli(api(reviews=[review("octocat"), review("hubot")]), tmp_path)
+
+    assert ran.returncode == 0, ran.stderr
+    assert output.splitlines() == ["approvers=octocat, hubot"]

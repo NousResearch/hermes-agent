@@ -2484,6 +2484,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   background: transparent !important;
 }
 
+/* A bubble whose every part folded into its turn's "Worked for" line (turn-work-fold.tsx). */
+[data-slot='aui_assistant-message-root']:has(> [data-slot='aui_work-folded-message']) {
+  display: none;
+}
+
 /* Fade scaffolding so the prose reading column stays primary. Each surface
    opts in with `data-conversation-scaffold` — thinking header, tool row, run
    summary, live status line — instead of being named by its own selector here.
@@ -2497,6 +2502,7 @@ body.guest-pointer-lock :is(webview, iframe) {
    own — no two marked elements nest, so the fade never compounds. */
 [data-slot='aui_assistant-message-content'] [data-conversation-scaffold],
 [data-slot='aui_background-result'] [data-conversation-scaffold],
+[data-slot='aui_turn-work-summary'][data-conversation-scaffold],
 [data-slot='aui_background-resume'] {
   opacity: 0.67;
   transition: opacity 120ms ease-out;
@@ -2507,6 +2513,7 @@ body.guest-pointer-lock :is(webview, iframe) {
    after you clicked to collapse it; `:has(:focus-visible)` excludes that. */
 [data-slot='aui_assistant-message-content'] [data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
 [data-slot='aui_background-result'] [data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
+[data-slot='aui_turn-work-summary'][data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
 [data-slot='aui_background-resume']:is(:hover, :has(:focus-visible)) {
   opacity: 1;
 }

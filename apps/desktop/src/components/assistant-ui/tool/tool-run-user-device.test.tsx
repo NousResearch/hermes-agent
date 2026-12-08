@@ -39,9 +39,18 @@ function hostnameRun(userDevice: boolean): ThreadMessage {
   } as unknown as ThreadMessage
 }
 
+const prompt = {
+  attachments: [],
+  content: [{ text: 'what is the hostname?', type: 'text' }],
+  createdAt,
+  id: 'user-hostname',
+  metadata: { custom: {} },
+  role: 'user'
+} as unknown as ThreadMessage
+
 const renderRun = (message: ThreadMessage) =>
   render(
-    <ThreadRuntime messages={[message]}>
+    <ThreadRuntime messages={[prompt, message]}>
       <Thread />
     </ThreadRuntime>
   )
@@ -58,11 +67,11 @@ afterEach(() => {
   $activeSessionId.set(null)
 })
 
-describe('a collapsed run that acted on the user computer', () => {
-  it('shows the "Your computer" badge on its summary line, not only inside the hidden rows', async () => {
+describe('a folded turn that acted on the user computer', () => {
+  it('shows the "Your computer" badge on its folded line, not only inside the hidden rows', async () => {
     const { container } = renderRun(hostnameRun(true))
 
-    await screen.findByText(/ran 2 commands/i)
+    await screen.findByText(/^Worked/)
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
     expect(container.querySelectorAll('[data-slot="tool-device-badge"]')).toHaveLength(1)
   })
@@ -70,7 +79,7 @@ describe('a collapsed run that acted on the user computer', () => {
   it('shows no badge when every call ran on the agent machine', async () => {
     const { container } = renderRun(hostnameRun(false))
 
-    await screen.findByText(/ran 2 commands/i)
+    await screen.findByText(/^Worked/)
     expect(container.querySelectorAll('[data-slot="tool-device-badge"]')).toHaveLength(0)
   })
 })

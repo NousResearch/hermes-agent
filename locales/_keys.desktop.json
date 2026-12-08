@@ -411,6 +411,8 @@
     "assistant.thread.today",
     "assistant.thread.turnDuration",
     "assistant.thread.unpinPrompts",
+    "assistant.thread.worked",
+    "assistant.thread.workedFor",
     "assistant.thread.yesterday",
     "assistant.tool.actions.failedToOpen",
     "assistant.tool.actions.opened",

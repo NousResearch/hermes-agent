@@ -407,3 +407,128 @@ async def test_incomplete_status_is_deferred(simplex, tmp_path, status):
     assert events == []
     assert f"direct:{OWNER}:97" in adapter._pending_file_transfers
     await adapter.disconnect()
+
+
+def _fstatus_stub(adapter, statuses):
+    """Stub the daemon's /fstatus replies: ``statuses`` maps fileId -> (chat item, fileStatus type)."""
+    queried = []
+
+    async def send_command(command, timeout=30.0):
+        queried.append(command)
+        file_id = int(command.split()[-1])
+        if not command.startswith("/fstatus ") or file_id not in statuses:
+            return None
+        item, status = statuses[file_id]
+        item = copy.deepcopy(item)
+        item["chatItem"]["file"]["fileStatus"] = {"type": status}
+        return {"type": "fileTransferStatusXFTP", "chatItem": item}
+    adapter._send_command = send_command
+    return queried
+
+
+@pytest.mark.asyncio
+async def test_ws_reconnect_re_requests_a_transfer_the_daemon_never_accepted(simplex, monkeypatch):
+    adapter, sent, events = simplex
+    item = _chat_item(OWNER, file_id=101, file_name="doc.pdf")
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    assert sent == ["/freceive 101"]
+    queried = _fstatus_stub(adapter, {101: (item, "rcvInvitation")})
+
+    class _Socket:  # a reconnect whose stream ends at once; the listener then stops
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            adapter._running = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+    monkeypatch.setattr("websockets.connect", lambda *a, **k: _Socket())
+    adapter._running = True
+    await adapter._ws_listener()
+    await adapter._file_recovery_task
+
+    assert queried == ["/fstatus 101"]
+    assert sent == ["/freceive 101", "/freceive 101"]
+    assert events == []
+    assert f"direct:{OWNER}:101" in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_transfer_completed_during_outage_is_delivered_exactly_once(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    item = _chat_item(OWNER, file_id=102, file_name="doc.pdf", text="see attached")
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileSource"] = {"filePath": str(pdf)}
+    _fstatus_stub(adapter, {102: (done, "rcvComplete")})
+
+    await adapter._recover_pending_files()
+    await adapter._recover_pending_files()
+    # The real completion event arriving late must not deliver it a second time.
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": copy.deepcopy(done)}})
+
+    assert [(e.text, e.media_urls) for e in events] == [("see attached", [str(pdf)])]
+    assert adapter._pending_file_transfers == {}
+    assert adapter._pending_file_timeouts == {}
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_missed_completion_after_caption_timeout_is_recovered_on_reconnect(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    adapter._file_wait_seconds = 0.02
+    captions, caption_delivered = [], asyncio.Event()
+
+    def _capture_caption(event):
+        captions.append(event)
+        caption_delivered.set()
+    adapter._enqueue_text_event = _capture_caption
+    item = _chat_item(OWNER, file_id=103, file_name="snap.jpg", msg_type="image", text="look")
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    await asyncio.wait_for(caption_delivered.wait(), timeout=5.0)  # /fstatus unanswered: caption only
+
+    jpg = tmp_path / "snap.jpg"
+    jpg.write_bytes(b"\xff\xd8\xff")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileSource"] = {"filePath": str(jpg)}
+    _fstatus_stub(adapter, {103: (done, "rcvComplete")})
+    await adapter._recover_pending_files()
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": copy.deepcopy(done)}})
+
+    assert [(e.text, e.media_urls) for e in captions] == [("look", [])]
+    assert [(e.text, e.media_urls) for e in events] == [("", [str(jpg)])]
+    assert adapter._timed_out_file_ids == {}
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_wait_timeout_delivers_a_finished_file_whose_completion_was_missed(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    adapter._file_wait_seconds = 0.02
+    delivered = asyncio.Event()
+
+    async def _capture(event):
+        events.append(event)
+        delivered.set()
+    adapter.handle_message = _capture
+    item = _chat_item(OWNER, file_id=104, file_name="doc.pdf", text="report")
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileSource"] = {"filePath": str(pdf)}
+    _fstatus_stub(adapter, {104: (done, "rcvComplete")})
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    await asyncio.wait_for(delivered.wait(), timeout=5.0)
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": copy.deepcopy(done)}})
+
+    assert [(e.text, e.media_urls) for e in events] == [("report", [str(pdf)])]
+    assert adapter._timed_out_file_ids == {}
+    await adapter.disconnect()

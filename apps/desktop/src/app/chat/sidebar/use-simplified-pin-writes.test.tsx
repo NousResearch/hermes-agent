@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import * as iaMetrics from '@/store/ia-metrics'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -15,6 +16,7 @@ const row = makeSessionInfo({ id: 'chat', connection_id: 'gateway-a', profile: '
 
 afterEach(() => {
   cleanup()
+  $apiRequestScope.set({ connectionId: null, profile: null })
   $simplifiedPinnedRows.set(new Map())
   // A settled write records module-global pin-sync state.
   $pinnedSessionIds.set([])
@@ -251,4 +253,53 @@ it('does not resurrect an old pin when a newer shared write occurs after sidebar
     await request
   })
   expect($simplifiedPinnedRows.get().size).toBe(0)
+})
+
+it('keeps an untagged local FTS-only hit in Pinned while the window is local', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const hit = makeSessionInfo({ id: 'older-local', profile: 'default', title: 'Older local' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(hit, true)
+  })
+
+  // The ambient request is local, so the bare hit is this machine and must survive clearing search.
+  expect(result.current.rows).toContainEqual(expect.objectContaining({ id: 'older-local', pinned: true }))
+})
+
+it('pins an untagged research FTS hit through the research profile scope', async () => {
+  const mutate = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const hit = makeSessionInfo({ id: 'older-research', profile: 'research', title: 'Older research' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(hit, true)
+  })
+
+  expect(mutate).toHaveBeenCalledWith('older-research', 'PATCH', { pinned: true }, {
+    connectionId: undefined,
+    profile: 'research'
+  })
+})
+
+it('re-filters a bare search-only pin when the ambient request switches to another machine', async () => {
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const hit = makeSessionInfo({ id: 'older-bare', profile: 'default', title: 'Older bare' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(hit, true)
+  })
+
+  expect(result.current.rows).toContainEqual(expect.objectContaining({ id: 'older-bare' }))
+
+  // The window's ambient request now lands on a remote backend: the bare row answers THAT machine,
+  // so it must not linger as this local owner's pin (a stale memo kept it until now).
+  act(() => $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' }))
+
+  expect(result.current.rows).not.toContainEqual(expect.objectContaining({ id: 'older-bare' }))
 })

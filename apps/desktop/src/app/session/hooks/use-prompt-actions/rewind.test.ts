@@ -1,8 +1,11 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
+import { hermesApi } from '@/api/client'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { $connection } from '@/store/session'
 
 import {
   appendMidTurnUserMessage,
@@ -22,6 +25,23 @@ import {
   survivorRowIdsFrom,
   truncateSubmitParams
 } from './rewind'
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  hermesApi: vi.fn()
+}))
+
+vi.mock('@/lib/desktop-fs', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readDesktopFileDataUrl: vi.fn()
+}))
+
+// Recovery resolves the stored session's profile through a gateway ladder the
+// unit test does not have: a bare resume is the behavior under test.
+vi.mock('../use-session-actions/utils', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveSessionProfile: vi.fn(async () => undefined)
+}))
 
 const row = (id: string, role: ChatMessage['role'], text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
   id,
@@ -1018,5 +1038,297 @@ describe('revalidateEditPlan (#133716)', () => {
     expect(
       revalidateEditPlan(plan, planned, [...streamed, row('u3', 'user', 'unseen', { rowId: 15 })], edit)
     ).toBeNull()
+  })
+})
+
+describe('failed-turn notice retry payload', () => {
+  beforeEach(() => $connection.set(null))
+  afterEach(() => {
+    $connection.set(null)
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  const failedTurnPlan = () => {
+    const messages: ChatMessage[] = [
+      row('u1', 'user', 'look at these', { attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'] }),
+      row('a1', 'assistant', '', { error: 'provider down' })
+    ]
+
+    return planReload(messages, 'a1')!
+  }
+
+  const imageRetryPlan = () =>
+    planReload(
+      [
+        row('u1', 'user', '', { attachmentRefs: ['@image:/tmp/shot.png'] }),
+        row('a1', 'assistant', '', { error: 'no vision' })
+      ],
+      'a1'
+    )!
+
+  const submitCall = (request: Mock) =>
+    request.mock.calls.find(([method]) => method === 'prompt.submit')
+
+  it('stages a legacy image in the pending queue and keeps it out of attachments', async () => {
+    const plan = failedTurnPlan()
+
+    expect(plan.attachmentRefs).toEqual(['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'])
+    expect(plan.text).toBe('look at these')
+    expect(plan.sourceText).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
+
+    const request = vi.fn(async (method: string) => {
+      if (method === 'image.attach') {
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      return { status: 'streaming' }
+    })
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(request.mock.calls.map(([method]) => method)).toContain('image.attach')
+
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
+    expect(params).not.toHaveProperty('attachments')
+  })
+
+  it('uploads a canonical image read through the session FS route', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
+
+    const plan = failedTurnPlan()
+    const request = vi.fn(async () => ({ status: 'streaming' }))
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(readDesktopFileDataUrl).toHaveBeenCalledWith(
+      '/tmp/shot.png',
+      expect.objectContaining({ sessionId: 'session' })
+    )
+    expect(hermesApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/chat/image-upload',
+        body: expect.objectContaining({ data_url: 'data:image/png;base64,AAAA' })
+      })
+    )
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('@file:/tmp/brief.pdf\n\nlook at these')
+    expect(params.text).not.toContain('@image:')
+    expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
+  })
+
+  it('uses the image-only prompt when canonical attachment text is otherwise empty', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
+
+    const plan = planReload(
+      [
+        row('u1', 'user', '', { attachmentRefs: ['@image:/tmp/shot.png'] }),
+        row('a1', 'assistant', '', { error: 'no vision' })
+      ],
+      'a1'
+    )!
+    const request = vi.fn(async () => ({ status: 'streaming' }))
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('What do you see in this image?')
+    expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
+  })
+
+  it('recovers a stale legacy runtime when image.attach reports session not found', async () => {
+    const plan = imageRetryPlan()
+    const onSessionRecovered = vi.fn()
+    const attachedFor: string[] = []
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach') {
+        const sessionId = String(params.session_id)
+        attachedFor.push(sessionId)
+
+        if (sessionId === 'old') {
+          throw new Error('session not found')
+        }
+
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      if (method === 'session.resume') {
+        return { session_id: 'new' }
+      }
+
+      return { status: 'streaming' }
+    })
+
+    await runRewindSubmit(
+      request as never,
+      'old',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      { storedSessionId: 'stored-attach', onSessionRecovered },
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(attachedFor).toEqual(['old', 'new'])
+    expect(submitCall(request)![1].session_id).toBe('new')
+    expect(onSessionRecovered).toHaveBeenCalledWith('new')
+  })
+
+  it('stages legacy images again when prompt.submit recovers onto a new runtime', async () => {
+    const plan = imageRetryPlan()
+    const attachedFor: string[] = []
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach') {
+        attachedFor.push(String(params.session_id))
+
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      if (method === 'session.resume') {
+        return { session_id: 'new' }
+      }
+
+      if (method === 'prompt.submit') {
+        if (params.session_id === 'old') {
+          throw new Error('session not found')
+        }
+
+        return { status: 'streaming' }
+      }
+
+      return {}
+    })
+
+    await runRewindSubmit(
+      request as never,
+      'old',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      { storedSessionId: 'stored-submit' },
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(attachedFor).toEqual(['old', 'new'])
+    const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit')
+    expect(submits.at(-1)?.[1].session_id).toBe('new')
+  })
+
+  it('retries a legacy pre-admission submission_id refusal without the field', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JsonRpcGatewayError('invalid params for prompt.submit: submission_id: Extra inputs are not permitted', {
+          code: 4000
+        })
+      )
+      .mockResolvedValue({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      'do the thing',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      'do the thing',
+      undefined,
+      false,
+      'submission-1'
+    )
+
+    const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit').map(([, params]) => params)
+
+    expect(submits).toHaveLength(2)
+    expect(submits[0]).toMatchObject({ submission_id: 'submission-1' })
+    expect(submits[1]).not.toHaveProperty('submission_id')
+    expect(submits[1].text).toBe('do the thing')
+  })
+
+  it('treats a notice-only failed turn as admitted and clears its stale notice', () => {
+    const notice = 'Your request was not processed. Send it again if you still want me to carry it out.'
+    const messages: ChatMessage[] = [
+      row('u1', 'user', 'look at this', { attachmentRefs: ['@image:/tmp/shot.png'], rowId: 31 }),
+      row('s1', 'system', notice, {
+        failedTurnRetry: { prompt: 'look at this', attachmentRefs: ['@image:/tmp/shot.png'] }
+      })
+    ]
+    const plan = planReload(messages, 's1')!
+
+    expect(plan.submissionId).toBeTruthy()
+    expect(plan.sourceText).toBe('@image:/tmp/shot.png\n\nlook at this')
+
+    const next = applyReloadOptimistic(createClientSessionState(null, messages), plan)
+
+    expect(next.messages).toHaveLength(1)
+    expect(next.messages[0]).toMatchObject({
+      id: `user-${plan.submissionId}`,
+      rowId: undefined,
+      submissionId: plan.submissionId
+    })
+    expect(next.messages.some(message => message.role === 'system')).toBe(false)
   })
 })

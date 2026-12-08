@@ -3,39 +3,16 @@ import { useStore } from '@nanostores/react'
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { agentMachine } from '@/app/agent-settings/landing'
 import { useI18n } from '@/i18n'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { machineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import type { useSimplifiedAgents } from '../use-simplified-agents'
-
-export type MachineState = 'open' | 'connecting' | 'idle' | 'closed' | 'error'
-
-interface RosterSourceReach {
-  connectionId: null | string
-  error?: string
-  kind?: string
-  reachable?: boolean
-}
-
-/** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
- *  reach for another. A sleeping Hermes Cloud machine is available like any reachable one: the
- *  roster only stops BACKGROUND contact with it (it is not asked, so it is not woken), and opening
- *  it or sending to it wakes it. Auto-saved and adopted rows read alike (the roster publishes both by
- *  the machine link, `rosterSourceKind`). */
-export function machineState(
-  connectionId: null | string,
-  selected: boolean,
-  gatewayState: MachineState,
-  roster: null | { sources: readonly RosterSourceReach[] }
-): MachineState {
-  const machineKey = machineOrderKey(connectionId)
-  const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
-
-  return selected ? gatewayState : source ? (source.reachable ? 'open' : 'closed') : 'idle'
-}
 
 export function useMachineStatusText(): Record<MachineState, string> {
   const { t } = useI18n()
@@ -73,6 +50,8 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const profiles = useStore($profiles)
   const activeConnection = useStore($activeConnectionId)
   const gatewayState = useStore($gatewayState)
+  const registry = useStore($connectionsRegistry)
+  const failures = useStore($cloudDialFailures)
   const machines = new Map<string, { connectionId: null | string; label: string }>()
 
   for (const agent of agents) {
@@ -92,7 +71,13 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
 
   return [...machines].map(([machineKey, { connectionId, label }]) => {
     const selected = machineKey === activeMachineKey
-    const state = machineState(connectionId, selected, gatewayState, roster)
+    const state = machineState(
+      connectionId,
+      selected,
+      gatewayState,
+      roster,
+      machineRowFacts(connectionId, registry, failures)
+    )
     const machine = { connectionId, label, selected, state }
     const waitingFor = (waiting: string) => ({ ...machine, tip: `${t.profiles.newProfile} · ${waiting}`, waiting })
 

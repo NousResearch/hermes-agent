@@ -4,6 +4,7 @@
 (no I/O).
 """
 
+import base64
 import os
 import posixpath
 import re
@@ -437,6 +438,34 @@ _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
 
 # Output-mode → engine flag (identical for rg and grep).
 _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
+# A match row shows at most this many characters of its line (see _parse_search_output).
+_PREVIEW_CHARS = 500
+# Long rows re-read per search so each previews the text around its match, not the line's start.
+_MATCH_WINDOW_ROWS = 20
+
+
+def _match_window(segment: str, half: int, span: int) -> Optional[str]:
+    """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
+    window's bytes in base64, starting ``span`` bytes before the match unless the file starts
+    sooner): the matched line only, ``half`` characters either side of the match start, partial
+    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
+    that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
+    rel, _, b64 = segment.strip().partition("\n")
+    try:
+        raw = base64.b64decode("".join(b64.split()), validate=True)
+    except ValueError:
+        return None
+    if not rel.isdigit() or int(rel) > len(raw):
+        return None
+    pre, post = raw[:int(rel)], raw[int(rel):]
+    line_start, line_end = pre.rfind(b"\n") + 1, post.find(b"\n")
+    before = pre[line_start:].decode("utf-8", "ignore")
+    after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
+    whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
+    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+        return None
+    lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
+    return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -508,14 +537,14 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         m = _MATCH_LINE_RE.match(line)
         if m:
             matches.append(SearchMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:500],
+                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
             ))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:500]))
+                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -560,6 +589,7 @@ class SearchMixin:
         def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
         def _escape_native_tool_arg(self, arg: str) -> str: ...
         def _native_read_enabled(self) -> bool: ...
+        def _fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]: ...
 
     # --- rg resolution --------------------------------------------------------
 
@@ -1504,7 +1534,38 @@ class SearchMixin:
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
         ) if multiline else None
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
+            self._window_long_matches(result, pattern, rg_executable)
+        return result
+
+    def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
+        """A long matched line previewed its first 500 characters, which in a minified bundle or a
+        JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
+        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
+        match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
+        the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
+        around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
+        into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
+        whose window does not come back keep their head preview."""
+        long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
+        if not long_rows:
+            return
+        half = (_PREVIEW_CHARS - 6) // 2
+        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        rg, pat = self._quote_executable(rg_executable), self._escape_shell_arg(pattern, translate_path=False)
+        reads = []
+        for m in long_rows:
+            path, rg_path = self._escape_shell_arg(m.path), self._escape_native_tool_arg(m.path)  # rg is native
+            reads.append(
+                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
+                f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
+        segments, _, _ = self._fenced_read(*reads)
+        for m, out in zip(long_rows, segments or ()):
+            window = _match_window(out, half, span)
+            if window:
+                m.content = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

@@ -166,6 +166,30 @@ describe('a local-only project after a reload', () => {
     expect(viewIds(project)).toEqual(['old-1'])
   })
 
+  it('never counts an open unsent draft as a project chat', () => {
+    const project = createPortalProject(owner, 'Notes', 'old-1')!.project
+    const draft = { ...row('draft', 3000), provisional: true }
+    const view = mergePortalProjectView({
+      agentProjects: agentPortalProjectsFor($portalAgentProjects.get(), owner),
+      allAgentSessionsById: new Map([
+        [recent.id, recent],
+        [draft.id, draft]
+      ]),
+      archivedIds: new Set(),
+      backendEntry: undefined,
+      backendSupportsProjectId: true,
+      isPinned: () => false,
+      loadedProjectSessions: [draft, recent],
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: true
+    })
+
+    expect(view.sessions.map(session => session.id)).toEqual(['recent-1'])
+    expect(view.count).toBe(1)
+  })
+
   it('drops a read chat from its folder-backed project once it is detached', async () => {
     const project = createPortalProject(owner, 'Notes', 'old-1', '/work/notes')!.project
     getSession.mockResolvedValue(row('old-1', 10, '/work/notes'))

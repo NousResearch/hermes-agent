@@ -56,5 +56,18 @@ export const zhGatewayHost: GatewayHostTranslations = {
     multiAccount: providers =>
       `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
     multiAccountDocs: '每个 Hermes 只有一个所有者'
+  },
+  userDevice: {
+    section: '你的电脑',
+    title: '在此电脑上执行',
+    description:
+      '允许你其他机器上和 Hermes Cloud 中的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。Hermes 的命令审批仍然适用。',
+    modes: { off: '关闭', ask: '每次询问', always: '始终允许' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',
+    computerUseOn: '电脑操控可用。',
+    computerUseOff: '此电脑未安装电脑操控。',
+    failed: '无法更改此设置'
   }
 }

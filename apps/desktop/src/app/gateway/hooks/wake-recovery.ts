@@ -6,6 +6,12 @@ const PAIRED_WAKE_COALESCE_MS = 250
 
 export type ReconnectAttemptSource = 'backoff' | 'manual' | 'request' | 'wake'
 
+/** A manual reconnect is the user's own open: it may re-ask a refused Cloud sign-in (main parks
+ *  every other dial behind the Sign in again prompt). */
+export function userWakeOpts(source: ReconnectAttemptSource): { wake: true } | undefined {
+  return source === 'manual' ? { wake: true } : undefined
+}
+
 export type WakeSignalSource = 'focus' | 'manual' | 'online' | 'power-resume' | 'visibility'
 
 export interface PrimaryDialOutcome {

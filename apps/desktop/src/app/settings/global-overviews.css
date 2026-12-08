@@ -1160,7 +1160,8 @@
 }
 
 .settings-home-row {
-  min-height: 3.5rem;
+  /* 56px; Compact spacing trims it (tokens/space.css). */
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.75rem;
 }
 

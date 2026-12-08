@@ -23,6 +23,8 @@ interface PageStickyControlsSlot {
   node: HTMLElement | null
   secondary: HTMLElement | null
   secondaryEnabled: boolean
+  /** A second-row slot after the page's own action, for a tab's last control (`···`). */
+  secondaryTrailing: HTMLElement | null
 }
 
 const PageStickyControlsContext = createContext<PageStickyControlsSlot | null>(null)
@@ -32,12 +34,13 @@ function hasSecondaryRow(showStickyBar: boolean, action: ReactNode): boolean {
   return showStickyBar && action !== undefined
 }
 
-/** The bar's second row: the tab portals its tools into `slot`; the page's own trailing action
- *  (the inventory's agent scope) keeps the row's end. */
+/** The bar's second row: the tab portals its tools into `slot`, the page's own action (the
+ *  inventory's agent scope) follows, and `trailing` holds the tab's last control after it. */
 function secondaryControlsRow(
   show: boolean,
   action: ReactNode,
-  slot: (node: HTMLDivElement | null) => void
+  slot: (node: HTMLDivElement | null) => void,
+  trailing: (node: HTMLDivElement | null) => void
 ): ReactNode {
   if (!show) {
     return undefined
@@ -47,6 +50,7 @@ function secondaryControlsRow(
     <div className="portal-page-sticky-controls portal-page-sticky-controls-secondary">
       <div className="page-sticky-slot" ref={slot} />
       {action}
+      <div className="page-sticky-slot" data-slot="page-sticky-row-secondary-trailing" ref={trailing} />
     </div>
   )
 }
@@ -55,10 +59,16 @@ function stickyControlsValue(
   show: boolean,
   node: HTMLElement | null,
   hasSecondary: boolean,
-  secondary: HTMLElement | null
+  secondary: HTMLElement | null,
+  secondaryTrailing: HTMLElement | null
 ): PageStickyControlsSlot | null {
   return show
-    ? { node, secondary: hasSecondary ? secondary : null, secondaryEnabled: hasSecondary }
+    ? {
+        node,
+        secondary: hasSecondary ? secondary : null,
+        secondaryEnabled: hasSecondary,
+        secondaryTrailing: hasSecondary ? secondaryTrailing : null
+      }
     : null
 }
 
@@ -84,6 +94,19 @@ export function PageStickySecondaryControls({ children }: { children: ReactNode 
   }
 
   return slot.secondary ? createPortal(children, slot.secondary) : null
+}
+
+/** A tab tool that goes after the page's own action in the second row — the toolbar's last control
+ *  (`···`), so it sits at the row's right end (HADESK-603). Falls back to its in-flow position where
+ *  there is no second row (classic, embedded, headerless). */
+export function PageStickySecondaryTrailing({ children }: { children: ReactNode }) {
+  const slot = useContext(PageStickyControlsContext)
+
+  if (!slot?.secondaryTrailing) {
+    return <>{children}</>
+  }
+
+  return createPortal(children, slot.secondaryTrailing)
 }
 
 /** Whether the page's sticky bar carries a second (tab-tools) row. False in classic, embedded and
@@ -340,6 +363,7 @@ export function PageSearchShell({
   // is one; classic, embedded and headerless surfaces keep them in the page body, unchanged.
   const [stickySlot, setStickySlot] = useState<HTMLElement | null>(null)
   const [secondarySlot, setSecondarySlot] = useState<HTMLElement | null>(null)
+  const [secondaryTrailingSlot, setSecondaryTrailingSlot] = useState<HTMLElement | null>(null)
 
   // `/` focuses the sticky bar's search field unless typing in an input or a modal/menu is open.
   useEffect(() => {
@@ -415,7 +439,7 @@ export function PageSearchShell({
             <>
               <PageHeaderSentinel ref={setSentinelNode} />
               <PageStickyBar
-                secondary={secondaryControlsRow(showSecondary, secondaryAction, setSecondarySlot)}
+                secondary={secondaryControlsRow(showSecondary, secondaryAction, setSecondarySlot, setSecondaryTrailingSlot)}
                 showTitle={titleCollapsed}
                 tabs={tabStrip}
                 title={pageTitle}
@@ -428,7 +452,7 @@ export function PageSearchShell({
             </>
           ) : null}
           <PageStickyControlsContext.Provider
-            value={stickyControlsValue(showStickyBar, stickySlot, showSecondary, secondarySlot)}
+            value={stickyControlsValue(showStickyBar, stickySlot, showSecondary, secondarySlot, secondaryTrailingSlot)}
           >
             <div className="page-search-body">{children}</div>
           </PageStickyControlsContext.Provider>

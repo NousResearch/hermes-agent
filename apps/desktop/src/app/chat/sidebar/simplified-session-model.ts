@@ -1,14 +1,18 @@
+import { ambientOwnerConnectionId } from '@/api/client'
 import type { SessionInfo } from '@/hermes'
 import { sessionPinId } from '@/store/session'
 
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey } from './simplified-session-identity'
 
-export function ambiguousSessionIds(rows: readonly SessionInfo[]): Set<string> {
+export function ambiguousSessionIds(
+  rows: readonly SessionInfo[],
+  ambient = ambientOwnerConnectionId()
+): Set<string> {
   const seen = new Map<string, string>()
   const ambiguous = new Set<string>()
 
   for (const row of rows) {
-    const ownerKey = sessionRowKey(row)
+    const ownerKey = sessionOwnerKey(row, row.id, ambient)
 
     if (seen.has(row.id) && seen.get(row.id) !== ownerKey) {
       ambiguous.add(row.id)
@@ -25,9 +29,10 @@ export function simplifiedPins(
   rows: readonly SessionInfo[],
   pinIds: readonly string[],
   pending: ReadonlySet<string>,
-  pinOverride?: (row: SessionInfo) => boolean | undefined
+  pinOverride?: (row: SessionInfo) => boolean | undefined,
+  ambient = ambientOwnerConnectionId()
 ) {
-  const ambiguous = ambiguousSessionIds(rows)
+  const ambiguous = ambiguousSessionIds(rows, ambient)
   // Rank/containment in one pass: a pin drag re-sorts every row, so an indexOf per row is O(S × P).
   const rankById = new Map<string, number>()
 

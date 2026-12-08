@@ -736,6 +736,21 @@ def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpo
         _store_endpoint_key(entry, env_var, entry["api_key"].strip(), base_url, stored_key)
 
 
+def _apply_context_length(entry: dict[str, Any], model: str, body: CustomEndpointUpdate) -> None:
+    """A PRESENT ``context_length`` that is null or <= 0 (the panel's "Auto") CLEARS the
+    stored override at both levels; an omitted one is a partial update and leaves it,
+    the same contract the Settings write-back documents in web_server_config.py."""
+    if "context_length" not in body.model_fields_set:
+        return
+    levels = (entry, entry["models"][model])
+    if body.context_length is not None and body.context_length > 0:
+        for level in levels:
+            level["context_length"] = int(body.context_length)
+    else:
+        for level in levels:
+            level.pop("context_length", None)
+
+
 def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> tuple[str, dict[str, Any]]:
     name = (body.name or "").strip()
     base_url = (body.base_url or "").strip().rstrip("/")
@@ -848,19 +863,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         model = canonical
         entry["model"] = model
         models_map.setdefault(model, {})
-    # ``context_length`` <= 0 is the panel's "Auto" and must CLEAR a stored override:
-    # the old guard (``if body.context_length and body.context_length > 0``) silently
-    # ignored an explicit 0, so clearing the field left the previous pin on disk and the
-    # panel reloaded it — the value appeared to revert the instant it was saved. An
-    # omitted field (None) is a partial update and leaves the override untouched, the same
-    # contract the Settings write-back documents in web_server_config.py.
-    if body.context_length is not None:
-        if body.context_length > 0:
-            entry["context_length"] = int(body.context_length)
-            entry["models"][model]["context_length"] = int(body.context_length)
-        else:
-            entry.pop("context_length", None)
-            entry["models"][model].pop("context_length", None)
+    _apply_context_length(entry, model, body)
 
     # A stored credential (and hand-written headers, which may carry one) is
     # bound to the origin it was entered for: an edit that moves the endpoint

@@ -154,6 +154,8 @@
   /* Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on
      light). Solid, never see-through (LB-08). */
   --portal-surface-elevated: var(--portal-raw-elevated-dark);
+  /* Model picker, filter, provider, effort, and help floating menus: opaque #202033 on dark, elevated white on light. */
+  --portal-surface-floating: var(--portal-raw-floating-dark);
   /* Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. */
   --portal-surface-card: color-mix(
     in srgb,
@@ -273,6 +275,8 @@
   --portal-stroke-strong: var(--portal-raw-ink-28);
   --portal-stroke-selected: var(--portal-raw-ink-5);
   --portal-stroke-floating: var(--portal-raw-ink-10);
+  /* 1px 14%-ink perimeter stroke for model picker, filter, provider, effort, and help floating menus. */
+  --portal-stroke-floating-menu: var(--portal-raw-ink-14);
 
   /* Status inks, one set for the whole redesign (sidebar machines, dots, chips, page status text):
      online is secondary/green at .6 (1089:8305, the newest sidebar), pending Figma's orange, failed its soft red; each passes
@@ -281,6 +285,36 @@
   --portal-status-pending: var(--portal-raw-orange);
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
+  /* Status badges (components/ui/badge.tsx success / warn): the status ink on a tint of itself, so
+     each mode's ink brings its own tint. */
+  --portal-badge-online-fill: color-mix(in srgb, var(--portal-status-online) 12%, transparent);
+  --portal-badge-pending-fill: color-mix(in srgb, var(--portal-status-pending) 12%, transparent);
+  /* Alerts (components/ui/alert.tsx): the redesign card, ink 2 under an ink 5 hairline; the variant
+     speaks through its icon's status ink only. */
+  --portal-surface-alert: var(--portal-raw-ink-2);
+  --portal-stroke-alert: var(--portal-raw-ink-5);
+  /* Keycaps (components/ui/kbd.tsx and the New agent row, 1038:7401): ink 4 under a 1px ink 14 rim. */
+  --portal-surface-keycap: var(--portal-raw-ink-4);
+  --portal-stroke-keycap: var(--portal-raw-ink-14);
+  /* GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green,
+     closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. */
+  --portal-pr-merged-ink: var(--portal-raw-violet-ink-dark);
+  --portal-pr-open-ink: var(--portal-raw-green-ink-dark);
+  --portal-pr-closed-ink: var(--portal-raw-red-ink-dark);
+  --portal-pr-draft-ink: var(--portal-text-tertiary);
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668). */
+  --msg-chip-good-fill: var(--portal-raw-msg-chip-good-fill);
+  --msg-chip-good-ink: var(--portal-raw-msg-chip-good-ink);
+  --msg-chip-warn-fill: var(--portal-raw-msg-chip-warn-fill);
+  --msg-chip-warn-ink: var(--portal-raw-msg-chip-warn-ink);
+  --msg-chip-attention-fill: var(--portal-raw-msg-chip-attention-fill);
+  --msg-chip-attention-ink: var(--portal-raw-msg-chip-attention-ink);
+  --msg-chip-danger-fill: var(--portal-raw-msg-chip-danger-fill);
+  --msg-chip-danger-ink: var(--portal-raw-msg-chip-danger-ink);
+  --msg-chip-neutral-fill: var(--portal-raw-msg-chip-neutral-fill);
+  --msg-chip-neutral-ink: var(--portal-raw-msg-chip-neutral-ink);
+  --msg-chip-brand-fill: var(--portal-surface-brand);
+  --msg-chip-brand-ink: var(--portal-text-on-brand);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
   --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
@@ -330,6 +364,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 72%, transparent);
@@ -395,12 +430,29 @@
   --portal-stroke-divider: var(--portal-raw-ink-10);
   --portal-stroke-hairline: var(--portal-raw-ink-10);
   --portal-surface-elevated: var(--portal-raw-elevated-light);
+  --portal-surface-floating: var(--portal-surface-elevated);
   --portal-stroke-control: color-mix(in srgb, var(--ui-base) 26%, transparent);
   --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-attention: var(--portal-raw-badge-amber);
   --portal-status-error-ink: var(--portal-raw-danger);
+  --portal-pr-merged-ink: var(--portal-raw-violet);
+  --portal-pr-open-ink: var(--portal-raw-green-deep);
+  --portal-pr-closed-ink: var(--portal-raw-red-ink-light);
+  /* Messaging chips on light: the same roles at tint strength, ink deepened for AA. */
+  --msg-chip-good-fill: var(--portal-raw-badge-green-tint);
+  --msg-chip-good-ink: var(--portal-raw-badge-green);
+  --msg-chip-warn-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-warn-ink: var(--portal-raw-badge-amber);
+  --msg-chip-attention-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-attention-ink: var(--portal-raw-badge-amber);
+  --msg-chip-danger-fill: var(--portal-raw-badge-red-tint);
+  --msg-chip-danger-ink: var(--portal-raw-badge-red);
+  --msg-chip-neutral-fill: var(--portal-raw-badge-neutral-tint);
+  --msg-chip-neutral-ink: var(--portal-raw-badge-neutral-ink-strong);
+  --msg-chip-brand-fill: var(--portal-raw-brand-12);
+  --msg-chip-brand-ink: var(--portal-raw-accent-ink-light);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
   /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */
   --portal-orb-mask-yellow: var(--portal-raw-orb-yellow-light);
@@ -429,6 +481,7 @@
   --portal-surface-collection: color-mix(in srgb, var(--ui-base) 3%, var(--theme-background-seed));
   --portal-welcome-card: color-mix(in srgb, var(--ui-base) 5%, var(--theme-background-seed));
   --portal-surface-elevated: var(--ui-bg-elevated);
+  --portal-surface-floating: var(--ui-bg-elevated);
   --portal-sidebar-panel-background: var(--portal-sidebar-background);
   --portal-surface-chrome: var(--portal-raw-ink-5);
   --portal-surface-chrome-hover: var(--portal-raw-ink-8);

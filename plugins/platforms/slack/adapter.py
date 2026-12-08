@@ -49,7 +49,8 @@ from gateway.platforms._shared import (
     platform_gate_env as _scoped_gate_env, request_never_left, send_error
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
-from gateway.platforms.helpers import MessageDeduplicator, clarify_text_with_choices, inline_document_text
+from gateway.platforms.helpers import (
+    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -637,9 +638,9 @@ def _extract_text_from_slack_attachments(attachments: list, own_ids: Collection[
         if not isinstance(att, dict) or att.get("is_msg_unfurl") or is_forward(att):
             continue
         got: list[str] = [str(att[key]) for key in ("pretext", "title", "text") if att.get(key)]
-        for field in att.get("fields", []) or []:
-            if isinstance(field, dict):
-                got += [str(field[k]) for k in ("title", "value") if field.get(k)]
+        for entry in att.get("fields", []) or []:
+            if isinstance(entry, dict):
+                got += [str(entry[k]) for k in ("title", "value") if entry.get(k)]
         block_text = _extract_text_from_slack_blocks(att.get("blocks")) if att.get("blocks") else ""
         if block_text:
             got.append(block_text)
@@ -856,7 +857,7 @@ async def _cancel_socket_tasks(tasks: Any) -> None:
         if task.cancelled():
             continue
         if task.exception() is not None:  # pragma: no cover - defensive logging
-            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=True)
+            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=task.exception())
     if still_running:  # pragma: no cover - defensive logging
         logger.warning(
             "[Slack] %d Socket Mode task(s) did not stop within %.1fs", len(still_running),
@@ -919,6 +920,9 @@ _SLACK_EXT_TO_AUDIO_MIME = {
     ".mp4": "audio/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".mpeg": "audio/mpeg",
     ".mpga": "audio/mpeg", ".wav": "audio/wav", ".webm": "audio/webm", ".ogg": "audio/ogg",
     ".aac": "audio/aac", ".flac": "audio/flac"}
+
+
+_SLACK_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 
 def _resolve_slack_audio_ext(file_obj: dict[str, Any], mimetype: str) -> str:
@@ -1350,7 +1354,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             exc = None
         if exc is not None:
             logger.warning(
-                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=True
+                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=exc
             )
         else:
             logger.warning("[Slack] Socket Mode watchdog exited; restarting")
@@ -1375,7 +1379,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception:  # pragma: no cover - defensive logging
             logger.debug("[Slack] Could not inspect Socket Mode task exception", exc_info=True)
         if exc is not None:
-            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=True)
+            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=exc)
         else:
             logger.warning("[Slack] Socket Mode task exited unexpectedly")
         try:
@@ -4572,8 +4576,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # be an enterprise ``E…`` id (Bolt) and neither field is guaranteed present. With
         # no ``T…`` author id the gate does not fire (documented gap, #143792 follow-ups).
         author_team = ""
-        for field in ("user_team", "team"):
-            value = event.get(field)
+        for key in ("user_team", "team"):
+            value = event.get(key)
             if isinstance(value, str) and value.startswith("T"):
                 author_team = value
                 break
@@ -4928,7 +4932,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             ext = mime_to_ext.get(mimetype, "")
         # Any extension accepted (authorization is the gate); Slack bot upload cap is 20 MB.
         file_size = f.get("size", 0)
-        if not file_size or file_size > 20 * 1024 * 1024:
+        if not file_size or file_size > _SLACK_MAX_DOCUMENT_BYTES:
             logger.warning("[Slack] Document too large or unknown size: %s", file_size)
             return None
         raw_bytes = await self._download_slack_file_bytes(url, team_id=team_id)
@@ -4972,7 +4976,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:
+                if cached is None:  # skipped by the document size gate
+                    notices.append(skipped_attachment_notice(
+                        "Slack", _attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
                     continue
                 cached_path, media_type, injection = cached
                 media_urls.append(cached_path)
@@ -5690,8 +5696,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             channel_id, msg_ts, self._section_text(message), decision_text,
             "Confirmation prompt", "slash-confirm", team_id or None)
         try:
-            from approval import slash_confirm as _slash_confirm_mod
-            result_text = await _slash_confirm_mod.resolve(session_key, confirm_id, choice)
+            from approval.slash_confirm import resolve as resolve_slash_confirm
+            result_text = await resolve_slash_confirm(session_key, confirm_id, choice)
             if result_text:
                 post_kwargs: dict[str, Any] = {"channel": channel_id, "text": result_text}
                 thread_ts = message.get("thread_ts") or msg_ts  # stay in the same thread

@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $pluginRecords, type PluginStatus } from '@/contrib/plugins-store'
 import { $openBotChat, $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
+import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
@@ -31,6 +33,7 @@ beforeEach(() => botMode('loaded'))
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $lastRoster.set([])
   $sessionTiles.set([])
   $openBotChat.set(null)
   $pendingBotOpen.set(null)
@@ -96,6 +99,61 @@ it('highlights a canonical tab after its temporary open claim is released', () =
   expect(screen.getByRole('button', { name: 'Alpha' }).hasAttribute('aria-current')).toBe(false)
   act(() => $selectedStoredSessionId.set('canonical-tip'))
   expect(screen.getByRole('button', { name: 'Alpha' }).getAttribute('aria-current')).toBe('page')
+})
+
+it('forwards canonical_session from the live roster when opening a Bot Chat', () => {
+  $lastRoster.set([
+    {
+      canonical_session: { id: 'canonical-1', last_active: 100, resolved_id: 'tip-2' },
+      connectionId: 'remote',
+      name: 'alpha',
+      sourceScoped: true,
+      targetProfile: 'actual-alpha'
+    } as RosterRow,
+    {
+      canonical_session: { id: 'local-bot-chat', last_active: 50 },
+      name: 'home'
+    } as RosterRow
+  ])
+
+  render(
+    <>
+      <SimplifiedBotChatRow agent={agent} />
+      <SimplifiedBotChatRow
+        agent={{
+          id: 'local-home',
+          profile: 'home',
+          label: 'Home',
+          gateway: 'This device',
+          connectionId: 'local',
+          connectionKind: 'local',
+          targetProfile: 'home'
+        }}
+      />
+    </>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Alpha' }))
+  expect(openRosterBot).toHaveBeenCalledWith(
+    expect.objectContaining({
+      canonical_session: { id: 'canonical-1', last_active: 100, resolved_id: 'tip-2' },
+      name: 'alpha',
+      connectionId: 'remote',
+      targetProfile: 'actual-alpha'
+    }),
+    { label: 'Alpha' }
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+  expect(openRosterBot).toHaveBeenCalledWith(
+    expect.objectContaining({
+      canonical_session: { id: 'local-bot-chat', last_active: 50 },
+      name: 'home',
+      connectionId: 'local',
+      targetProfile: 'home'
+    }),
+    { label: 'Home' }
+  )
 })
 
 it.each(['disabled', 'error'] as const)('starts a normal chat with the agent when Bot Mode is %s', status => {

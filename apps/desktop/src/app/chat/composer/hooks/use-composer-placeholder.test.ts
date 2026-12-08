@@ -23,8 +23,7 @@ interface Props {
 
 function renderPlaceholder(initialProps: Props = { scope: fresh, sessionId: null }) {
   return renderHook(
-    ({ scope, sessionId }: Props) =>
-      useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
+    ({ scope, sessionId }: Props) => useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
     {
       initialProps
     }

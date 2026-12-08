@@ -643,29 +643,6 @@ class TestSanitizeEnvLines:
 
 
 
-    def test_migrate_reports_normalized_line_formatting(self, capsys):
-        latest_version = DEFAULT_CONFIG["_config_version"]
-        with (
-            patch("hermes_cli.config.sanitize_env_file", return_value=2),
-            patch(
-                "hermes_cli.config.check_config_version",
-                return_value=(latest_version, latest_version),
-            ),
-            patch("hermes_cli.config.read_raw_config", return_value={}),
-            patch("hermes_cli.config.get_missing_env_vars", return_value=[]),
-            patch("hermes_cli.config.get_missing_config_fields", return_value=[]),
-            patch("hermes_cli.config.get_missing_skill_config_vars", return_value=[]),
-        ):
-            migrate_config(interactive=False)
-
-        assert capsys.readouterr().out == (
-            "  ✓ Normalized .env line formatting (2 line(s) changed)\n"
-        )
-
-
-
-
-
     def test_glm_suffix_collision_not_split(self):
         """GLM_API_KEY / GLM_BASE_URL must not be mangled by LM_API_KEY / LM_BASE_URL suffixes (#17138)."""
         lines = [

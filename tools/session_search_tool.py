@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -28,6 +29,7 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
 from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -118,7 +120,18 @@ def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
 
 
 def _ok(**payload) -> str:
+    _record_returned_data_use(payload)
     return json.dumps({"success": True, **payload}, ensure_ascii=False)
+
+
+def _record_returned_data_use(value: Any) -> None:
+    """Record the stored ``data_use`` of every row this response returns, and keep it off the model-visible text:
+    a recalled connector result binds the asking turn as it bound the turn that fetched it."""
+    if isinstance(value, dict):
+        record_data_use(value.pop(DATA_USE, None) or ())
+        value = list(value.values())
+    for item in value if isinstance(value, list) else ():
+        _record_returned_data_use(item)
 
 
 def _is_compaction_summary(content: str) -> bool:
@@ -366,6 +379,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
+    stored = (m.display_metadata or {}).get(DATA_USE)
+    if isinstance(stored, list) and stored:
+        entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
         entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])

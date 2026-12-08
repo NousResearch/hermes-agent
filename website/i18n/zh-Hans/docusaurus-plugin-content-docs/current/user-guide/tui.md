@@ -179,7 +179,7 @@ TUI 的状态栏实时跟踪 agent 状态：
 
 ## 配置
 
-TUI 遵循所有标准 Hermes 配置：`~/.hermes/config.yaml`、profile、personality、skin、快捷命令、凭证池、内存提供商、工具/skill 启用状态。不存在 TUI 专属配置文件。
+TUI 遵循所有标准 Hermes 配置：`~/.hermes/config.yaml`、智能体、personality、skin、快捷命令、凭证池、内存提供商、工具/skill 启用状态。不存在 TUI 专属配置文件。
 
 少数键专门用于调整 TUI 界面：
 

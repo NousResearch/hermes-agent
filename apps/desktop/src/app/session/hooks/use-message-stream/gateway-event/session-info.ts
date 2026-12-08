@@ -162,7 +162,8 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void 
     reconcilePendingSubmissions(
       storedId,
       (payload as Record<string, unknown>)?.pending_submissions,
-      pendingSnapshotFence(event.replay_epoch, event.seq)
+      pendingSnapshotFence(event.replay_epoch, event.seq),
+      (payload as Record<string, unknown>)?.queue_held
     )
   }
 }

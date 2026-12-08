@@ -57,10 +57,15 @@ export const IA_ACTIONS = {
   // composer's link beside it), the chat sidebar's Create an Account card, or the screen a failed sign
   // in comes back to.
   sign_up: ['splash', 'tray', 'chat', 'sidebar', 'recovery'],
-  // "Make it yours" in the first-time splash: a light / dark pick, or one of the eight colours.
+  // "Make it yours" and Settings › Appearance: an automatic / light / dark pick, a background
+  // choice (the built-in default rotation, a picked artwork, or none), or one of the eight colours.
   theme_pick: [
+    'mode_auto',
     'mode_light',
     'mode_dark',
+    'art_default',
+    'art_custom',
+    'art_none',
     'color_blue',
     'color_violet',
     'color_green',
@@ -70,6 +75,9 @@ export const IA_ACTIONS = {
     'color_yellow',
     'color_cyan'
   ],
+  // An explicit Simple / Advanced switch in the redesigned shell (Settings, the layout picker, the
+  // ⌘K toggle or its keybinding).
+  interface_mode: ['simple', 'advanced'],
   // The check-in on a newcomer's landing ("How's Hermes going so far?"): the answer, Dismiss, its
   // return from the tray, and which suggestion was taken.
   check_in: ['going_well', 'could_be_better', 'dismissed', 'reopened', 'try_video', 'try_weekly', 'open_tour'],
@@ -77,7 +85,29 @@ export const IA_ACTIONS = {
   // put away.
   developer_view: ['offered', 'previewed', 'accepted', 'declined'],
   // A ⌘K query that is one of the classic words, by word (never the query itself).
-  alias_search: ['sessions', 'profiles', 'artifacts', 'cron', 'gateways']
+  alias_search: ['sessions', 'profiles', 'artifacts', 'cron', 'gateways'],
+  // The free tier's sign-in dialog: shown, how it was started (the backend's timed offer, or a Sign in
+  // button), signed in, or the closed reason it failed.
+  sign_in: [
+    'shown',
+    'from_offer',
+    'from_button',
+    'completed',
+    'failed_busy',
+    'failed_error',
+    'failed_timed_out',
+    'failed_unavailable',
+    'failed_unreachable'
+  ],
+  // A newcomer's first result: this window could first run a message, their first message, the first
+  // chat a task of theirs finished in, and the first routine result to reach an empty Inbox.
+  first_result: ['instance_ready', 'message', 'task_finished', 'proactive'],
+  // The first routine saved where there were none, and the first skill Hermes saved for them.
+  sticking: ['first_routine', 'first_skill'],
+  // The desktop update: its toast offered or opened (its ✕ is already `notice_dismissed` friction),
+  // then each machine's apply started, finished, left to a manual step, or failed; and a Webapp tab's
+  // newer build offered, refreshed or put away.
+  update: ['offered', 'opened', 'started', 'finished', 'manual', 'failed', 'web_offered', 'web_refresh', 'web_later']
 } as const
 
 export const IA_AREAS = [
@@ -112,3 +142,19 @@ export const IA_ACTION_IDS = [
     ...IA_DWELL_BUCKETS.map(bucket => `ia.dwell.${area}_${bucket}`)
   ])
 ]
+
+/** A color-mode pick (`ThemeMode`) → its `ia.theme_pick` counter. Re-picking the mode already on
+ *  screen is a no-op (`current`), and an unknown mode has none. */
+export function themeModePick(mode: string, current?: string): IaAction | null {
+  if (mode === current) {
+    return null
+  }
+
+  return mode === 'system'
+    ? 'ia.theme_pick.mode_auto'
+    : mode === 'dark'
+      ? 'ia.theme_pick.mode_dark'
+      : mode === 'light'
+        ? 'ia.theme_pick.mode_light'
+        : null
+}

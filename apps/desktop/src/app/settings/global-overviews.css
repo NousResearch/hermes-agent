@@ -27,7 +27,7 @@
 
 :is(.global-settings-card, .global-settings-disclosure-body) [data-slot='settings-row'] > div {
   min-height: 0;
-  gap: 0.75rem 1.5rem;
+  gap: var(--portal-settings-row-pad) var(--portal-settings-inset);
   padding-block: var(--portal-settings-row-pad);
 }
 
@@ -46,7 +46,7 @@
   > div
   > div:first-child
   > div:nth-child(n + 2) {
-  margin-top: 2px;
+  margin-top: calc(var(--portal-card-pad-block) / 4);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
 }
@@ -127,13 +127,15 @@
   display: flex;
   min-height: 0;
   align-items: center;
-  gap: 0.75rem;
+  gap: var(--portal-settings-row-pad);
   padding: var(--portal-settings-row-pad) var(--portal-settings-inset);
   border-radius: inherit;
   list-style: none;
   cursor: pointer;
 }
 
+/* token-exempt: an open disclosure is ONE card — its summary squares only its end corners so the
+   hairline between the summary and the body runs edge to edge; the card's start corners stay round. */
 .global-settings-disclosure[open] > summary {
   border-end-start-radius: 0;
   border-end-end-radius: 0;
@@ -174,7 +176,7 @@
   min-width: 1.375rem;
   padding: 0 0.375rem;
   border-radius: var(--portal-radius-chip);
-  background: var(--portal-raw-ink-10);
+  background: var(--portal-surface-selected);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.4;
@@ -222,7 +224,7 @@
   display: flex;
   justify-content: flex-end;
   padding-top: 1rem;
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-hairline);
 }
 
 /* Outside an overview grid the footer brings its own section break. */
@@ -281,7 +283,7 @@
 /* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one PageCard (which supplies
    the horizontal inset). */
 .portal-provider-list > .portal-provider-row {
-  padding-block: 0.25rem;
+  padding-block: calc(var(--portal-card-pad-block) / 2);
   padding-inline: 0;
 }
 
@@ -295,7 +297,7 @@
 }
 
 .portal-provider-list > .portal-provider-row-label {
-  padding: 0.5rem 0 0.25rem;
+  padding: var(--portal-card-pad-block) 0 calc(var(--portal-card-pad-block) / 2);
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
@@ -303,7 +305,7 @@
 }
 
 .portal-provider-list > .portal-provider-row-action {
-  padding: 0.5rem 0;
+  padding: var(--portal-card-pad-block) 0;
 }
 
 .global-shortcut-primary > div {
@@ -458,7 +460,7 @@
 }
 
 .global-settings-add-row:disabled {
-  opacity: 0.5;
+  opacity: var(--portal-opacity-disabled);
 }
 
 .global-settings-add-row > .codicon {
@@ -512,7 +514,7 @@
 }
 
 .gateway-connections-card > .global-settings-add-row > :is(.codicon, .global-settings-add-label) {
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-control);
 }
 
@@ -661,7 +663,7 @@
 
 .gateway-mode-card:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: var(--portal-opacity-disabled);
 }
 
 /* Account & Plan (856:1835): usage rows keep classic's label | gauge | value columns at card width. */
@@ -707,11 +709,73 @@
 }
 
 /* Key lists (895:21016 API keys, 895:23456 tool keys): credential rows sit on the text edge inside
-   the shared bleeding card, divided by hairlines. */
-:is(.provider-keys-card, .credential-keys-card) > div:not(.global-settings-add-row) > div,
-.provider-keys-card > button:first-child {
-  border-radius: 0;
+   the shared bleeding card, divided by hairlines. A row is a row of that card, never a card of its
+   own: it draws no radius and no fill, and its expanded tint is the same full-bleed band every
+   other expanded row in a card uses (the card clips it to its own corners). Rows keep
+   `padding-inline: 0` so their text lands on the card's one text edge. */
+:root[data-shell='portal'] .portal-credential-row {
+  position: relative;
+  isolation: isolate;
+  padding-block: var(--portal-settings-row-pad);
   padding-inline: 0;
+}
+
+:root[data-shell='portal'] .portal-credential-row::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--portal-settings-inset));
+}
+
+:root[data-shell='portal'] .portal-credential-row[data-expanded]::before {
+  background: var(--portal-surface-selected);
+}
+
+/* A first or last expanded row carries its tint into the card's own block padding, so it clips flush
+   against the card's top/bottom corners instead of stopping on a straight interior edge. */
+:root[data-shell='portal']
+  :is(.provider-keys-card, .credential-keys-card)
+  > div:first-child
+  > .portal-credential-row::before {
+  inset-block-start: calc(-1 * var(--portal-card-pad-block));
+}
+
+:root[data-shell='portal']
+  :is(.provider-keys-card, .credential-keys-card)
+  > div:last-child
+  > .portal-credential-row::before {
+  inset-block-end: calc(-1 * var(--portal-card-pad-block));
+}
+
+/* Providers ▸ Accounts (895:21016): every row is a full-bleed band, so the featured Nous tint and a
+   row's hover reach the card's edges and take the card's own corners instead of drawing an inset
+   rounded rectangle on the card's text edge. Text stays on that edge: the band pads back in by the
+   same inset it bleeds by. */
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action)
+  > :is(button, a) {
+  width: calc(100% + 2 * var(--portal-settings-inset));
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+  border-radius: 0;
+}
+
+/* The list's first and last rows reach the card's own top/bottom edge, so the featured band and a
+   hovered row are clipped by the card's corners instead of floating off a straight tint edge. */
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action, .portal-provider-row-label):first-child {
+  margin-block-start: calc(-1 * var(--portal-card-pad-block));
+  padding-block-start: 0;
+}
+
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action, .portal-provider-row-label):last-child {
+  margin-block-end: calc(-1 * var(--portal-card-pad-block));
+  padding-block-end: 0;
 }
 
 @container (min-width: 32rem) {
@@ -968,4 +1032,184 @@
 /* The onboarding featured row's outset arc frame never double-frames a settings card. */
 :root[data-shell='portal'] .portal-provider-list .arc-border {
   display: none;
+}
+
+/* ── Full-page Settings home (HADESK-440) ──
+   The rail's Settings button opens this page; it lists every destination the old popover held in
+   grouped, borderless cards. The page hangs on the shared Settings column, so its text edge, card
+   bleed, section rhythm and row hover match every detail page (HADESK-379/387). */
+.settings-home {
+  display: grid;
+  min-width: 0;
+  gap: 2.5rem;
+  padding-top: 0.5rem;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  line-height: 1.4;
+}
+
+.settings-home-description {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.375rem;
+}
+
+.settings-home-header-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4286;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
+}
+
+.settings-home-header-link:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* Header search (16292:16369): a 36px field-shaped button that opens the ⌘K settings palette. */
+.settings-home-search {
+  display: flex;
+  width: min(18rem, 42vw);
+  max-width: 100%;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: 0.75rem;
+  border: 1px solid var(--portal-stroke-field);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-field);
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  line-height: 1.4286;
+  text-align: start;
+}
+
+.settings-home-search:hover {
+  border-color: var(--portal-stroke-strong);
+  color: var(--portal-text-primary);
+}
+
+.settings-home-search:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.settings-home-search-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-home-search-hint {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* First-visit note: the one tinted card on the page, quieter than any row. */
+.settings-home-banner {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding: 1.5rem;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-brand-card);
+}
+
+.settings-home-banner-copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.settings-home-banner-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4286;
+}
+
+.settings-home-banner-body {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.3334;
+}
+
+.settings-home-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.settings-home-row {
+  /* 56px; Compact spacing trims it (tokens/space.css). */
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
+  gap: 0.75rem;
+}
+
+.settings-home-row-icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--portal-text-secondary);
+}
+
+.settings-home-row .global-settings-link-row-text {
+  gap: 2px;
+}
+
+.settings-home-row .global-settings-link-row-title,
+.settings-home-row .global-settings-link-row-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-home-row > .codicon,
+.settings-home-row-trailing {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+}
+
+@media (max-width: 39.999rem) {
+  .settings-home-search {
+    width: 2.25rem;
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .settings-home-search-label,
+  .settings-home-search-hint {
+    display: none;
+  }
+
+  .settings-home-banner {
+    flex-wrap: wrap;
+    padding: 1rem;
+  }
+
+  .settings-home-banner-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }

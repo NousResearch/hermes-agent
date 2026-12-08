@@ -20,7 +20,7 @@ Hermes 可在 Windows 10 和 Windows 11 上原生运行——无需 WSL、Cygwin
 打开 **PowerShell**（或 Windows Terminal）并运行：
 
 ```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1)
+iex (irm https://hermesagent.com/install.ps1)
 ```
 
 无需管理员权限。安装程序会写入 `%LOCALAPPDATA%\hermes\`，并将 `hermes` 添加到你的**用户 PATH**——安装完成后打开新终端即可使用。
@@ -28,7 +28,7 @@ iex (irm https://hermes-agent.nousresearch.com/install.ps1)
 **安装程序选项：**
 
 ```powershell
-& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1))) -NonInteractive -Branch main
+& ([scriptblock]::Create((irm https://hermesagent.com/install.ps1))) -NonInteractive -Branch main
 ```
 
 | 参数 | 用途 |
@@ -257,7 +257,7 @@ hermes uninstall
 :::caution 删除用户数据
 删除前先停止使用所选 `HERMES_HOME` 的全部进程，并备份数据。
 通过 `hermes uninstall --dry-run` 检查范围，再选择数据删除模式。
-不要为了修复一个应用或 profile 而递归删除默认数据根目录。
+不要为了修复一个应用或智能体而递归删除默认数据根目录。
 自定义 `HERMES_HOME` 可以位于其他位置，移除应用包也不会删除这些数据。
 :::
 

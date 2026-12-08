@@ -122,6 +122,7 @@ export const fr: ConnectionsCopy = {
     connected: 'Connectées',
     other: 'Autres applis',
     seeAll: count => `Voir les ${count}`,
+    shownAbove: 'Déjà affichées plus haut',
     suggested: 'Suggestions pour vous'
   },
   sheet: {
@@ -365,6 +366,7 @@ export const de: ConnectionsCopy = {
     connected: 'Verbunden',
     other: 'Weitere Apps',
     seeAll: count => `Alle ${count} ansehen`,
+    shownAbove: 'Bereits oben aufgeführt',
     suggested: 'Für dich vorgeschlagen'
   },
   sheet: {
@@ -610,6 +612,7 @@ export const es: ConnectionsCopy = {
     connected: 'Conectadas',
     other: 'Otras apps',
     seeAll: count => `Ver las ${count}`,
+    shownAbove: 'Ya aparecen más arriba',
     suggested: 'Sugerencias para ti'
   },
   sheet: {

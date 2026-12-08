@@ -1,8 +1,15 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { $apiRequestScope } from '@/api/client'
-import { isMessagingSource, messagingSessionSource } from '@/lib/session-source'
+import { $apiRequestScope, type ProfileScope } from '@/api/client'
+import {
+  $discoveredMessagingSourcesVersion,
+  isMessagingSource,
+  isNonMessagingSourceId,
+  messagingSessionSource,
+  registerMessagingPlatformSources,
+  resetDiscoveredMessagingSourcesForTests
+} from '@/lib/session-source'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -17,8 +24,32 @@ import { $messagingPlatformTotals, $messagingSessions, $sessions } from './sessi
 import { $removedSessionIds } from './session-removal'
 import { $archivedSessions } from './sidebar-archive'
 
+/** Resolve a Messaging Settings scope (or active request scope) to the canonical `backendScopeKey`
+ *  used to match the sidebar's active `(connectionId, profile)` scope. */
+export function resolveSidebarMessagingScopeKey(scope?: ProfileScope): string {
+  const active = $apiRequestScope.get()
+
+  if (scope === undefined) {
+    return backendScopeKey(active.connectionId, active.profile)
+  }
+
+  if (scope === null) {
+    return backendScopeKey(active.connectionId, 'default')
+  }
+
+  if (typeof scope === 'string') {
+    return backendScopeKey(active.connectionId, scope.trim() || 'default')
+  }
+
+  const connectionId = (scope.connectionId ?? '').trim() || active.connectionId
+  const profile = (scope.profile ?? '').trim() || 'default'
+
+  return backendScopeKey(connectionId, profile)
+}
+
 /** True when `gateway_platforms` reports at least one external messaging platform
- *  (stripping any `<profile>:` multiplexer prefix and ignoring non-messaging entries like `push`). */
+ *  (stripping any `<profile>:` multiplexer prefix, registering newly discovered plugin platform
+ *  adapters, and ignoring non-messaging entries like `push` or `a2a`). */
 export function hasMessagingGatewayPlatform(
   gatewayPlatforms: Record<string, unknown> | null | undefined
 ): boolean {
@@ -26,18 +57,44 @@ export function hasMessagingGatewayPlatform(
     return false
   }
 
-  return Object.keys(gatewayPlatforms).some(key => {
-    const platform = key.includes(':') ? key.slice(key.lastIndexOf(':') + 1) : key
+  const discovered: string[] = []
 
-    return messagingSessionSource(platform) !== null
-  })
+  for (const key of Object.keys(gatewayPlatforms)) {
+    const normalizedKey = key.trim().toLowerCase()
+
+    if (normalizedKey.startsWith('plugin:')) {
+      continue
+    }
+
+    const platform = normalizedKey.includes(':')
+      ? normalizedKey.slice(normalizedKey.lastIndexOf(':') + 1)
+      : normalizedKey
+
+    if (!isNonMessagingSourceId(platform)) {
+      discovered.push(platform)
+    }
+  }
+
+  if (discovered.length > 0) {
+    registerMessagingPlatformSources(discovered)
+  }
+
+  return discovered.some(platform => messagingSessionSource(platform) !== null)
 }
 
 /** Whether the active gateway status snapshot reports any enabled/connected messaging platform. */
 export const $messagingGatewayPlatformsEnabled = atom(false)
 
-/** Whether the Messaging page observed any configured+enabled platform for the active profile. */
-export const $messagingConfiguredPlatformsEnabled = atom(false)
+/** Per-scope configured+enabled messaging platform flag observed by Messaging Settings, keyed by
+ *  `backendScopeKey(connectionId, profile)` so editing a non-active profile cannot leak onto the
+ *  active sidebar's eligibility. */
+export const $messagingConfiguredPlatformsByScope = atom<Record<string, boolean>>({})
+
+/** Whether Messaging Settings observed any configured+enabled platform for the ACTIVE sidebar scope. */
+export const $messagingConfiguredPlatformsEnabled = computed(
+  [$messagingConfiguredPlatformsByScope, $apiRequestScope],
+  (byScope, activeScope) => Boolean(byScope[backendScopeKey(activeScope.connectionId, activeScope.profile)])
+)
 
 export const $messagingPlatformsEnabled = computed(
   [$messagingGatewayPlatformsEnabled, $messagingConfiguredPlatformsEnabled],
@@ -50,14 +107,20 @@ export function setMessagingGatewayPlatformsEnabled(enabled: boolean): void {
   }
 }
 
-export function setMessagingConfiguredPlatformsEnabled(enabled: boolean): void {
-  if ($messagingConfiguredPlatformsEnabled.get() !== enabled) {
-    $messagingConfiguredPlatformsEnabled.set(enabled)
+export function setMessagingConfiguredPlatformsEnabledForKey(scopeKey: string, enabled: boolean): void {
+  const current = $messagingConfiguredPlatformsByScope.get()
+
+  if (Boolean(current[scopeKey]) !== enabled) {
+    $messagingConfiguredPlatformsByScope.set({ ...current, [scopeKey]: enabled })
   }
 }
 
-// Reset per-profile runtime platform flags on scope switch so one profile's
-// enabled messaging cannot leak eligibility onto another profile.
+export function setMessagingConfiguredPlatformsEnabled(enabled: boolean, scope?: ProfileScope): void {
+  setMessagingConfiguredPlatformsEnabledForKey(resolveSidebarMessagingScopeKey(scope), enabled)
+}
+
+// Reset the active gateway status flag on scope switch so one profile's live
+// status snapshot cannot leak onto another profile while its fresh status loads.
 let observedScope = backendScopeKey($apiRequestScope.get().connectionId, $apiRequestScope.get().profile)
 
 $apiRequestScope.listen(next => {
@@ -69,7 +132,6 @@ $apiRequestScope.listen(next => {
 
   observedScope = nextScope
   $messagingGatewayPlatformsEnabled.set(false)
-  $messagingConfiguredPlatformsEnabled.set(false)
 })
 
 function hasUnremovedMessagingRow(rows: readonly SessionInfo[], removed: ReadonlySet<string>): boolean {
@@ -79,7 +141,14 @@ function hasUnremovedMessagingRow(rows: readonly SessionInfo[], removed: Readonl
 /** True when ANY unfiltered session pool or backend total reports messaging chat history
  *  (including after a platform has been disconnected, and while "Hide messaging chats" is on). */
 export const $sidebarHasMessagingHistory = computed(
-  [$messagingSessions, $messagingPlatformTotals, $sessions, $archivedSessions, $removedSessionIds],
+  [
+    $messagingSessions,
+    $messagingPlatformTotals,
+    $sessions,
+    $archivedSessions,
+    $removedSessionIds,
+    $discoveredMessagingSourcesVersion
+  ],
   (messaging, totals, sessions, archived, removed) => {
     if (Object.values(totals).some(total => total > 0)) {
       return true
@@ -166,6 +235,7 @@ export function recordMessagingSourceTooltipShown(): void {
 
 export function resetSidebarMessagingStateForTests(): void {
   $messagingGatewayPlatformsEnabled.set(false)
-  $messagingConfiguredPlatformsEnabled.set(false)
+  $messagingConfiguredPlatformsByScope.set({})
   $sidebarHideMessaging.set(false)
+  resetDiscoveredMessagingSourcesForTests()
 }

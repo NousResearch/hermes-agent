@@ -123,16 +123,13 @@ Verified retrospective findings; new entries come from completed evaluations.
 
 - **Batch fixes into one push per PR.** Every push to a PR branch restarts the full CodeQL
   run (~21 min on this fork's queue) plus the CI matrix. Collect all review fixes, push once.
-- **Take required check names from `GET /commits/<sha>/check-runs`, never from review-bot
-  suggestions.** Names like `OSV-Scanner / Scan lockfiles` match no check run here; the real
-  ones are `Scan lockfiles / osv-scan`, `Python tests / Run tests (1/3)`. A required name that
-  matches nothing makes the auto-merge gate unsatisfiable.
-- **Verify pinned action SHAs against the real tag commit** (`git/refs/tags/<tag>`); a pin
-  labelled `# v7.0.1` once turned out to be an untagged main commit.
 - **Re-fetch before quoting counts when rate-limited:** a 429 body once read as "10 workflows
   without top-level permissions"; the real number was 3. A short fetch is not a successful fetch.
-- **CodeQL scope is not reduced.** Tests and evals stay scanned; never narrow paths or drop
-  languages to get a green run, and never weaken a guard to pass CI.
+
+Three earlier lessons are now checks, deleted from this list: required check names
+(`.github/scripts/ci_required_checks.py`), pinned action SHA verification
+(`.github/scripts/ci_verify_action_pins.py`), CodeQL scope never shrinks
+(`.github/scripts/ci_codeql_scope.py` + `.github/scripts/codeql-scope-baseline.json`).
 
 ## Routing Table
 

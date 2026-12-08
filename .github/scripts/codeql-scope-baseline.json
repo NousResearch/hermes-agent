@@ -1,0 +1,11 @@
+{
+  "languages": [
+    "actions",
+    "c-cpp",
+    "csharp",
+    "javascript-typescript",
+    "python",
+    "rust"
+  ],
+  "paths-ignore": []
+}

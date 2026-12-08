@@ -21,6 +21,10 @@ _RECORDS: dict[tuple[str, str, str], int] = {}  # (profile home, model, base_url
 # The calling context's last resolution: its defaulted window, or None when a source knew it. A compressor reads this
 # right after its own lookup and keeps it, so a later lookup on the same route cannot relabel its window.
 _LAST_DEFAULTED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("last_context_defaulted", default=None)
+# Likewise for a window no source confirmed for the route (a custom endpoint's model matched by name in the built-in
+# catalog): the turn still uses it, but nothing may save it as the endpoint's own window.
+_UNCONFIRMED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("context_unconfirmed", default=None)
+_LAST_UNCONFIRMED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("last_context_unconfirmed", default=None)
 _MAX_RECORDS = 512
 
 
@@ -36,6 +40,13 @@ def mark_context_defaulted() -> None:
         flag[0] = True
 
 
+def mark_context_unconfirmed() -> None:
+    """Called by a resolver branch that returns a catalog guess the endpoint did not confirm."""
+    flag = _UNCONFIRMED.get()
+    if flag is not None:
+        flag[0] = True
+
+
 def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
     """Wrap the resolver: remember a defaulted answer for its (model, base_url), forget it otherwise."""
     signature = inspect.signature(resolve)
@@ -43,14 +54,19 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
     @functools.wraps(resolve)
     def wrapper(*args, **kwargs):
         outer, flag = _DEFAULTED.get(), [False]
-        token = _DEFAULTED.set(flag)
+        outer_guess, guess = _UNCONFIRMED.get(), [False]
+        token, guess_token = _DEFAULTED.set(flag), _UNCONFIRMED.set(guess)
         try:
             context_length = resolve(*args, **kwargs)
         finally:
             _DEFAULTED.reset(token)
+            _UNCONFIRMED.reset(guess_token)
         if flag[0] and outer is not None:
             outer[0] = True  # a nested lookup (a MoA preset's aggregator) defaulted the answer the outer call returns
+        if guess[0] and outer_guess is not None:
+            outer_guess[0] = True
         _LAST_DEFAULTED.set(context_length if flag[0] else None)
+        _LAST_UNCONFIRMED.set(context_length if flag[0] or guess[0] else None)
         if is_offline():  # an offline read reports to its caller only: it never relabels a route
             return context_length
         call = signature.bind_partial(*args, **kwargs).arguments
@@ -68,6 +84,11 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
 def last_defaulted_context_length() -> Optional[int]:
     """The window this context's most recent resolution defaulted to, or None when a source knew it."""
     return _LAST_DEFAULTED.get()
+
+
+def last_unconfirmed_context_length() -> Optional[int]:
+    """The window this context's most recent resolution defaulted or guessed (no source confirmed it), else None."""
+    return _LAST_UNCONFIRMED.get()
 
 
 def was_context_defaulted(context_length, model, base_url="") -> bool:

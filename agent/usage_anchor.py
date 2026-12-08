@@ -169,8 +169,8 @@ def _known_window(agent: Any) -> Optional[int]:
     when it cannot resolve one offline. Never resolves one."""
     compressor = getattr(agent, "context_compressor", None)
     window = getattr(compressor, "_resolved_context_length", None)
-    if type(window) is not int or window <= 0:
-        return None
+    if type(window) is not int or window <= 0 or getattr(compressor, "_context_unconfirmed", None) == window:
+        return None  # a catalog guess the endpoint never confirmed is not this route's window
     from agent.context_pin import agent_context_marker
     return None if agent_context_marker(agent) else window
 

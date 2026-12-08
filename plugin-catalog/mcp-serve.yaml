@@ -1,6 +1,6 @@
 name: mcp-serve
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: f814c83d070944b376f16b20379867d64cef3d4b
+sha: a2cd37a61a887b9f82125be046bb7e096e349610
 subdir: mcp-serve
 description: 'Run Hermes as an MCP server: `hermes mcp-serve` lets any MCP client (Claude Code, Claude
   Desktop, Cursor, Codex) list and read your messaging conversations, poll live events, send messages (with inline Base64 attachments) and
@@ -16,8 +16,8 @@ maintainer: NousResearch
 tier: official
 category: tools
 requires_hermes: ">=0.22.0"
-version: "1.0.2"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/f814c83d070944b376f16b20379867d64cef3d4b/assets/mcp-serve.jpg
+version: "1.0.3"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/a2cd37a61a887b9f82125be046bb7e096e349610/assets/mcp-serve.jpg
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/mcp-serve
 platforms: []
 capabilities:

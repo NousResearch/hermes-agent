@@ -183,10 +183,11 @@ def _refuse_empty_read_overwrite(
     """Refuse to overwrite a populated config.yaml from a dict loaded when the file was blank/absent."""
     if not (isinstance(source, EmptyConfigRead) and source._empty and existing):
         return
+    from hermes_cli.config_backend import ConfigWriteError, refuse_ignored_write
+    refuse_ignored_write()
     lost = _lost_on_disk_paths(existing, proposed)
     if not lost:
         return
-    from hermes_cli.config_backend import ConfigWriteError
 
     shown = ", ".join(lost[:12]) + (f", +{len(lost) - 12} more" if len(lost) > 12 else "")
     msg = (

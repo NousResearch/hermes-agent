@@ -2,7 +2,45 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+from pathlib import Path
+
 import pytest
+
+
+def _has_dot_dir(path: Path) -> bool:
+    """True when any component of *path* starts with a dot."""
+    return any(part.startswith(".") for part in Path(path).parts)
+
+
+@pytest.fixture
+def dot_free_tmp(tmp_path):
+    """A temp dir whose absolute path has NO dot-directory ancestor.
+
+    ``kanban_db_workspace.default_workspaces_root`` only moves scratch beside
+    the Hermes home when nothing above that home starts with a dot, and pytest
+    builds ``tmp_path`` under ``TMPDIR`` — in Hermes' own agent sessions that is
+    ``~/.hermes/profiles/<profile>/cache/scratch``, so a fake ``~/.hermes``
+    created under ``tmp_path`` would take the legacy branch whatever the test
+    means to exercise. Fall back to the per-test disk temp roots (the test
+    runner uses ``/var/tmp`` for the same class of reason) and skip where the
+    host offers none: a test that cannot place a dot-free home proves nothing.
+    """
+    if not _has_dot_dir(tmp_path):
+        yield tmp_path
+        return
+    for root in ("/var/tmp", "/tmp"):
+        candidate = Path(root)
+        if not candidate.is_dir() or _has_dot_dir(candidate):
+            continue
+        base = Path(tempfile.mkdtemp(prefix="hermes-dot-free-", dir=candidate))
+        try:
+            yield base
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+        return
+    pytest.skip("no temp root without a dot-directory ancestor to place a Hermes home in")
 
 
 @pytest.fixture

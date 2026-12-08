@@ -288,9 +288,12 @@ def _saved_window(row, model: str, configured_url: str) -> int:
 
 def _configured_url(config: dict, provider: str) -> str:
     """The endpoint *config* names for the next turn, or '' where an environment base-URL override (which
-    the runtime resolver ranks above config) makes it uncertain."""
+    the runtime resolver ranks above config) makes it uncertain. A named custom provider's entry URL wins
+    over ``model.base_url``, as the turn's resolver (``route_runtime``) ranks them."""
     from agent.secret_scope import get_secret_str
     from hermes_cli.auth import PROVIDER_REGISTRY
+    if named := _named_entry_url(provider, config):
+        return named
     env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
                 getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
     if any(name and get_secret_str(name, '').strip() for name in env_vars):
@@ -321,17 +324,22 @@ def _provider_url(provider: str, config: dict) -> str:
     session switched to a named endpoint persists only the provider name. OpenRouter is the one built-in
     the registry leaves out."""
     from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
     from hermes_constants import OPENROUTER_BASE_URL
     if not provider:
         return ''
-    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
-    if entry:
-        return str(_entry_url(entry) or '').rstrip('/')
+    if named := _named_entry_url(provider, config):
+        return named
     name = provider.strip().lower()
     if name == 'openrouter':
         return OPENROUTER_BASE_URL
     return str(getattr(PROVIDER_REGISTRY.get(name), 'inference_base_url', '') or '').rstrip('/')
+
+
+def _named_entry_url(provider: str, config: dict) -> str:
+    """The URL of the ``providers:`` / ``custom_providers:`` entry *provider* names, else ''. No credential read."""
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False) if provider else None
+    return str(_entry_url(entry) or '').rstrip('/') if entry else ''
 
 
 def _saved_route(row) -> tuple:

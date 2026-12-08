@@ -416,8 +416,17 @@ def _install_single_query_signal_handlers(cli):
         os._exit(0)
 
     def _signal_handler_q(signum, frame):
+        import cli as _cli_mod
+        # A second signal landing while the first one's unwind is still in flight (e.g. inside
+        # _tui_shutdown's thread.join) has nothing downstream set up to catch another
+        # KeyboardInterrupt -- it would escape the finally block as a raw traceback instead of a
+        # clean exit. Treat a repeat as "stop now": skip the unwind and hard-exit directly.
+        already_unwinding = _cli_mod._signal_watchdog_armed
         logger.debug("Received signal %s in single-query mode", signum)
         _arm_exit_watchdog_on_shutdown_signal()  # covers wedges in the unwind below
+        if already_unwinding:
+            _flush_logging_and_stdio()
+            _kill_foreground_and_exit()
         _interrupt_agent_for_signal(getattr(cli, "agent", None), signum)
         # Kanban: a non-daemon worker blocked in _wait_for_process survives KeyboardInterrupt
         # and the dispatcher sees 'running' forever, so os._exit(0) (SIGALRM deadman guards

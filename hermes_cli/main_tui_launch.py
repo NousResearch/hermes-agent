@@ -42,13 +42,18 @@ def _read_tui_active_session_file(path: Optional[str]) -> Optional[str]:
 def _print_tui_exit_summary(session_id: Optional[str], active_session_file: Optional[str] = None) -> None:
     """Print a shell-visible epilogue after TUI exits."""
     from hermes_cli.main import _resolve_last_session
-    target = (
-        _read_tui_active_session_file(active_session_file) or session_id or _resolve_last_session(source="tui")
-    )
-    if not target:
+    try:
+        target = (
+            _read_tui_active_session_file(active_session_file) or session_id or _resolve_last_session(source="tui")
+        )
+        if not target:
+            return
+        from hermes_cli.chat_launch import print_exit_summary
+        print_exit_summary(target, command="hermes --tui")
+    except (Exception, KeyboardInterrupt):
+        # Purely cosmetic exit epilogue — never let it crash the shell exit path
+        # (e.g. a Ctrl-C landing mid-parse while loading the i18n locale catalog).
         return
-    from hermes_cli.chat_launch import print_exit_summary
-    print_exit_summary(target, command="hermes --tui")
 
 
 def _tui_force_build() -> bool:
@@ -443,15 +448,18 @@ def _launch_tui(
     os.close(active_session_fd)
     env["HERMES_TUI_ACTIVE_SESSION_FILE"] = active_session_file
     env.setdefault("NODE_ENV", "development" if tui_dev else "production")
+    try:
+        from hermes_cli.config import load_config
+        from utils import is_truthy_value
+        display = load_config().get("display", {})
+        display = display if isinstance(display, dict) else {}
+    except Exception:
+        display, is_truthy_value = {}, bool
     if native_mode is None:
-        try:
-            from hermes_cli.config import load_config
-            from utils import is_truthy_value
-            display = load_config().get("display", {})
-            native_mode = is_truthy_value(display.get("tui_native", False)) if isinstance(display, dict) else False
-        except Exception:
-            native_mode = False
+        native_mode = is_truthy_value(display.get("tui_native", False))
     env["HERMES_TUI_NATIVE"] = "1" if native_mode else "0"
+    if "HERMES_TUI_CTRL_Z_SUSPEND" not in env:
+        env["HERMES_TUI_CTRL_Z_SUSPEND"] = "1" if is_truthy_value(display.get("tui_ctrl_z_suspend", False)) else "0"
 
     wt_info = None
     if worktree:

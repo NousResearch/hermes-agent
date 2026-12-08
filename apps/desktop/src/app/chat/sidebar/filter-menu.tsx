@@ -130,13 +130,20 @@ function useSidebarHideMessagingState(filtersActive: boolean, viewCustomized: bo
   }
 }
 
+function resetClassicSidebarView(): void {
+  applySidebarHideMessagingChange(false, 'menu')
+  resetSidebarView()
+}
+
 function HideMessagingFilterOption({
   hideMessaging,
   label,
+  sourceLabel,
   visible
 }: {
   hideMessaging: boolean
   label: string
+  sourceLabel: string
   visible: boolean
 }) {
   if (!visible) {
@@ -144,11 +151,15 @@ function HideMessagingFilterOption({
   }
 
   return (
-    <OptionCheckbox
-      checked={hideMessaging}
-      onCheck={() => applySidebarHideMessagingChange(!hideMessaging, 'menu')}
-      option={{ id: 'hide-messaging', label }}
-    />
+    <>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>{sourceLabel}</DropdownMenuLabel>
+      <OptionCheckbox
+        checked={hideMessaging}
+        onCheck={() => applySidebarHideMessagingChange(!hideMessaging, 'menu')}
+        option={{ id: 'hide-messaging', label }}
+      />
+    </>
   )
 }
 
@@ -481,12 +492,15 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
           <HideMessagingFilterOption
             hideMessaging={hideMessaging}
             label={f.hideMessagingChats}
+            sourceLabel={f.source}
             visible={messagingEligible}
           />
 
           {/* One way back rather than two near-identical ones: this drops the
               grouping and sort too, which "clear filters" left behind. */}
-          {isCustomized && <DropdownMenuItem onSelect={resetSidebarView}>{f.resetToDefaults}</DropdownMenuItem>}
+          {isCustomized && (
+            <DropdownMenuItem onSelect={resetClassicSidebarView}>{f.resetToDefaults}</DropdownMenuItem>
+          )}
         </DropdownMenuGroup>
 
         <DropdownMenuSeparator />

@@ -723,8 +723,7 @@ weekly_actions AS (
   WHERE name = 'hermes.desktop.action_use'
     AND (dimensions ->> 'action') IN (
       'ia.messaging_filter.hidden',
-      'ia.messaging_filter.shown',
-      'ia.messaging_filter.tooltip_shown'
+      'ia.messaging_filter.shown'
     )
 ),
 eligible AS (

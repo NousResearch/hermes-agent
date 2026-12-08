@@ -2,15 +2,36 @@ import { backendScopeKey } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { $apiRequestScope } from '@/api/client'
-import { isMessagingSource } from '@/lib/session-source'
+import { isMessagingSource, messagingSessionSource } from '@/lib/session-source'
 import type { SessionInfo } from '@/types/hermes'
 
-import { type DesktopActionVia, recordFeatureUse } from './desktop-metrics'
+import {
+  type DesktopActionVia,
+  type DesktopFeatureArea,
+  recordAction,
+  recordFeatureUse
+} from './desktop-metrics'
 import { recordIaAction } from './ia-metrics'
 import { $sidebarHideMessaging } from './layout'
 import { $messagingPlatformTotals, $messagingSessions, $sessions } from './session'
 import { $removedSessionIds } from './session-removal'
 import { $archivedSessions } from './sidebar-archive'
+
+/** True when `gateway_platforms` reports at least one external messaging platform
+ *  (stripping any `<profile>:` multiplexer prefix and ignoring non-messaging entries like `push`). */
+export function hasMessagingGatewayPlatform(
+  gatewayPlatforms: Record<string, unknown> | null | undefined
+): boolean {
+  if (!gatewayPlatforms) {
+    return false
+  }
+
+  return Object.keys(gatewayPlatforms).some(key => {
+    const platform = key.includes(':') ? key.slice(key.lastIndexOf(':') + 1) : key
+
+    return messagingSessionSource(platform) !== null
+  })
+}
 
 /** Whether the active gateway status snapshot reports any enabled/connected messaging platform. */
 export const $messagingGatewayPlatformsEnabled = atom(false)
@@ -85,22 +106,36 @@ export const $sidebarEffectiveHideMessaging = computed(
   (eligible, hide) => eligible && hide
 )
 
-/** Record daily-unique eligible sidebar view and effective hidden state (consent-gated).
- *  Ineligible sidebars emit nothing so they never enter the adoption denominator. */
-export function recordSidebarMessagingView(eligible: boolean, hideMessaging: boolean): void {
-  if (!eligible) {
-    return
+/** Daily-unique messaging-sidebar state areas for the active sidebar snapshot. */
+export function sidebarMessagingStateAreas(state: {
+  eligible: boolean
+  hideMessaging: boolean
+  sidebarOpen: boolean
+}): DesktopFeatureArea[] {
+  if (!state.sidebarOpen || !state.eligible) {
+    return []
   }
 
-  recordFeatureUse('sidebar_messaging_eligible')
+  return state.hideMessaging
+    ? ['sidebar_messaging_eligible', 'sidebar_messaging_hidden']
+    : ['sidebar_messaging_eligible']
+}
 
-  if (hideMessaging) {
-    recordFeatureUse('sidebar_messaging_hidden')
+/** Record daily-unique eligible sidebar view and effective hidden state (consent-gated).
+ *  Ineligible sidebars emit nothing so they never enter the adoption denominator. */
+export function recordSidebarMessagingView(
+  eligible: boolean,
+  hideMessaging: boolean,
+  now: number = Date.now()
+): void {
+  for (const area of sidebarMessagingStateAreas({ eligible, hideMessaging, sidebarOpen: true })) {
+    recordFeatureUse(area, now)
   }
 }
 
 /** Apply an explicit user toggle (or Reset) of "Hide messaging chats".
- *  Emits consent-gated telemetry ONLY when the value actually changes — never on hydration or rerender. */
+ *  Emits consent-gated telemetry ONLY when eligible and the value actually changes — never on
+ *  hydration, rerender, or clearing a stale hidden flag on an ineligible sidebar. */
 export function applySidebarHideMessagingChange(next: boolean, via?: DesktopActionVia): boolean {
   const prev = $sidebarHideMessaging.get()
 
@@ -108,12 +143,14 @@ export function applySidebarHideMessagingChange(next: boolean, via?: DesktopActi
     return false
   }
 
+  const eligible = $sidebarMessagingEligible.get()
+
   $sidebarHideMessaging.set(next)
 
-  if (via) {
-    recordIaAction(next ? 'ia.messaging_filter.hidden' : 'ia.messaging_filter.shown', via)
+  if (via && eligible) {
+    recordAction(next ? 'ia.messaging_filter.hidden' : 'ia.messaging_filter.shown', via)
 
-    if (next && $sidebarMessagingEligible.get()) {
+    if (next) {
       recordFeatureUse('sidebar_messaging_hidden')
     }
   }

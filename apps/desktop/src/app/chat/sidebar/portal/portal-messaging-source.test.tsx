@@ -4,11 +4,12 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { sampleSidebarMessagingState } from '@/app/contrib/hooks/use-desktop-metrics'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
-import { MESSAGING_SESSION_SOURCE_IDS, sessionSourceLabel } from '@/lib/session-source'
+import { MESSAGING_SESSION_SOURCE_IDS, messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
@@ -23,6 +24,7 @@ import {
 import {
   $sidebarHideMessaging,
   setSidebarHideMessaging,
+  setSidebarOpen,
   setSidebarOrdering,
   setSidebarShowArchived
 } from '@/store/layout'
@@ -34,6 +36,8 @@ import { $shellChoice } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import {
   $sidebarMessagingEligible,
+  applySidebarHideMessagingChange,
+  hasMessagingGatewayPlatform,
   recordSidebarMessagingView,
   resetSidebarMessagingStateForTests,
   setMessagingConfiguredPlatformsEnabled,
@@ -42,6 +46,7 @@ import {
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { SidebarFilterMenu } from '../filter-menu'
 import { SimplifiedSessionList } from '../simplified-session-list'
 
 import { PortalActiveFilterBar, PortalFilterMenu, resetPortalSidebarFilters } from './portal-filter-menu'
@@ -437,5 +442,166 @@ describe('HADESK-611: consent-gated product analytics', () => {
     expect(serialized).not.toContain('Super Secret Payroll')
     expect(serialized).not.toContain('chat-secret-id-999')
     expect(serialized).not.toContain('alice_tg')
+  })
+
+  it('ignores non-messaging gateway platforms like push and <profile>:push while accepting prefixed messaging platforms', async () => {
+    const calls: [string, Record<string, unknown>][] = []
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params ?? {}])
+
+      return { ok: true, recorded: true } as never
+    })
+    bindDesktopMetrics(request, 'local|default')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    expect(hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:push': { state: 'connected' } })).toBe(
+      false
+    )
+    setMessagingGatewayPlatformsEnabled(
+      hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:push': { state: 'connected' } })
+    )
+    expect($sidebarMessagingEligible.get()).toBe(false)
+    setSidebarOpen(true)
+    sampleSidebarMessagingState()
+    await settleMetrics()
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toEqual([])
+
+    expect(
+      hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:telegram': { state: 'connected' } })
+    ).toBe(true)
+    setMessagingGatewayPlatformsEnabled(
+      hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:telegram': { state: 'connected' } })
+    )
+    expect($sidebarMessagingEligible.get()).toBe(true)
+  })
+
+  it('recognizes bundled plugin platforms (teams, irc, line, simplex, buzz, ntfy) with icons and hide-messaging filtering', () => {
+    const bundled = [
+      ['teams', 'Microsoft Teams'],
+      ['irc', 'IRC'],
+      ['line', 'LINE'],
+      ['simplex', 'SimpleX Chat'],
+      ['buzz', 'Buzz'],
+      ['ntfy', 'ntfy']
+    ] as const
+
+    const rows = [
+      ...bundled.map(([source], index) =>
+        makeSessionInfo({ id: `bundled-${index}`, source, title: `Bundled ${source}` })
+      ),
+      makeSessionInfo({ id: 'local-keep', source: 'desktop', title: 'Local chat' })
+    ]
+
+    const { container } = renderSessionList(rows)
+
+    for (const [source, label] of bundled) {
+      expect(messagingSessionSource(source)).toBe(source)
+      const badge = container.querySelector<HTMLElement>(`[data-messaging-source="${source}"]`)
+      expect(badge).toBeTruthy()
+      expect(badge?.getAttribute('aria-label')).toBe(label)
+    }
+
+    const filtered = filterPortalSessions(rows, [], {}, true)
+    expect(filtered.map(r => r.id)).toEqual(['local-keep'])
+  })
+
+  it('re-records daily-unique eligible & hidden state across a UTC midnight rollover without same-day spam', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const day1 = Date.UTC(2026, 8, 27, 23, 55, 0)
+      const day2 = Date.UTC(2026, 8, 28, 0, 5, 0)
+      vi.setSystemTime(day1)
+
+      const calls: [string, Record<string, unknown>][] = []
+      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        calls.push([method, params ?? {}])
+
+        return { ok: true, recorded: true } as never
+      })
+      bindDesktopMetrics(request, 'local|default')
+      await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+      setMessagingGatewayPlatformsEnabled(true)
+      setSidebarHideMessaging(true)
+      setSidebarOpen(true)
+
+      // Multiple samples on Day 1 count once each.
+      sampleSidebarMessagingState(day1)
+      sampleSidebarMessagingState(day1 + 60_000)
+      await settleMetrics()
+
+      const areas = () =>
+        calls
+          .filter(([method]) => method === 'shared_metrics.desktop_feature_use')
+          .map(([, params]) => params.area)
+
+      expect(areas()).toEqual(['sidebar_messaging_eligible', 'sidebar_messaging_hidden'])
+
+      // Advancing past UTC midnight re-records once for Day 2.
+      vi.setSystemTime(day2)
+      sampleSidebarMessagingState(day2)
+      sampleSidebarMessagingState(day2 + 60_000)
+      await settleMetrics()
+
+      expect(areas()).toEqual([
+        'sidebar_messaging_eligible',
+        'sidebar_messaging_hidden',
+        'sidebar_messaging_eligible',
+        'sidebar_messaging_hidden'
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not emit ia.messaging_filter.shown when Reset clears a stale hide flag on an ineligible sidebar', async () => {
+    const request = vi.fn(async () => ({ ok: true, recorded: true }) as never)
+    bindDesktopMetrics(request, 'local|default')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    // Ineligible sidebar with a stale persisted hide flag.
+    expect($sidebarMessagingEligible.get()).toBe(false)
+    setSidebarHideMessaging(true)
+
+    resetPortalSidebarFilters('click')
+    await settleMetrics()
+    expect($sidebarHideMessaging.get()).toBe(false)
+    expect(storedMetricsAggregate()).not.toContain('ia.messaging_filter.shown')
+
+    // Also verify direct applySidebarHideMessagingChange when ineligible.
+    setSidebarHideMessaging(true)
+    applySidebarHideMessagingChange(false, 'menu')
+    await settleMetrics()
+    expect($sidebarHideMessaging.get()).toBe(false)
+    expect(storedMetricsAggregate()).not.toContain('ia.messaging_filter.shown')
+  })
+
+  it('supports Classic filter menu Source -> Hide messaging chats toggle and Reset telemetry parity', async () => {
+    const request = vi.fn(async () => ({ ok: true, recorded: true }) as never)
+    bindDesktopMetrics(request, 'local|default')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    $shellChoice.set(false)
+    setMessagingGatewayPlatformsEnabled(true)
+
+    render(
+      <RootTooltipProvider>
+        <SidebarFilterMenu />
+      </RootTooltipProvider>
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: en.sidebar.filter.filters }), {
+      button: 0,
+      ctrlKey: false
+    })
+    expect(await screen.findByText(en.sidebar.filter.source)).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: en.sidebar.filter.hideMessagingChats }))
+    await settleMetrics()
+    expect($sidebarHideMessaging.get()).toBe(true)
+    expect(storedMetricsAggregate()).toContain('"ia.messaging_filter.hidden|menu":1')
+
+    fireEvent.click(screen.getByRole('menuitem', { name: en.sidebar.filter.resetToDefaults }))
+    await settleMetrics()
+    expect($sidebarHideMessaging.get()).toBe(false)
+    expect(storedMetricsAggregate()).toContain('"ia.messaging_filter.shown|menu":1')
   })
 })

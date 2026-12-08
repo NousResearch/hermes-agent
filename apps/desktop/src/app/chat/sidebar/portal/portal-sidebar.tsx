@@ -24,8 +24,7 @@ import {
   setAgentChatOrder
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
-import { $desktopMetricsGate } from '@/store/desktop-metrics'
-import { $sidebarOpen, setPinnedSessionOrder } from '@/store/layout'
+import { setPinnedSessionOrder } from '@/store/layout'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -53,7 +52,6 @@ import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
-import { recordSidebarMessagingView } from '@/store/sidebar-messaging'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import type { ChatSidebar } from '../index'
@@ -69,6 +67,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
@@ -477,23 +476,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     statusFilter,
     showArchived,
     hideMessaging,
-    messagingEligible,
     dotStates,
     filtering,
     statusOrArchivedFiltering,
     pinned,
     agentHasMore
   } = useAgentSidebar(props)
-  const desktopMetricsGate = useStore($desktopMetricsGate)
-  const sidebarOpen = useStore($sidebarOpen)
-
-  // Consent-gated adoption view signal (HADESK-611): counts each eligible install once per UTC day
-  // when the sidebar is visible, plus its effective hidden-filter state (including saved choices).
-  useEffect(() => {
-    if (desktopMetricsGate === 'on' && sidebarOpen && messagingEligible) {
-      recordSidebarMessagingView(true, hideMessaging)
-    }
-  }, [desktopMetricsGate, hideMessaging, messagingEligible, sidebarOpen])
+  useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)

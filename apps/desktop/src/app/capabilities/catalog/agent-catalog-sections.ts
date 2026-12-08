@@ -8,6 +8,9 @@ export const BUILT_IN_PREVIEW = 7
 /** Library entries "Not added to this agent" lists before paging (895:14967 draws a handful). */
 export const AVAILABLE_PREVIEW = 8
 
+/** Installed plugins (either half) list this many rows before "Show all", like the skills cap. */
+export const INSTALLED_PREVIEW = 7
+
 export interface AgentCatalogSection {
   id: 'built-in' | 'added' | 'on-agent' | 'in-app' | 'available'
   title: string
@@ -65,13 +68,15 @@ export function agentCatalogSections({ kind, entries, isInstalled, copy }: Secti
             id: 'on-agent',
             title: copy.plugins.onAgent,
             describe: () => copy.plugins.onAgentDesc,
-            entries: installed.filter(entry => !appWide(entry))
+            entries: installed.filter(entry => !appWide(entry)),
+            preview: INSTALLED_PREVIEW
           },
           {
             id: 'in-app',
             title: copy.plugins.inApp,
             describe: () => copy.plugins.inAppDesc,
-            entries: installed.filter(appWide)
+            entries: installed.filter(appWide),
+            preview: INSTALLED_PREVIEW
           },
           notAdded
         ]

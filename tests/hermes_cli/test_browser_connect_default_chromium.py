@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
+import posixpath
+
 import hermes_cli.browser_connect as bc
 
 
@@ -55,6 +57,59 @@ class TestLaunchServicesHttpsHandler:
     def test_nested_dictionary_does_not_split_the_entry(self):
         dump = _ls_dump(_handler("https", "com.microsoft.edgemac"))
         assert bc._launchservices_https_handler(dump) == "com.microsoft.edgemac"
+
+
+class _FakeKey(str):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class _FakeWinreg:
+    """``winreg`` stand-in: ``values`` maps an https association subkey to its ProgId value;
+    a subkey mapped to None exists but has no ProgId (``QueryValueEx`` raises WinError 2)."""
+    HKEY_CURRENT_USER = 0
+
+    def __init__(self, values):
+        self.values = values
+
+    def OpenKey(self, _root, path):
+        sub = path.split("\\https\\", 1)[1]
+        if sub not in self.values:
+            raise FileNotFoundError(path)
+        return _FakeKey(sub)
+
+    def QueryValueEx(self, sub, _name):
+        if self.values[sub] is None:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return self.values[sub], 1
+
+    def CloseKey(self, _key):
+        pass
+
+
+class TestDetectDefaultWindows:
+    def test_shell_association_wins_over_stale_legacy_userchoice(self):
+        stale = _FakeWinreg({"UserChoice": "VivaldiHTM.ABC"})
+        with patch.object(bc, "_windows_shell_progid", return_value="ChromeHTML", create=True), \
+                patch.dict("sys.modules", {"winreg": stale}):
+            assert bc._detect_default_windows() == "chrome"
+        with patch.object(bc, "_windows_shell_progid", return_value="ChromeBHTML", create=True):
+            assert bc._detect_default_windows() == bc.UNSUPPORTED_CHANNEL
+
+    @pytest.mark.parametrize("values,expected", [
+        # 25H2: Settings writes only UserChoiceLatest\ProgId; legacy key exists without a value.
+        ({"UserChoiceLatest\\ProgId": "MSEdgeHTM", "UserChoice": None}, "edge"),
+        ({"UserChoiceLatest\\ProgId": "ChromeHTML", "UserChoice": "MSEdgeHTM"}, "chrome"),
+        ({"UserChoice": "BraveHTML"}, "brave"),  # pre-25H2
+        ({"UserChoice": "FirefoxURL-308046B0AF4A39CB"}, None),
+    ])
+    def test_registry_fallback_prefers_userchoicelatest(self, values, expected):
+        with patch.object(bc, "_windows_shell_progid", return_value=None, create=True), \
+                patch.dict("sys.modules", {"winreg": _FakeWinreg(values)}):
+            assert bc._detect_default_windows() == expected
 
 
 class TestDetectDefaultDarwin:
@@ -146,33 +201,81 @@ class TestDetectDefaultLinux:
 
 class TestLinuxProfileDir:
     def _env(self, monkeypatch, home):
-        monkeypatch.setenv("HOME", str(home))
+        # The code under test resolves the user's home via
+        # os.path.expanduser("~"), which reads HOME on POSIX but USERPROFILE
+        # on Windows — patch expanduser to a POSIX-FORM home so the
+        # Linux-target path resolution is exercised identically on every
+        # host (posixpath.join only inserts '/' between components; a
+        # backslash-drive home would leak host separators into the result).
+        monkeypatch.setattr(bc.os.path, "expanduser", lambda _p: home.as_posix())
         monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
     def test_native_path_when_nothing_exists(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)
-        assert bc.real_profile_data_dir("chromium", "Linux") == str(tmp_path / ".config" / "chromium")
+        assert bc.real_profile_data_dir("chromium", "Linux") == posixpath.join(tmp_path.as_posix(), ".config", "chromium")
 
     def test_snap_chromium_profile_is_found(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)
         snap = tmp_path / "snap" / "chromium" / "common" / "chromium"
         snap.mkdir(parents=True)
-        assert bc.real_profile_data_dir("chromium", "Linux") == str(snap)
+        assert bc.real_profile_data_dir("chromium", "Linux") == snap.as_posix()
 
     def test_flatpak_chrome_profile_is_found(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)
         flatpak = tmp_path / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome"
         flatpak.mkdir(parents=True)
-        assert bc.real_profile_data_dir("chrome", "Linux") == str(flatpak)
+        assert bc.real_profile_data_dir("chrome", "Linux") == flatpak.as_posix()
 
     def test_native_profile_wins_when_present(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)
         native = tmp_path / ".config" / "BraveSoftware" / "Brave-Browser"
         native.mkdir(parents=True)
         (tmp_path / ".var" / "app" / "com.brave.Browser" / "config" / "BraveSoftware" / "Brave-Browser").mkdir(parents=True)
-        assert bc.real_profile_data_dir("brave", "Linux") == str(native)
+        assert bc.real_profile_data_dir("brave", "Linux") == native.as_posix()
 
     def test_xdg_config_home_is_honoured(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("XDG_CONFIG_HOME", "/home/t/.config")
         assert bc.real_profile_data_dir("edge", "Linux") == "/home/t/.config/microsoft-edge"
+
+
+class TestRealProfileBlocker:
+    """``/api/status`` advertises this so Desktop can turn the real-profile switch off, with the
+    reason, on a machine whose real-profile launch would fail (a cloud agent's container)."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh(self, monkeypatch):
+        monkeypatch.setattr(bc, "_real_profile_available_cache", None)
+
+    def test_no_default_browser_is_unavailable(self):
+        with patch.object(bc, "detect_default_chromium", return_value=None):
+            assert bc.real_profile_blocker() == "no_default_browser"
+
+    @pytest.mark.platforms("linux")
+    def test_linux_without_xdg_settings_is_unavailable(self):
+        # The Docker image has no xdg-settings at all: detection runs it and gets nothing back.
+        with patch.object(bc, "_run_stdout", return_value=None):
+            assert bc.real_profile_blocker() == "no_default_browser"
+
+    def test_installed_stable_chromium_default_with_a_profile_is_available(self, tmp_path):
+        with (patch.object(bc, "detect_default_chromium", return_value="chrome"),
+              patch.object(bc, "chromium_executable", return_value="/usr/bin/google-chrome"),
+              patch.object(bc, "real_profile_data_dir", return_value=str(tmp_path))):
+            assert bc.real_profile_blocker() is None
+
+    @pytest.mark.parametrize("default", [bc.UNSUPPORTED_CHANNEL, "chrome"])
+    def test_channel_default_or_missing_binary_is_unavailable(self, default):
+        with (patch.object(bc, "detect_default_chromium", return_value=default),
+              patch.object(bc, "chromium_executable", return_value=None)):
+            assert bc.real_profile_blocker() == "no_default_browser"
+
+    def test_installed_browser_never_launched_has_no_profile_until_it_is(self, tmp_path):
+        """An installed Chrome with an empty config dir has no profile to snapshot; launching it once
+        creates one, and the next status read says so without waiting out the detection cache."""
+        profile = tmp_path / "google-chrome"
+        with (patch.object(bc, "detect_default_chromium", return_value="chrome"),
+              patch.object(bc, "chromium_executable", return_value="/usr/bin/google-chrome"),
+              patch.object(bc, "real_profile_data_dir", return_value=str(profile))):
+            assert bc.real_profile_blocker() == "no_profile"
+            profile.mkdir()
+            assert bc.real_profile_blocker() is None

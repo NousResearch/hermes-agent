@@ -101,10 +101,10 @@ hermes --tui
 | 命令 | TUI 行为 |
 |------|---------|
 | `/help` | 带分类命令的浮层，可用方向键导航 |
-| `/sessions` | 模态会话选择器——预览、标题、token 总量、内联恢复 |
+| `/resume` | 模态会话选择器——预览、标题、token 总量、内联恢复 |
 | `/model` | 按提供商分组的模态模型选择器，带费用提示 |
 | `/skin` | 实时预览——浏览时主题变更即时生效 |
-| `/details` | 切换详细工具调用详情（全局或按区块） |
+| `/verbose details` | 切换详细工具调用详情（全局或按区块） |
 | `/usage` | 丰富的 token / 费用 / 上下文面板 |
 | `/agents`（别名 `/tasks`） | 可观测性浮层——带终止/暂停控制的实时子 agent 树、按分支的费用/token/文件汇总、逐轮历史记录 |
 | `/reload` | 将 `~/.hermes/.env` 重新读入运行中的 TUI 进程，使新添加的 API 密钥无需重启即可生效 |
@@ -134,14 +134,14 @@ export HERMES_TUI_THEME=light
 
 ## 忙碌指示器样式
 
-状态栏忙碌指示器可插拔——默认在 agent 工作期间每 2.5 秒轮换一次 Hermes 的 kawaii 表情调色板。通过配置或 `/indicator` 斜杠命令选择不同样式：
+状态栏忙碌指示器可插拔——默认在 agent 工作期间每 2.5 秒轮换一次 Hermes 的 kawaii 表情调色板。通过配置或 `/statusbar indicator` 斜杠命令选择不同样式：
 
 ```yaml
 display:
   tui_status_indicator: kaomoji   # kaomoji | emoji | unicode | ascii
 ```
 
-或在会话中：`/indicator emoji`（等）。各样式附带匹配的字形宽度，轮换时状态栏其余部分不会抖动。
+或在会话中：`/statusbar indicator emoji`（等）。各样式附带匹配的字形宽度，轮换时状态栏其余部分不会抖动。
 
 ## 自动恢复
 
@@ -179,7 +179,7 @@ TUI 的状态栏实时跟踪 agent 状态：
 
 ## 配置
 
-TUI 遵循所有标准 Hermes 配置：`~/.hermes/config.yaml`、profile、personality、skin、快捷命令、凭证池、内存提供商、工具/skill 启用状态。不存在 TUI 专属配置文件。
+TUI 遵循所有标准 Hermes 配置：`~/.hermes/config.yaml`、智能体、personality、skin、快捷命令、凭证池、内存提供商、工具/skill 启用状态。不存在 TUI 专属配置文件。
 
 少数键专门用于调整 TUI 界面：
 
@@ -203,8 +203,8 @@ display:
 
 运行时切换：
 
-- `/details [hidden|collapsed|expanded|cycle]` — 设置全局模式
-- `/details <section> [hidden|collapsed|expanded|reset]` — 覆盖单个区块
+- `/verbose details [hidden|collapsed|expanded|cycle]` — 设置全局模式
+- `/verbose details <section> [hidden|collapsed|expanded|reset]` — 覆盖单个区块
   （区块：`thinking`、`tools`、`subagents`、`activity`）
 
 **默认可见性**
@@ -221,7 +221,7 @@ TUI 附带有主见的按区块默认值，将轮次以实时转录形式流式�
 - `display.sections.thinking: collapsed` — 将 thinking 折叠到箭头下
 - `display.sections.tools: collapsed` — 将工具调用折叠到箭头下
 - `display.sections.activity: collapsed` — 重新启用 activity 面板
-- 运行时使用 `/details <section> <mode>`
+- 运行时使用 `/verbose details <section> <mode>`
 
 在 `display.sections` 中显式设置的内容优先于默认值，因此现有配置保持不变。
 

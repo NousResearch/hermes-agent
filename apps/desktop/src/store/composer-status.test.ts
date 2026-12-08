@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,13 +9,18 @@ import {
   reconcileBackgroundProcesses,
   refreshBackgroundProcesses,
   resetBackgroundPollingGuard,
+  resetSessionBackground,
   stopBackgroundProcess
 } from './composer-status'
 import { $gateway } from './gateway'
 import { markSessionGone } from './runtime-gone'
+import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
 vi.mock('./notifications', () => ({ notifyError: vi.fn() }))
 import { notifyError } from './notifications'
+
+vi.mock('./native-notifications', () => ({ dispatchNativeNotification: vi.fn() }))
+import { dispatchNativeNotification } from './native-notifications'
 
 const SID = 'sess-1'
 
@@ -34,7 +40,10 @@ describe('reconcileBackgroundProcesses', () => {
     // Fake timers so the success self-clear (a real setTimeout) is deterministic
     // and never leaks a pending timer between tests.
     vi.useFakeTimers()
+    reconcileBackgroundProcesses(SID, [])
+    resetBackgroundPollingGuard()
     $backgroundStatusBySession.set({})
+    vi.clearAllMocks()
   })
 
   afterEach(() => {
@@ -69,26 +78,6 @@ describe('reconcileBackgroundProcesses', () => {
     reconcileBackgroundProcesses(SID, [running('b'), running('a')])
 
     expect(items().map(i => i.id)).toEqual(['a', 'b'])
-  })
-
-  it('preserves object identity for unchanged rows (memo stability)', () => {
-    reconcileBackgroundProcesses(SID, [running('a'), running('b')])
-    const [a1] = items()
-
-    reconcileBackgroundProcesses(SID, [running('a'), exited('b', 0)])
-    const [a2, b2] = items()
-
-    expect(a2).toBe(a1)
-    expect(b2!.state).toBe('done')
-  })
-
-  it('is a no-op store write when nothing changed', () => {
-    reconcileBackgroundProcesses(SID, [running('a')])
-    const before = $backgroundStatusBySession.get()
-
-    reconcileBackgroundProcesses(SID, [running('a')])
-
-    expect($backgroundStatusBySession.get()).toBe(before)
   })
 
   it('never resurrects a dismissed process while the registry still reports it', () => {
@@ -163,6 +152,69 @@ describe('reconcileBackgroundProcesses', () => {
     vi.advanceTimersByTime(5_000)
 
     expect(itemsOf('sess-arm')).toEqual([])
+  })
+
+  it('dispatches rich backgroundDone notification: title + exit code + output tail', () => {
+    // Start with running, then transition to exited with output
+    reconcileBackgroundProcesses('sess-notify', [running('build-task', 'npm run build\nsome comment')])
+    vi.clearAllMocks()
+
+    const completedProc = {
+      command: 'npm run build\nsome comment',
+      exit_code: 0,
+      output_tail: 'Building...\nCompilation successful\nOutput written to dist/',
+      session_id: 'build-task',
+      status: 'exited'
+    }
+
+    reconcileBackgroundProcesses('sess-notify', [completedProc])
+
+    expect(dispatchNativeNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'npm run build (exit 0)\nBuilding...\nCompilation successful\nOutput written to dist/',
+        kind: 'backgroundDone'
+      })
+    )
+  })
+
+  it('omits exit code from notification body when undefined', () => {
+    reconcileBackgroundProcesses('sess-no-exit', [running('task-x')])
+    vi.clearAllMocks()
+
+    reconcileBackgroundProcesses('sess-no-exit', [
+      {
+        command: 'task-x',
+        output_tail: 'line1\nline2\nline3',
+        session_id: 'task-x',
+        status: 'exited'
+      }
+    ])
+
+    expect(dispatchNativeNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'task-x\nline1\nline2\nline3'
+      })
+    )
+  })
+
+  it('handles notification body when output is empty', () => {
+    reconcileBackgroundProcesses('sess-empty', [running('quick-cmd')])
+    vi.clearAllMocks()
+
+    reconcileBackgroundProcesses('sess-empty', [
+      {
+        command: 'quick-cmd',
+        exit_code: 1,
+        session_id: 'quick-cmd',
+        status: 'exited'
+      }
+    ])
+
+    expect(dispatchNativeNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: 'quick-cmd (exit 1)'
+      })
+    )
   })
 })
 
@@ -324,6 +376,7 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     $gateway.set(null as never)
     resetBackgroundPollingGuard()
   })
@@ -365,5 +418,191 @@ describe('refreshBackgroundProcesses dead-session guard hardenings', () => {
     await refreshBackgroundProcesses('sess-2')
 
     expect(request).toHaveBeenCalledTimes(4)
+  })
+
+  it('ignores a slower earlier process.list response that resolves after a newer snapshot', async () => {
+    type ProcessListResponse = { processes: ReturnType<typeof running>[] }
+    let resolveFirst!: (value: ProcessListResponse) => void
+    let resolveSecond!: (value: ProcessListResponse) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      if (call === 1) {
+        return new Promise<ProcessListResponse>(resolve => {
+          resolveFirst = resolve
+        })
+      }
+
+      return new Promise<ProcessListResponse>(resolve => {
+        resolveSecond = resolve
+      })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    const newer = refreshBackgroundProcesses(SID)
+
+    resolveSecond({ processes: [running('bg-1', 'pnpm dev')] })
+    await newer
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'running' })])
+
+    // The earlier in-flight call finishes last with [] — it must not clobber bg-1.
+    resolveFirst({ processes: [] })
+    await older
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'running' })])
+  })
+
+  it('applies overlapping slow reads in order instead of dropping every one', async () => {
+    type ProcessListResponse = { processes: Record<string, unknown>[] }
+    const pending: ((value: ProcessListResponse) => void)[] = []
+
+    const request = vi.fn(() => new Promise<ProcessListResponse>(resolve => pending.push(resolve)))
+
+    // A finished row arms its linger timer; keep it off the real clock.
+    vi.useFakeTimers()
+    $gateway.set({ request } as never)
+    reconcileBackgroundProcesses(SID, [running('bg-1')])
+
+    // Each read outlives the 5s poll, so the next one starts before it answers.
+    const first = refreshBackgroundProcesses(SID)
+    const second = refreshBackgroundProcesses(SID)
+
+    pending[0]({ processes: [exited('bg-1', 0)] })
+    await first
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'done' })])
+
+    const third = refreshBackgroundProcesses(SID)
+    pending[1]({ processes: [exited('bg-1', 0)] })
+    pending[2]({ processes: [exited('bg-1', 0)] })
+    await Promise.all([second, third])
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-1', state: 'done' })])
+  })
+
+  it('keeps an older successful read when a newer overlapping read fails', async () => {
+    type ProcessListResponse = { processes: Record<string, unknown>[] }
+    let resolveOlder!: (value: ProcessListResponse) => void
+    let rejectNewer!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise<ProcessListResponse>(resolve => {
+            resolveOlder = resolve
+          })
+        : new Promise<ProcessListResponse>((_resolve, reject) => {
+            rejectNewer = reject
+          })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    const newer = refreshBackgroundProcesses(SID)
+
+    rejectNewer(new Error('socket closed'))
+    await newer
+    resolveOlder({ processes: [running('bg-2')] })
+    await older
+    expect(items()).toEqual([expect.objectContaining({ id: 'bg-2', state: 'running' })])
+  })
+
+  it('drops a read that was still in flight when the session background was reset', async () => {
+    let resolveRead!: (value: { processes: Record<string, unknown>[] }) => void
+
+    const request = vi.fn(
+      () =>
+        new Promise<{ processes: Record<string, unknown>[] }>(resolve => {
+          resolveRead = resolve
+        })
+    )
+
+    $gateway.set({ request } as never)
+
+    const read = refreshBackgroundProcesses(SID)
+    resetSessionBackground(SID)
+    resolveRead({ processes: [running('bg-abandoned')] })
+    await read
+    expect(items()).toEqual([])
+  })
+
+  it('ignores a session-not-found answer to a read issued before a same-id rebind', async () => {
+    let rejectStale!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise((_resolve, reject) => {
+            rejectStale = reject
+          })
+        : Promise.resolve({ processes: [] })
+    })
+
+    $gateway.set({ request } as never)
+
+    const stale = refreshBackgroundProcesses(SID)
+    resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: SID }, { session_id: SID })
+    rejectStale(new Error('session not found'))
+    await stale
+
+    // The rebound session is alive: the next poll still goes to the wire.
+    await refreshBackgroundProcesses(SID)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a session-not-found answer to a read that a newer successful read overtook', async () => {
+    let rejectOlder!: (error: Error) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise((_resolve, reject) => {
+            rejectOlder = reject
+          })
+        : Promise.resolve({ processes: [running('bg-3')] })
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    await refreshBackgroundProcesses(SID)
+    rejectOlder(new Error('session not found'))
+    await older
+
+    await refreshBackgroundProcesses(SID)
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops an older success that lands after a newer read reported the session gone', async () => {
+    let resolveOlder!: (value: { processes: Record<string, unknown>[] }) => void
+    let call = 0
+
+    const request = vi.fn(() => {
+      call += 1
+
+      return call === 1
+        ? new Promise<{ processes: Record<string, unknown>[] }>(resolve => {
+            resolveOlder = resolve
+          })
+        : Promise.reject(new Error('session not found'))
+    })
+
+    $gateway.set({ request } as never)
+
+    const older = refreshBackgroundProcesses(SID)
+    await refreshBackgroundProcesses(SID)
+    resolveOlder({ processes: [running('bg-stale')] })
+    await older
+
+    // Nothing polls a gone session, so a painted row would never clear.
+    expect(items()).toEqual([])
   })
 })

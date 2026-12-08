@@ -227,6 +227,8 @@ Then switch to it with:
 /personality codereviewer
 ```
 
+In the desktop app you can do the same without editing the file: open an agent's **Settings › Chat**, pick **Custom…** in the Personality menu, and give it a name and a system prompt (a description is optional). It is saved to that agent's `config.yaml` under `personalities:` and selected for new chats. While a custom personality is selected, **Edit** and **Delete** appear next to the setting.
+
 Your selection is stored as a name in `display.personality`. Personalities never touch `agent.system_prompt` — that field is reserved for a manual system prompt you write yourself, and it applies only when no personality is selected.
 
 ## Resetting to the default
@@ -274,10 +276,10 @@ At a high level, the prompt stack includes:
 
 ## Related docs
 
-- [Context Files](/user-guide/features/context-files)
-- [Configuration](/user-guide/configuration)
-- [Tips & Best Practices](/guides/tips)
-- [SOUL.md Guide](/guides/use-soul-with-hermes)
+- [Context Files](./context-files.md)
+- [Configuration](../configuration.md)
+- [Tips & Best Practices](../../guides/tips.md)
+- [SOUL.md Guide](../../guides/use-soul-with-hermes.md)
 
 ## CLI appearance vs conversational personality
 

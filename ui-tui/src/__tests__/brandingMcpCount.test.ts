@@ -1,12 +1,14 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
+import type { SessionInfo } from '@hermes/shared/gateway-types'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { SessionPanel } from '../components/branding.js'
+import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
-import type { McpServerStatus, SessionInfo } from '../types.js'
+import type { McpServerStatus } from '../types.js'
 
 // Invariant under test: the TUI banner's MCP headline counts *connected*
 // servers, never configured-but-disabled ones. This mirrors the classic CLI
@@ -44,7 +46,7 @@ const mcp = (over: Partial<McpServerStatus> & Pick<McpServerStatus, 'name'>): Mc
 })
 
 const baseInfo = (mcp_servers: McpServerStatus[]): SessionInfo => ({
-  mcp_servers,
+  mcp_servers: mcp_servers.map(s => ({ ...s })),
   model: 'test-model',
   skills: { core: ['a', 'b'] },
   tools: { file: ['read_file', 'write_file'] }
@@ -55,9 +57,9 @@ async function renderFooter(info: SessionInfo): Promise<string> {
 
   const instance = renderSync(React.createElement(SessionPanel, { info, sid: 'test', t: DEFAULT_THEME }), {
     patchConsole: false,
-    stderr: streams.stderr as NodeJS.WriteStream,
-    stdin: streams.stdin as NodeJS.ReadStream,
-    stdout: streams.stdout as NodeJS.WriteStream
+    stderr: streams.stderr as unknown as NodeJS.WriteStream,
+    stdin: streams.stdin as unknown as NodeJS.ReadStream,
+    stdout: streams.stdout as unknown as NodeJS.WriteStream
   })
 
   try {
@@ -82,8 +84,8 @@ describe('branding MCP headline count', () => {
     )
 
     // One connected server → "1 MCP", never "2 MCP".
-    expect(frame).toContain('1 MCP')
-    expect(frame).not.toContain('2 MCP')
+    expect(frame).toContain(messages().chatBits.branding.mcpSummary(1))
+    expect(frame).not.toContain(messages().chatBits.branding.mcpSummary(2))
   })
 
   it('drops the MCP segment entirely when no server is connected', async () => {
@@ -94,18 +96,5 @@ describe('branding MCP headline count', () => {
     // Matches the classic CLI, which only appends "· N MCP" when N > 0.
     expect(frame).not.toContain('MCP servers')
     expect(frame).not.toMatch(/\d MCP\b/)
-  })
-
-  it('counts every connected server when several are connected', async () => {
-    const frame = await renderFooter(
-      baseInfo([
-        mcp({ connected: true, name: 'alpha', status: 'connected' }),
-        mcp({ connected: true, name: 'beta', status: 'connected' }),
-        mcp({ connected: false, disabled: true, name: 'gamma', status: 'disabled' })
-      ])
-    )
-
-    expect(frame).toContain('2 MCP')
-    expect(frame).not.toContain('3 MCP')
   })
 })

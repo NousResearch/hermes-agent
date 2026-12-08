@@ -9,6 +9,7 @@ every transcript when the restore is declined or fails its health check. The
 tracked .gitignore must cover the runtime state set, mirroring the
 .hermes-bootstrap-complete / .install_method precedent (#38529 / #66189).
 """
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -28,7 +29,18 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "state.db-shm",
     "state.db-journal",
     "state.db.retired-wal-20260914T000000Z-1234/manifest.json",
+    # Dot-suffixed `<db>.db.*` runtime artifacts (#112974): cross-process lock
+    # files from the store's dbfile / repair / common modules (persistence/sqlite/_state/) /
+    # hermes_cli/kanban_db_*, the repair-attempts ledger and malformed backups.
+    "state.db.quarantine.lock",
+    "state.db.repair.lock",
+    "state.db.fts_rebuild.lock",
+    "state.db.auto-maintenance.lock",
+    "state.db.repair-attempts.json",
+    "state.db.malformed-backup-20260914_060000",
     "kanban.db",
+    "kanban.db.init.lock",
+    "kanban.db.dispatch.lock",
     "response_store.db",
     "response_store.db-wal",
     "gateway/discord_message_recovery.db",
@@ -60,6 +72,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "hooks/on_session_end.sh",
     "cache/banner_snapshot.json",
     "checkpoints/abcd123d/0001.json",
+    "sandboxes/docker/default/workspace/notes.md",
     "pending_messages/telegram.json",
     "plugin-data/example/state.json",
     "kanban/boards/x",
@@ -71,6 +84,10 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "google_token.json",
     "google_oauth_pending.json",
     "webhook_subscriptions.json",
+    "bws_cache.json",
+    "bws_cache.enc.json",
+    "op_cache.json",
+    "photon-sidecar.json",
     "channel_directory.json",
     "channel_aliases.json",
     "feishu_comment_pairing.json",
@@ -78,6 +95,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "profiles/work/config.yaml",
     "credentials/github_token",
     "mcp-tokens/server.json",
+    "webapp/session-token",
     "pairing/telegram.json",
     "platforms/pairing/x.json",
     "backups/2026-09-14T06-00-00-pre-update/state.db",
@@ -127,6 +145,18 @@ def test_flat_install_runtime_state_is_ignored(flat_install_repo):
     assert status.stdout == "", status.stdout
 
 
+def test_a_new_file_beside_tracked_source_in_sandboxes_is_not_ignored(flat_install_repo):
+    """``sandboxes/`` holds runtime workspaces in subfolders; a source file placed directly in
+    it must stay visible to ``git status`` and ``git add`` while the workspaces stay ignored."""
+    (flat_install_repo / "sandboxes" / "docker.py").write_text("BACKEND = 'docker'\n")
+    _run_git(flat_install_repo, "add", "sandboxes/docker.py")
+    (flat_install_repo / "sandboxes" / "new_module.py").write_text("NEW = True\n")
+
+    status = _run_git(flat_install_repo, "status", "--porcelain", "--untracked-files=all")
+
+    assert status.stdout.splitlines() == ["A  sandboxes/docker.py", "?? sandboxes/new_module.py"]
+
+
 def test_untracked_autostash_cannot_sweep_runtime_state(flat_install_repo):
     """The exact ``git stash push --include-untracked`` the updater runs must leave
     every runtime state file in the working tree (issue repro, step 6)."""
@@ -174,3 +204,30 @@ def test_untracked_autostash_leaves_open_wal_database_readable(flat_install_repo
             assert reader.execute("SELECT status FROM executions").fetchall() == [("ok",)]
     finally:
         conn.close()
+
+
+@pytest.mark.platforms("posix")  # fcntl is POSIX-only
+def test_untracked_autostash_cannot_split_live_database_lock_inode(flat_install_repo):
+    """The updater's real stash step must leave a held ``state.db.quarantine.lock``
+    on its original inode (#112974). Unlinking a flocked path does not release the
+    lock, so a swept pathname would be re-created on a new inode and a second
+    exclusive lock would succeed while the first holder is still live."""
+    import fcntl
+
+    from hermes_cli.update_cmd_stash import _stash_local_changes_if_needed
+
+    lock_path = flat_install_repo / "state.db.quarantine.lock"
+    with lock_path.open("a+b") as first:
+        fcntl.flock(first.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        first_stat = os.fstat(first.fileno())
+        # A tracked local change makes the updater actually enter its stash step.
+        (flat_install_repo / "app.py").write_text("print('changed')\n")
+
+        assert _stash_local_changes_if_needed(["git"], flat_install_repo)
+
+        assert lock_path.exists()
+        after = lock_path.stat()
+        assert (after.st_dev, after.st_ino) == (first_stat.st_dev, first_stat.st_ino)
+        with lock_path.open("a+b") as second:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(second.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)

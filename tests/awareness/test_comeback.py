@@ -60,7 +60,8 @@ def test_turns_no_person_sent_neither_get_it_nor_count_as_coming_back(waiting):
     now = hermes_now()
     away_note(_person(), now=now - timedelta(hours=9))
     for agent in (SimpleNamespace(platform="cron", session_id="c1", _delegate_depth=0),
-                  _person(_delegate_depth=1), _person(session_id="awareness")):
+                  _person(_delegate_depth=1), _person(session_id="awareness"),
+                  _person(platform="telegram", _chat_type="group")):  # everyone in a group would read it
         assert away_note(agent, now=now) == ""
     assert "While you were away" in away_note(_person(), now=now)
 

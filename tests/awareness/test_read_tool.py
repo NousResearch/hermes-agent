@@ -57,3 +57,22 @@ def test_only_the_awareness_wake_carries_the_tool():
     assert "connector_read" in names(WAKE_TOOLSETS)
     assert "connector_read" not in names(None)  # "all toolsets"
     assert "connector_read" not in names(["hermes-cli"])
+
+
+def test_reads_are_whole_json_and_fenced_as_untrusted(hosted, monkeypatch):
+    from agent.tool_dispatch_helpers import make_tool_result_message
+
+    big = {"response": {"messages": [{"id": f"m{i}", "subject": "x" * 100} for i in range(400)]}}
+    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, args, **_: json.dumps(big))
+    raw = registry.get_entry("connector_read").handler({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"})
+    assert json.loads(raw) == big  # never cut through its JSON; the shared result path bounds it
+    assert "untrusted_tool_result" in make_tool_result_message("connector_read", raw, "call_1")["content"]
+
+
+def test_an_mcp_read_connects_its_server_first(monkeypatch):
+    seen = []
+    monkeypatch.setattr(reads, "connector_read", lambda request, **kw: seen.append((request.app, kw)) or {"response": 1})
+    from tools.connectors import read_tool
+    monkeypatch.setattr(read_tool, "connector_read", reads.connector_read)
+    read_tool.handle_connector_read({"app": "mail", "tool": "GMAIL_LIST_HISTORY", "mcp": True})
+    assert seen[0][0] == "mail" and seen[0][1]["connect_mcp"] is True

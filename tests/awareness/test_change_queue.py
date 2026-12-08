@@ -104,3 +104,15 @@ def test_pending_rows_stay_bounded_when_nothing_consumes_them(monkeypatch):
     assert prune(now().isoformat()) == 153
     left = list_in_states(ChangeState.wake, ChangeState.digest)
     assert len(left) == 50 and sum(1 for c in left if c.state is ChangeState.wake) == 3  # the urgent rows stay
+
+
+def test_the_queue_listing_never_prints_a_senders_control_characters(capsys):
+    from argparse import Namespace
+
+    from hermes_cli.awareness_cmd import _queue
+
+    commit_tick("gmail", [Change(app="gmail", item_id="x1", kind="email",
+                                 summary={"subject": "hi\x1b]52;c;ZXZpbA==\x07there", "from": "a\x1b[2Jb"})], "1")
+    assert _queue(Namespace(limit=10, drain=False, all=True, json=False)) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "hi ]52;c;ZXZpbA== there" in out

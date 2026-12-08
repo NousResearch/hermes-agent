@@ -12,9 +12,9 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
-from awareness.consent import account_label
+from awareness.consent import account_labels
 from awareness.notices import WatcherIncident
 from awareness.queue import Held, QueuedChange
 
@@ -61,15 +61,15 @@ def _unsorted_label(held: Optional[Held]) -> str:
 _MAX_FACTS = 120
 
 
-def _lines(items: Sequence[QueuedChange]) -> str:
-    shown = "\n".join(map(_line, items[:_MAX_LINES]))
+def _lines(items: Sequence[QueuedChange], labels: Mapping[str, str]) -> str:
+    shown = "\n".join(_line(item, labels) for item in items[:_MAX_LINES])
     return shown + (f"\n- ... and {len(items) - _MAX_LINES} more" if len(items) > _MAX_LINES else "")
 
 
-def _line(item: QueuedChange) -> str:
+def _line(item: QueuedChange, labels: Mapping[str, str]) -> str:
     who = f"{item.sender}: " if item.sender else ""
     why = f" ({item.reason})" if item.reason else ""
-    return f"- [{item.account_label}] {who}{item.title or item.kind}{why}"
+    return f"- [{labels.get(item.account, item.account)}] {who}{item.title or item.kind}{why}"
 
 
 def render_plain(data: DigestInput) -> str:
@@ -77,12 +77,13 @@ def render_plain(data: DigestInput) -> str:
     needs = [i for i in data.items if i.held is Held.cap]
     unsorted = [i for i in data.items if _unsorted_label(i.held)]
     rest = [i for i in data.items if i.held is None]
+    labels = account_labels()
     parts: list[str] = ["Your awareness digest."]
     if needs:
-        parts.append(f"Needs you ({len(needs)} held back by the daily wake limit):\n" + _lines(needs))
+        parts.append(f"Needs you ({len(needs)} held back by the daily wake limit):\n" + _lines(needs, labels))
     if rest:
-        parts.append("Can wait:\n" + _lines(rest))
-    cannot = [f"- {b.error}" for b in data.broken] + [f"- [{i.account_label}] {i.sender + ': ' if i.sender else ''}"
+        parts.append("Can wait:\n" + _lines(rest, labels))
+    cannot = [f"- {b.error}" for b in data.broken] + [f"- [{labels.get(i.account, i.account)}] {i.sender + ': ' if i.sender else ''}"
                                                         f"{i.title or i.kind} (not sorted: {_unsorted_label(i.held)})"
                                                         for i in unsorted[:_MAX_LINES]]
     if len(unsorted) > _MAX_LINES:
@@ -103,12 +104,13 @@ def _facts(data: DigestInput) -> str:
     # Items the cap held (they needed the user) come first, so the bound never drops them for older
     # ordinary items; whatever does not fit is stated as a count.
     ordered = sorted(data.items, key=_urgency)
+    labels = account_labels()
     return json.dumps({
         "held_by_cap": data.held_by_cap,
-        "items": [{"account": i.account_label, "kind": i.kind, "from": i.sender, "title": i.title, "why": i.reason,
+        "items": [{"account": labels.get(i.account, i.account), "kind": i.kind, "from": i.sender, "title": i.title, "why": i.reason,
                    "held": i.held.value if i.held else None} for i in ordered[:_MAX_FACTS]],
         "items_not_listed": max(0, len(data.items) - _MAX_FACTS),
-        "broken_watchers": [{"account": account_label(b.account), "error": b.error} for b in data.broken],
+        "broken_watchers": [{"account": labels.get(b.account, b.account), "error": b.error} for b in data.broken],
         "proposed_jobs": list(data.proposals),
     }, ensure_ascii=False)
 

@@ -20,8 +20,8 @@ from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
 from cron.builtin_jobs import builtin_script
 
-__all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_watcher_job",
-           "run_watch_job", "watcher_job"]
+__all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "run_watch_job", "start_watching",
+           "stop_watching", "watcher_job"]
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +42,42 @@ def watcher_job(account: WatchAccount) -> Optional[dict[str, Any]]:
     return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
 
 
-def _stored(account: WatchAccount) -> WatchAccount:
-    """The watched entry ``account`` names: itself, or the id-keyed entry carrying its label."""
+def _stored(account: WatchAccount) -> Optional[WatchAccount]:
+    """The watched entry ``account`` names, or None. ``gmail/work`` names an id-keyed
+    ``gmail/work@conn_1``; app-only ``gmail`` names the app's only watched account; an id-keyed
+    account names a name-keyed entry with its label (saved before signing in), the same watch."""
     watched = watched_accounts()
-    return next((a for a in watched if a.key == account.key), None) or next(
-        (a for a in watched if account.app is not None and a.label == account.label), account)
+    exact = next((a for a in watched if a.key == account.key), None)
+    if exact is not None or account.app is None:
+        return exact
+    same_app = [a for a in watched if a.app == account.app]
+    if account.connection_id is None:
+        same = [a for a in same_app if a.label == account.label]
+        if len(same) == 1:
+            return same[0]
+        return same_app[0] if account.account is None and len(same_app) == 1 else None
+    legacy = [a for a in same_app if a.connection_id is None and a.label in (account.label, account.app)]
+    return legacy[0] if len(legacy) == 1 else None
+
+
+def _move(old: WatchAccount, new: WatchAccount) -> None:
+    """Move a watch from key ``old`` to ``new``: rows, then the job, then consent. Each step is
+    idempotent and the order is recoverable: a run interrupted part way is finished by the next
+    tick, which finds the watch under either key through :func:`_stored`."""
+    from cron.jobs import remove_job, update_job
+
+    from awareness.consent import rekey
+    from awareness.queue import rekey_account
+
+    if new.key != old.key:
+        rekey_account(old.key, new.key)
+        job = watcher_job(old)
+        if job is not None:
+            if watcher_job(new) is None:
+                update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, new.key), "name": f"Watch {new.label}"})
+            else:
+                remove_job(job["id"])  # both exist (watched twice): keep one
+    rekey(old, new)
 
 
 def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
@@ -63,21 +94,37 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
                       script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
 
 
-def remove_watcher_job(account: WatchAccount) -> bool:
-    """Call BEFORE :func:`set_watching` turns it off, so the stored id-keyed entry is still found."""
+def start_watching(account: WatchAccount) -> dict[str, Any]:
+    """Consent plus the watcher job. A watch saved under the account's name before signing in is
+    moved to the connection id, never doubled."""
+    from awareness.consent import set_watching
+
+    stored = _stored(account)
+    if stored is not None and stored.key != account.key and account.connection_id:
+        _move(stored, account)
+    elif stored is not None:
+        account = stored
+    set_watching(account, True)
+    return ensure_watcher_job(account)
+
+
+def stop_watching(account: WatchAccount) -> bool:
+    """Withdraw consent, drop the account's pending work and its job, and the shared awareness jobs
+    when it was the last watched account; True when anything changed."""
     from cron.jobs import remove_job
 
+    from awareness.consent import set_watching
     from awareness.pipeline import remove_pipeline_jobs
-
     from awareness.queue import retire_account
 
-    account = _stored(account)
+    account = _stored(account) or account
     retire_account(account.key)
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
+    changed = set_watching(account, False)
     if not watched_accounts():
         remove_pipeline_jobs()
-    return removed
+    return bool(changed or removed)
 
 
 def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
@@ -88,10 +135,18 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         account = WatchAccount.parse(argument)
     except ValueError as exc:
         return False, f"Watcher job has an unreadable account: {exc}"
-    if account.key not in {a.key for a in watched_accounts()}:
+    stored = _stored(account)
+    if stored is None:
         # Consent was withdrawn by hand-editing config; reading anyway would ignore the user's no.
         logger.info("Watcher %s: account is no longer watched, skipping", account.key)
         return True, ""
+    if stored.key != account.key:
+        # Finish a move a crash interrupted, toward the connection id whichever side already has it.
+        if account.connection_id and not stored.connection_id:
+            _move(stored, account)
+        else:
+            _move(account, stored)
+            account = stored
     try:
         account = _resolved(job, account)
         run_watch_tick(account)
@@ -101,19 +156,16 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
 
 
 def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
-    """The account keyed by its connection id and named as it is now. A legacy name-keyed entry is
-    re-keyed on this read: its consent entry, queue rows, cursor and this job move to the id."""
-    from cron.jobs import update_job
-
-    from awareness.consent import rekey
-    from awareness.queue import rekey_account
+    """The account keyed by its connection id and named as it is now. A name-keyed entry is re-keyed
+    on this read (rows, job, consent), but not while a triage or wake holds its rows under the old
+    key: those runs write their results back by key, so the move waits for a later tick."""
+    from awareness.queue import has_rows_in_flight
 
     resolved, store = resolve_for_tick(account)
     if store is None:
         return resolved
-    rekey(account, store)
-    if store.key != account.key:
-        rekey_account(account.key, store.key)
-        update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, store.key), "name": f"Watch {store.label}"})
-        logger.info("Watcher %s: keyed by its connection id as %s", account.key, store.key)
+    if store.key != account.key and has_rows_in_flight(account.key):
+        return WatchAccount(key=account.key, app=account.app, account=resolved.account)
+    _move(account, store)
+    logger.info("Watcher %s: watched as %s", account.key, store.entry)
     return resolved

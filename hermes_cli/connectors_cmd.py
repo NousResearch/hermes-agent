@@ -71,7 +71,7 @@ def _list(args) -> int:
     for row in sorted(rows, key=lambda r: str(r.get("connector", ""))):
         app = str(row.get("connector", ""))
         state = "connected" if row.get("connected") else "not connected"
-        watching = sorted({k for k in watched if k == app or k.startswith(f"{app}/")})
+        watching = _watched_labels(app)
         print(f"{app.ljust(width)}  {state.ljust(13)}  {'watching ' + ', '.join(watching) if watching else ''}".rstrip())
     for key in sorted(k for k in watched if k.startswith("mcp:")):
         print(f"{key.ljust(width)}  {'mcp server'.ljust(13)}  watching")
@@ -79,10 +79,17 @@ def _list(args) -> int:
 
 
 def _watched_keys() -> list[str]:
-    """Labels (``gmail/work``, ``mcp:mail``) and connection-id keys of the watched accounts."""
+    """Keys of the watched accounts: ``gmail@conn_1`` (by connection id), ``gmail/work`` or ``gmail``
+    (saved by name), ``mcp:mail``."""
     from awareness.consent import watched_accounts
 
-    return [name for account in watched_accounts() for name in dict.fromkeys((account.label, account.key))]
+    return [account.key for account in watched_accounts()]
+
+
+def _watched_labels(app: str) -> list[str]:
+    from awareness.consent import watched_accounts
+
+    return sorted({a.label for a in watched_accounts() if a.app == app})
 
 
 def _accounts(args) -> int:
@@ -112,6 +119,8 @@ def _accounts(args) -> int:
 
 
 def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
+    """An entry with a connection id matches only that connection (a new account reusing a removed
+    one's name is not watched); a name-keyed entry matches by name."""
     app = str(row.get("connector", "")).lower()
     if row.get("connectionId") and f"{app}@{row['connectionId']}" in watched:
         return True
@@ -155,19 +164,15 @@ def _with_connection(account, row: dict[str, Any] | None):
 
 
 def _set_watch(account, on: bool) -> None:
-    from awareness.consent import set_watching
-    from awareness.watch_jobs import WATCH_SCHEDULE, ensure_watcher_job, remove_watcher_job
+    from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
 
     if on:
-        set_watching(account, True)
-        job = ensure_watcher_job(account)
+        job = start_watching(account)
         print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
               f"wakes the agent only for what needs you (hermes awareness status). "
               f"Stop: hermes connectors watch {account.label} off")
         return
-    removed = remove_watcher_job(account)
-    changed = set_watching(account, False)
-    print(f"Stopped watching {account.label}." if changed or removed else f"{account.label} was not watched.")
+    print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
 
 
 def _watch(args) -> int:

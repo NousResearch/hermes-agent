@@ -7,7 +7,7 @@ from __future__ import annotations
 from awareness import accounts, pull
 from awareness.consent import WatchAccount, set_watching, watched_accounts
 from awareness.queue import commit_tick, read_cursor
-from awareness.watch_jobs import ensure_watcher_job, run_watch_job, watcher_job
+from awareness.watch_jobs import ensure_watcher_job, run_watch_job, start_watching, stop_watching, watcher_job
 from tools.connectors.read_request import ReadRequest
 
 
@@ -69,3 +69,61 @@ def test_a_removed_connection_is_a_broken_watcher_not_a_read_of_another_account(
     set_watching(account, True)
     ok, output = run_watch_job(ensure_watcher_job(account), account.key)
     assert not ok and "no longer connected" in output and addressed == []
+
+
+def test_watching_again_after_sign_in_moves_the_name_keyed_watch_instead_of_doubling_it(monkeypatch):
+    from cron.jobs import list_jobs
+
+    _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    legacy = WatchAccount.parse("gmail/work")
+    first = start_watching(legacy)  # signed out: saved by name
+    commit_tick(legacy.key, [], "10")
+    second = start_watching(WatchAccount.parse("gmail/work@conn_1"))  # signed in: by connection id
+    watchers = [j for j in list_jobs(include_disabled=True) if j["name"].startswith("Watch ")]
+    assert [j["id"] for j in watchers] == [first["id"]] == [second["id"]]
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and read_cursor("gmail@conn_1") == "10"
+
+
+def test_an_interrupted_move_is_finished_by_the_next_tick(monkeypatch):
+    from awareness.consent import rekey
+
+    _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    legacy = WatchAccount.parse("gmail/work")
+    job = start_watching(legacy)
+    commit_tick(legacy.key, [], "10")
+    rekey(legacy, WatchAccount.parse("gmail/work@conn_1"))  # consent moved, then the process died
+    assert run_watch_job(job, legacy.key) == (True, "")  # the job still passes the old key
+    assert read_cursor("gmail@conn_1") == "11" and watcher_job(WatchAccount.parse("gmail@conn_1")) is not None
+
+
+def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
+    from awareness.queue import Change, ChangeState, StateChange, set_states
+
+    addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    legacy = WatchAccount.parse("gmail/work")
+    job = start_watching(legacy)
+    commit_tick(legacy.key, [Change(app="gmail", item_id="m1", kind="email")], "10")
+    set_states([StateChange(legacy.key, "m1", ChangeState.drained)])  # a triage took it
+    assert run_watch_job(job, legacy.key) == (True, "")
+    assert [a.key for a in watched_accounts()] == ["gmail/work"] and addressed == ["work"]
+    set_states([StateChange(legacy.key, "m1", ChangeState.digest)])  # the triage wrote back by key
+    assert run_watch_job(job, legacy.key) == (True, "")
+    assert [a.key for a in watched_accounts()] == ["gmail@conn_1"]
+
+
+def test_stopping_by_app_name_stops_the_named_account_and_the_last_one_removes_the_shared_jobs(monkeypatch):
+    from cron.jobs import list_jobs
+
+    _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
+    start_watching(WatchAccount.parse("gmail/work@conn_1"))
+    assert stop_watching(WatchAccount.parse("gmail")) is True
+    assert watched_accounts() == [] and list_jobs(include_disabled=True) == []
+
+
+def test_a_new_account_reusing_a_removed_ones_name_is_not_shown_as_watched():
+    from hermes_cli.connectors_cmd import _is_watched, _watched_keys
+
+    set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
+    watched = set(_watched_keys())
+    assert _is_watched({"connector": "gmail", "connectionId": "conn_1", "alias": "work"}, watched)
+    assert not _is_watched({"connector": "gmail", "connectionId": "conn_2", "alias": "work"}, watched)

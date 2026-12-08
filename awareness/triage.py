@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+from awareness.consent import account_labels
 from awareness.queue import QueuedChange, Verdict
 
 __all__ = ["TriageResult", "triage_batch"]
@@ -48,7 +49,8 @@ class TriageResult:
 
 
 def _payload(items: Sequence[QueuedChange]) -> str:
-    rows = [{"id": index, "account": item.account_label, "app": item.app, "kind": item.kind,
+    labels = account_labels()
+    rows = [{"id": index, "account": labels.get(item.account, item.account), "app": item.app, "kind": item.kind,
              **{key: str(value)[:200] for key, value in item.summary.items()}}
             for index, item in enumerate(items)]
     return json.dumps(rows, ensure_ascii=False)

@@ -441,7 +441,7 @@ def make_tool_result_message(
     effect_disposition: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is
+    (session DB). High-risk tool content (web_extract, web_search, connector_read, browser_*, mcp_*) is
     wrapped in untrusted-data delimiters — the defense against indirect prompt injection.
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
@@ -470,7 +470,7 @@ def make_tool_result_message(
 
 
 # Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
-_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "connector_read"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 

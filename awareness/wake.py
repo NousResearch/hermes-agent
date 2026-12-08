@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from awareness.consent import account_labels
 from awareness.queue import QueuedChange
 
 __all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
@@ -53,7 +54,8 @@ class WakeResult:
 
 
 def _items_json(items: Sequence[QueuedChange]) -> str:
-    return json.dumps([{"account": i.account_label, "kind": i.kind, "why": i.reason, **dict(i.summary)} for i in items],
+    labels = account_labels()
+    return json.dumps([{"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason, **dict(i.summary)} for i in items],
                       ensure_ascii=False, indent=1)
 
 

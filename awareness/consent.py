@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-__all__ = ["WatchAccount", "account_label", "rekey", "set_watching", "watched_accounts"]
+__all__ = ["WatchAccount", "account_labels", "rekey", "set_watching", "watched_accounts"]
 
 _MCP_PREFIX = "mcp:"
 _PART = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -101,9 +101,10 @@ def watched_accounts() -> list[WatchAccount]:
     return accounts
 
 
-def account_label(key: str) -> str:
-    """The user's name for the account a queue row or event belongs to (its key when unknown)."""
-    return next((a.label for a in watched_accounts() if a.key == key), key)
+def account_labels() -> dict[str, str]:
+    """Key -> the user's name for it (``gmail@conn_1`` -> ``gmail/work``), read once per operation
+    that shows queue rows or events; a key no longer watched shows as itself."""
+    return {a.key: a.label for a in watched_accounts()}
 
 
 def set_watching(account: WatchAccount, on: bool) -> bool:

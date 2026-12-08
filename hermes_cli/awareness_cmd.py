@@ -7,7 +7,14 @@ import sys
 from dataclasses import asdict
 
 
+def _plain(value: object) -> str:
+    """One line of printable text: summaries are third-party data (a mail subject), and a control
+    character reaching the terminal is an escape sequence its sender gets to run."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(value)).split())
+
+
 def _queue(args) -> int:
+    from awareness.consent import account_labels
     from awareness.queue import ChangeState, drain_changes, list_changes, read_cursor
 
     limit = max(1, int(args.limit or 50))
@@ -22,10 +29,12 @@ def _queue(args) -> int:
     if not rows:
         print("No changes drained." if args.drain else "No queued changes.")
         return 0
+    labels = account_labels()
     for row in rows:
         title = row.summary.get("subject") or row.summary.get("title") or row.summary.get("text") or ""
         who = row.summary.get("from") or row.summary.get("organizer") or ""
-        print(f"{row.received_at}  {row.account_label}  {row.kind}  {row.state.value}  {who}  {title}".rstrip())
+        print(f"{row.received_at}  {labels.get(row.account, row.account)}  {row.kind}  {row.state.value}  "
+              f"{_plain(who)}  {_plain(title)}".rstrip())
     accounts = sorted({row.account for row in rows})
     for account in accounts:
         print(f"cursor {account}: {read_cursor(account) or '-'}")
@@ -33,7 +42,7 @@ def _queue(args) -> int:
 
 
 def _status(args) -> int:
-    from awareness.consent import account_label
+    from awareness.consent import account_labels
     from awareness.settings import awareness_settings
     from awareness.status import status_report
 
@@ -53,7 +62,8 @@ def _status(args) -> int:
         return 0
     header = ("account", "seen", "filtered", "queued", "triage calls", "unsorted", "wakes", "cap holds", "dropped",
               "notices", "cost")
-    table = [header] + [(account_label(r.account), str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
+    labels = account_labels()
+    table = [header] + [(labels.get(r.account, r.account), str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
                          str(r.over_triage_limit), str(len(r.wakes)), str(r.cap_holds), str(r.dropped),
                          str(r.notices), f"${r.cost_usd:.4f}")
                         for r in report.accounts]

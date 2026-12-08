@@ -18,13 +18,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
 
-from awareness.consent import account_label
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since", "hold_untriaged",
+    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since", "has_rows_in_flight", "hold_untriaged",
     "known_item_ids", "list_changes", "list_in_states", "prune", "read_cursor", "read_state", "record_event",
     "rekey_account", "resume_key",
     "retire_account", "set_states", "take_for_triage", "write_state",
@@ -107,11 +106,6 @@ class QueuedChange:
     @property
     def sender(self) -> str:
         return self.summary.get("from") or self.summary.get("organizer") or self.summary.get("user") or ""
-
-    @property
-    def account_label(self) -> str:
-        """The user's name for the account (``gmail/work``), never its connection id key."""
-        return account_label(self.account)
 
     @property
     def sender_ids(self) -> frozenset[str]:
@@ -423,6 +417,14 @@ def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:
             found.update(row["item_id"] for row in conn.execute(
                 f"SELECT item_id FROM awareness_changes WHERE account=? AND item_id IN ({marks})", (account, *chunk)))
     return found
+
+
+def has_rows_in_flight(account: str) -> bool:
+    """Whether a triage (``drained``) or a wake (``wake``) may hold rows of ``account`` by key."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT 1 FROM awareness_changes WHERE account=? AND state IN ('drained', 'wake') LIMIT 1",
+                           (account,)).fetchone()
+    return row is not None
 
 
 def rekey_account(old: str, new: str) -> None:

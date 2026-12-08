@@ -56,6 +56,10 @@ def was_away(previous: datetime, now: datetime, settings: AwarenessSettings) -> 
 
 
 def _person_turn(agent: Any) -> bool:
+    """A person's message in a private conversation. A group chat is skipped: the reply would show
+    the watched accounts' private summary to everyone in the group."""
+    if (getattr(agent, "_chat_type", None) or "dm") != "dm":
+        return False
     return not (getattr(agent, "platform", None) in _NOT_A_PERSON or getattr(agent, "_delegate_depth", 0)
                 or getattr(agent, "_turn_origin", None)
                 or str(getattr(agent, "session_id", "") or "").startswith(AWARENESS_SESSION_ID))

@@ -40,6 +40,8 @@ export interface ConnectionScopeDescriptor {
   /** The SSH target (`user@host`) of an SSH connection. */
   remoteHost?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
+  /** The configured SSH destination of an SSH connection; `port` is absent for 22. */
+  ssh?: { port?: null | number }
 }
 
 export interface ConnectionScopeOptions {
@@ -83,13 +85,32 @@ export function connectionScopeSuffix(
  */
 function connectionEndpoint(connection: ConnectionScopeDescriptor): string {
   const id = connection.connectionId?.trim()
-  const host = connection.remoteHost?.trim()
+  const target = sshTargetKey(connection)
 
-  if (connection.remoteKind === 'ssh' && id && host) {
-    return `ssh:${id}:${host}`
+  if (connection.remoteKind === 'ssh' && id && target) {
+    return `ssh:${id}:${target}`
   }
 
   return connection.baseUrl || 'remote'
+}
+
+/**
+ * The SSH destination a scope is bound to: `user@host`, plus the configured
+ * SSH port when it is not 22, so re-pointing an entry from box:2222 to
+ * box:2223 is a new machine. Never the local tunnel port, which is fresh every
+ * launch. Port 22 is normalized away upstream, so a default-port key is the
+ * bare target. Empty for a descriptor that names no host.
+ */
+export function sshTargetKey(connection: ConnectionScopeDescriptor | null | undefined): string {
+  const host = connection?.remoteHost?.trim()
+
+  if (!host) {
+    return ''
+  }
+
+  const port = connection?.ssh?.port
+
+  return port && port !== 22 ? `${host}#${port}` : host
 }
 
 interface ScopedEntry<T> {

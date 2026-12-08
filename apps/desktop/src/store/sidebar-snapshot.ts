@@ -27,6 +27,7 @@
 import { atom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
+import { sshTargetKey } from '@/lib/connection-scoped'
 import { readKey, writeKey } from '@/lib/storage'
 import { $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 import { $connection, $sessions, setSessions, setSessionsLoading } from '@/store/session'
@@ -93,13 +94,14 @@ function observeConnection(): void {
  *  not enough: a Settings apply can re-point the same id at a different
  *  backend, so the endpoint rides along. For SSH that is the host, not the
  *  base URL: the tunnel's loopback port changes every launch, and a cache
- *  keyed on it never paints a relaunch (HADESK-478). Local keeps the bare
+ *  keyed on it never paints a relaunch (HADESK-478). The configured SSH
+ *  port does ride along (`sshTargetKey`). Local keeps the bare
  *  coordinate every single-backend install already shares. */
 export function sidebarSnapshotMachineKey(connection: HermesConnection | null | undefined): string {
   const connectionId = connection?.connectionId?.trim()
 
   if (connection && connectionId && connectionId !== 'local') {
-    const endpoint = connection.remoteKind === 'ssh' ? `ssh:${connection.remoteHost ?? ''}` : (connection.baseUrl ?? '')
+    const endpoint = connection.remoteKind === 'ssh' ? `ssh:${sshTargetKey(connection)}` : (connection.baseUrl ?? '')
 
     return `registry:${encodeURIComponent(connectionId)}:${encodeURIComponent(endpoint)}`
   }

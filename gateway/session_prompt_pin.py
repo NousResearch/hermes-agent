@@ -72,8 +72,9 @@ class SessionPromptPinMixin:
         self, session_key: str, *, expected_session_id: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Return the prompt pin only while the route still owns the caller's session."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if expected_session_id is not None and entry.session_id != expected_session_id:

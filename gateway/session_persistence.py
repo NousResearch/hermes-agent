@@ -360,9 +360,106 @@ class SessionPersistenceMixin:
         self._db_handle_cache.close_all(_close)
 
     def _ensure_loaded(self) -> None:
-        """Load sessions index from disk if not already loaded."""
+        """Load sessions index (and reconcile fallback loads) without holding ``_lock`` across I/O."""
         with self._lock:
-            self._ensure_loaded_locked()
+            if self._loaded and (getattr(self, "_routing_db_loaded", False)
+                                 or getattr(self, "_routing_fallback_baseline", None) is None):
+                self._promote_held_routes_locked()
+                return
+        with self._lazy("_load_lock", threading.Lock):
+            with self._lock:
+                loaded = self._loaded
+                db_loaded = getattr(self, "_routing_db_loaded", False)
+                baseline = getattr(self, "_routing_fallback_baseline", None)
+                if loaded and (db_loaded or baseline is None):
+                    self._promote_held_routes_locked()
+                    return
+            if not loaded:
+                self._cold_load_unlocked()
+            else:
+                self._reconcile_recovered_routing_unlocked()
+
+    def _cold_load_unlocked(self) -> None:
+        """Perform initial routing load, legacy mirror import, origin healing, and stale pruning
+        outside ``_lock``, then publish atomically under ``_lock``. Caller holds ``_load_lock``."""
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        loaded_entries: dict[str, Any] = {}
+        loaded_held: dict[str, Any] = {}
+        db_load_succeeded = self._load_routing_rows_into(loaded_entries, loaded_held)
+        db_had_entries = db_load_succeeded and bool(loaded_entries)
+        mirror_retired = self._import_legacy_sessions_json_into(loaded_entries, loaded_held, db_had_entries)
+        self._heal_missing_origins(loaded_entries.values())
+        stale_keys, recovered_keys = self._prune_stale_entries_dict(loaded_entries, loaded_held)
+        needs_save = bool((mirror_retired and db_load_succeeded) or stale_keys or recovered_keys)
+        save_data = None
+        save_gen = 0
+        with self._lock:
+            if self._loaded:
+                self._promote_held_routes_locked()
+                return
+            held = self._lazy("_unparsed_routes", dict)
+            for key, entry in loaded_entries.items():
+                self._entries.setdefault(key, entry)
+            for key, data in loaded_held.items():
+                if key not in self._entries:
+                    held.setdefault(key, data)
+            self._loaded = True
+            self._routing_db_loaded = db_load_succeeded
+            self._routing_fallback_baseline = None if db_load_succeeded else self._routing_data_locked()
+            self._promote_held_routes_locked()
+            if needs_save:
+                save_data = self._routing_data_locked()
+                save_gen = self._next_routing_generation_locked()
+        if needs_save and save_data is not None:
+            self._persist_routing_data(save_data, save_gen)
+        if mirror_retired and db_load_succeeded and not getattr(self, "_write_sessions_json", True):
+            try:
+                self.strip_retired_mirror_routes()
+            except Exception:
+                logger.warning("gateway.session: could not strip retired routes from sessions.json", exc_info=True)
+
+    def _reconcile_recovered_routing_unlocked(self) -> None:
+        """Reconcile a fallback-only startup load against a recovered state.db outside ``_lock``.
+        Caller holds ``_load_lock``."""
+        store = self._routing_persistence
+        if store is None:
+            return
+        try:
+            durable = store.routing.load_routing_entries(routing_scope=self._routing_scope())
+        except Exception as exc:
+            logger.warning("gateway.session: recovered state.db routing load failed: %s", exc, exc_info=True)
+            return
+        parsed: list[tuple[str, Any, str]] = []
+        parsed_entries = []
+        for key, entry_json in durable.items():
+            durable_entry = self._routing_entry_from_json(key, entry_json)
+            parsed.append((key, durable_entry, entry_json))
+            if durable_entry is not None:
+                parsed_entries.append(durable_entry)
+        self._heal_missing_origins(parsed_entries)
+        with self._lock:
+            baseline = getattr(self, "_routing_fallback_baseline", None)
+            if getattr(self, "_routing_db_loaded", False) or baseline is None:
+                self._promote_held_routes_locked()
+                return
+            current = self._routing_data_locked()
+            held = self._lazy("_unparsed_routes", dict)
+            for key, durable_entry, entry_json in parsed:
+                if durable_entry is None:
+                    if key not in self._entries and (
+                            key not in baseline or (key in held and held[key] == baseline[key])):
+                        self._keep_unparsed_route(key, entry_json, held=held)
+                    continue
+                if key not in baseline:
+                    self._entries.setdefault(key, durable_entry)
+                elif key not in current:
+                    continue
+                elif current[key] == baseline[key]:
+                    self._entries[key] = durable_entry
+                    held.pop(key, None)
+            self._routing_db_loaded = True
+            self._routing_fallback_baseline = None
+            self._promote_held_routes_locked()
 
     def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
         """Load the index and return the entry for *session_key*. Lock held."""
@@ -409,9 +506,8 @@ class SessionPersistenceMixin:
         chat_name, chat_topic = json.loads(raw)
         return chat_name, chat_topic
 
-    def _load_routing_rows_locked(self) -> bool:
-        """Load state.db routing entries into ``_entries``; False when there is no loader or the
-        load failed (warned). Lock held."""
+    def _load_routing_rows_into(self, entries: dict[str, Any], held: dict[str, Any]) -> bool:
+        """Load state.db routing entries into *entries*/*held*; False when unavailable or failed."""
         store = self._routing_persistence
         if store is None:
             return False
@@ -419,23 +515,29 @@ class SessionPersistenceMixin:
             for key, entry_json in store.routing.load_routing_entries(routing_scope=self._routing_scope()).items():
                 entry = self._routing_entry_from_json(key, entry_json)
                 if entry is not None:
-                    self._entries[key] = entry
+                    entries[key] = entry
                 else:
-                    self._keep_unparsed_route(key, entry_json)
+                    self._keep_unparsed_route(key, entry_json, held=held)
             return True
         except Exception as e:
-            logger.warning("gateway.session: state.db routing load failed: %s", e)
+            logger.warning("gateway.session: state.db routing load failed: %s", e, exc_info=True)
             return False
 
-    def _keep_unparsed_route(self, key: str, entry_json: str) -> None:
+    def _load_routing_rows_locked(self) -> bool:
+        """Load state.db routing entries into ``_entries``; False when there is no loader or the
+        load failed (warned). Lock held."""
+        return self._load_routing_rows_into(self._entries, self._lazy("_unparsed_routes", dict))
+
+    def _keep_unparsed_route(self, key: str, entry_json: str, *, held: Optional[dict[str, Any]] = None) -> None:
         """Hold a row that fails to parse ONLY because its platform's plugin is not registered (installed
         after boot, a secondary profile's, not installed yet), so the next full save writes it back instead
         of deleting it and a later start that has the plugin loads it. A row broken any other way is not
-        held: it stays skipped and a valid sessions.json copy can still replace it. Lock held."""
+        held: it stays skipped and a valid sessions.json copy can still replace it."""
         with contextlib.suppress(ValueError):
             data = json.loads(entry_json)
             if isinstance(data, dict) and data.get("session_id") and _fails_only_on_platform(data):
-                self._lazy("_unparsed_routes", dict)[key] = data
+                target = held if held is not None else self._lazy("_unparsed_routes", dict)
+                target[key] = data
 
     def _promote_held_routes_locked(self) -> None:
         """Move a held row into the live index once its platform resolves (a multiplexed profile's plugin
@@ -528,8 +630,10 @@ class SessionPersistenceMixin:
             return None
         return source if self._generate_session_key(source) == entry.session_key else None
 
-    def _import_legacy_sessions_json(self, db_had_entries: bool) -> int:
-        """Legacy import: sessions.json fills only keys the DB lacks. Lock held. Returns how many
+    def _import_legacy_sessions_json_into(
+        self, entries: dict[str, Any], held: dict[str, Any], db_had_entries: bool,
+    ) -> int:
+        """Legacy import: sessions.json fills only keys *entries*/*held* lack. Returns how many
         mirror entries it skipped as retired routes."""
         from gateway.session import SessionEntry
         sessions_file = self.sessions_dir / "sessions.json"
@@ -543,7 +647,7 @@ class SessionPersistenceMixin:
             for key, entry_data in data.items():
                 # "_"-prefixed keys are sentinels (e.g. "_README"), not entries.
                 # A held unparsed DB row is the newer copy too (state.db first).
-                if key.startswith("_") or key in self._entries or key in (getattr(self, "_unparsed_routes", None) or {}):
+                if key.startswith("_") or key in entries or key in held:
                     continue
                 if not isinstance(entry_data, dict):  # corrupt file must not abort the whole load
                     logger.warning(
@@ -556,29 +660,34 @@ class SessionPersistenceMixin:
                             {'session_id': entry_data['session_id']})):
                         retired += 1
                         continue
-                    self._entries[key] = SessionEntry.from_dict(entry_data)
+                    entries[key] = SessionEntry.from_dict(entry_data)
                     imported += 1
                 except (ValueError, KeyError, TypeError) as e:
                     logger.warning("Skipping invalid session entry %r: %s", key, e)
-                    self._keep_unparsed_route(key, json.dumps(entry_data))
+                    self._keep_unparsed_route(key, json.dumps(entry_data), held=held)
             if imported and db_had_entries:
                 logger.info(
                     "gateway.session: imported %d legacy sessions.json entr%s missing from "
                     "state.db routing table", imported, "y" if imported == 1 else "ies")
         except Exception as e:
-            print(f"[gateway] Warning: Failed to load sessions: {e}")
+            logger.warning("gateway.session: failed to load legacy sessions.json: %s", e, exc_info=True)
         return retired
 
-    def _prune_stale_sessions_locked(self) -> None:
-        """Remove routing entries whose session has ended in state.db (startup, lock held). Stale ==
-        ``end_reason IS NOT NULL``; rows absent from the DB are kept; a ``None`` DB handle is a
-        no-op; DB errors are non-fatal."""
-        if not self._entries:
-            return
-        stale_keys: list = []
+    def _import_legacy_sessions_json(self, db_had_entries: bool) -> int:
+        """Legacy import: sessions.json fills only keys the DB lacks. Lock held."""
+        return self._import_legacy_sessions_json_into(
+            self._entries, self._lazy("_unparsed_routes", dict), db_had_entries)
+
+    def _prune_stale_entries_dict(
+        self, entries: dict[str, Any], held: dict[str, Any],
+    ) -> tuple[list[str], int]:
+        """Evaluate stale routing entries in *entries* against state.db; returns ``(stale_keys, recovered_keys)``."""
+        if not entries:
+            return [], 0
+        stale_keys: list[str] = []
         recovered_keys = 0
         try:
-            for key, entry in self._entries.items():
+            for key, entry in list(entries.items()):
                 # Ask the store that owns the key, not the ambient handle, or a live
                 # secondary-profile session gets pruned on the root copy.
                 store = self._persistence_for_key(key)
@@ -591,12 +700,22 @@ class SessionPersistenceMixin:
                 if verdict == "prune":
                     stale_keys.append(key)
                 elif verdict is not None:
-                    self._entries[key] = verdict
+                    entries[key] = verdict
                     recovered_keys += 1
         except Exception as exc:
-            logger.warning("gateway.session: stale-entry pruning skipped due to DB error: %s", exc)
-            return
-        self._drop_routes_locked(stale_keys)
+            logger.warning("gateway.session: stale-entry pruning skipped due to DB error: %s", exc, exc_info=True)
+            return [], 0
+        for key in stale_keys:
+            entries.pop(key, None)
+            held.pop(key, None)
+        return stale_keys, recovered_keys
+
+    def _prune_stale_sessions_locked(self) -> None:
+        """Remove routing entries whose session has ended in state.db (startup, lock held). Stale ==
+        ``end_reason IS NOT NULL``; rows absent from the DB are kept; a ``None`` DB handle is a
+        no-op; DB errors are non-fatal."""
+        stale_keys, recovered_keys = self._prune_stale_entries_dict(
+            self._entries, self._lazy("_unparsed_routes", dict))
         if stale_keys or recovered_keys:
             self._save()
 
@@ -698,7 +817,7 @@ class SessionPersistenceMixin:
         try:
             durable = store.routing.load_routing_entries(routing_scope=self._routing_scope())
         except Exception as exc:
-            logger.warning("gateway.session: recovered state.db routing load failed: %s", exc)
+            logger.warning("gateway.session: recovered state.db routing load failed: %s", exc, exc_info=True)
             return
         current = self._routing_data_locked()  # a held row counts as loaded too (its plugin may register meanwhile)
         held = self._lazy("_unparsed_routes", dict)

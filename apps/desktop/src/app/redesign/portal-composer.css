@@ -1038,7 +1038,42 @@
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  border-radius: var(--portal-radius-composer-control);
+  border-radius: var(--portal-radius-floating);
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* When the mic and chevron form a split cluster, paint one unified hover/open pill across both
+   (matching the Model and Effort pills beside it) instead of clipping the chevron outside a
+   square mic hover box. Keep active recording highlight and standalone mic hover intact. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice:has(.portal-composer-voice-toggle) {
+  padding-inline-end: 0.125rem;
+}
+
+@media (hover: hover) {
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-voice:has(.portal-composer-voice-toggle):hover:not(
+      :has(.portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open']))
+    ) {
+    background-color: var(--portal-raw-ink-4);
+  }
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-voice:has(.portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open'])) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-voice:has(.portal-composer-voice-toggle)
+  :is(.portal-composer-mic:not([aria-pressed='true']), .portal-composer-voice-toggle):is(
+    :hover,
+    [aria-expanded='true'],
+    [data-state='open']
+  ) {
+  background-color: transparent !important;
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-more-slot {

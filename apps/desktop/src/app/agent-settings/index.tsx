@@ -34,12 +34,7 @@ import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { LeaveInstructionsDialog } from './instructions-dialog'
-import {
-  armInstructionsGuard,
-  clearPendingInstructionsNavigation,
-  discardInstructionsNavigation,
-  pendingInstructionsNavigation
-} from './instructions-guard'
+import { armInstructionsGuard, type InstructionsGuard } from './instructions-guard'
 import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
@@ -213,7 +208,7 @@ function AgentSettingsContent({
   const dirty = Boolean(instructions && instructions[0].text !== null)
   const [leaveTarget, setLeaveTarget] = useState<null | string>(null)
   const [blockedNavigation, setBlockedNavigation] = useState(0)
-  const releaseGuard = useRef<() => void>(() => {})
+  const guard = useRef<InstructionsGuard | null>(null)
   const here = location.pathname + search
 
   // The router's own navigation runs through window.history; the guard module stops it before
@@ -225,10 +220,10 @@ function AgentSettingsContent({
       return
     }
 
-    const release = armInstructionsGuard(window.location.href, () => setBlockedNavigation(value => value + 1))
-    releaseGuard.current = release
+    const armed = armInstructionsGuard(window.location.href, () => setBlockedNavigation(value => value + 1))
+    guard.current = armed
 
-    return release
+    return armed.release
   }, [dirty, here])
 
   // Electron shows no dialog for a refused unload: a guarded reload or window close would just do
@@ -263,17 +258,17 @@ function AgentSettingsContent({
 
     // Replay the blocked navigation first: it owns its own native history call and must run before
     // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
-    if (pendingInstructionsNavigation()) {
+    if (guard.current?.hasPending()) {
       setLeaveTarget(null)
       setBlockedNavigation(0)
-      discardInstructionsNavigation(releaseGuard.current)
+      guard.current.discard()
 
       return
     }
 
     const target = leaveTarget
     setLeaveTarget(null)
-    releaseGuard.current()
+    guard.current?.release()
     void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null }))
   }
 
@@ -361,7 +356,7 @@ function AgentSettingsContent({
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
         onKeepEditing={() => {
-          clearPendingInstructionsNavigation()
+          guard.current?.keepEditing()
           setLeaveTarget(null)
           setBlockedNavigation(0)
         }}

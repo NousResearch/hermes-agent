@@ -12,16 +12,16 @@ afterEach(() => {
 it('a guard released under a later history wrapper never blocks again for a newer guard', () => {
   History.prototype.replaceState.call(window.history, null, '', '/#/settings')
   const guarded = window.location.href
-  const releaseFirst = armInstructionsGuard(guarded, () => {})
+  const first = armInstructionsGuard(guarded, () => {})
 
   // Something else wrapped history while the first guard was armed; it outlives that guard.
   const below = window.history.pushState
   const wrapper: History['pushState'] = (...args) => below.apply(window.history, args)
   Object.defineProperty(window.history, 'pushState', { configurable: true, value: wrapper, writable: true })
-  releaseFirst()
+  first.release()
 
   const onBlocked = vi.fn()
-  const release = armInstructionsGuard(guarded, onBlocked)
+  const second = armInstructionsGuard(guarded, onBlocked)
 
   try {
     // Browser Back leaves the guarded URL; the guard must restore it once and ask once.
@@ -31,6 +31,6 @@ it('a guard released under a later history wrapper never blocks again for a newe
     expect(window.location.href).toBe(guarded)
     expect(onBlocked).toHaveBeenCalledTimes(1)
   } finally {
-    release()
+    second.release()
   }
 })

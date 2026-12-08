@@ -320,6 +320,33 @@ it('reaches the intercepted destination when Discard changes is chosen', async (
   window.history.replaceState(null, '', '/')
 })
 
+it("a page's Discard opens its own destination, never a closed page's blocked one", async () => {
+  const first = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(first.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'First draft' }
+  })
+
+  // A second dirty page asks about a blocked navigation, then closes without answering.
+  const second = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(second.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Second draft' }
+  })
+  await act(async () => {
+    window.history.pushState(null, '', '#/sessions')
+  })
+  await screen.findByRole('dialog')
+  second.unmount()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const breadcrumb = within(first.container).getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard changes' }))
+
+  await waitFor(() => expect(within(first.container).getByTestId('location').textContent).toBe('/profiles'))
+  expect(window.location.hash).not.toBe('#/sessions')
+  window.history.replaceState(null, '', '/')
+})
+
 it('keeps asking for a dirty draft while a second agent page mounts and unmounts (HADESK-474)', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

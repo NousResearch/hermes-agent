@@ -36,3 +36,17 @@ def _best_effort(message: str):
         yield
     except Exception as exc:
         logger.debug(message, exc)
+
+
+def _announce_force_venv_noop(args) -> None:
+    """Say out loud that ``--force-venv`` did nothing, when a real apply was started with it (#124907).
+
+    The flag stays parseable for old Windows scripts, but the venv-holder refusal it was documented
+    to bypass is retired (PM prepares dependency generations instead of mutating a running venv), so
+    a scripted run must not believe a guard was bypassed. ``--force`` is deliberately not mentioned:
+    it still stops the owned gateways at once on Linux/macOS.
+    """
+    if getattr(args, "force_venv", False):
+        print("→ --force-venv is accepted for compatibility and currently does nothing "
+              "(updates no longer refuse on processes running from the venv).")
+        print()

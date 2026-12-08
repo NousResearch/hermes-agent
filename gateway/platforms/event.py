@@ -75,7 +75,7 @@ class ProcessingOutcome(Enum):
 
 @dataclass(frozen=True)
 class TurnContextUpdate:
-    """What ``BasePlatformAdapter.prepare_turn_context`` reports for one turn.
+    """What an adapter's ``prepare_turn_context`` (``TurnContextReporter``) reports for one turn.
 
     ``note`` is prepended to the user message. ``channel_state`` is saved with the user transcript
     row, so the change is acknowledged only when the turn that reported it is saved. It is ``None``
@@ -170,7 +170,7 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
-    # Snapshot from ``BasePlatformAdapter.prepare_turn_context``. The user transcript row saves it,
+    # Snapshot from the adapter's ``prepare_turn_context``. The user transcript row saves it,
     # and the saved snapshot is the baseline for the adapter's next comparison.
     channel_state: Optional[dict[str, Any]] = None
     # Whether the quoted author passed the adapter's authorisation check; None when the adapter
@@ -342,6 +342,13 @@ class MessageEvent:
             self.message_id = str(latest_message_id)
         else:
             self.absorb_message_ids(other)
+
+    def absorb_merged_event(self, other: "MessageEvent") -> None:
+        """*other* was merged into this turn (a text batch or the pending slot): record its message
+        ids, carry its input, and take its reply context when this turn has none."""
+        self.absorb_message_ids(other)
+        self.absorb_turn_input(other)
+        self.absorb_reply_context(other)
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single

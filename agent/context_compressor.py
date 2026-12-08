@@ -55,8 +55,8 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
-from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content, keep_newest_channel_state_on_summary
+from session_rules import channel_state, turns as _turns
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -5090,7 +5090,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
             compressed.append(msg)
-        return keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
+        return channel_state.keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

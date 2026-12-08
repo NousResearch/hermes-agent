@@ -12,7 +12,8 @@ import time
 from typing import Callable, Iterable
 
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
-from terminal_backends.local_env_policy import _is_hermes_internal_secret, _is_provider_env_blocklisted
+from terminal_backends.local_env_policy import (
+    _is_hermes_internal_secret, _is_provider_env_blocklisted, _plugin_terminal_env_strip_keys)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,10 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
         passthrough_keys = set(get_all_passthrough())
     except Exception:
         pass
-    implicit_forward = {k for k in passthrough_keys if not _is_hermes_internal_secret(k)}
+    # Plugin-declared credential names stay out of implicit passthrough, as on the local terminal.
+    strip = {k.upper() for k in _plugin_terminal_env_strip_keys()}
+    implicit_forward = {k for k in passthrough_keys
+                        if not _is_hermes_internal_secret(k) and k.upper() not in strip}
     forward_keys = set(explicit_forward) | {
         k for k in implicit_forward if not _is_provider_env_blocklisted(k)}
     hermes_env = hermes_env_loader() if forward_keys else {}

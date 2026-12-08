@@ -100,3 +100,32 @@ def test_a_scoped_passthrough_name_in_another_case_is_still_stripped(child_env, 
         assert observe_child(local._make_run_env({}), [lower]) == {lower: None}
     finally:
         secret_scope.reset_secret_scope(token)
+
+
+def test_execute_code_and_remote_passthrough_drop_declared_keys_even_when_opted_in(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """A skill or config passthrough naming a declared strip key must not hand it to the
+    execute_code child or forward it into a docker/remote sandbox, as on the local terminal."""
+    import os
+
+    from terminal_backends import env_passthrough
+    from terminal_backends.remote_common import resolve_passthrough_env
+    from tools.code_execution_env import _scrub_child_env
+
+    lower = STRIP_KEYS[1].lower()
+    env_passthrough.register_env_passthrough([STRIP_KEYS[0], lower, KEPT_KEY])
+    os.environ.update({STRIP_KEYS[0]: "s0", lower: "s1", KEPT_KEY: "kept"})
+    names = [STRIP_KEYS[0], lower, KEPT_KEY]
+    assert observe_child({**_scrub_child_env(dict(os.environ)), "PATH": os.environ["PATH"]}, names) == {
+        STRIP_KEYS[0]: None, lower: None, KEPT_KEY: "kept"}
+    forwarded, _unset = resolve_passthrough_env(hermes_env_loader=dict)
+    assert forwarded == {KEPT_KEY: "kept"}
+    # A name only the routed profile's scope holds takes the scoped-additions path.
+    from agent import secret_scope
+
+    scoped_only = STRIP_KEYS[0].lower()
+    env_passthrough.register_env_passthrough([scoped_only])
+    token = secret_scope.set_secret_scope({scoped_only: "scoped-secret"})
+    try:
+        assert scoped_only not in _scrub_child_env(dict(os.environ))
+    finally:
+        secret_scope.reset_secret_scope(token)

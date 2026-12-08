@@ -350,6 +350,27 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         max_reference_images=4,
     ),
+    # Token-billed on FAL (input, thinking and output-image tokens), so the price is an
+    # estimate. Pinned to 1K and medium thinking: the tool never forwards resolution or
+    # thinking_level, so callers cannot raise either.
+    "google/nano-banana-3": _model(
+        "Nano Banana 3", "~20s", "Gemini's newest image model, precise edits, transparency, up to 8K", "~$0.05/image (1K)",
+        style="aspect_ratio",
+        defaults={
+            "num_images": 1, "output_format": "png", "safety_tolerance": "4",
+            "resolution": "1K", "thinking_level": "medium", "limit_generations": True,
+        },
+        supports={
+            "prompt", "aspect_ratio", "num_images", "output_format", "safety_tolerance", "seed", "sync_mode",
+            "system_prompt", "resolution", "thinking_level", "limit_generations", "background",
+        },
+        edit_endpoint="google/nano-banana-3/edit",
+        edit_supports={
+            "prompt", "image_urls", "aspect_ratio", "num_images", "output_format", "safety_tolerance", "seed",
+            "sync_mode", "system_prompt", "resolution", "thinking_level", "limit_generations", "background",
+        },
+        max_reference_images=14,
+    ),
     "fal-ai/recraft/v4.1/text-to-image": _model(
         "Recraft V4.1", "~8s", "Design-first raster, brand systems, editorial", "$0.035/image",
         defaults={"enable_safety_checker": False},

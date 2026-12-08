@@ -132,6 +132,28 @@ class TestAspectRatioFamily:
         assert p["aspect_ratio"] == "16:9"
         assert "image_size" not in p
 
+    def test_nano_banana_3_pins_the_cheap_tier(self, image_tool):
+        """Nano Banana 3 is token-billed: resolution and thinking drive the cost. The
+        catalog pins 1K / medium / one generation per round; the tool's overrides never
+        carry resolution or thinking_level, so a caller cannot raise them."""
+        p = image_tool._build_fal_payload(
+            "google/nano-banana-3", "hello", "portrait", seed=7, overrides={"num_images": 2},
+        )
+        assert p == {
+            "prompt": "hello", "aspect_ratio": "9:16", "seed": 7, "num_images": 2,
+            "output_format": "png", "safety_tolerance": "4", "resolution": "1K",
+            "thinking_level": "medium", "limit_generations": True,
+        }
+
+    def test_nano_banana_3_edit_sends_an_image_urls_list(self, image_tool):
+        p = image_tool._build_fal_edit_payload(
+            "google/nano-banana-3", "make it night", ["https://x/a.png", "https://x/b.png"], "square",
+        )
+        assert p["image_urls"] == ["https://x/a.png", "https://x/b.png"]
+        assert p["aspect_ratio"] == "1:1"
+        assert (p["resolution"], p["thinking_level"]) == ("1K", "medium")
+        assert image_tool.FAL_MODELS["google/nano-banana-3"]["edit_endpoint"] == "google/nano-banana-3/edit"
+
 
 
 

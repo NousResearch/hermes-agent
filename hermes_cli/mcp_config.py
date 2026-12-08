@@ -582,7 +582,7 @@ def apply_portable_server_overrides(
         entry["tools"] = tools_override
     if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
         entry["enabled"] = enabled_override
-    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name):
         entry["auth"] = "oauth"
     return entry
 
@@ -826,6 +826,22 @@ def _oauth_tokens_present(name: str) -> bool:
     except Exception as exc:  # pragma: no cover — defensive
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
         return True
+
+
+def _oauth_tokens_saved(name: str) -> bool:
+    """True only on positive evidence of a saved OAuth token for ``name``.
+
+    Used to infer ``auth: oauth`` on a portable server that configures no auth of its own: a token
+    directory that cannot be inspected (``OSError``) is not evidence of a sign-in, so the server stays
+    unauthenticated and still gets its public connection. Explicitly configured OAuth servers never
+    reach this check; their transport surfaces the ``OSError`` as a transient failure instead.
+    """
+    try:
+        from tools.mcp.auth import HermesTokenStorage
+        return HermesTokenStorage(name).has_cached_tokens()
+    except (ImportError, OSError) as exc:
+        logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
+        return False
 
 
 def _unwrap_exception_group(exc: BaseException) -> Exception:

@@ -478,7 +478,7 @@ class HermesTokenStorage:
     def has_cached_tokens(self) -> bool:
         """True if we have tokens on disk (may be expired). A token file that exists but cannot be
         inspected (EACCES on its directory, EIO) RAISES, like :func:`_read_json`: ``Path.exists()``
-        reports any ``stat()`` failure as absent on Python 3.13+, which parked a signed-in server with
+        reports any ``stat()`` failure as absent on Python 3.14+, which parked a signed-in server with
         "no cached tokens found" and told the user to sign in again."""
         try:
             self._tokens_path().stat()

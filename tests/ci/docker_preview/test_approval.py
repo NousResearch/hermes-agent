@@ -80,3 +80,15 @@ def test_an_unreadable_approval_environment_stops_the_publish(status):
 
     with pytest.raises(RuntimeError, match=f"HTTP {status}"):
         approve(github)
+
+
+@pytest.mark.parametrize("rules", [
+    pytest.param([], id="no protection (as GitHub creates it)"),
+    pytest.param([{"id": 2, "type": "wait_timer", "wait_timer": 5}], id="a wait timer only"),
+    pytest.param([{"id": 3, "type": "branch_policy"}], id="a branch policy only"),
+])
+def test_an_environment_without_required_reviewers_stops_the_publish(rules):
+    # An approval entry cannot exist without reviewers, but the history is not what proves the
+    # gate: GitHub must have paused the job for a reviewer.
+    with pytest.raises(PublishRefused, match="required reviewers"):
+        approve(api(env={"id": 55, "name": APPROVAL_ENVIRONMENT, "protection_rules": rules}))

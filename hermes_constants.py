@@ -494,6 +494,32 @@ def enable_coordinator_dispatch_profile(path: str | Path) -> bool:
     return True
 
 
+def disable_coordinator_dispatch_profile(path: str | Path) -> bool:
+    """Remove one valid dispatch-only marker without touching profile data.
+
+    Returns ``True`` only when this call removed the marker. An absent marker
+    is an idempotent ``False``. A damaged marker is never removed implicitly:
+    its fail-closed state needs explicit operator inspection rather than a
+    rollback command silently restoring a broader future tool surface.
+    """
+    home = Path(path)
+    if not _is_named_dispatch_profile_home(home) or not home.is_dir() or named_profile_is_deleted(home):
+        raise ValueError("coordinator dispatch can only be disabled for a live named profile")
+    marker = home / COORDINATOR_DISPATCH_IDENTITY_FILE
+    if not (marker.exists() or marker.is_symlink()):
+        return False
+    existing_error = coordinator_dispatch_identity_error(home)
+    if existing_error is not None:
+        raise ValueError(f"refusing to remove invalid {COORDINATOR_DISPATCH_IDENTITY_FILE}: {existing_error}")
+    try:
+        marker.unlink()
+    except OSError as exc:
+        raise ValueError(f"could not remove {COORDINATOR_DISPATCH_IDENTITY_FILE}: {exc}") from exc
+    if marker.exists() or marker.is_symlink():
+        raise ValueError(f"could not remove {COORDINATOR_DISPATCH_IDENTITY_FILE}")
+    return True
+
+
 def profile_tombstone_path(profile_home: Path) -> Path:
     return profile_home.parent / _DELETED_PROFILES_DIR / profile_home.name
 

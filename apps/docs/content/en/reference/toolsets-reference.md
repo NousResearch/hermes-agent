@@ -163,7 +163,29 @@ The profile name is not special: `orchestrator` above is only an example. Existi
 from their directory name; migrate them deliberately by adding and validating the route, running the command,
 then restarting or resetting that profile. Other platform toolset selections keep their normal behavior.
 
-The dispatcher executable owns BigFlow's canonical launcher, flock, claim, and worker behavior.
+To roll back that identity, use the explicit profile command rather than deleting the marker by hand:
+
+```bash
+hermes profile disable-coordinator-dispatch orchestrator
+```
+
+It removes only a valid marker; `config.yaml`, `state.db`, `auth.json`, and OAuth credentials are preserved.
+The command refuses an active profile unless `--force-active` is supplied, and the broader surface applies only
+after that profile is restarted or reset. A damaged marker remains fail-closed and is not removed by rollback.
+
+### Coordinated BigFlow migration contract
+
+The dispatcher is not an authorization bypass for BigFlow or `hermes cron`. Do not enable a BigFlow coordinator
+route while its own integration declares the path prohibited. Coordinate activation in two releases: first deploy
+this Hermes boundary with the explicit marker and a validated absolute launcher route; then deploy the BigFlow
+launcher that owns claims, fences, and its scheduler lock. Validate with isolated homes and synthetic launchers:
+normal execution returns `executed`; the canonical launcher may report lock contention as exit `75`, which the
+dispatcher reports as `busy` without claiming execution. No migration step may invoke `hermes cron`, mutate jobs,
+claims, runtime state, or OAuth. Enable the marker only after both release owners have recorded the agreed launcher
+SHA and lock/exit contract; otherwise leave the BigFlow route disabled.
+
+After that coordinated release is explicitly enabled, the configured dispatcher executable owns BigFlow's
+canonical launcher, flock, claim, and worker behavior.
 The model may select a configured route and pass only exact `allowed_args`; it cannot supply shell
 text or change the executable. Missing, malformed, unknown, non-absolute, non-executable, or
 over-timeout routes fail closed. The tool does not invoke Hermes cron.

@@ -357,6 +357,36 @@ def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
         reset_hermes_home_override(token)
 
 
+def test_dispatch_rejects_current_invalid_yaml_after_lkg_then_recovers(tmp_path):
+    """A live dispatch process must not authorize a stale last-known-good route."""
+    from tools.coordinator_dispatch import coordinator_dispatch
+
+    helper = _helper(tmp_path / "helper")
+    _write_route_config(tmp_path, helper)
+    token = set_hermes_home_override(tmp_path)
+    try:
+        first = json.loads(coordinator_dispatch("bigflow"))
+        assert first["success"] is True
+        log = tmp_path / "helper.log"
+        assert log.read_text(encoding="utf-8").splitlines() == ["started", "finished"]
+
+        (tmp_path / "config.yaml").write_text("coordinator_dispatch: [unterminated\n", encoding="utf-8")
+        blocked = json.loads(coordinator_dispatch("bigflow"))
+        assert (blocked["outcome"], blocked["executed"], blocked["success"]) == (
+            "error", False, False,
+        )
+        assert log.read_text(encoding="utf-8").splitlines() == ["started", "finished"]
+
+        _write_route_config(tmp_path, helper)
+        recovered = json.loads(coordinator_dispatch("bigflow"))
+        assert recovered["success"] is True
+        assert log.read_text(encoding="utf-8").splitlines() == [
+            "started", "finished", "started", "finished",
+        ]
+    finally:
+        reset_hermes_home_override(token)
+
+
 def test_offline_launcher_lock_contract_in_both_orderings(tmp_path):
     """Hermes d6a18e5ff6e67eb7ebd22ee932f4fec54741e408 regression against
     BigFlow 1c159aa0c3739fba47eac182f41df08abd2bc5f7's rc75 contract.

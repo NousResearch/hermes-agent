@@ -1,6 +1,7 @@
 """Real classic-CLI launches honor the coordinator profile's config-owned tool boundary."""
 
 import json
+import hashlib
 import os
 import subprocess
 import sys
@@ -149,6 +150,33 @@ def test_real_profile_entrypoint_marker_is_owner_only_idempotent_and_refuses_inv
     assert "refusing to overwrite invalid .hermes-coordinator-dispatch" in invalid.stdout
 
 
+def test_real_profile_rollback_removes_only_marker_and_refuses_active_without_force(tmp_path):
+    root = tmp_path / "hermes"
+    home = root / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+    _mark_dispatch_profile(home)
+    (home / "state.db").write_bytes(b"state-stays")
+    (home / "auth.json").write_bytes(b'{"auth_mode":"chatgpt","refresh":"preserve"}')
+    before = {
+        name: hashlib.sha256((home / name).read_bytes()).hexdigest()
+        for name in ("config.yaml", "state.db", "auth.json")
+    }
+    refused = _launch_profile_action(home, "disable-coordinator-dispatch", "orchestrator")
+    removed = _launch_profile_action(
+        home, "disable-coordinator-dispatch", "orchestrator", "--force-active"
+    )
+
+    assert refused.returncode != 0
+    assert "without --force-active" in refused.stdout
+    assert removed.returncode == 0, removed.stderr
+    assert "state, and OAuth credentials preserved" in removed.stdout
+    assert not (home / ".hermes-coordinator-dispatch").exists()
+    assert before == {
+        name: hashlib.sha256((home / name).read_bytes()).hexdigest()
+        for name in before
+    }
+
+
 def test_console_profile_parser_accepts_enable_coordinator_dispatch(tmp_path, monkeypatch):
     root = tmp_path / "hermes"
     home = root / "profiles" / "orchestrator"
@@ -169,6 +197,14 @@ def test_console_profile_parser_accepts_enable_coordinator_dispatch(tmp_path, mo
     assert result.status == "ok", result.output
     assert "Coordinator dispatch identity enabled: orchestrator" in result.output
     assert (home / ".hermes-coordinator-dispatch").exists()
+
+    rollback = HermesConsoleEngine().execute(
+        "profile disable-coordinator-dispatch orchestrator", confirmed=True
+    )
+
+    assert rollback.status == "ok", rollback.output
+    assert "Coordinator dispatch identity disabled: orchestrator" in rollback.output
+    assert not (home / ".hermes-coordinator-dispatch").exists()
 
 
 def test_real_cli_coordinator_profile_excludes_shell_mcp_and_execution_bypasses(

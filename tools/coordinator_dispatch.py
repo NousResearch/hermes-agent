@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from hermes_constants import get_default_hermes_root, get_hermes_home
-from hermes_cli.config import load_config_readonly
+from hermes_cli.config import load_config_readonly, require_parseable_user_config
 from tools.registry import registry
 
 _MAX_TIMEOUT_SECONDS = 300.0
@@ -41,6 +41,10 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
     if not isinstance(route_name, str) or not _ROUTE_NAME.fullmatch(route_name):
         raise _DispatchConfigError("route must be a safe configured route name")
     try:
+        # Dispatch is an execution boundary, not an interactive repair surface. The
+        # readonly loader intentionally returns last-known-good config after a bad
+        # edit; never let that recovery path authorize a stale launcher.
+        require_parseable_user_config(ignore_user_config=False)
         config = load_config_readonly()
     except Exception as exc:
         raise _DispatchConfigError(

@@ -448,6 +448,24 @@ function groupMemberKeys(group: MessageGroup, rowKeys: readonly string[]): strin
   return indices.map((index, position) => rowKeys[index] ?? (position === 0 ? group.id : `${group.id}:${position}`))
 }
 
+/** Each turn row's React key, kept while the turn's messages carry over (TranscriptGroupKeys). */
+function useTurnRowKeys(groups: readonly MessageGroup[], identitySignature: string, rowKeyLedger: TranscriptRowKeys) {
+  const [ledger] = useState(() => new TranscriptGroupKeys())
+  const rowKeys = useMemo(() => rowKeyLedger.resolve(identitySignature), [identitySignature, rowKeyLedger])
+
+  const groupKeys = useMemo(
+    () => ledger.resolve(groups.map(group => groupMemberKeys(group, rowKeys))),
+    [groups, ledger, rowKeys]
+  )
+
+  const groupKeyById = useMemo(
+    () => new Map(groups.map((group, index) => [group.id, groupKeys[index]!])),
+    [groupKeys, groups]
+  )
+
+  return { groupKeyById, groupKeys }
+}
+
 interface TurnRowProps {
   components: ThreadMessageComponents
   group: MessageGroup
@@ -932,7 +950,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
   const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
-  const [groupKeyLedger] = useState(() => new TranscriptGroupKeys())
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
@@ -1081,17 +1098,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // clamp looks like a user scroll-up to use-stick-to-bottom.
   const fullPage = renderBudget >= paneBudget
 
-  const rowKeys = useMemo(() => rowKeyLedger.resolve(identitySignature), [identitySignature, rowKeyLedger])
-
-  // A turn row's React key, kept while the turn's messages carry over (TranscriptGroupKeys).
-  const groupKeys = useMemo(
-    () => groupKeyLedger.resolve(groups.map(group => groupMemberKeys(group, rowKeys))),
-    [groupKeyLedger, groups, rowKeys]
-  )
-  const groupKeyById = useMemo(
-    () => new Map(groups.map((group, index) => [group.id, groupKeys[index]!])),
-    [groupKeys, groups]
-  )
+  const { groupKeyById, groupKeys } = useTurnRowKeys(groups, identitySignature, rowKeyLedger)
   const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
 
   const { growBudget, hiddenCount, pinFirstMountedRow } = useNewerPagePin({

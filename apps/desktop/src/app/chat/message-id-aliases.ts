@@ -1,4 +1,5 @@
-import { createContext } from 'react'
+import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
+import { createContext, useCallback, useRef, useState } from 'react'
 
 /**
  * The id a transcript message is shown to assistant-ui under, kept across the
@@ -106,3 +107,54 @@ export const MessageIdAliasContext = createContext<Pick<MessageIdAliases, 'prese
   presentedId: id => id,
   realId: id => id
 })
+
+interface AliasedCallbacks {
+  onEdit: (message: AppendMessage) => Promise<void>
+  onReload: (parentId: string | null) => Promise<void>
+  onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
+}
+
+/**
+ * The runtime boundary's alias ledger, scoped to one stored session, and the
+ * runtime callbacks mapped back to the store's real ids.
+ */
+export function useMessageIdAliases(storedId: string | null, callbacks: AliasedCallbacks) {
+  const [aliases] = useState(() => new MessageIdAliases())
+  const sessionRef = useRef(storedId)
+
+  // A session switch forgets the aliases before the next build: another
+  // session's durable rows must never inherit this one's presented ids. A
+  // draft gaining its stored id is the same transcript and keeps them.
+  if (storedId && storedId !== sessionRef.current) {
+    if (sessionRef.current) {
+      aliases.reset()
+    }
+
+    sessionRef.current = storedId
+  }
+
+  const { onEdit, onReload, onThreadMessagesChange } = callbacks
+  const realId = useCallback((id: string | null) => (id === null ? null : aliases.realId(id)), [aliases])
+
+  const setThreadMessages = useCallback(
+    (next: readonly ThreadMessage[]) =>
+      onThreadMessagesChange(
+        next.map(message => {
+          const id = aliases.realId(message.id)
+
+          return id === message.id ? message : ({ ...message, id } as ThreadMessage)
+        })
+      ),
+    [aliases, onThreadMessagesChange]
+  )
+
+  const editMessage = useCallback(
+    (message: AppendMessage) =>
+      onEdit({ ...message, parentId: realId(message.parentId), sourceId: realId(message.sourceId) }),
+    [onEdit, realId]
+  )
+
+  const reloadMessage = useCallback((parentId: string | null) => onReload(realId(parentId)), [onReload, realId])
+
+  return { aliases, editMessage, reloadMessage, setThreadMessages }
+}

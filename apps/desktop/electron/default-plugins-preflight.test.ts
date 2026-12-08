@@ -763,3 +763,58 @@ test('pooled local dial preflight budget fits inside renderer dial timeouts and 
   expect(seenTimeouts).toEqual([DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS])
   expect(runEnsure).toHaveBeenCalledTimes(1)
 })
+
+test('a settled preflight is not paid again by later starts in the same app run unless a restart rechecks', async () => {
+  const order: string[] = []
+  const exitCodes: Array<number | null> = [2, 0]
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => {
+      order.push('ensure')
+
+      return 'ok'
+    },
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const exitCode = exitCodes.length > 0 ? exitCodes.shift()! : 0
+      order.push(`preflight:${exitCode}`)
+
+      return {
+        skipped: false,
+        exitCode,
+        timedOut: false,
+        aborted: false,
+        elapsedMs: 1,
+        payload: null,
+        error: null,
+        logLine: null
+      }
+    }
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  const boot = (recheck = false) =>
+    runner.run(backend, 'default', {
+      recheck,
+      onBefore: () => void order.push('before'),
+      onAfter: () => void order.push('after')
+    })
+
+  await boot() // owed (offline): the next start retries
+  await boot() // settles
+  await boot() // a reconnect re-running the boot: no second preflight
+  await boot(true) // a gateway that outlived `hermes update` is restarted
+
+  expect(order).toEqual([
+    'before', 'preflight:2', 'after', 'ensure',
+    'before', 'preflight:0', 'after', 'ensure',
+    'after', 'ensure',
+    'before', 'preflight:0', 'after', 'ensure'
+  ])
+})

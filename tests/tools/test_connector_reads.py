@@ -90,6 +90,8 @@ def test_script_reads_only_what_its_session_may_call():
                                    max_tool_calls=10, dispatch=lambda name, _a: dispatched.append(name) or "{}",
                                    tool_call_log=[], call_start=0.0, where="test")
 
+    # A malformed frame is refused, not a crash of the RPC thread (an unhashable name raised TypeError).
+    assert "error" in json.loads(call({}, {}))
     # The grant is not a dispatchable tool, and neither is the MCP tool it names.
     assert "error" in json.loads(call("mcp__inbox__list_messages", {}))
     assert "error" in json.loads(call("connector_call:mcp__inbox__list_messages", {}))

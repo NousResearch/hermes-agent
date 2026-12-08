@@ -28,4 +28,15 @@ describe('turnWorkFold', () => {
     // A silent tool draws no row, so it is no work to fold either.
     expect(turnWorkFold([turnWorkRow('a', [{ toolName: 'todo', type: 'tool-call' }, said])])).toBeNull()
   })
+
+  it('keeps an answer written beside a closing todo update out of the fold', () => {
+    // Narration + a real call, then the answer in the same step as a silent todo_list call.
+    const fold = turnWorkFold([
+      turnWorkRow('a', [said, ran(110)]),
+      turnWorkRow('b', [said, { toolName: 'todo_list', type: 'tool-call' }]),
+      turnWorkRow('c', [])
+    ])
+
+    expect(fold?.cutoffs).toEqual({ a: 1, b: -1, c: -1 })
+  })
 })

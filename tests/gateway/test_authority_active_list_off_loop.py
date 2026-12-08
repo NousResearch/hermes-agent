@@ -70,11 +70,15 @@ class _HeldLock:
 
 async def _listing_waits_off_the_loop(listing, stall, read):
     task = asyncio.create_task(read())
-    # Polled on the loop: it cannot run while the loop thread itself is the one held.
-    await async_wait_until(stall.reached.is_set, timeout=STALL_S * 2, what='the listing reached the stall')
-    loop_ran_while_held = not stall.timed_out.is_set()
-    stall.release()
-    result = await asyncio.wait_for(task, STALL_S * 2)
+    try:
+        # Polled on the loop: it cannot run while the loop thread itself is the one held.
+        await async_wait_until(stall.reached.is_set, timeout=STALL_S * 2, what='the listing reached the stall')
+        loop_ran_while_held = not stall.timed_out.is_set()
+        stall.release()
+        result = await asyncio.wait_for(task, STALL_S * 2)
+    finally:
+        stall.release()
+        task.cancel()
     assert not stall.on_loop and loop_ran_while_held, 'the listing held the gateway loop while it waited'
     return result
 
@@ -106,7 +110,8 @@ async def test_a_running_turns_held_lock_does_not_stall_the_loop(listing, monkey
     assert rows['chat']['status'] == 'working'
 
 
-def _mount(listing, sid, subject):
+def _mount(listing, sid, subject, *, install=True):
+    """Seed an imported row whose binding names *subject*; the read-only mount, installed unless asked not to."""
     from gateway.session_authority import LiveSession
     from gateway.session_history_mount import _ROUTE_PREFIX
     from gateway.session_persistence import authority_persistence
@@ -115,17 +120,24 @@ def _mount(listing, sid, subject):
     store = authority_persistence(listing.authority)
     seed_session(store, sid, 'webui')
     store.state_meta.set(BINDING_PREFIX + sid, json.dumps(['live', subject]))
-    listing.authority.sessions[sid] = LiveSession(None, _ROUTE_PREFIX + sid)
+    mount = LiveSession(None, _ROUTE_PREFIX + sid)
+    if install:
+        listing.authority.sessions[sid] = mount
+    return mount
+
+
+def _viewer(listing):
+    from gateway.session_controls import AuthorityConnection
+    return AuthorityConnection(listing.authority, object(), {'user_id': 'viewer'}).actor
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('read', ['live_listing_facts', 'history_binding'])
+@pytest.mark.parametrize('read', ['live_listing_facts', 'history_bindings'])
 async def test_a_stalled_store_read_does_not_stall_the_loop(listing, monkeypatch, read):
-    from gateway.session_controls import AuthorityConnection
     from gateway.session_live_listing import live_entries
     from gateway.session_persistence import authority_persistence
 
-    actor = AuthorityConnection(listing.authority, object(), {'user_id': 'viewer'}).actor
+    actor = _viewer(listing)
     _mount(listing, 'imported', actor.subject)
     store = authority_persistence(listing.authority)
     repository = type(store.sessions if read == 'live_listing_facts' else store.bindings)
@@ -139,6 +151,92 @@ async def test_a_stalled_store_read_does_not_stall_the_loop(listing, monkeypatch
     entries = await _listing_waits_off_the_loop(listing, stall, lambda: live_entries(listing.authority, actor))
     # The mount was authorized by the binding the hop read: it names this viewer.
     assert {entry.session_id for entry in entries} == {'chat', 'imported'}
+
+
+@pytest.mark.asyncio
+async def test_a_session_mounted_during_the_binding_read_is_read_in_a_later_hop(listing, monkeypatch):
+    """Each hop reads every mount in the batch at once, and a session the batch already holds that is
+    replaced by a mount while it ran is read by the next hop: never by ``authorize`` on the loop."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_live_listing import live_entries
+    from gateway.session_persistence import authority_persistence
+
+    actor = _viewer(listing)
+    _mount(listing, 'imported', actor.subject)
+    _mount(listing, 'imported-2', actor.subject)
+    late = _mount(listing, 'late', actor.subject, install=False)
+    listing.authority.sessions['late'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='late'), 'late')
+    repository = type(authority_persistence(listing.authority).bindings)
+    bulk, single = repository.history_bindings, repository.history_binding
+    loop_thread, hops, loop_reads = threading.get_ident(), [], []
+
+    def reading(self, session_ids):
+        hops.append(sorted(session_ids))
+        listing.authority.sessions['late'] = late  # replaced by a mount while the first hop runs
+        return bulk(self, session_ids)
+
+    def single_read(self, session_id):
+        if threading.get_ident() == loop_thread:
+            loop_reads.append(session_id)
+        return single(self, session_id)
+
+    monkeypatch.setattr(repository, 'history_bindings', reading)
+    monkeypatch.setattr(repository, 'history_binding', single_read)
+    entries = await live_entries(listing.authority, actor)
+    assert hops == [['imported', 'imported-2'], ['late']] and loop_reads == []
+    assert {entry.session_id for entry in entries} == {'chat', 'imported', 'imported-2', 'late'}
+
+
+@pytest.mark.asyncio
+async def test_a_session_restored_anew_during_the_read_is_masked_off_the_loop(listing, monkeypatch):
+    """Retired and restored while the batch read runs: the new entry's stream (its lock held by a turn's
+    thread) is masked in a worker too."""
+    from gateway import session_live_listing
+    from gateway.session_authority import LiveSession
+    old, stall = listing.authority.sessions['chat'], _Stall()
+    real = session_live_listing._store_facts
+
+    def restore_anew(store, session_ids):
+        renewed = LiveSession(old.source, old.route)
+        monkeypatch.setattr(renewed.event_stream, 'lock', _HeldLock(renewed.event_stream.lock, stall))
+        listing.authority.sessions['chat'] = renewed
+        return real(store, session_ids)
+
+    monkeypatch.setattr(session_live_listing, '_store_facts', restore_anew)
+    rows = await _listing_waits_off_the_loop(listing, stall, listing.active)
+    assert rows['chat']['status'] == 'idle'
+    assert listing.authority.sessions['chat'] is not old
+
+
+@pytest.mark.asyncio
+async def test_a_retired_authority_with_a_mount_still_refuses(listing):
+    """The binding hop is skipped for a retired authority, so ``authorize`` refuses the listing as before."""
+    from gateway.session_live_listing import live_entries
+    from persistence.core.errors import AuthorityRefusal
+    actor = _viewer(listing)
+    _mount(listing, 'imported', actor.subject)
+    listing.authority.retired = True
+    try:
+        with pytest.raises(AuthorityRefusal) as refused:
+            await live_entries(listing.authority, actor)
+        assert refused.value.reason == 'runtime_retired'
+    finally:
+        listing.authority.retired = False
+
+
+@pytest.mark.asyncio
+async def test_a_session_retired_during_the_status_read_is_not_listed(listing, monkeypatch):
+    from gateway import session_active_list
+    real = session_active_list._statuses
+
+    def retired_mid_read(entries):
+        listing.authority.sessions.pop('chat')
+        return real(entries)
+
+    monkeypatch.setattr(session_active_list, '_statuses', retired_mid_read)
+    assert await listing.active() == {}
 
 
 @pytest.mark.asyncio

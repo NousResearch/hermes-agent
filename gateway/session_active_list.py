@@ -52,6 +52,8 @@ async def active_list(connection, ref, params):
         return {'sessions': []}  # parked or unserved during the read, as ``live_entries`` answers
     rows = []
     for entry, status in zip(entries, statuses):
+        if authority.sessions.get(entry.session_id) is not entry.live:
+            continue  # retired or restored anew during the read, as ``live_entries`` drops one
         row = entry.row
         sid, started = entry.session_id, float(row.get('started_at') or 0)
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,

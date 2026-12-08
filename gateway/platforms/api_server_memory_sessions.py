@@ -38,7 +38,7 @@ class ApiServerMemorySessions:
         self._max_size = max_size
         self._idle_ttl_secs = idle_ttl_secs
         self._closed = False  # sealed by ``close_all``: a later check-in shuts its manager down
-        self._evictions: set[threading.Thread] = set()  # live ``_shutdown_async`` threads
+        self._evictions: set[threading.Event] = set()  # completion events for live ``_shutdown_async`` threads
 
     # -- bounds (same knobs as the gateway agent cache, resolved lazily) -------------------------
 
@@ -130,38 +130,42 @@ class ApiServerMemorySessions:
         with self._lock:
             evictions = list(self._evictions)
         deadline = None if timeout is None else time.monotonic() + timeout
-        for thread in evictions:
-            thread.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
-        return not any(thread.is_alive() for thread in evictions)
+        for done in evictions:
+            done.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+        return all(done.is_set() for done in evictions)
 
     # -- teardown -------------------------------------------------------------------------------
 
     def _shutdown_async(self, manager: Any, owner: Optional[Path]) -> None:
         """Eviction runs inside a request's own turn: never make that reply wait on a provider drain."""
         from agent.memory_provider import spawn_context_thread
-        thread = spawn_context_thread(self._evict, args=(manager, owner), name="api-server-memory-evict")
+        done = threading.Event()
         with self._lock:
             if self._closed:
                 sealed = True
             else:
                 sealed = False
-                self._evictions.add(thread)  # before start(): ``close_all`` must see it until it exits
+                self._evictions.add(done)  # before start(): ``close_all`` waits on this even pre-start
         if sealed:
             self._shutdown(manager, owner)
             return
         try:
+            thread = spawn_context_thread(
+                self._evict, args=(manager, owner, done), name="api-server-memory-evict")
             thread.start()
         except BaseException:
             with self._lock:
-                self._evictions.discard(thread)
+                self._evictions.discard(done)
+            done.set()
             raise
 
-    def _evict(self, manager: Any, owner: Optional[Path]) -> None:
+    def _evict(self, manager: Any, owner: Optional[Path], done: threading.Event) -> None:
         try:
             self._shutdown(manager, owner)
         finally:
             with self._lock:
-                self._evictions.discard(threading.current_thread())
+                self._evictions.discard(done)
+            done.set()
 
     @staticmethod
     def _shutdown(manager: Any, owner: Optional[Path]) -> None:

@@ -115,7 +115,7 @@ class _ReleaseUnlessRun(concurrent.futures.Executor):
         return future
 
 
-def _submit_api_worker(loop, fn):
+def _submit_api_worker(loop, fn, *, drain_gate=None):
     """``loop.run_in_executor(api_turn_executor(), fn)`` with the worker-lifetime count held for the submission.
 
     Increment on the submitting (handler) thread so the count is live before the worker can
@@ -129,6 +129,8 @@ def _submit_api_worker(loop, fn):
     global _API_WORKER_LIVE
     with _API_WORKER_LOCK:
         _API_WORKER_LIVE += 1
+    if drain_gate is not None:
+        drain_gate.acquire()
     ran = []
 
     def _release():
@@ -136,6 +138,8 @@ def _submit_api_worker(loop, fn):
         with _API_WORKER_LOCK:
             _API_WORKER_LIVE -= 1
             _API_WORKER_LOCK.notify_all()
+        if drain_gate is not None:
+            drain_gate.release()
 
     def _counted():
         ran.append(True)
@@ -571,7 +575,7 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     stored session the chain moved past (``walked_from``), else None."""
     from gateway.platforms.api_server_authority_runs import continued_session
     # Off the loop: a previous_response_id chain reads (and json-decodes) the stored history.
-    history, instructions, chain_root, error = await api_server_drain.to_thread(
+    history, instructions, chain_root, error = await api_server_drain.drain_gate(self).to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)
     stored_session_id = chain_root
     if error is None:
@@ -864,7 +868,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # An explicit or chained session owns its routing key and is never rebound to the header.
     _declared_selected = not session_id and bool(gateway_session_key)
     selected_session_id = session_id or (
-        await api_server_drain.to_thread(self._declared_conversation_session, gateway_session_key)
+        await api_server_drain.drain_gate(self).to_thread(self._declared_conversation_session, gateway_session_key)
         if _declared_selected else None)
     # A client-addressed id from before a compression rotation must adopt the live tip (#98619):
     # history loads from it, the turn writes to it, and a detached delivery row persisted to it
@@ -1177,7 +1181,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             self._active_run_agents[run_id] = agent
             approval_notify = _make_approval_notify(self, run, _api_server=_api_server)
             result, usage, served_runtime = await _submit_api_worker(
-                loop, lambda: _run_agent_sync(self, run, agent, approval_notify, _api_server=_api_server))
+                loop, lambda: _run_agent_sync(self, run, agent, approval_notify, _api_server=_api_server),
+                drain_gate=api_server_drain.drain_gate(self))
         # Publish request metrics (daily counters + latency) with each completed run (#52323).
         self._record_api_metrics(usage, time.perf_counter() - _run_started_at)
         if not isinstance(result, dict):

@@ -49,10 +49,11 @@ class ResponseStore:
     """
 
     def __init__(self, max_size: int = MAX_STORED_RESPONSES, db_path: Optional[str] = None,
-                 max_identities: Optional[int] = None):
+                 max_identities: Optional[int] = None, drain_gate: Optional[Any] = None):
         self._lock = threading.RLock()
         self._max_size = max_size
         self._max_identities = max_identities
+        self._drain_gate = drain_gate
         if db_path is None:
             db_path = ":memory:"
             with suppress(Exception):
@@ -107,6 +108,8 @@ class ResponseStore:
         through here: ``put`` serialises the whole chained conversation_history and commits, which on
         the loop stalled every other request for as long as it took (#142641). Awaited, so a handler
         still sees its own write before it answers: a response id it returns is readable at once."""
+        if self._drain_gate is not None:
+            return await self._drain_gate.to_thread(self.atomically, fn, *args, **kwargs)
         from gateway.platforms.api_server_drain import to_thread  # counted: disconnect closes after it (#165801)
         return await to_thread(self.atomically, fn, *args, **kwargs)
 

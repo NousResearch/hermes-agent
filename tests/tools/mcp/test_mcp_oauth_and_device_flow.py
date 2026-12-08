@@ -274,6 +274,7 @@ class _MovingAuthServer:
         self.current: str | None = "https://as1.example.com"
         self.serve_metadata = True
         self.issuer_path = ""  # appended to the metadata issuer: a path-scoped issuer
+        self.issued_by_origin = False  # a path-scoped server whose metadata names its origin as the issuer
         self.token_posts: list[tuple[str, str, bool]] = []
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
                                HTTPError=httpx2.HTTPError, Request=httpx2.Request,
@@ -301,7 +302,7 @@ class _MovingAuthServer:
             tail = url.path.partition("/.well-known/oauth-authorization-server")[2]  # a path-scoped server
             server = f"{origin}{tail}"
             return response(200, json={
-                "issuer": f"{server}{self.issuer_path}", "authorization_endpoint": f"{server}/authorize",
+                "issuer": origin if self.issued_by_origin else f"{server}{self.issuer_path}", "authorization_endpoint": f"{server}/authorize",
                 "token_endpoint": f"{server}/token", "device_authorization_endpoint": f"{server}/device",
                 "registration_endpoint": f"{server}/register", "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"]})
@@ -325,11 +326,11 @@ class _MovingAuthServer:
         from urllib.parse import unquote
         return (unquote(b64decode(header[6:]).decode().partition(":")[2]),)
 
-    def provider(self):
+    def provider(self, **oauth_extra):
         from mcp.shared.auth import AuthorizationCodeResult
         from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, build_provider_kwargs
 
-        oauth = {"client_id": "configured", "client_secret": self.SECRET}
+        oauth = {"client_id": "configured", "client_secret": self.SECRET, **oauth_extra}
         cfg, storage = prepare_oauth_config(self.name, self.MCP_URL, oauth)
         kwargs = build_provider_kwargs(cfg, storage, ssh_proxy_hint=False)
         seen: dict[str, str] = {}
@@ -356,8 +357,7 @@ class _MovingAuthServer:
     def login_wipe(self) -> None:  # what `hermes mcp login` clears before its flow
         HermesTokenStorage(self.name).remove(keep_metadata=True)
 
-    def device_login(self) -> None:  # `hermes mcp login --flow device`
-        self.login_wipe()
+    def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
         asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.SECRET}))
 
     def forget_binding_as_before_the_fix(self, *, connected_since: bool = True) -> None:
@@ -532,6 +532,55 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
     srv.current = as2
     srv.connect()
     assert srv.token_posts[-1] == (as2, "configured", True)
+
+def test_configured_client_device_login_after_a_move_survives_the_login_probe(hermes_home, monkeypatch) -> None:
+    """`hermes mcp login --flow device` probes the server right after login_device. A client the device
+    login registered at the new server must survive that probe's provider build, and a root issuer that
+    PRM lists with its trailing slash is the server bound without it (the SDK's ``issuers_match``)."""
+    as1, as2, origin = "https://as1.example.com", "https://as2.example.com", "https://mcp.example.com"
+    for name, sign_in in (("probe_device_before_the_fix", "device_login"), ("probe_browser_before_the_fix", "connect")):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        getattr(srv, sign_in)()
+        srv.forget_binding_as_before_the_fix()
+        srv.current = as2
+        srv.device_login()
+        srv.connect(srv.provider(flow="device"))  # no sign-in left to do: a device provider can't start one
+        assert srv.secret_posts_outside(as1) == [], name
+
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="device_prm_root_slash")
+    srv.current = None
+    srv.device_login()
+    srv.current = f"{origin}/"  # the server starts publishing PRM that names itself, slash kept as listed
+    srv.device_login()
+    assert srv.token_posts[-1] == (origin, "configured", True)
+
+    # Recorded evidence in another shape than the SDK compares (a path-scoped issuer on a server without
+    # PRM, or a path-scoped server whose metadata its origin issues) refuses the client while the server
+    # points elsewhere, and still settles once it points back.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="device_before_the_fix_reconnected_while_moved")
+    srv.current, srv.issuer_path = None, "/oauth"
+    srv.device_login()
+    srv.forget_binding_as_before_the_fix()
+    srv.current, srv.issuer_path = as2, ""
+    srv.connect()
+    srv.current, srv.issuer_path = None, "/oauth"
+    srv.device_login()
+    assert srv.secret_posts_outside(origin) == []
+    assert srv.token_posts[-1] == (origin, "configured", True)
+
+    tenant = f"{as1}/tenant"
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="origin_issued_tenant_reconnected_while_moved")
+    srv.current, srv.issued_by_origin = tenant, True
+    srv.connect()
+    srv.forget_binding_as_before_the_fix()
+    srv.current, srv.issued_by_origin = as2, False
+    srv.connect()
+    srv.current, srv.issued_by_origin = tenant, True
+    srv.login_wipe()
+    srv.connect()
+    assert srv.secret_posts_outside(tenant) == []
+    assert srv.token_posts[-1] == (tenant, "configured", True)
+
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")

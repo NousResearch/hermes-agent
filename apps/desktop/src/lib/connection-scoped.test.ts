@@ -9,12 +9,14 @@ const remote = (profile: string, baseUrl = 'https://gw.example:8443') => ({
   profile
 })
 
-/** An SSH/URL connection: the baseUrl is the loopback tunnel it dialed through. */
-const tunneled = (connectionId: string, port: number, profile = 'default') => ({
+/** An SSH connection: the baseUrl is the loopback tunnel it dialed through this launch. */
+const ssh = (connectionId: string, port: number, remoteHost = 'me@pro', profile = 'default') => ({
   baseUrl: `http://127.0.0.1:${port}`,
   connectionId,
   mode: 'remote' as const,
-  profile
+  profile,
+  remoteHost,
+  remoteKind: 'ssh' as const
 })
 
 describe('connectionScopeSuffix', () => {
@@ -44,21 +46,23 @@ describe('connectionScopeSuffix', () => {
   })
 })
 
-describe('connectionScopeSuffix keys on the registry id, not the tunneled baseUrl', () => {
-  it('survives the fresh loopback port every launch hands an SSH connection', () => {
-    expect(connectionScopeSuffix(tunneled('mini', 57535))).toBe(`.remote.mini.default`)
-    expect(connectionScopeSuffix(tunneled('mini', 52940))).toBe(connectionScopeSuffix(tunneled('mini', 57535)))
-    expect(connectionScopeSuffix(tunneled('mini', 52940), false)).toBe(`.remote.mini`)
+describe('connectionScopeSuffix for an SSH connection', () => {
+  it('survives the fresh loopback port every launch hands the tunnel', () => {
+    expect(connectionScopeSuffix(ssh('pro-1', 52940), false)).toBe(connectionScopeSuffix(ssh('pro-1', 57535), false))
+    expect(connectionScopeSuffix(ssh('pro-1', 52940))).toBe(connectionScopeSuffix(ssh('pro-1', 57535)))
   })
 
-  it('still keeps two registry connections apart', () => {
-    expect(connectionScopeSuffix(tunneled('mini', 57535), false)).not.toBe(
-      connectionScopeSuffix(tunneled('192-168-31-91', 57535), false)
+  it('moves when the connection is re-pointed at another host, or is another connection', () => {
+    const scope = connectionScopeSuffix(ssh('pro-1', 57535), false)
+
+    expect(connectionScopeSuffix(ssh('pro-1', 57535, 'me@studio'), false)).not.toBe(scope)
+    expect(connectionScopeSuffix(ssh('pro-2', 57535), false)).not.toBe(scope)
+  })
+
+  it('leaves a URL connection keyed on its address', () => {
+    expect(connectionScopeSuffix({ ...remote('default'), connectionId: 'gw', remoteKind: 'url' }, false)).toBe(
+      `.remote.${encodeURIComponent('https://gw.example:8443')}`
     )
-  })
-
-  it('falls back to the baseUrl when the descriptor names no registry id', () => {
-    expect(connectionScopeSuffix(remote('default'), false)).toBe(`.remote.${encodeURIComponent('https://gw.example:8443')}`)
   })
 })
 
@@ -77,20 +81,20 @@ describe('connection-scoped storage across relaunches', () => {
   beforeEach(() => window.localStorage.clear())
 
   it("keeps an SSH connection's pin order when its tunnel comes up on a new port", async () => {
-    const before = await relaunch({ ...tunneled('pro-1', 37037), remoteKind: 'ssh' })
+    const before = await relaunch(ssh('pro-1', 37037))
     before.set(['b', 'a'])
 
-    const after = await relaunch({ ...tunneled('pro-1', 40115), remoteKind: 'ssh' })
+    const after = await relaunch(ssh('pro-1', 40115))
 
     expect(after.get()).toEqual(['b', 'a'])
   })
 
-  it('still reads what a URL connection saved under its address before scopes moved to the id', async () => {
-    const address = 'https://gw.example:8443'
-    window.localStorage.setItem(`hermes.desktop.pinnedSessions.remote.${encodeURIComponent(address)}`, '["x","y"]')
+  it('does not hand that order to the connection once it points at another host', async () => {
+    const before = await relaunch(ssh('pro-1', 37037))
+    before.set(['b', 'a'])
 
-    const pins = await relaunch({ baseUrl: address, connectionId: 'gw', mode: 'remote', profile: 'default' })
+    const after = await relaunch(ssh('pro-1', 40115, 'me@studio'))
 
-    expect(pins.get()).toEqual(['x', 'y'])
+    expect(after.get()).toEqual([])
   })
 })

@@ -64,33 +64,48 @@ function edgeOfChat(node: LayoutNode, paneId: string): 'center' | null | SplitDi
   return page < chat ? (row ? 'left' : 'top') : row ? 'right' : 'bottom'
 }
 
-/** Open a page tile for a route, docked on `dir` (default right). An already-open
- *  tile asked for ANOTHER edge moves there, as an open session tile does: the
- *  rail's "Open in split → Right" on a page docked left used to do nothing. The
- *  edge it is on is read from the live tree, since a drag moves it without telling
- *  the tile; the chosen edge is saved as the dock hint a layout reset re-docks by. */
+const paneOf = (path: string) => `${ROUTE_TILE_PREFIX}:${path}`
+
+/** The side of the chat a tile is on: the live tree first (a drag moves it without
+ *  telling the tile), else its dock hint (not adopted yet). */
+function sideOf(tree: LayoutNode | null, tile: RouteTile) {
+  return (tree ? edgeOfChat(tree, paneOf(tile.path)) : null) ?? tile.dir ?? 'right'
+}
+
+/** Open a page tile for a route, docked on `dir` (default right). Each side of the
+ *  chat holds ONE page: any other page already on `dir` closes and this one takes its
+ *  place. An already-open tile asked for ANOTHER edge moves there, as an open session
+ *  tile does: the rail's "Open in split → Right" on a page docked left used to do
+ *  nothing. The chosen edge is saved as the dock hint a layout reset re-docks by. */
 export function openRouteTile(path: string, dir: SplitDir = 'right') {
   const tiles = $routeTiles.get()
   const open = tiles.find(t => t.path === path)
+  const tree = $layoutTree.get()
+  const at = open ? sideOf(tree, open) : null
+  // Session tiles are not pages: only route tiles count toward the side's one page.
+  const kept = tiles.filter(t => t.path === path || sideOf(tree, t) !== dir)
 
   if (!open) {
-    saveTiles([...tiles, { dir, path }])
+    saveTiles([...kept, { dir, path }])
 
     return
   }
 
-  const paneId = `${ROUTE_TILE_PREFIX}:${path}`
-  const tree = $layoutTree.get()
-  const workspace = tree ? findGroupOfPane(tree, 'workspace') : null
-  const at = tree ? edgeOfChat(tree, paneId) : null
+  if (kept.length !== tiles.length) {
+    saveTiles(kept)
+  }
 
-  // pane-mirror docks only on first adoption, so the move is the tree pane's own.
-  if (workspace && (at ?? open.dir ?? 'right') !== dir) {
-    moveTreePane(paneId, { before: null, groupId: workspace.id, pos: dir })
+  // Re-read: closing the occupant reshapes the tree. pane-mirror docks only on first
+  // adoption, so the move is the tree pane's own.
+  const live = $layoutTree.get()
+  const workspace = live ? findGroupOfPane(live, 'workspace') : null
+
+  if (workspace && at !== dir) {
+    moveTreePane(paneOf(path), { before: null, groupId: workspace.id, pos: dir })
   }
 
   if ((open.dir ?? 'right') !== dir) {
-    saveTiles(tiles.map(t => (t.path === path ? { ...t, dir } : t)))
+    saveTiles(kept.map(t => (t.path === path ? { ...t, dir } : t)))
   }
 }
 

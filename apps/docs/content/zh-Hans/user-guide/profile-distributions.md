@@ -2,7 +2,7 @@
 sidebar_position: 3
 ---
 
-# 智能体分发：共享完整智能体 {#profile-分发共享完整-agent}
+# 智能体分发：共享完整智能体 [#profile-分发共享完整-agent]
 
 **智能体分发**将一个完整的 Hermes agent——个性、技能、cron 任务、MCP 连接、配置——打包为一个 git 仓库。任何有权访问该仓库的人都可以用一条命令安装整个 agent，就地更新，并保持自己的记忆、会话和 API 密钥不受影响。
 
@@ -77,7 +77,7 @@ hermes profile install github.com/you/my-research-agent --alias
 
 ## 作者篇：发布分发
 
-### 第一步——从一个可用的智能体开始 {#第一步从一个可用的-profile-开始}
+### 第一步——从一个可用的智能体开始 [#第一步从一个可用的-profile-开始]
 
 像构建其他智能体一样构建并打磨 agent：
 
@@ -232,7 +232,7 @@ hermes profile install git@github.com:your-org/internal-bot.git
 hermes profile install ~/my-profile-in-progress/
 ```
 
-### 覆盖智能体名称 {#覆盖-profile-名称}
+### 覆盖智能体名称 [#覆盖-profile-名称]
 
 两个用户希望以不同的智能体名称使用同一个分发：
 

@@ -167,7 +167,7 @@ def sync_turn(self, user_content, assistant_content):
     self._sync_thread.start()
 ```
 
-## 智能体隔离 {#profile-隔离}
+## 智能体隔离 [#profile-隔离]
 
 所有存储路径**必须**使用 `initialize()` 中的 `hermes_home` kwarg，而不是硬编码的 `~/.hermes`：
 

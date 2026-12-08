@@ -170,7 +170,7 @@ docker run -it --rm \
 切勿同时对同一数据目录运行两个 Hermes **gateway** 容器——会话文件和记忆存储不支持并发写入。
 :::
 
-## 多智能体支持 {#多-profile-支持}
+## 多智能体支持 [#多-profile-支持]
 
 Hermes 支持[多个智能体](../reference/profile-commands.md)——各自独立的 `~/.hermes/` 子目录，可从单个安装运行（不同的 SOUL、skills、memory、sessions、credentials）。**在官方 Docker 镜像内，s6 监管树把每个智能体当作一等受监管服务**，因此推荐部署方式是：**一个容器承载多个智能体**。
 

@@ -25,7 +25,7 @@ Both directions re-anchor stale ``website/…`` script paths that moved to
 
 The converter is idempotent (normalized text passes through unchanged) and
 never invents identifiers: a malformed anchor (``{#}``, ``{#with space}``,
-``{#中文}``) is returned in ``flagged`` for a human decision, never rewritten.
+``{#a.b}``) is returned in ``flagged`` for a human decision, never rewritten.
 
 Usage:
     python3 apps/docs/scripts/normalize_content_syntax.py [--check] [path ...]
@@ -60,7 +60,9 @@ _ADMON_RE = re.compile(r"^(?P<indent>\s*):::(?P<kind>[A-Za-z][A-Za-z0-9_-]*)(?P<
 _HEADING_RE = re.compile(r"^(?P<marks>#{1,6}\s+)(?P<text>.+)$")
 # A Docusaurus heading anchor, only at the very end of the line.
 _ANCHOR_TAIL_RE = re.compile(r"\{#(?P<id>[^}]*)\}\s*$")
-_ANCHOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# Letters and digits of any script: upstream keeps renamed Chinese headings reachable
+# with explicit ids such as ``{#什么是-profile}``.
+_ANCHOR_ID_RE = re.compile(r"^[\w-]+$")
 _MDX_COMMENT_RE = re.compile(r"^\s*\{/\*?(?P<body>.*?)\*/\}\s*$")
 _HTML_COMMENT_RE = re.compile(r"<!--\s*(?P<body>.*?)\s*-->")
 

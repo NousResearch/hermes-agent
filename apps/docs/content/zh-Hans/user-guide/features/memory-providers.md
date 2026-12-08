@@ -157,7 +157,7 @@ Honcho 将对话建模为 peer 之间的消息交换——每个 Hermes 智能�
 | **AI peer**（`aiPeer`） | 每个 Hermes 智能体一个。host key `hermes` → 默认；其他智能体使用 `hermes.<profile>`。 |
 | **Observation** | 每个 peer 的开关，控制 Honcho 从哪些消息中建模。`directional`（默认，全部开启）或 `unified`（单一观察者池）。 |
 
-### 新建智能体，创建新 Honcho peer {#新建-profile创建新-honcho-peer}
+### 新建智能体，创建新 Honcho peer [#新建-profile创建新-honcho-peer]
 
 ```bash
 hermes profile create coder --clone
@@ -165,7 +165,7 @@ hermes profile create coder --clone
 
 `--clone` 在 `honcho.json` 中创建一个 `hermes.coder` host 块，包含 `aiPeer: "coder"`、共享的 `workspace`、继承的 `peerName`、`recallMode`、`writeFrequency`、`observation` 等。AI peer 会在 Honcho 中提前创建，确保在第一条消息之前就已存在。
 
-### 为现有智能体补充 Honcho peer {#为现有-profile-补充-honcho-peer}
+### 为现有智能体补充 Honcho peer [#为现有-profile-补充-honcho-peer]
 
 ```bash
 hermes honcho sync
@@ -173,7 +173,7 @@ hermes honcho sync
 
 扫描所有 Hermes 智能体，为没有 host 块的智能体创建 host 块，从默认 `hermes` 块继承设置，并提前创建新的 AI peer。幂等操作——跳过已有 host 块的智能体。
 
-### 每个智能体的 observation 配置 {#每个-profile-的-observation-配置}
+### 每个智能体的 observation 配置 [#每个-profile-的-observation-配置]
 
 每个 host 块可以独立覆盖 observation 配置。示例：一个以代码为中心的智能体，AI peer 观察用户但不自我建模：
 
@@ -537,7 +537,7 @@ Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https:/
 | **ByteRover**（Hermes Labs，不提供支持） | 本地/云端 | 免费/付费 | 3 | `hermes plugins install byterover` + `brv` CLI | 预压缩提取 |
 | **RetainDB**（Hermes Labs，不提供支持） | 云端 | 付费 | 10 | `hermes plugins install retaindb` | 增量压缩 |
 
-## 智能体隔离 {#profile-隔离}
+## 智能体隔离 [#profile-隔离]
 
 每个提供者的数据按 [智能体](../profiles.md) 隔离：
 

@@ -2,7 +2,7 @@
 sidebar_position: 7
 ---
 
-# 智能体命令参考 {#profile-命令参考}
+# 智能体命令参考 [#profile-命令参考]
 
 本页涵盖所有与 [Hermes 智能体](../user-guide/profiles.md) 相关的命令。通用 CLI 命令请参阅 [CLI 命令参考](./cli-commands.md)。
 

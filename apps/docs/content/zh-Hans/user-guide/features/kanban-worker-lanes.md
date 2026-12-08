@@ -81,13 +81,13 @@ kanban 内核强制要求每次运行恰好由其中一项终止。既未调用�
 
 ## 现有通道形态
 
-### Hermes 智能体通道（默认） {#hermes-profile-通道默认}
+### Hermes 智能体通道（默认） [#hermes-profile-通道默认]
 
 当前所有 kanban worker 采用的形态：assignee 是智能体名称，调度器生成 `hermes -p <profile>`，worker 会自动获得注入的 `KANBAN_GUIDANCE` 系统提示块，并使用 `kanban_*` 工具终止运行。除定义智能体外无需任何额外配置。
 
 为你的 fleet 创建智能体时，选择与你希望 orchestrator 路由到的*角色*相匹配的名称。orchestrator（如果存在）通过 `hermes profile list` 发现你的智能体名称——系统不假设固定的名单（orchestrator 侧的契约也是注入的 `KANBAN_GUIDANCE` 的一部分）。
 
-### Orchestrator 智能体通道 {#orchestrator-profile-通道}
+### Orchestrator 智能体通道 [#orchestrator-profile-通道]
 
 智能体通道的特化形态：orchestrator 是一个 Hermes 智能体，其工具集包含 `kanban`，但排除了用于实现的 `terminal` / `file` / `code` / `web`。其职责是通过 `kanban_create` + `kanban_link` 将高层目标分解为子任务，然后退出。orchestrator skill 编码了反诱惑规则。
 

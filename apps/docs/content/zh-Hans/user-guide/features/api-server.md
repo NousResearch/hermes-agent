@@ -415,7 +415,7 @@ API_SERVER_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 | OpenAI Python SDK | — | `OpenAI(base_url="http://localhost:8642/v1")` |
 | curl | — | 直接 HTTP 请求 |
 
-## 使用智能体的多用户设置 {#使用-profiles-的多用户设置}
+## 使用智能体的多用户设置 [#使用-profiles-的多用户设置]
 
 要为多个用户提供各自隔离的 Hermes 实例（独立的配置、记忆、技能），请使用 [智能体](../profiles.md)：
 

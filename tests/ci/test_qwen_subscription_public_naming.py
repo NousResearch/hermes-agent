@@ -83,6 +83,10 @@ SOURCE_SURFACES: dict[str, tuple[str, ...]] = {
     "hermes_cli/auth_qwen.py": (LABEL,),
     "hermes_cli/config_defaults.py": ('"HERMES_QWEN_SUBSCRIPTION_BASE_URL"',),
     "hermes_cli/subcommands/logout.py": ('metavar="PROVIDER"',),
+    # The dashboard's connected-account card names the login's origin, not the product: the
+    # source id is what routes the card, so pinning it keeps the row from being dropped or
+    # folded into the sibling qwen-oauth card.
+    "hermes_cli/web_routers/oauth.py": ('"qwen_cli_subscription"',),
     "agent/credential_sources.py": (f"Note: {LABEL} subscription credentials still live",),
     "agent/turn_failure_copy.py": (LABEL, "hermes auth add qwen-subscription"),
     "plugins/model-providers/qwen-subscription/__init__.py": (
@@ -202,6 +206,22 @@ def test_dashboard_env_page_lists_the_subscription_base_url() -> None:
     from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
 
     assert "HERMES_QWEN_SUBSCRIPTION_BASE_URL" in OPTIONAL_ENV_VARS
+
+
+def test_pool_display_rows_name_the_pair() -> None:
+    """Every pool display row for the provider carries the tier, on the trees that have rows.
+
+    The multi-account branch adds ``_TOKENS_SINGLETON_PROVIDERS`` and ``_POOL_ROW_SYNC_DISPLAY``
+    entries whose names reach the pool's log and status lines; a tree without pool rows for this
+    provider has nothing to name, and that is asserted rather than assumed (the row list is empty).
+    """
+    src = (REPO / "agent/credential_pool.py").read_text(encoding="utf-8")
+    rows = []
+    for match in re.finditer(r'"qwen-subscription":\s*[("]', src):
+        line = src.splitlines()[src[: match.start()].count("\n")]
+        rows.append(line.strip())
+    for row in rows:
+        assert LABEL in row, f"pool display row drops the tier: {row[:120]}"
 
 
 def test_logout_accepts_the_provider_and_rejects_an_unknown_one() -> None:

@@ -1008,8 +1008,8 @@ def _translate_docker_container_media_path(
     matched = [(host_root, container_root, len(prefix)) for host_root, container_root in mounts
                for prefix in (container_root.as_posix().rstrip("/") or "/",)
                if candidate_posix == prefix or candidate_posix.startswith(prefix + "/")]
-    if not matched:
-        _warn_unresolved_docker_media(candidate, session_key, "no mounted prefix matches", quiet)
+    if not matched:  # a host file outside the container roots is a host path the caller resolves, not a failed translation
+        _warn_unresolved_docker_media(candidate, session_key, "no mounted prefix matches", quiet or (_existing_regular_file(candidate_posix) and not candidate_posix.startswith(("/workspace/", "/root/"))))
         return None
     for host_root, container_root, _score in sorted(matched, key=lambda m: -m[2]):
         translated = _resolve_path(host_root / candidate.relative_to(container_root), strict=True)

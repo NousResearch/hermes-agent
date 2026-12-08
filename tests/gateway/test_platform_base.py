@@ -1761,6 +1761,75 @@ class TestDockerProfileSandboxMediaTranslation:
         )
 
 
+@pytest.mark.platforms("linux", "macos")
+class TestDockerMediaWarningOnHostPaths:
+    """Under a Docker terminal a MEDIA tag can still name a host path. The translation
+    warning is for container paths that failed; a host path the host lookup delivers
+    is not one. (Windows is excluded: a drive-letter path never reaches the translator.)"""
+
+    SESSION_KEY = "agent:main:telegram:dm:123456"
+
+    def _enable_docker(self, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
+
+    def test_existing_host_path_delivers_without_the_docker_warning(self, monkeypatch, tmp_path, caplog):
+        """A MEDIA tag may name a host path (a bind-mount source the operator knows). No
+        container mount covers it, the host lookup finds it, and it is delivered, so the
+        "did not resolve to a host sandbox file" warning must not fire for it."""
+        import logging
+
+        self._enable_docker(monkeypatch)
+        produced = tmp_path / "outbox" / "report.txt"
+        produced.parent.mkdir()
+        produced.write_text("hi")
+        with caplog.at_level(logging.WARNING, logger="gateway.platforms.base"):
+            resolved = BasePlatformAdapter.validate_media_delivery_path(
+                str(produced), session_key=self.SESSION_KEY
+            )
+
+        assert resolved == str(produced.resolve())
+        assert not any("did not resolve" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize("container_path", ["/workspace/chart.png", "/root/chart.png"])
+    def test_container_path_that_exists_on_the_host_still_warns(self, container_path, monkeypatch, tmp_path, caplog):
+        """Without a persistent sandbox no synthetic /workspace mount exists, so /workspace/...
+        matches no prefix. If the host happens to hold that path, the host lookup would send the
+        host's file: the warning must still say the container path never translated."""
+        import json
+        import logging
+
+        from gateway.platforms import base
+
+        self._enable_docker(monkeypatch)
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{tmp_path}:/data"]))
+        monkeypatch.setattr(base, "_existing_regular_file", lambda raw: raw == container_path)
+        with caplog.at_level(logging.WARNING, logger="gateway.platforms.base"):
+            BasePlatformAdapter.validate_media_delivery_path(container_path, session_key=self.SESSION_KEY)
+
+        assert any(
+            "did not resolve" in r.message and "no mounted prefix matches" in r.message
+            for r in caplog.records
+        )
+
+    def test_missing_host_path_still_warns(self, monkeypatch, tmp_path, caplog):
+        """A host path that exists nowhere is still a miss, and still names the cause."""
+        import logging
+
+        self._enable_docker(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="gateway.platforms.base"):
+            resolved = BasePlatformAdapter.validate_media_delivery_path(
+                str(tmp_path / "outbox" / "ghost.txt"), session_key=self.SESSION_KEY
+            )
+
+        assert resolved is None
+        assert any(
+            "did not resolve" in r.message and "no mounted prefix matches" in r.message
+            for r in caplog.records
+        )
+
+
 class _LockGovernanceProbeAdapter(BasePlatformAdapter):
     """Minimal concrete adapter for platform-lock takeover governance tests."""
 

@@ -57,3 +57,40 @@ def test_a_manager_parked_past_the_retry_horizon_is_not_handed_to_a_reused_id(mo
     monkeypatch.setattr(time, "time", lambda: later)
     assert registry.checkout("user-42") is None
     assert swept.shut_down
+
+
+def test_a_manager_checked_in_after_close_is_shut_down_not_parked(monkeypatch):
+    """A turn that ends after adapter disconnect sealed the registry has no later close to drain it (#165801)."""
+    registry = ApiServerMemorySessions(max_size=8, idle_ttl_secs=3600.0)
+    monkeypatch.setattr(ApiServerMemorySessions, "_owner_home", staticmethod(lambda: ("home-a", None)))
+    registry.close_all()
+    late = _Manager()
+    registry.checkin(_agent(late))
+    assert late.shut_down and registry.parked() == {}
+
+
+def test_close_all_waits_for_an_eviction_still_draining(monkeypatch):
+    """``close_all`` returns only after an eviction thread started before it has shut its manager down (#165801)."""
+    import threading
+    registry = ApiServerMemorySessions(max_size=8, idle_ttl_secs=3600.0)
+    monkeypatch.setattr(ApiServerMemorySessions, "_owner_home", staticmethod(lambda: ("home-a", None)))
+    draining, release = threading.Event(), threading.Event()
+
+    class _Draining(_Manager):
+        def flush_pending(self, timeout=None):
+            draining.set()
+            release.wait(10)
+            return True
+
+    class _Parked(_Manager):
+        def shutdown_all(self):  # close_all shuts parked managers down before it waits on evictions
+            super().shutdown_all()
+            release.set()
+
+    evicted = _Draining()
+    registry.checkin(_agent(evicted, "sess-1"))
+    registry.checkin(_agent(_Manager(), "sess-1"))  # displaces ``evicted`` onto an eviction thread
+    assert draining.wait(10)
+    registry.checkin(_agent(_Parked(), "sess-2"))
+    registry.close_all()
+    assert evicted.shut_down, "close_all returned while an eviction was still draining"

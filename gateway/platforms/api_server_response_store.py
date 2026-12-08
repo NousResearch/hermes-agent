@@ -1,6 +1,5 @@
 """SQLite-backed store for Responses API state (``previous_response_id`` chaining, named conversations)."""
 
-import asyncio
 import functools
 import json
 import logging
@@ -108,7 +107,8 @@ class ResponseStore:
         through here: ``put`` serialises the whole chained conversation_history and commits, which on
         the loop stalled every other request for as long as it took (#142641). Awaited, so a handler
         still sees its own write before it answers: a response id it returns is readable at once."""
-        return await asyncio.to_thread(self.atomically, fn, *args, **kwargs)
+        from gateway.platforms.api_server_drain import to_thread  # counted: disconnect closes after it (#165801)
+        return await to_thread(self.atomically, fn, *args, **kwargs)
 
     def _tighten_file_permissions(self) -> None:
         """Force owner-only permissions on the DB and SQLite sidecars."""

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,8 @@ import { en } from '@/i18n/en'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
+import { AppContextMenu } from '../../context-menu/app-context-menu'
+import { $contextMenu } from '../../context-menu/store'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
@@ -102,7 +104,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
   }
 })
 
-it('right-clicking a rail destination opens no menu', () => {
+it('right-clicking a rail destination opens no menu, not even the app-wide one', () => {
   const dispose = registry.register({
     area: SIDEBAR_NAV_AREA,
     id: 'plain:page',
@@ -110,24 +112,37 @@ it('right-clicking a rail destination opens no menu', () => {
     data: { label: 'Plain', path: '/plain' }
   })
 
+  const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
+  const previousBridge = desktopWindow.hermesDesktop
+
+  desktopWindow.hermesDesktop = {
+    openExternal: vi.fn().mockResolvedValue(undefined),
+    writeClipboard: vi.fn().mockResolvedValue(true)
+  } as unknown as Window['hermesDesktop']
+
   try {
     render(
       <MemoryRouter>
         <RootTooltipProvider>
+          <AppContextMenu />
           <SimplifiedGlobalNav onNavigate={vi.fn()} />
         </RootTooltipProvider>
       </MemoryRouter>
     )
 
-    for (const name of ['Plain', en.simplifiedAgents.library]) {
-      fireEvent.contextMenu(screen.getByRole('button', { name }))
+    for (const name of ['Plain', en.simplifiedAgents.library, en.simplifiedAgents.chats]) {
+      const event = createEvent.contextMenu(screen.getByRole('button', { name }))
+
+      fireEvent(screen.getByRole('button', { name }), event)
+      expect(event.defaultPrevented).toBe(true)
     }
 
+    expect($contextMenu.get()).toBeNull()
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: en.sidebar.row.openInSplit })).toBeNull()
   } finally {
     cleanup()
     dispose()
+    desktopWindow.hermesDesktop = previousBridge
   }
 })
 

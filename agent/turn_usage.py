@@ -140,6 +140,12 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _note_fork_usage(agent: Any, usage_dict: dict) -> None:
+    """A forked subagent records its first call's cache read (how much of the parent's prefix was served)."""
+    if (fork := getattr(agent, "_delegate_fork", None)) is not None:
+        fork.note_usage(usage_dict)
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -195,8 +201,7 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
-    if (fork := getattr(agent, "_delegate_fork", None)) is not None:  # a forked subagent's first-call cache read
-        fork.note_usage(usage_dict)
+    _note_fork_usage(agent, usage_dict)
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.
     _completed_compaction_pending = bool(

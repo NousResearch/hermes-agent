@@ -37,6 +37,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.fork import plan_fork
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -384,7 +385,6 @@ def _build_child_agent(
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
     }
     if fork:  # after the route, resume spec and compressor exist: the fork pins over them
-        from agent.subagents.fork import plan_fork
         # A fork on the parent's route keeps the parent's system prompt, which already holds the project context
         # files: its instructions (moved into the task message) leave them out.
         plan_fork(child, parent_agent, _build_child_system_prompt(

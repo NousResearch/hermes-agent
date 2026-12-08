@@ -1169,6 +1169,35 @@ It picks `no_agent=True` automatically when the message content is fully determi
 
 See the [Script-Only Cron Jobs guide](../../guides/cron-script-only.md) for worked examples.
 
+## Adaptive monitor polling
+
+A monitor job checks a source via `--monitor-script` or `--monitor-url`. The first
+observation and later changes wake the agent. To poll less often when the source
+stays stable, set a cap in minutes on a recurring monitor job.
+
+```bash
+hermes cron create "every 5m" "Summarize changes" \
+  --monitor-script check.py --monitor-backoff-max-minutes 60
+```
+
+Each unchanged scheduled observation doubles the polling interval from the
+authored cadence, up to the cap. With a five-minute schedule the intervals grow
+to 10, 20, 40, and 60 minutes. The cap must be a positive integer at least as
+large as the authored cadence. Hermes measures a cron expression's cadence from
+its upcoming occurrences.
+
+A hold skips authored occurrences before its deadline without recording a run
+or consuming a repeat. Polling resumes on the first authored occurrence at or
+after the deadline. The deadline is capped at midnight in the job's timezone
+or, by default, the owning profile's timezone. A new local day starts the ladder
+over. Changed output and source errors also reset it. Manual runs bypass the
+hold and keep the scheduled slot.
+
+Use `hermes cron list` to see the cap, polling interval, and stored hold
+deadline, or inspect `monitor_state` through the cronjob tool. To disable
+backoff, pass `--monitor-backoff-max-minutes ""` to `hermes cron edit`, or set
+`monitor_backoff_max_minutes` to `null` in the cronjob tool or dashboard API.
+
 ## Chaining jobs with `context_from`
 
 Cron jobs run in isolated sessions with no memory of previous runs. But sometimes one job's output is exactly what the next job needs. The `context_from` parameter wires that connection automatically — Job B's prompt gets Job A's most recent output prepended as context at runtime.

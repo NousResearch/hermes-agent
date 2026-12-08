@@ -216,34 +216,47 @@ class CronScheduler(ABC):
         ``occurrence``: the slot an external caller says this fire is for (NAS ``fire_at``), so a
         redelivery of a slot a run already took is refused (``redelivered_occurrence_taken``)."""
         from cron.executions import create_execution, finish_execution, set_execution_occurrence
-        from cron.jobs import claim_job_for_fire
+        from cron.jobs import claim_job_for_fire, get_job
+        from cron.monitor_backoff import enabled as adaptive_monitor
         from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
         from hermes_constants import get_hermes_home
 
         if run_elsewhere_for_home(get_hermes_home()) is not None:
             return None
 
-        execution = create_execution(job_id, source=self.name)
-        claim_kwargs = {"return_job": True}
-        if force:
-            claim_kwargs["force"] = True
-        if manual:
-            claim_kwargs["manual"] = True
-        if occurrence:
-            claim_kwargs["occurrence"] = occurrence
+        execution: dict | None = None
+
+        def prepare(instant: str | None) -> None:
+            nonlocal execution
+            execution = create_execution(job_id, source=self.name, scheduled_instant=instant)
+
+        prepare_execution = prepare if (
+            not (manual or force) and adaptive_monitor(get_job(job_id) or {})
+        ) else None
+        if prepare_execution is None:
+            execution = create_execution(job_id, source=self.name)
         try:
-            claimed_job = claim_job_for_fire(job_id, **claim_kwargs)
-            if isinstance(claimed_job, dict):
+            claimed_job = claim_job_for_fire(
+                job_id, return_job=True, force=force, manual=manual, occurrence=occurrence,
+                prepare_execution=prepare_execution,
+            )
+            if isinstance(claimed_job, dict) and prepare_execution is None:
+                if execution is None:
+                    raise RuntimeError("Provider claim completed without an execution receipt")
                 set_execution_occurrence(execution["id"], claimed_job.get("_scheduled_instant"))
         except BaseException as exc:
-            finish_execution(
-                execution["id"], success=False,
-                error=f"Fire claim failed before dispatch: {type(exc).__name__}: {exc}",
-            )
+            if execution is not None:
+                finish_execution(
+                    execution["id"], success=False,
+                    error=f"Fire claim failed before dispatch: {type(exc).__name__}: {exc}",
+                )
             raise
         if not isinstance(claimed_job, dict):
-            finish_execution(execution["id"], success=False, error="Fire claim was not acquired")
+            if execution is not None:
+                finish_execution(execution["id"], success=False, error="Fire claim was not acquired")
             return None
+        if execution is None:
+            raise RuntimeError("Adaptive monitor claim completed without an execution receipt")
         claimed_job["execution_id"] = execution["id"]
         return claimed_job
 

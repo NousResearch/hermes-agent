@@ -527,7 +527,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
-from cron import job_args as _job_args, store_health
+from cron import job_args as _job_args, monitor_backoff, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -4070,9 +4070,39 @@ def _sweep_mcp_orphans() -> None:
         logger.debug("Post-tick MCP orphan cleanup failed: %s", _e)
 
 
+def _process_adaptive_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
+    """Record a receipt only after checking the current hold under the fire fence."""
+    execution = None
+
+    def prepare(instant):
+        nonlocal execution
+        execution = create_execution(job["id"], source="builtin", scheduled_instant=instant)
+
+    try:
+        claimed = claim_job_for_fire(
+            job["id"], return_job=True, occurrence=job.get("_scheduled_instant"),
+            prepare_execution=prepare)
+        if not isinstance(claimed, dict):
+            return False
+        if execution is None:
+            raise RuntimeError("Adaptive monitor claim completed without an execution receipt")
+        claimed["execution_id"] = execution["id"]
+        note_cron_execution(claimed)
+    except BaseException as exc:
+        if execution is not None:
+            settle_unstarted_execution(execution["id"], job["id"], f"Fire preparation failed: {exc}")
+        if isinstance(exc, OSError):
+            store_health.note_unwritable(exc, f"skipped job '{job['id']}'", "claim", [job])
+            return False
+        raise
+    return run_one_job(claimed, adapters=adapters, loop=loop, verbose=verbose)
+
+
 def _process_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
     """Run one due job via the shared ``run_one_job`` body."""
     # Claim only when the worker actually starts, so a queued lease can't expire first.
+    if "execution_id" not in job:
+        return _process_adaptive_due_job(job, adapters, loop, verbose)
     try:
         claimed = claim_job_for_fire(job["id"], return_job=True)
     except OSError as exc:
@@ -4151,10 +4181,12 @@ def _submit_with_guard(job: dict, pool: concurrent.futures.ThreadPoolExecutor, p
     # Record the attempt before dispatch; recovery marks abandoned rows unknown (no retry).
     execution = None
     try:
-        execution = create_execution(
-            job_id, source="builtin", scheduled_instant=job.get("_scheduled_instant"))
-        dispatched_job = dict(job, execution_id=execution["id"])
-        note_cron_execution(dispatched_job)
+        dispatched_job = job
+        if not monitor_backoff.enabled(job):
+            execution = create_execution(
+                job_id, source="builtin", scheduled_instant=job.get("_scheduled_instant"))
+            dispatched_job = dict(job, execution_id=execution["id"])
+            note_cron_execution(dispatched_job)
         _ctx = contextvars.copy_context()
     except Exception as execution_err:
         # Release the claim so the next tick retries instead of wedging "already running".
@@ -4179,8 +4211,9 @@ def _submit_with_guard(job: dict, pool: concurrent.futures.ThreadPoolExecutor, p
     except Exception as submit_err:
         release_running_job(job_id, home=_claim_home, owner=registration_owner)
         _clear_run_claim_best_effort()
-        finish_execution(
-            execution["id"], success=False, error=f"Executor dispatch failed: {submit_err}")
+        if execution is not None:
+            finish_execution(
+                execution["id"], success=False, error=f"Executor dispatch failed: {submit_err}")
         if isinstance(submit_err, RuntimeError) and _interpreter_shutting_down(submit_err):
             _not_dispatched_shutdown()
         else:

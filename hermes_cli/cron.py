@@ -246,7 +246,8 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     deliver = job.get("deliver") or ["local"]
     skills = job.get("skills") or ([job["skill"]] if job.get("skill") else [])
     monitor_source = job.get("monitor_script") or job.get("monitor_url")
-    mon_state = job.get("monitor_state") or {}
+    from cron.monitor_backoff import state as monitor_state
+    mon_state = monitor_state(job)
     latest_execution = job.get("latest_execution") or {}
     optional = [
         ("Skills", ", ".join(skills) if skills else ""),
@@ -254,6 +255,9 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
         ("Monitor", f"{monitor_source} (agent runs only on output change)" if monitor_source
          else ""),
         ("Changed", mon_state.get("last_changed_at") if monitor_source else ""),
+        ("Backoff cap", f"{job['monitor_backoff_max_minutes']} min" if job.get("monitor_backoff_max_minutes") else ""),
+        ("Backoff interval", f"{mon_state['backoff_minutes']} min" if mon_state.get("backoff_minutes") else ""),
+        ("Backoff until", mon_state.get("hold_until")),
         ("Mode", color("no-agent", Colors.DIM) + " (script stdout delivered directly)"
          if job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
@@ -809,7 +813,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("wrap_response", "wrap_response"),
+                   ("monitor_backoff_max_minutes", "monitor_backoff_max_minutes"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -821,6 +826,7 @@ _JOB_DETAIL_LINES = (
     ("script", "  Script: {}"),
     ("monitor_script", "  Monitor: {} (agent runs only on output change)"),
     ("monitor_url", "  Monitor: {} (agent runs only on output change)"),
+    ("monitor_backoff_max_minutes", "  Monitor backoff cap: {} min"),
     ("no_agent", "  Mode: no-agent (script stdout delivered directly)"),
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),

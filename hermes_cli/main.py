@@ -507,11 +507,12 @@ if __name__ == "__main__" and getattr(sys.modules.get("__main__"), "__file__", N
     # override on the stripped argv, and `--profile default` would fall to the sticky profile.
     sys.modules.setdefault("hermes_cli.main", sys.modules["__main__"])
 _apply_profile_override()
-# ``-p``/active_profile re-homed the process after hermes_bootstrap ran: re-point the temp vars
-# at THIS home's scratch dir (a user-set TMPDIR is still left alone).
+if sys.argv[1:3] == ["gateway", "service-status"]:  # read-only probe: answer before any home writes
+    from hermes_cli.gateway_runtime_cli import answer_service_status_early
+    answer_service_status_early(sys.argv[1:])
+# ``-p``/active_profile re-homed the process: re-point temp vars at THIS home's scratch (a user TMPDIR stays).
 try:
     from hermes_constants import export_scratch_tmp_env as _export_scratch_tmp_env
-
     _export_scratch_tmp_env()
 except Exception:
     pass  # an unwritable home leaves the system temp dir in place; never block startup
@@ -519,7 +520,6 @@ except Exception:
 # PM runs after profile resolution but before application dependency imports.
 if sys.argv[1:2] == ["pm"]:
     from pm.cli import main as _pm_main
-
     raise SystemExit(_pm_main(sys.argv[2:]))
 
 # Windows launcher self-heal: the ``hermes`` command is a COPY of the venv console script staged into
@@ -1163,7 +1163,7 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     return last_id
 
 
-def _resolve_last_session(source: str = "cli") -> Optional[str]:
+def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
     """Look up the most recently-used session ID for a source.
 
     Scoped to the current workspace first (git repo root, else cwd) so
@@ -1429,24 +1429,19 @@ def _start_chat_background_prefetch() -> None:
 
 
 def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance."""
+    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+    its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
+    from agent.auxiliary_unavailable import no_provider_message_for_profile
+    from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
+    profile_message = no_provider_message_for_profile()
     print()
-    print(
-        "It looks like Hermes isn't configured yet -- no API keys or providers found."
-    )
+    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
     print()
-    print("  Run:  hermes setup")
-    print()
-
-    from hermes_cli.setup import (
-        is_interactive_stdin,
-        print_noninteractive_setup_guidance,
-    )
-
+    if profile_message is None:
+        print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
-        print_noninteractive_setup_guidance(
-            "No interactive TTY detected for the first-run setup prompt."
-        )
+        if profile_message is None:
+            print_noninteractive_setup_guidance("No interactive TTY detected for the first-run setup prompt.")
         sys.exit(1)
 
     try:
@@ -2611,7 +2606,7 @@ def _is_tui_chat_launch(args) -> bool:
 def _agent_subcommand_selected(args) -> bool:
     """True for ``cron run/tick``, ``gateway run``, ``curator run`` (see _AGENT_SUBCOMMANDS)."""
     _sub_attr, _sub_set = _AGENT_SUBCOMMANDS.get(args.command, (None, None))
-    return bool(_sub_attr and getattr(args, _sub_attr, None) in _sub_set)
+    return bool(_sub_attr and _sub_set is not None and getattr(args, _sub_attr, None) in _sub_set)
 
 
 def _should_background_mcp_startup(args) -> bool:

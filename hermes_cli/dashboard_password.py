@@ -231,9 +231,10 @@ def _managed_config_refusal(username: str) -> Optional[str]:
     from hermes_cli import managed_scope
     from hermes_cli.config import _expand_env_vars
     pinned = managed_scope.managed_config_keys()
-    if not pinned:
+    managed_dir = managed_scope.get_managed_dir()
+    if not pinned or managed_dir is None:
         return None
-    source = managed_scope.get_managed_dir() / "config.yaml"
+    source = managed_dir / "config.yaml"
 
     def is_pinned(key: str) -> bool:
         return any(key == item or key.startswith(item + ".") for item in pinned)
@@ -327,7 +328,7 @@ def _hermes_command(home) -> str:
     return f"hermes {profile_arg}" if profile_arg else f"HERMES_HOME={shlex.quote(str(home))} hermes"
 
 
-def _profile_scope_lines(home) -> list[str]:
+def _profile_scope_lines(home, *, command_name: str = "dashboard") -> list[str]:
     """For a named profile: which listeners read its own sign-in. Dashboard sign-in belongs to a
     listener's launch home, and ``hermes -p NAME dashboard`` / ``serve`` open the machine dashboard
     unless ``--isolated``, so a profile's credentials reach only the listeners it launches itself."""
@@ -337,24 +338,28 @@ def _profile_scope_lines(home) -> list[str]:
     if not profile_arg:
         return []
     name, own, machine = profile_arg.split()[-1], _hermes_command(home), _hermes_command(get_default_hermes_root())
+    if command_name == "webapp":
+        return [f"  This is profile '{name}''s own sign-in: a standalone gateway this profile runs by itself uses it. "
+                "A gateway serving several profiles signs in with its own home's credentials: set those with "
+                f"{machine} webapp password."]
     return [f"  This is profile '{name}''s own sign-in: {own} dashboard --isolated (or serve) and a gateway this "
             f"profile runs by itself use it. {own} dashboard without --isolated opens the machine dashboard, "
             "and a gateway serving several profiles signs in with its own home's credentials: set those with "
             f"{machine} dashboard password."]
 
 
-def _restart_lines() -> list[str]:
+def _restart_lines(*, command_name: str = "dashboard") -> list[str]:
     """Which running listeners must restart to use the new sign-in (they read it when they start)."""
     from hermes_constants import get_hermes_home
     from hermes_cli.web_server_port_holder import running_gateway
     home = get_hermes_home()
-    lines = _profile_scope_lines(home)
+    lines = _profile_scope_lines(home, command_name=command_name)
     restart = []
     gateway = running_gateway()
     if gateway is not None and Path(gateway.control_home).resolve() != Path(home).resolve():
         lines.append(f"  ⚠ The running gateway serves this profile from {gateway.control_home} and signs in with "
                      f"that home's credentials, not these: change them with "
-                     f"{_hermes_command(gateway.control_home)} dashboard password.")
+                     f"{_hermes_command(gateway.control_home)} {command_name} password.")
     elif gateway is not None:
         restart.append("  The gateway is running: restart it to use the new sign-in "
                        f"({_hermes_command(home)} gateway restart).")
@@ -365,16 +370,23 @@ def _restart_lines() -> list[str]:
         backends = []  # a failed scan only drops this hint
     if backends:
         pids = ", ".join(str(pid) for pid in backends)
-        restart.append(f"  hermes dashboard / hermes serve is running (PID {pids}): restart it to use the new sign-in.")
+        if command_name == "webapp":
+            restart.append(f"  A standalone web backend is running (PID {pids}): restart it to use the new sign-in.")
+        else:
+            restart.append(f"  hermes dashboard / hermes serve is running (PID {pids}): restart it to use the new sign-in.")
     if not restart:
-        restart.append("  A gateway or hermes dashboard / hermes serve started from now on uses it.")
+        if command_name == "webapp":
+            restart.append("  The gateway uses it on its next start (run hermes webapp --host 0.0.0.0 to expose "
+                           "the Webapp on your network, or hermes gateway restart).")
+        else:
+            restart.append("  A gateway or hermes dashboard / hermes serve started from now on uses it.")
     return lines + restart
 
 
-def cmd_dashboard_password(args) -> int:
+def cmd_dashboard_password(args, *, command_name: str = "dashboard") -> int:
     from hermes_cli.config import is_managed, managed_error
     if is_managed():
-        managed_error("set the dashboard password")
+        managed_error("set the Webapp password" if command_name == "webapp" else "set the dashboard password")
         return 1
     username = (getattr(args, "username", None) or "").strip() or _current_username() or "admin"
     if any(ch.isspace() for ch in username):
@@ -406,7 +418,8 @@ def cmd_dashboard_password(args) -> int:
         print(f"✗ config.yaml was updated{done}, but {', '.join(left)} could not be removed from {get_env_path()} "
               "and still overrides it: remove it there by hand, then restart.", file=sys.stderr)
         return 1
-    print(f"✓ Dashboard sign-in set for user '{username}' (config.yaml, dashboard.basic_auth: a password hash, "
+    surface = "Webapp" if command_name == "webapp" else "Dashboard"
+    print(f"✓ {surface} sign-in set for user '{username}' (config.yaml, dashboard.basic_auth: a password hash, "
           "never the password).")
     if created_secret:
         print("  Created a signing secret (dashboard.basic_auth.secret) so sign-ins survive a restart.")
@@ -418,9 +431,19 @@ def cmd_dashboard_password(args) -> int:
         print(f"  ⚠ {', '.join(inherited)} is set in the environment this command runs in and overrides "
               "config.yaml: a gateway or backend started from it (or from a service with the same "
               "Environment=) still signs in with that value, not the new one. Unset it there.")
-    print("  Sign-ins made with the old password end once a listener restarts with the new one. The same "
-          "sign-in works on hermes dashboard / hermes serve and on the gateway's Webapp; it is asked for on a "
-          "non-loopback address or a public URL, while a loopback-only listener opens without it.")
-    for line in _restart_lines():
+    if command_name == "webapp":
+        print("  Sign-ins made with the old password end once the gateway restarts with the new one. Sign-in is "
+              "asked for on a non-loopback address (e.g. hermes webapp --host 0.0.0.0) or webapp.public_url, "
+              "while a loopback-only Webapp opens without it.")
+    else:
+        print("  Sign-ins made with the old password end once a listener restarts with the new one. The same "
+              "sign-in works on hermes dashboard / hermes serve and on the gateway's Webapp; it is asked for on a "
+              "non-loopback address or a public URL, while a loopback-only listener opens without it.")
+    for line in _restart_lines(command_name=command_name):
         print(line)
     return 0
+
+
+def cmd_webapp_password(args) -> int:
+    """``hermes webapp password``: set or change the Webapp username and password."""
+    return cmd_dashboard_password(args, command_name="webapp")

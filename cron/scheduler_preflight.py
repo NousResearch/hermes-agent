@@ -557,7 +557,7 @@ def _empty_requested_mcp_toolsets(job: dict, cfg: dict) -> Optional[str]:
         return None
     from tools.toolsets import enabled_mcp_server_names
     from tools.toolsets import resolve_toolset
-    from tools.mcp.discovery import mcp_server_reconnecting
+    from tools.mcp.manager import mcp_server_reconnecting
     missing = [name for name in requested
                if name in enabled_mcp_server_names(cfg) and not resolve_toolset(name)]
     # A server that worked in this process and is parked/self-probing after a network blip

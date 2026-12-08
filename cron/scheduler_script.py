@@ -463,12 +463,12 @@ def _run_job_script(
         return False, refusal
     path, err = _resolve_script_path(script_path)
     if path is None:
-        return False, err
+        return False, err or "invalid script path"
     script_timeout = _get_script_timeout()
     try:
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
-            return False, err
+            return False, err or "invalid script command"
         from terminal_backends.local import build_subprocess_env
         # Lossy decode only: keep the platform-default (locale) encoding — gating ``encoding=``
         # to win32 was deliberate (#66566: unconditional UTF-8 leaked into POSIX) — but
@@ -557,14 +557,13 @@ def _run_job_script(
 
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
     """Start ``loop_fn`` on a daemon thread inside a copy of the current context (multiplexed
-    profile ContextVars). On failure calls ``fail_log()`` inside the except (traceback intact) and
-    returns None."""
+    profile ContextVars). On failure calls ``fail_log(exc)`` and returns None."""
     thread = threading.Thread(
         target=contextvars.copy_context().run, args=(loop_fn,), name=name, daemon=True)
     try:
         thread.start()
-    except Exception:
-        fail_log()
+    except Exception as exc:  # health: allow BLE001 -- RuntimeError or MemoryError: no heartbeat, so the caller must not run; fail_log logs the traceback
+        fail_log(exc)
         return None
     return thread
 
@@ -599,8 +598,8 @@ def _run_job_script_with_claim_heartbeat(
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-script-claim-heartbeat",
-        lambda: logger.debug(
-            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=True),
+        lambda exc: logger.debug(
+            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=exc),
     )
     if heartbeat_thread is None:
         return run()

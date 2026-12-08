@@ -14,7 +14,7 @@ set -euo pipefail
 IMAGE="${1:?usage: sandbox-desktop-smoke.sh <image>}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="sbx-smoke-$$"
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f -v "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 docker run -d --name "$NAME" --memory=4g "$IMAGE" >/dev/null

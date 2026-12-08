@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (deaktiviert)"
     scope_session: "Sitzungs-Override"
     scope_global: "Globale Konfiguration"
-    status: "🧠 **Reasoning-Einstellungen**\n\n**Stärke:** `{level}`\n**Geltungsbereich:** {scope}\n**Anzeige:** {display}\n\n_Verwendung:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Reasoning-Einstellungen**\n\n**Stärke:** `{level}`\n**Geltungsbereich:** {scope}\n**Anzeige:** {display}\n\n_Verwendung:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "an ✓"
     display_off: "aus"
     display_set_on: "🧠 ✓ Reasoning-Anzeige: **AN**\nDas Modelldenken wird vor jeder Antwort auf **{platform}** angezeigt."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO-Modus für diese Sitzung **AUS** — gefährliche Befehle benötigen eine Genehmigung."
     enabled: "⚡ YOLO-Modus für diese Sitzung **AN** — alle Befehle werden automatisch genehmigt. Mit Vorsicht verwenden."
+    admin_only: "Nur Gateway-Admins können den YOLO-Modus einschalten."
+    shared_refused: "Der YOLO-Modus kann in einem geteilten Chat oder Thread nicht eingeschaltet werden — andere Mitglieder würden ihn erben. Nutze eine Direktnachricht."
   shared:
     fallback_model_suffix: " — Fallback für `{primary}`"
     session_db_unavailable: "Session-Datenbank nicht verfügbar."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ Ich konnte keine Verbindung zum KI-Modelldienst herstellen, daher wurde diese Nachricht nicht verarbeitet. Verwenden Sie /login, um sich erneut anzumelden, oder /model, um ein anderes Modell zu wählen. Falls es weiterhin fehlschlägt, führen Sie `hermes doctor` auf dem Host aus."
     cron_session_read_only: "⚠️ Dieser Chat gehört zu einer geplanten Aufgabe und führt nur diese aus, daher wurde deine Nachricht nicht ausgeführt. Starte einen neuen Chat, um sie zu senden."
     workspace_unavailable: "⚠️ Der Arbeitsordner dieses Chats existiert nicht mehr ({path}), daher wurde deine Nachricht nicht ausgeführt. Lege den Ordner neu an oder verschiebe den Chat in einen anderen (`/worktree new` in der CLI, „In Projekt verschieben“ in der Desktop-App) und sende deine Nachricht dann erneut."
+    workspace_recreated: "⚠️ Der Worktree dieses Chats war weg, daher hat Hermes unter {path} einen neuen angelegt. Nicht committete Änderungen aus dem alten sind darin nicht enthalten."
     launch_credentials_unavailable: "⚠️ Dieser Chat kann den API-Schlüssel, mit dem er gestartet wurde, nicht mehr verwenden{detail}, daher kann darin nichts mehr ausgeführt werden. Ein offener Chat wechselt nie von selbst zu einem anderen Schlüssel, deshalb scheitert /retry genauso. Starte mit /new einen neuen Chat mit deinem aktuellen Schlüssel."
   skills:
     disabled: "Der Skill **{name}** ist installiert, aber deaktiviert.\nAktivieren Sie ihn mit: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "begrenzt auf 10 Zeilen"
       effort_line: "Reasoning-Stärke:  {level}"
       display_line: "Reasoning-Anzeige: {display} ({full})"
-      usage: "Verwendung: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Verwendung: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Reasoning-Anzeige: {headline} (gespeichert)"
       display_off_note: "Hinweis: Die Reasoning-Anzeige ist AUS — führen Sie /reasoning show aus, um sie zu sehen."
-      valid_levels: "Gültige Stufen: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Gültige Stufen: {levels}"
       valid_display: "Anzeige:      show, hide"
       valid_scope: "Geltungsbereich: standardmäßig nur diese Sitzung, --global zum dauerhaften Speichern"
       effort_set: "✓ Reasoning-Stärke auf '{effort}' gesetzt {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Camofox (Anti-Detection-Firefox) ist jetzt ein Plugin: hermes plugins install camofox."
   t182: "browser_exec führt mehrere Browser-Schritte in einem Python-Aufruf aus — navigieren, auslesen und klicken in einem."
   t183: "browser.dialog_policy legt fest, wie native Seitendialoge behandelt werden: must_respond (der Agent antwortet mit browser_dialog), auto_dismiss oder auto_accept."
-  t184: "hermes mcp öffnet eine interaktive Auswahl von Nous-geprüften MCPs, die Sie mit einem Tastendruck installieren können."
-  t185: "hermes mcp catalog listet die Nous-geprüften MCP-Server auf, die mit dem Repository ausgeliefert werden."
-  t186: "hermes mcp install <name> installiert einen Katalogeintrag, fragt Zugangsdaten ab und lässt Sie wählen, welche seiner Tools aktiviert werden."
+  t184: "hermes mcp add <name> --url <url> --auth oauth verbindet einen entfernten MCP-Server und meldet Sie per OAuth an."
+  t185: "hermes mcp configure <name> öffnet eine Checkliste, in der Sie wählen, welche Tools eines Servers der Agent sieht."
+  t186: "hermes mcp test <name> verbindet sich mit einem konfigurierten MCP-Server und listet seine Tools auf, ein schneller Check nach dem Hinzufügen."
   t187: "MCP-Server werden in config.yaml konfiguriert — sowohl stdio- als auch HTTP-Transport werden unterstützt."
   t188: "Tool-Filterung pro Server: tools.include erlaubt bestimmte Tools per Whitelist, tools.exclude sperrt sie per Blacklist."
   t189: "MCP-Server erzeugen zur Laufzeit automatisch Toolsets — mit hermes tools können Sie sie pro Plattform umschalten."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "bis dahin nur kostenlose Modelle"
   then_wait_large: "Große Modelle bis dahin pausiert"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Für das Profil '{profile}' ist kein Modell-Anbieter festgelegt. Die Anbieterwahl gilt pro Profil: Führe `hermes -p {profile} model` aus oder setze model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ In den rückgängig gemachten Turns geänderte Dateien: {files}. Führe /rollback aus, um Checkpoints aufzulisten und einen wiederherzustellen."

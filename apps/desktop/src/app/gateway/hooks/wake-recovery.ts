@@ -1,14 +1,23 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
+import { decideLivenessForceClose, JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.
 const PAIRED_WAKE_COALESCE_MS = 250
 
-export type ReconnectAttemptSource = 'backoff' | 'manual' | 'wake'
+export type ReconnectAttemptSource = 'backoff' | 'manual' | 'request' | 'wake'
+
+/** A manual reconnect is the user's own open: it may re-ask a refused Cloud sign-in (main parks
+ *  every other dial behind the Sign in again prompt). */
+export function userWakeOpts(source: ReconnectAttemptSource): { wake: true } | undefined {
+  return source === 'manual' ? { wake: true } : undefined
+}
 
 export type WakeSignalSource = 'focus' | 'manual' | 'online' | 'power-resume' | 'visibility'
+
+export interface PrimaryDialOutcome {
+  readonly connected: boolean
+  readonly reauthError: unknown
+}
 
 export interface LivenessProbeToken {
   readonly routeEpoch: number
@@ -39,17 +48,75 @@ export interface WakeRecoveryOptions {
 }
 
 export interface WakeRecoveryCoordinator {
+  awaitActiveDial: () => Promise<PrimaryDialOutcome> | null
   beginReconnectAttempt: (source?: ReconnectAttemptSource) => null | ReconnectAttemptToken
   consumeForceClose: (token: LivenessProbeToken) => boolean
   dispose: () => void
   finishReconnectAttempt: (token: ReconnectAttemptToken) => ReconnectFinishAction
   isReconnecting: () => boolean
-  isRouteCurrent: (token: LivenessProbeToken) => boolean
+  isRouteCurrent: (token: { readonly routeEpoch: number }) => boolean
   noteRouteChange: () => void
   noteSocketClosed: () => void
   noteSocketOpen: () => void
   noteWakeWhileReconnecting: (source: WakeSignalSource) => boolean
   probeLiveness: () => Promise<LivenessProbeOutcome>
+  settleReconnectDial: (token: ReconnectAttemptToken, outcome: PrimaryDialOutcome) => void
+}
+
+export interface PrimaryRecoveryHandlerOptions<TGateway> {
+  gateway: TGateway
+  getReauthError: () => unknown
+  isOpen: () => boolean
+  isUnavailable: () => boolean
+  startRequestReconnect: () => void
+  wakeRecovery: Pick<WakeRecoveryCoordinator, 'awaitActiveDial' | 'isReconnecting'>
+}
+
+export function createPrimaryRecoveryHandler<TGateway>({
+  gateway,
+  getReauthError,
+  isOpen,
+  isUnavailable,
+  startRequestReconnect,
+  wakeRecovery
+}: PrimaryRecoveryHandlerOptions<TGateway>): () => Promise<{ gateway: TGateway | null; reauthError: unknown }> {
+  return async () => {
+    if (isOpen()) {
+      return { gateway, reauthError: null }
+    }
+
+    if (isUnavailable()) {
+      return { gateway: null, reauthError: null }
+    }
+
+    const reauthError = getReauthError()
+
+    if (reauthError) {
+      return { gateway: null, reauthError }
+    }
+
+    let dial = wakeRecovery.awaitActiveDial()
+
+    if (!dial) {
+      if (wakeRecovery.isReconnecting()) {
+        return { gateway: null, reauthError: null }
+      }
+
+      startRequestReconnect()
+      dial = wakeRecovery.awaitActiveDial()
+    }
+
+    if (!dial) {
+      return { gateway: null, reauthError: null }
+    }
+
+    const outcome = await dial
+
+    return {
+      gateway: outcome.connected && !isUnavailable() ? gateway : null,
+      reauthError: outcome.reauthError
+    }
+  }
 }
 
 function tokensMatch(a: LivenessProbeToken, b: LivenessProbeToken): boolean {
@@ -77,15 +144,30 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   let consumedForceCloseToken: LivenessProbeToken | null = null
 
   let activeAttempt: null | ReconnectAttemptToken = null
+  let activeDial: {
+    attemptId: number
+    promise: Promise<PrimaryDialOutcome>
+    resolve: (outcome: PrimaryDialOutcome) => void
+  } | null = null
   let nextAttemptId = 0
   let pendingWakeNudgeRouteEpoch: null | number = null
+
+  const clearActiveDial = (outcome: PrimaryDialOutcome, attemptId?: number) => {
+    if (!activeDial || (attemptId !== undefined && activeDial.attemptId !== attemptId)) {
+      return
+    }
+
+    const { resolve } = activeDial
+    activeDial = null
+    resolve(outcome)
+  }
 
   const currentToken = (): LivenessProbeToken => ({ routeEpoch, socketGeneration })
 
   const isTokenCurrent = (token: LivenessProbeToken): boolean =>
     token.socketGeneration === socketGeneration && token.routeEpoch === routeEpoch
 
-  const isRouteCurrent = (token: LivenessProbeToken): boolean => token.routeEpoch === routeEpoch
+  const isRouteCurrent = (token: { readonly routeEpoch: number }): boolean => token.routeEpoch === routeEpoch
 
   const clearReprobeTimer = () => {
     if (reprobeTimer !== null) {
@@ -256,8 +338,26 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
       startedAt: Date.now()
     }
 
+    let resolveDial!: (outcome: PrimaryDialOutcome) => void
+
+    const promise = new Promise<PrimaryDialOutcome>(resolve => {
+      resolveDial = resolve
+    })
+
+    activeDial = {
+      attemptId: activeAttempt.id,
+      promise,
+      resolve: resolveDial
+    }
+
     return activeAttempt
   }
+
+  const settleReconnectDial = (token: ReconnectAttemptToken, outcome: PrimaryDialOutcome) => {
+    clearActiveDial(outcome, token.id)
+  }
+
+  const awaitActiveDial = (): Promise<PrimaryDialOutcome> | null => activeDial?.promise ?? null
 
   // Wait out the active attempt's bounded deadline rather than superseding it: a superseded browser
   // ticket mint's late 401 navigates to login before throwing.
@@ -281,6 +381,8 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   }
 
   const finishReconnectAttempt = (token: ReconnectAttemptToken): ReconnectFinishAction => {
+    clearActiveDial({ connected: false, reauthError: null }, token.id)
+
     if (activeAttempt?.id === token.id) {
       activeAttempt = null
     }
@@ -315,6 +417,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   const noteRouteChange = () => {
     routeEpoch += 1
     pendingWakeNudgeRouteEpoch = null
+    clearActiveDial({ connected: false, reauthError: null })
     resetLivenessState()
   }
 
@@ -323,10 +426,12 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     routeEpoch += 1
     pendingWakeNudgeRouteEpoch = null
     activeAttempt = null
+    clearActiveDial({ connected: false, reauthError: null })
     resetLivenessState()
   }
 
   return {
+    awaitActiveDial,
     beginReconnectAttempt,
     consumeForceClose,
     dispose,
@@ -337,6 +442,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
     noteSocketClosed,
     noteSocketOpen,
     noteWakeWhileReconnecting,
-    probeLiveness
+    probeLiveness,
+    settleReconnectDial
   }
 }

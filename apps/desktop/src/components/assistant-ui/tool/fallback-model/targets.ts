@@ -54,6 +54,19 @@ export function toolEntryDisclosureId(
   return `tool-entry:${messageId}:${toolPartDisclosureId(part)}`
 }
 
+/**
+ * A file edit's inline diff is the deliverable the user is reviewing, not
+ * activity scaffolding. Its own namespace keeps it outside
+ * `isToolDrawerDisclosureId()`, so the next step never retracts it and a reload
+ * never drops its open state.
+ */
+export function toolDiffDisclosureId(
+  messageId: string,
+  part: Pick<ToolPart, 'toolCallId' | 'toolName' | 'args'>
+): string {
+  return `tool-diff:${messageId}:${toolPartDisclosureId(part)}`
+}
+
 export const URL_PATTERN = /https?:\/\/[^\s'"<>)\]]+/i
 
 export function findFirstUrl(...sources: unknown[]): string {

@@ -417,6 +417,63 @@ ${payload}
     expect(artifacts[0]).toMatchObject({ kind: 'file', value: '/tmp/generated/palette.icc' })
   })
 
+  it('lists the file the agent wrote, not the files it read, listed, grepped or logged to (#164214)', () => {
+    const artifacts = collectArtifactsForSession(makeSession({ id: 'working-files-session' }), [
+      {
+        content: JSON.stringify({ content: '# Notes', path: '/work/notes.md' }),
+        role: 'tool',
+        timestamp: 1_781_774_001,
+        tool_name: 'read_file'
+      },
+      {
+        content: JSON.stringify({
+          output: '/work/notes.md:3:TODO ship\n/work/data.json:1:TODO review\n/work/metrics.csv',
+          exit_code: 0
+        }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ output: '/work/data.json', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
+        content: JSON.stringify({ bytes_written: 42, files_modified: ['/work/poem.md'] }),
+        role: 'tool',
+        timestamp: 1_781_774_003,
+        tool_name: 'write_file'
+      },
+      {
+        content: [
+          'Files touched:',
+          '- /work/notes.md (read)',
+          '- [data.json](/work/data.json) (read)',
+          '- /work/scratch-run.txt (appended)',
+          'Saved your poem to /work//poem.md'
+        ].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_004
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/poem.md'])
+  })
+
+  it('does not let a creation cue on the line above index a bare path at column 0', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: ['Saved to /work/report.md', '/work/notes.md was only read'].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_001
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/report.md'])
+  })
+
   it('does not index extensionless or unknown-extension bare paths from prose', () => {
     const artifacts = collectArtifactsForSession(makeSession(), [
       {

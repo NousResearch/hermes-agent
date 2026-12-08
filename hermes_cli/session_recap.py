@@ -146,7 +146,7 @@ def build_recap(
     ``platform`` is accepted for forward compat and does not change behavior."""
     lines: list[str] = ["Session recap"]
     if session_title or session_id:
-        lines[0] += f" — {session_title or session_id[:8]}"
+        lines[0] += f" — {session_title or (session_id[:8] if session_id else '')}"
     if not messages:
         lines.append("  (nothing to recap — no messages yet)")
         return "\n".join(lines)

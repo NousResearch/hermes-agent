@@ -11,8 +11,8 @@ import re
 from typing import Any, Callable, Optional
 
 from agent.reasoning_effort import (
-    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS, GPT62_MODEL_IDS,
-    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model,
+    CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
+    XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -387,8 +387,7 @@ def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
     """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
     from utils import base_url_hostname
 
-    bare = str(model or "").strip().lower().rsplit("/", 1)[-1]
-    if bare in GPT62_MODEL_IDS:
+    if is_gpt62_model(str(model or "")):
         return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
                 or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
     return is_astra_model(model) and _is_openai_api_origin(base_url)
@@ -465,8 +464,13 @@ def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any
     discovery.
     """
     try:
+        from agent.reasoning_effort import declared_route_efforts
         from providers import get_provider_profile
 
+        # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
+        # outranks any profile's generic vocabulary (#164122).
+        if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
+            return user_declared
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:

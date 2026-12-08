@@ -32,9 +32,12 @@ from agent.credential_pool import (
 )
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
+from agent.provider_error_resets import (
+    metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
+)
+from agent.retry_utils import reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
@@ -741,20 +744,20 @@ def try_recover_primary_transport(
     ):
         return False
     try:
-        # Never hard-close the shared client here: stale streaming workers may still be unwinding on
-        # the old pool; _retire_shared_openai_client defers FD release to GC.
         # Retire the existing client to release stale connections. #70773: never hard-close the shared
-        # client here — this runs on the conversation-loop thread while workers from stale-killed streaming
-        # attempts may still be unwinding their SSL BIOs on the old pool. ``_retire_shared_openai_client``
-        # shuts the sockets down (FD-safe from any thread) and defers the FD release to GC, which cannot
-        # complete until every borrowing thread has unwound.
+        # client here: workers from stale-killed streaming attempts may still be unwinding their SSL BIOs
+        # on the old pool. ``_retire_shared_openai_client`` shuts the sockets down (FD-safe from any thread)
+        # and defers the FD release to GC, which cannot complete until every borrowing thread has unwound.
         if getattr(agent, "client", None) is not None:
             with contextlib.suppress(Exception):
                 agent._retire_shared_openai_client(agent.client, reason="primary_recovery")
         rt, prior_base_url = agent._primary_runtime, agent.base_url
+        live_entry = live_pool_entry(agent, rt)  # before the snapshot's (maybe rotated-out) key lands
         _apply_primary_runtime_fields(agent, rt)
         reset_route_verdicts_if_moved(agent, prior_base_url)  # a pool rotation may have moved off rt's URL
         _rebuild_primary_client(agent, rt, reason="primary_recovery")
+        if live_entry is not None:
+            agent._swap_credential(live_entry)
         wait_time = min(3 + retry_count, 8)
         agent._vprint(
             f"{agent.log_prefix}🔁 Transient {error_type} on {agent.provider} — "
@@ -3065,54 +3068,6 @@ def _iter_pool_sockets(client: Any):
                     yield sock
 
 
-def _set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:
-    if "reset_at" in context:
-        return
-    seconds = parse_retry_after_seconds(retry_after)
-    if seconds is not None:
-        context["reset_at"] = time.time() + seconds
-
-
-# OpenAI-style relative windows: "6m0s", "1.5s", "20ms", "1h2m3s" (also a bare number of seconds).
-_DURATION_COMPONENT_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
-_DURATION_UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-# Lowest-priority reset sources, after Retry-After and x-ratelimit-reset: OpenAI's per-bucket
-# durations and Anthropic's per-bucket ISO-8601 timestamps. Plain OpenAI/Anthropic 429s often
-# carry only these, and without them the retry status never names the reset window.
-_VENDOR_RESET_HEADERS = (
-    "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
-    "anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset",
-)
-
-
-def _duration_string_seconds(text: str) -> Optional[float]:
-    raw = text.strip().lower()
-    if not raw:
-        return None
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    parts = _DURATION_COMPONENT_RE.findall(raw)
-    if not parts or "".join(n + u for n, u in parts) != raw:
-        return None
-    return sum(float(n) * _DURATION_UNIT_SECONDS[u] for n, u in parts)
-
-
-def _set_reset_from_vendor_headers(context: dict[str, Any], headers: Any) -> None:
-    for name in _VENDOR_RESET_HEADERS:
-        value = headers.get(name)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        seconds = _duration_string_seconds(value)
-        if seconds is None:
-            absolute = _parse_absolute_timestamp(value)
-            seconds = None if absolute is None else absolute - time.time()
-        if seconds is not None and seconds > 0:
-            context["reset_at"] = time.time() + seconds
-            return
-
-
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
@@ -3134,16 +3089,22 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
             # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
             context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
+        elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
+            # OpenRouter echoes its limiter's headers inside the body (``metadata.headers``, epoch ms).
+            context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
     for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
-        _set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
+        set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
         ratelimit_reset = headers.get("x-ratelimit-reset")
         if ratelimit_reset and "reset_at" not in context:
             context["reset_at"] = ratelimit_reset
         record_plan_window(context, headers)
         if "reset_at" not in context:
-            _set_reset_from_vendor_headers(context, headers)
+            set_reset_from_vendor_headers(context, headers)
+        # Unconditional: the unified status says whether the account windows are even
+        # blocking, which matters to the pool whatever window another header named.
+        set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):

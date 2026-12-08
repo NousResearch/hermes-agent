@@ -30,7 +30,7 @@ export function useBackgroundProcessSync(
   // One effect handles both so initial visible mount issues a single
   // `process.list` (#73287).
   const seededSessionRef = useRef<null | string>(null)
-  // eslint-disable-next-line no-restricted-syntax -- previous-value tracker for the session seed and the hidden → visible edge; lagging a render IS the contract
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for the session seed and the hidden → visible edge; lagging a render IS the contract
   useEffect(() => {
     if (!sessionId || (seededSessionRef.current === sessionId && !paneVisible)) {
       return

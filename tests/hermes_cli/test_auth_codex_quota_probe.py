@@ -490,6 +490,30 @@ def test_borrowed_pool_probe_refresh_lands_in_root_and_releases_the_row(tmp_path
     assert entry["last_status"] is None
 
 
+def test_borrowed_cooling_row_is_not_refreshed_when_root_refuses_new_files(tmp_path, monkeypatch):
+    """#162931: the quota-probe sweep must not spend root's single-use token when root cannot save the rotation."""
+    import tempfile
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    root, profile = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "coder"
+    _write_auth_store(root, _expired_jwt_pool_store(time.time()))
+    _write_auth_store(profile, {"version": 1, "providers": {}, "credential_pool": {}})
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    before, refresh_calls, mkstemp = (root / "auth.json").read_text(), [], tempfile.mkstemp
+    _fake_refresh(monkeypatch, "unused", refresh_calls)
+
+    def no_create_in_root(*a, **kw):
+        if kw.get("dir") == str(root):
+            raise PermissionError(13, "Permission denied")
+        return mkstemp(*a, **kw)
+
+    monkeypatch.setattr(tempfile, "mkstemp", no_create_in_root)
+    from agent.credential_pool import load_pool
+
+    assert load_pool("openai-codex").select() is None
+    assert refresh_calls == [] and (root / "auth.json").read_text() == before
+
+
 def test_pool_selection_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     """Control at the pool's hot selection path: refresh succeeds, live probe still says 100%
     -> cooldown stays, the rotated (single-use) pair is what the probe used and it is persisted

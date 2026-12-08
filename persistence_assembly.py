@@ -37,6 +37,7 @@ __all__ = [
     "profile_scope",
     "storage_health",
     "store_exists",
+    "store_home_key",
     "store_location",
     "store_owner_name",
     "transcript_write_patience_s",
@@ -309,6 +310,18 @@ def open_profile_repair(scope: ProfileScope, *, read_only: bool) -> ProfileRepai
     has no physical admin capability."""
     return _admin_door(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: _state_db(scope)}, read_only,
                        lambda backend: backend.open_profile_repair(scope, read_only=read_only))
+
+
+def store_home_key(store: Any) -> Optional[str]:
+    """Which profile's store *store* (a Persistence handle or SessionDB) writes, or None."""
+    if isinstance(store, Persistence):
+        return store.scope.hermes_home_key
+    path = getattr(store, "db_path", None)
+    if path is None:
+        return None
+    from hermes_constants import hermes_home_key
+
+    return hermes_home_key(Path(path).parent)
 
 
 def store_location(scope: ProfileScope) -> Optional[Path]:

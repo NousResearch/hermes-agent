@@ -1,0 +1,359 @@
+/* Linear issue links in chat and their hover / focus info card (WCAG 1.4.13).
+
+   The card wears the same floating surface as the PR card and the sidebar's subagent popover
+   (`.github-pr-card`, `.portal-subagent-popover`): elevated fill, floating stroke, popover radius,
+   floating shadow, divider and type ladder. Every value below is a local alias; the classic shell
+   fills them from its `--ui-*` theme and the portal shell from the redesign's AA-checked tokens
+   (the portal block at the end), so one rule set serves both. */
+
+.linear-issue-link,
+.linear-issue-card {
+  --lin-completed: #5e6ad2;
+  --lin-started: #b45309;
+  --lin-triage: #c2410c;
+  --lin-canceled: #cf222e;
+  --lin-unstarted: var(--ui-text-secondary);
+  --lin-backlog: var(--ui-text-tertiary);
+  --lin-neutral: var(--ui-text-tertiary);
+}
+
+.dark .linear-issue-link,
+.dark .linear-issue-card {
+  --lin-completed: #a5b4fc;
+  --lin-started: #fbbf24;
+  --lin-triage: #fb923c;
+  --lin-canceled: #f87171;
+}
+
+.linear-issue-card {
+  --lin-surface: var(--ui-bg-elevated);
+  --lin-stroke: var(--ui-stroke-tertiary);
+  --lin-divider: var(--ui-stroke-quaternary);
+  --lin-radius: 10px;
+  --lin-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+  --lin-text-primary: var(--ui-text-primary);
+  --lin-text-secondary: var(--ui-text-secondary);
+  --lin-text-tertiary: var(--ui-text-tertiary);
+  --lin-font-body: inherit;
+  --lin-font-mono: var(--dt-font-mono, ui-monospace, monospace);
+  --lin-font-signal: var(--dt-font-mono, ui-monospace, monospace);
+  --lin-meta-size: 0.75rem;
+  --lin-caption-size: 0.75rem;
+  --lin-ui-size: 0.875rem;
+  --lin-weight-medium: 600;
+  --lin-weight-regular: 500;
+  --lin-layer: var(--z-over-modal, 200);
+  --lin-motion: 120ms;
+  --lin-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --lin-urgent: var(--lin-triage);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='completed'] {
+  --lin-ink: var(--lin-completed);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='started'] {
+  --lin-ink: var(--lin-started);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='triage'] {
+  --lin-ink: var(--lin-triage);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='canceled'] {
+  --lin-ink: var(--lin-canceled);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='unstarted'] {
+  --lin-ink: var(--lin-unstarted);
+}
+
+:is(.linear-issue-link, .linear-issue-card)[data-linear-state='backlog'] {
+  --lin-ink: var(--lin-backlog);
+}
+
+/* ── Inline link: unboxed prose, the glyph is the only visible state ─────────────────────────── */
+
+.linear-issue-link {
+  display: inline;
+  white-space: normal;
+}
+
+/* Only the short identifier keeps its glyph and key together; an authored label wraps as prose. */
+.linear-issue-link[data-shortened='true'] .linear-issue-link-anchor {
+  white-space: nowrap;
+}
+
+/* Outranks the shared `.ref > svg` glyph rule: the workflow glyph carries the state colour at full
+   ink once known, and a quiet neutral ink before. */
+.linear-issue-link .linear-issue-link-icon {
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-inline-end: 0.25em;
+  color: var(--lin-neutral);
+  opacity: 1;
+  vertical-align: -0.14em;
+}
+
+.linear-issue-link[data-linear-state] .linear-issue-link-icon {
+  color: var(--lin-ink);
+}
+
+/* ── Hover / focus card ──────────────────────────────────────────────────────────────────────── */
+
+.linear-issue-card {
+  position: fixed;
+  z-index: var(--lin-layer);
+  display: flex;
+  width: 20rem;
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
+  flex-direction: column;
+  border: 1px solid var(--lin-stroke);
+  border-radius: var(--lin-radius);
+  background: var(--lin-surface);
+  box-shadow: var(--lin-shadow);
+  color: var(--lin-text-primary);
+  font-family: var(--lin-font-body);
+  font-size: var(--lin-meta-size);
+  line-height: 1.45;
+  opacity: 0;
+  pointer-events: auto;
+  text-align: start;
+  transform: translateY(4px);
+  transition:
+    opacity var(--lin-motion) var(--lin-ease),
+    transform var(--lin-motion) var(--lin-ease);
+}
+
+.linear-issue-card[data-placement='above'] {
+  transform: translateY(-4px);
+}
+
+.linear-issue-card[data-positioned='true'] {
+  opacity: 1;
+  transform: none;
+}
+
+/* Header band: leads with the state, like the subagent popover's status row. */
+.linear-issue-card-band {
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+  font-size: var(--lin-ui-size);
+  font-weight: var(--lin-weight-medium);
+}
+
+.linear-issue-card-glyph {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--lin-ink);
+}
+
+.linear-issue-card-state {
+  flex-shrink: 0;
+  padding: 0.0625rem 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lin-ink) 16%, transparent);
+  color: var(--lin-ink);
+  font-family: var(--lin-font-signal);
+  font-size: var(--lin-caption-size);
+  font-weight: var(--lin-weight-regular);
+  white-space: nowrap;
+}
+
+.linear-issue-card-identifier {
+  flex-shrink: 0;
+  color: var(--lin-text-primary);
+  font-family: var(--lin-font-mono);
+  font-size: var(--lin-caption-size);
+}
+
+.linear-issue-card-context {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--lin-text-tertiary);
+  font-size: var(--lin-caption-size);
+  font-weight: var(--lin-weight-regular);
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Body: what the issue is about, before any metadata. */
+.linear-issue-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--lin-divider);
+}
+
+.linear-issue-card-title,
+.linear-issue-card-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.linear-issue-card-title {
+  color: var(--lin-text-primary);
+  font-size: var(--lin-ui-size);
+  font-weight: var(--lin-weight-medium);
+}
+
+.linear-issue-card-excerpt {
+  margin: 0;
+  color: var(--lin-text-secondary);
+}
+
+/* Footer: dense icon-led rows, no label column. */
+.linear-issue-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.875rem 0.625rem;
+  border-top: 1px solid var(--lin-divider);
+  color: var(--lin-text-tertiary);
+}
+
+.linear-issue-card-foot:empty {
+  display: none;
+}
+
+.linear-issue-card-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.linear-issue-card-row-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+
+.linear-issue-card-priority {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--lin-text-secondary);
+}
+
+.linear-issue-card-priority[data-priority='1'] {
+  color: var(--lin-urgent);
+}
+
+.linear-issue-card-labels {
+  display: inline-flex;
+  min-width: 0;
+  gap: 0.25rem;
+  overflow: hidden;
+}
+
+.linear-issue-card-label {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.375rem;
+  border: 1px solid var(--lin-divider);
+  border-radius: 999px;
+  color: var(--lin-text-secondary);
+  font-size: var(--lin-caption-size);
+}
+
+.linear-issue-card-label-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--linear-label-dot);
+}
+
+.linear-issue-card-label-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linear-issue-card-who {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.linear-issue-card-assignee {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lin-text-secondary);
+  text-overflow: ellipsis;
+}
+
+.linear-issue-card-dot,
+.linear-issue-card-age {
+  flex-shrink: 0;
+}
+
+/* ── Portal shell: the subagent popover's own tokens ─────────────────────────────────────────── */
+
+:root[data-shell='portal'] :is(.linear-issue-link, .linear-issue-card) {
+  --lin-completed: var(--portal-pr-merged-ink);
+  --lin-started: var(--portal-status-attention);
+  --lin-triage: var(--portal-status-pending);
+  --lin-canceled: var(--portal-pr-closed-ink);
+  --lin-unstarted: var(--portal-text-secondary);
+  --lin-backlog: var(--portal-text-tertiary);
+  --lin-neutral: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .linear-issue-card {
+  --lin-surface: var(--portal-surface-elevated);
+  --lin-stroke: var(--portal-stroke-floating);
+  --lin-divider: var(--portal-stroke-divider);
+  --lin-radius: var(--portal-sidebar-popover-radius);
+  --lin-shadow: var(--portal-shadow-floating);
+  --lin-text-primary: var(--portal-text-primary);
+  --lin-text-secondary: var(--portal-text-secondary);
+  --lin-text-tertiary: var(--portal-text-tertiary);
+  --lin-font-body: var(--portal-font-body);
+  --lin-font-mono: var(--portal-font-mono);
+  --lin-font-signal: var(--portal-font-signal);
+  --lin-meta-size: var(--portal-type-meta-size);
+  --lin-caption-size: var(--portal-type-caption-size);
+  --lin-ui-size: var(--portal-type-ui-size);
+  --lin-weight-medium: var(--portal-weight-medium);
+  --lin-weight-regular: var(--portal-weight-regular);
+  --lin-layer: var(--portal-layer-popover);
+  --lin-motion: var(--portal-motion-fast);
+  --lin-ease: var(--portal-ease);
+  --lin-urgent: var(--portal-status-pending);
+}
+
+/* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .linear-issue-card {
+    transition: none;
+    transform: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .linear-issue-card {
+  transition: none !important;
+  transform: none;
+}

@@ -751,6 +751,8 @@ class CLIChatTurnMixin:
         if _show_interrupt_marker:
             with _suspend_output_history():
                 _cprint(f"\n{_DIM}{t('cli.chat.interrupted_marker')}{_RST}")
+        if turn.result and turn.result.get("storage_warning"):
+            _cprint(f"\n⚠ {turn.result['storage_warning']}")
         # Focus view: "⋯ N tool lines hidden" after the answer; resets the counter.
         try:
             self._emit_focus_recovery_line()

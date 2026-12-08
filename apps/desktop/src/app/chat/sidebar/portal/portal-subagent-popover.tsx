@@ -1,10 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -20,6 +22,8 @@ const HIDE_GRACE_MS = 160
 const POPOVER_GAP_PX = 8
 const VIEWPORT_MARGIN_PX = 8
 const HEADER_CENTER_OFFSET_PX = 22
+// Overlap one 2.75rem task row per PageUp/PageDown step so a row clipped at the fold lands fully in view.
+const POPOVER_SCROLL_OVERLAP_PX = 44
 
 export interface SubagentPopoverTarget {
   anchorEl: HTMLElement
@@ -36,6 +40,8 @@ let hideTimer: number | null = null
 // it regardless. Both timers ask when they fire, so one row's blur or hover-out never cancels
 // another row's pending open.
 let pointerAnchor: HTMLElement | null = null
+// Mounted scrollable task list of the active popover host; cleared when the list unmounts.
+let activeListEl: HTMLUListElement | null = null
 
 function clearTimers() {
   if (openTimer !== null) {
@@ -108,6 +114,55 @@ function heldOpen({ anchorEl }: SubagentPopoverTarget): boolean {
   return pointerAnchor === anchorEl || anchorEl.contains(document.activeElement)
 }
 
+/** Handle unmodified PageUp/PageDown for the open, focused, overflowing popover list.
+ *  Called once from `use-keybinds.ts` so paging is independent of window capture-listener order and
+ *  `conversation.scrollPageUp/Down` yields while the focused row's popover is scrollable
+ *  (desktop AGENTS.md: keyboard ownership follows focus). */
+export function handleSubagentPopoverScrollKey(event: KeyboardEvent): boolean {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover) ||
+    (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE))
+  ) {
+    return false
+  }
+
+  const direction = event.key === 'PageDown' ? 1 : event.key === 'PageUp' ? -1 : 0
+
+  if (direction === 0) {
+    return false
+  }
+
+  const target = $subagentPopoverTarget.get()
+  const list = activeListEl
+
+  if (
+    !target ||
+    !target.anchorEl.isConnected ||
+    !target.anchorEl.contains(document.activeElement) ||
+    !list ||
+    !list.isConnected ||
+    list.clientHeight <= 0 ||
+    list.scrollHeight <= list.clientHeight
+  ) {
+    return false
+  }
+
+  const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight)
+  const step = Math.max(1, list.clientHeight - POPOVER_SCROLL_OVERLAP_PX)
+
+  list.scrollTop = Math.max(0, Math.min(maxScrollTop, list.scrollTop + direction * step))
+  event.preventDefault()
+  event.stopPropagation()
+
+  return true
+}
+
 export function scheduleSubagentPopoverHide(immediate = false) {
   if (immediate) {
     clearTimers()
@@ -143,16 +198,22 @@ export function releaseSubagentPopoverAnchor(anchorEl: HTMLElement) {
   }
 }
 
-function measurePopoverPosition(anchorEl: HTMLElement, popoverHeight: number, popoverWidth: number) {
-  const rowRect = anchorEl.getBoundingClientRect()
+function measurePopoverPosition(
+  anchorEl: HTMLElement,
+  popoverHeight: number,
+  popoverWidth: number,
+  popoverEl?: HTMLElement | null
+) {
+  const rowRect = layoutRect(anchorEl)
   const sidebar = anchorEl.closest<HTMLElement>('.portal-sidebar')
-  const sideRect = sidebar ? sidebar.getBoundingClientRect() : rowRect
+  const sideRect = sidebar ? layoutRect(sidebar) : rowRect
+  const viewport = layoutViewport(undefined, popoverEl ?? anchorEl)
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
   const rawLeft = isRtl ? sideRect.left - popoverWidth - POPOVER_GAP_PX : sideRect.right + POPOVER_GAP_PX
-  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - popoverWidth - VIEWPORT_MARGIN_PX)
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewport.width - popoverWidth - VIEWPORT_MARGIN_PX)
   const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft))
   const desiredTop = rowRect.top + rowRect.height / 2 - HEADER_CENTER_OFFSET_PX
-  const maxTop = Math.max(VIEWPORT_MARGIN_PX, window.innerHeight - popoverHeight - VIEWPORT_MARGIN_PX)
+  const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewport.height - popoverHeight - VIEWPORT_MARGIN_PX)
   const top = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxTop, desiredTop))
 
   return { left: Math.round(left), top: Math.round(top) }
@@ -164,7 +225,19 @@ export function PortalSubagentPopoverHost() {
   const mode = useStore($interfaceMode)
   const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLUListElement | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+
+  const setListEl = useCallback((node: HTMLUListElement | null) => {
+    if (node === null && activeListEl === listRef.current) {
+      activeListEl = null
+    } else if (node !== null) {
+      activeListEl = node
+    }
+
+    listRef.current = node
+  }, [])
+
   // A page or overlay covering the sidebar leaves it mounted, focus and hover state included.
   const sidebarVisible = usePaneVisible()
 
@@ -224,6 +297,15 @@ export function PortalSubagentPopoverHost() {
     }
   }, [eligible])
 
+  // Switching the shared host to another row (including another row for the same session, e.g.
+  // Pinned vs. Agent in search) starts that row's task list at the top without disturbing live
+  // task updates on the same row.
+  useLayoutEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = 0
+    }
+  }, [target?.anchorEl, target?.sessionId])
+
   useLayoutEffect(() => {
     if (!eligible || !target) {
       setCoords(null)
@@ -235,16 +317,26 @@ export function PortalSubagentPopoverHost() {
       const el = popoverRef.current
       const width = el?.offsetWidth || 280
       const height = el?.offsetHeight || 120
-      setCoords(measurePopoverPosition(target.anchorEl, height, width))
+      setCoords(measurePopoverPosition(target.anchorEl, height, width, el))
+    }
+
+    const onScroll = (event: Event) => {
+      if (event.target === listRef.current) {
+        return
+      }
+
+      update()
     }
 
     update()
     window.addEventListener('resize', update)
-    window.addEventListener('scroll', update, true)
+    window.addEventListener('scroll', onScroll, true)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      unsubscribeZoom()
       window.removeEventListener('resize', update)
-      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [eligible, summary.tasks.length, target])
 
@@ -288,7 +380,7 @@ export function PortalSubagentPopoverHost() {
         <span>{heading}</span>
       </div>
       {summary.tasks.length > 0 && (
-        <ul className="portal-subagent-popover-list">
+        <ul className="portal-subagent-popover-list" ref={setListEl}>
           {summary.tasks.map(task => {
             const active = task.status === 'running' || task.status === 'queued'
             const failed = task.status === 'failed' || task.status === 'interrupted'
@@ -297,17 +389,19 @@ export function PortalSubagentPopoverHost() {
             return (
               <li className="portal-subagent-popover-row" data-done={!active || undefined} key={task.id}>
                 <PortalStatusGlyph state={glyphState} />
-                <span className="portal-subagent-popover-task">
-                  {mode === 'advanced' && (
-                    <>
-                      <code className="portal-subagent-popover-id">{task.id}</code>
-                      <span aria-hidden="true" className="portal-subagent-popover-sep">
-                        {' · '}
-                      </span>
-                    </>
-                  )}
-                  <span className="portal-subagent-popover-goal">{task.goal}</span>
-                </span>
+                <OverflowTip label={mode === 'advanced' ? `${task.id} · ${task.goal}` : task.goal} placement="row">
+                  <span className="portal-subagent-popover-task">
+                    {mode === 'advanced' && (
+                      <>
+                        <code className="portal-subagent-popover-id">{task.id}</code>
+                        <span aria-hidden="true" className="portal-subagent-popover-sep">
+                          {' · '}
+                        </span>
+                      </>
+                    )}
+                    <span className="portal-subagent-popover-goal">{task.goal}</span>
+                  </span>
+                </OverflowTip>
                 <span className="portal-subagent-popover-state">{taskStatusText[glyphState]}</span>
               </li>
             )

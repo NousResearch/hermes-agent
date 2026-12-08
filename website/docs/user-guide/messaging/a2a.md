@@ -10,7 +10,7 @@ It interoperates with any A2A-compliant peer — another Hermes, LangChain, Crew
 - **Delegating to specialist agents** — a peer that advertises `web_search`/`research`/`coding` skills on its Agent Card can be discovered and called mid-conversation.
 - **Being a callable service** — expose your Hermes so other frameworks' agents can send it tasks.
 
-When you want multiple agents on the **same machine**, prefer [delegation](../features/delegation.md) (in-process subagents) or the [kanban board](../features/kanban.md) (durable multi-profile work queue) — A2A is for crossing process/machine/framework boundaries.
+When you want multiple agents on the **same machine**, prefer [delegation](../features/delegation.md) (in-process subagents) or the [kanban board](../features/kanban.md) (durable multi-agent work queue) — A2A is for crossing process/machine/framework boundaries.
 
 ## Enable
 
@@ -77,9 +77,9 @@ Inbound tasks are injected into a **live gateway session** — the same agent, m
 
 Interoperability is verified against the official Python `a2a-sdk` (card resolution, `SendMessage`, streaming).
 
-## Forwarded profile sessions after the ownership cutover
+## Forwarded agent sessions after the ownership cutover {#forwarded-profile-sessions-after-the-ownership-cutover}
 
-Forwarding to another local profile now submits to that profile's gateway owner;
+Forwarding to another local agent now submits to that agent's gateway owner;
 there is no fallback `hermes chat` process writing its session database. New
 forwarded conversations retain the exact agent, tenant, authenticated peer and
 context ID in their owner binding.
@@ -101,7 +101,7 @@ supported.** Recovery needs an explicit local-owner decision about the exact
 session-to-agent/tenant/peer/context binding, particularly for already mixed
 transcripts. It also needs an explicit launch-policy decision: historical rows
 can retain the model and some model parameters without the complete original
-cwd, system prompt or frozen tool/config policy. A title match or current profile
+cwd, system prompt or frozen tool/config policy. A title match or current agent
 configuration cannot recover information the old writer never stored. There is
 currently no supported migration command; do not retitle or edit database rows
 to bypass the ownership check.

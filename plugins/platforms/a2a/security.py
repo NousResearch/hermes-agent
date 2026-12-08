@@ -231,7 +231,7 @@ def is_loopback_host_header(host_header: Optional[str], public_url: str = "") ->
         return False
     try:
         parts = urllib.parse.urlsplit("//" + value)
-        parts.port  # raises ValueError on a malformed port
+        _ = parts.port  # raises ValueError on a malformed port
         public_host = (urllib.parse.urlsplit(public_url or "").hostname or "").lower().rstrip(".")
     except ValueError:
         return False

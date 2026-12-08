@@ -24,7 +24,7 @@ class ConfigContext:
     current_base_url: str
     user_providers: dict
     custom_providers: list
-    excluded_providers: list = None
+    excluded_providers: Optional[list] = None
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -527,9 +527,18 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
-    is deliberately NOT forwarded — it under-reports levels that work."""
-    from agent.codex_service_tiers import daybreak_offered, ultrafast_offered
+    is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
+    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
+    from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+
+    def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
+        try:
+            return explicit_route_efforts(slug, model, base_url, metadata_config)
+        except Exception:  # the picker must never break on a catalog read
+            logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
+            return ()
 
     try:
         from agent.models_dev import get_model_capabilities
@@ -563,6 +572,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["ultrafast"] = True
             if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True
+            if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+                entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
+            if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
+                # The model's own declared levels (#164122): the same answer the entry clamp uses.
+                entry["reasoning_efforts"] = list(levels)
 
             if reasoning and read_reasoning_catalog is not None:
                 try:
@@ -921,7 +935,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             # it would lock the only row a free-tier install can select.
             continue
         try:
-            pricing_kwargs = {"cached_only": True} if cached_only else {}
+            pricing_kwargs: dict[str, Any] = {"cached_only": True} if cached_only else {}
             if slug.startswith("custom:"):
                 pricing_kwargs["base_url"] = str(row.get("api_url") or "")
             raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}

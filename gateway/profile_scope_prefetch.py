@@ -22,13 +22,13 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 logger = logging.getLogger("gateway.run")
 
 
-async def prepare_profile_scope(profile_home: Path) -> tuple:
+async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> tuple:
     """``(secrets, terminal policy, scope generation)`` for *profile_home*, read in a worker thread
-    (#144883) unless the enclosing body already prepared it."""
+    (#144883) unless the enclosing body already prepared it (and *fresh* is False)."""
     from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
     from gateway.run_profile_scope import prepare_profile_runtime_scope
     generation = scope_generation()
-    prepared = prepared_for(profile_home)
+    prepared = None if fresh else prepared_for(profile_home)
     if prepared is None:
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
@@ -47,16 +47,18 @@ async def prepared_profile_runtime_scope(profile_home: Path):
 
 
 @contextlib.asynccontextmanager
-async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: bool = False):
+async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: bool = False, fresh: bool = False):
     """Bind nothing, but prepare each home in *profile_homes* (``None`` entries skipped), and with
     *launch* the launch profile's own scope once the process multiplexes, for the body."""
     from tui_gateway.launch_profile_policy import prepare_launch_profile_scope
     with contextlib.ExitStack() as stack:
         for home in dict.fromkeys(h for h in profile_homes if h is not None):
             try:
-                secrets, terminal, generation = await prepare_profile_scope(Path(home))
+                secrets, terminal, generation = await prepare_profile_scope(Path(home), fresh=fresh)
             except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the body's own bind meets it where it is handled
                 logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
+                if fresh:  # nor may the record this re-read replaces answer for it instead
+                    stack.enter_context(remember_prepared(home, None, scope_generation()))
                 continue
             stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
         launch_scope: Optional[tuple] = None

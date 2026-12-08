@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none（已禁用）"
     scope_session: "会话覆盖"
     scope_global: "全局配置"
-    status: "🧠 **推理设置**\n\n**强度：** `{level}`\n**作用域：** {scope}\n**显示：** {display}\n\n_用法：_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **推理设置**\n\n**强度：** `{level}`\n**作用域：** {scope}\n**显示：** {display}\n\n_用法：_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "开 ✓"
     display_off: "关"
     display_set_on: "🧠 ✓ 推理显示：**开启**\n在 **{platform}** 上每次响应前将显示模型的思考过程。"
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ 本会话 YOLO 模式 **已关闭** — 危险命令将需要批准。"
     enabled: "⚡ 本会话 YOLO 模式 **已开启** — 所有命令自动批准。请谨慎使用。"
+    admin_only: "只有网关管理员可以开启 YOLO 模式。"
+    shared_refused: "不能在共享聊天或话题中开启 YOLO 模式——其他成员也会继承它。请使用私信。"
   shared:
     fallback_model_suffix: " — 备用，原为 `{primary}`"
     session_db_unavailable: "会话数据库不可用。"
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ 我无法连接 AI 模型服务，因此这条消息未被处理。请使用 /login 重新登录，或用 /model 选择其他模型。如果持续失败，请在主机上运行 `hermes doctor`。"
     cron_session_read_only: "⚠️ 此聊天属于一个定时任务，只会运行该任务，因此你的消息未被执行。请新建聊天后再发送。"
     workspace_unavailable: "⚠️ 此聊天的工作文件夹已不存在（{path}），因此你的消息未被执行。请重新创建该文件夹，或将聊天移到其他文件夹（CLI 中使用 `/worktree new`，桌面应用中使用“移动到项目”），然后重新发送消息。"
+    workspace_recreated: "⚠️ 此聊天的 worktree 已不存在，Hermes 已在 {path} 新建了一个。旧 worktree 中未提交的更改不在其中。"
     launch_credentials_unavailable: "⚠️ 此聊天无法再使用它开始时的 API 密钥{detail}，因此无法在其中运行任何内容。打开的聊天不会自行切换到其他密钥，所以 /retry 也会以同样方式失败。请使用 /new 以当前密钥开始新聊天。"
   skills:
     disabled: "**{name}** 技能已安装但被禁用。\n启用方式：`hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "截断为 10 行"
       effort_line: "推理强度：  {level}"
       display_line: "推理显示：{display}（{full}）"
-      usage: "用法：/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "用法：/reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ 推理显示：{headline}（已保存）"
       display_off_note: "注意：推理显示已关闭 — 运行 /reasoning show 可查看。"
-      valid_levels: "有效级别：none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "有效级别：{levels}"
       valid_display: "显示：      show, hide"
       valid_scope: "范围：        默认仅本会话，加 --global 可持久保存"
       effort_set: "✓ 推理强度已设为 '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Camofox（反检测 Firefox）现已改为插件：hermes plugins install camofox。"
   t182: "browser_exec 在一次 Python 调用中执行多个浏览器步骤——导航、提取和点击一次完成。"
   t183: "browser.dialog_policy 决定如何处理页面的原生对话框：must_respond（代理用 browser_dialog 回应）、auto_dismiss 或 auto_accept。"
-  t184: "hermes mcp 打开一个交互式选择器，列出 Nous 认证的 MCP，一键即可安装。"
-  t185: "hermes mcp catalog 列出随仓库分发的 Nous 认证 MCP 服务器。"
-  t186: "hermes mcp install <name> 安装目录中的条目，提示输入凭据，并让你选择要启用哪些工具。"
+  t184: "hermes mcp add <name> --url <url> --auth oauth 连接远程 MCP 服务器，并通过 OAuth 登录。"
+  t185: "hermes mcp configure <name> 打开勾选清单，让你选择代理能看到服务器的哪些工具。"
+  t186: "hermes mcp test <name> 连接已配置的 MCP 服务器并列出其工具，添加后可快速确认。"
   t187: "MCP 服务器在 config.yaml 中配置——同时支持 stdio 和 HTTP 传输。"
   t188: "按服务器过滤工具：tools.include 设置白名单，tools.exclude 设置黑名单。"
   t189: "MCP 服务器会在运行时自动生成工具集——hermes tools 可按平台开关它们。"
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "在此之前仅可使用免费模型"
   then_wait_large: "在此之前大型模型已暂停"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "配置文件 '{profile}' 未设置模型提供方。提供方按配置文件分别选择：运行 `hermes -p {profile} model`，或在 {config_path} 中设置 model.provider。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已撤销回合中更改的文件：{files}。运行 /rollback 列出检查点并恢复其中一个。"

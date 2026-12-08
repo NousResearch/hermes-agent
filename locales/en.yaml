@@ -291,7 +291,7 @@ gateway:
     level_disabled: "none (disabled)"
     scope_session: "session override"
     scope_global: "global config"
-    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "on ✓"
     display_off: "off"
     display_set_on: "🧠 ✓ Reasoning display: **ON**\nModel thinking will be shown before each response on **{platform}**."
@@ -631,6 +631,8 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO mode **OFF** for this session — dangerous commands will require approval."
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
+    admin_only: "Only gateway admins can turn on YOLO mode."
+    shared_refused: "YOLO mode can't be turned on in a shared chat or thread — other members would inherit it. Use a DM."
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."
@@ -739,6 +741,7 @@ gateway:
     no_credentials: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host."
     cron_session_read_only: "⚠️ This chat belongs to a scheduled job and only runs that job, so your message was not run. Start a new chat to send it."
     workspace_unavailable: "⚠️ This chat's working folder no longer exists ({path}), so your message was not run. Recreate the folder, or move the chat to another one (`/worktree new` in the CLI, Move to project in the desktop app), then send your message again."
+    workspace_recreated: "⚠️ This chat's worktree was gone, so Hermes made a new one at {path}. Uncommitted changes from the old one are not in it."
     launch_credentials_unavailable: "⚠️ This chat can't use the API key it was started with any more{detail}, so nothing can run in it. An open chat never switches to a different key on its own, so /retry fails the same way. Use /new to start a new chat on your current key."
 
   skills:
@@ -2805,10 +2808,10 @@ cli:
       full_state_clamped: "clamped to 10 lines"
       effort_line: "Reasoning effort:  {level}"
       display_line: "Reasoning display: {display} ({full})"
-      usage: "Usage: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Usage: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Reasoning display: {headline} (saved)"
       display_off_note: "Note: reasoning display is OFF — run /reasoning show to see it."
-      valid_levels: "Valid levels: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Valid levels: {levels}"
       valid_display: "Display:      show, hide"
       valid_scope: "Scope:        session-scoped by default, --global to persist"
       effort_set: "✓ Reasoning effort set to '{effort}' {scope}"
@@ -3845,9 +3848,9 @@ tips:
   t181: "Camofox (anti-detection Firefox) is a plugin now: hermes plugins install camofox."
   t182: "browser_exec runs several browser steps in one Python call — navigate, extract and click together."
   t183: "browser.dialog_policy sets how native page dialogs are handled: must_respond (the agent answers with browser_dialog), auto_dismiss or auto_accept."
-  t184: "hermes mcp opens an interactive picker of Nous-approved MCPs you can install in one keystroke."
-  t185: "hermes mcp catalog lists Nous-approved MCP servers shipped with the repo."
-  t186: "hermes mcp install <name> installs a catalog entry, prompts for credentials, and lets you pick which of its tools to enable."
+  t184: "hermes mcp add <name> --url <url> --auth oauth connects a remote MCP server and signs you in with OAuth."
+  t185: "hermes mcp configure <name> opens a checklist to choose which of a server's tools the agent sees."
+  t186: "hermes mcp test <name> connects to a configured MCP server and lists its tools. Run it right after adding one."
   t187: "MCP servers are configured in config.yaml — both stdio and HTTP transports supported."
   t188: "Per-server tool filtering: tools.include whitelists and tools.exclude blacklists specific tools."
   t189: "MCP servers auto-generate toolsets at runtime — hermes tools can toggle them per platform."
@@ -4069,6 +4072,9 @@ plan_usage:
   then_wait: "only Free models until then"
   then_wait_large: "Large models paused until then"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Profile '{profile}' has no model provider set. Provider selection is per profile: run `hermes -p {profile} model` or set model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."

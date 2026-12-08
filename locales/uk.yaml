@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (вимкнено)"
     scope_session: "перевизначення сеансу"
     scope_global: "глобальна конфігурація"
-    status: "🧠 **Налаштування мислення**\n\n**Зусилля:** `{level}`\n**Область:** {scope}\n**Показ:** {display}\n\n_Використання:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Налаштування мислення**\n\n**Зусилля:** `{level}`\n**Область:** {scope}\n**Показ:** {display}\n\n_Використання:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "увімкнено ✓"
     display_off: "вимкнено"
     display_set_on: "🧠 ✓ Показ мислення: **УВІМКНЕНО**\nДумки моделі будуть показуватися перед кожною відповіддю на **{platform}**."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Режим YOLO для цього сеансу **ВИМКНЕНО** — небезпечні команди потребуватимуть схвалення."
     enabled: "⚡ Режим YOLO для цього сеансу **УВІМКНЕНО** — усі команди схвалюються автоматично. Використовуйте з обережністю."
+    admin_only: "Увімкнути режим YOLO можуть лише адміністратори шлюзу."
+    shared_refused: "Режим YOLO не можна увімкнути в спільному чаті чи гілці — його успадкують інші учасники. Використовуйте особисті повідомлення."
   shared:
     fallback_model_suffix: " — резерв для `{primary}`"
     session_db_unavailable: "База даних сеансів недоступна."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ Я не зміг з'єднатися із сервісом AI-моделі, тому це повідомлення не оброблено. Скористайтеся /login, щоб увійти знову, або /model, щоб вибрати іншу модель. Якщо помилка повторюється, виконайте `hermes doctor` на хості."
     cron_session_read_only: "⚠️ Цей чат належить до запланованого завдання й виконує лише його, тому ваше повідомлення не було виконано. Почніть новий чат, щоб надіслати його."
     workspace_unavailable: "⚠️ Робочої теки цього чату більше не існує ({path}), тому ваше повідомлення не було виконано. Створіть теку знову або перенесіть чат до іншої (`/worktree new` у CLI, «Move to project» в настільному застосунку), а потім надішліть повідомлення ще раз."
+    workspace_recreated: "⚠️ Worktree цього чату зник, тому Hermes створив новий у {path}. Незакомічених змін зі старого в ньому немає."
     launch_credentials_unavailable: "⚠️ Цей чат більше не може використовувати ключ API, з яким його було розпочато{detail}, тому в ньому нічого не може виконуватися. Відкритий чат ніколи сам не перемикається на інший ключ, тож /retry завершиться так само. Скористайтеся /new, щоб почати новий чат із поточним ключем."
   skills:
     disabled: "Навичку **{name}** встановлено, але вимкнено.\nУвімкніть її командою: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "обрізано до 10 рядків"
       effort_line: "Зусилля міркувань:  {level}"
       display_line: "Показ міркувань:    {display} ({full})"
-      usage: "Використання: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Використання: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Показ міркувань: {headline} (збережено)"
       display_off_note: "Примітка: показ міркувань ВИМКНЕНО — виконайте /reasoning show, щоб його побачити."
-      valid_levels: "Допустимі рівні: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Допустимі рівні: {levels}"
       valid_display: "Показ:           show, hide"
       valid_scope: "Область:         типово лише для сеансу, --global щоб зберегти"
       effort_set: "✓ Зусилля міркувань встановлено на '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Camofox (Firefox із захистом від виявлення) тепер плагін: hermes plugins install camofox."
   t182: "browser_exec виконує кілька кроків у браузері за один виклик Python — перехід, вилучення й кліки разом."
   t183: "browser.dialog_policy визначає обробку нативних діалогів сторінки: must_respond (агент відповідає через browser_dialog), auto_dismiss або auto_accept."
-  t184: "hermes mcp відкриває інтерактивний вибір схвалених Nous MCP-серверів, які можна встановити одним натисканням."
-  t185: "hermes mcp catalog показує список схвалених Nous MCP-серверів, що постачаються з репозиторієм."
-  t186: "hermes mcp install <name> встановлює запис із каталогу, запитує облікові дані та дозволяє вибрати, які з його інструментів увімкнути."
+  t184: "hermes mcp add <name> --url <url> --auth oauth підключає віддалений MCP-сервер і виконує вхід через OAuth."
+  t185: "hermes mcp configure <name> відкриває список, де можна вибрати, які інструменти сервера бачить агент."
+  t186: "hermes mcp test <name> підключається до налаштованого MCP-сервера й показує його інструменти, швидка перевірка після додавання."
   t187: "MCP-сервери налаштовуються в config.yaml — підтримуються транспорти stdio та HTTP."
   t188: "Фільтрація інструментів для кожного сервера: tools.include дозволяє, а tools.exclude забороняє конкретні інструменти."
   t189: "MCP-сервери автоматично створюють набори інструментів під час роботи — hermes tools може перемикати їх для кожної платформи."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "до скидання лише безкоштовні моделі"
   then_wait_large: "великі моделі призупинено до скидання"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Для профілю '{profile}' не задано провайдера моделі. Провайдер обирається для кожного профілю окремо: виконайте `hermes -p {profile} model` або задайте model.provider у {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."

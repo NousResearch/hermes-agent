@@ -268,3 +268,25 @@ def test_the_first_comment_gives_no_warning(capsys):
     post(api(NEW), NEW_TAG, NEW)
 
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("tag,head_sha", [pytest.param(NEW_TAG, NEW, id="the PR head"),
+                                          pytest.param(OLD_TAG, OLD, id="an older commit")])
+def test_the_comment_names_who_approved_the_publish(tag, head_sha):
+    github = api(NEW)
+
+    publish.comment(tag, pr=PR, head_sha=head_sha, github=github, repository=REPOSITORY,
+                    approved_by="octocat, hubot")
+
+    body = " ".join(body_after(github).split())
+    assert f"`{tag}` was published after approval by octocat, hubot." in body
+
+
+def test_comment_cli_names_the_approver():
+    github = api(NEW)
+    with serve(github) as url:
+        ran = cli("comment", "--tag", NEW_TAG, "--pr", str(PR), "--head-sha", NEW, "--approved-by", "octocat",
+                  env={"GITHUB_API_URL": url})
+
+    assert ran.returncode == 0, ran.stderr
+    assert f"`{NEW_TAG}` was published after approval by octocat." in only_write(github)[2]["body"]

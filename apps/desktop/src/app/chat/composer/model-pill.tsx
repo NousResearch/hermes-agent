@@ -228,6 +228,7 @@ export function ModelPill({
       <DropdownMenuContent
         align="end"
         className="w-72 p-0"
+        data-model-catalog-surface="true"
         data-model-picker-surface="true"
         onCloseAutoFocus={event => {
           if (restoreSelection.current) {

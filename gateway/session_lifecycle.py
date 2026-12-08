@@ -89,7 +89,7 @@ class SessionLifecycleMixin:
         def _ensure_loaded(self) -> None: ...
         def _ensure_loaded_locked(self) -> None: ...
         def _save(self) -> None: ...
-        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False) -> None: ...
+        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False, revision: Optional[int] = None) -> bool: ...
         def _routing_data_locked(self) -> dict[str, Any]: ...
         def _next_routing_generation_locked(self) -> int: ...
         def _persist_routing_data(self, data: dict[str, Any], generation: int) -> None: ...
@@ -248,37 +248,46 @@ class SessionLifecycleMixin:
         self, session_key: str, token: Optional[str], started_at: Optional[datetime],
         *, expected_token: Optional[str] = None,
     ) -> bool:
-        """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory, serialized
-        by ``_entry_write_lock`` so concurrent marker writes never reorder."""
+        """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory.
+
+        Assigns ``revision`` atomically with the candidate snapshot under ``_lock`` so a concurrent
+        route replacement or metadata save takes a higher revision and causes ``_save_entry`` to
+        skip any stale candidate; retries if another writer advanced ``_routing_generation`` on the
+        same entry before publication.
+        """
         with self._lazy("_entry_write_lock", threading.Lock):
             self._ensure_loaded()
-            with self._lock:
-                entry = self._entries.get(session_key)
-                if entry is None:
-                    return False
-                if expected_token is not None and entry.active_turn_token != expected_token:
-                    return False
-                candidate = entry.to_dict()
-                candidate["active_turn_token"] = token
-                candidate["active_turn_started_at"] = _iso(started_at)
-                touched = _now() if started_at is not None else None
-                if touched is not None:
-                    # Keeps the legacy 120s startup heuristic working for an older binary during a
-                    # rolling downgrade/upgrade window.
-                    candidate["updated_at"] = touched.isoformat()
-                observed = entry
-            self._save_entry(session_key, entry_data=candidate)
-            with self._lock:
-                current = self._entries.get(session_key)
-                if current is not observed:
-                    return False
-                if expected_token is not None and current.active_turn_token != expected_token:
-                    return False
-                current.active_turn_token = token
-                current.active_turn_started_at = started_at
-                if touched is not None:
-                    current.updated_at = touched
-            return True
+            while True:
+                with self._lock:
+                    entry = self._entries.get(session_key)
+                    if entry is None:
+                        return False
+                    if expected_token is not None and entry.active_turn_token != expected_token:
+                        return False
+                    candidate = entry.to_dict()
+                    candidate["active_turn_token"] = token
+                    candidate["active_turn_started_at"] = _iso(started_at)
+                    touched = _now() if started_at is not None else None
+                    if touched is not None:
+                        # Keeps the legacy 120s startup heuristic working for an older binary during
+                        # a rolling downgrade/upgrade window.
+                        candidate["updated_at"] = touched.isoformat()
+                    observed = entry
+                    revision = self._next_routing_generation_locked()
+                saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                with self._lock:
+                    current = self._entries.get(session_key)
+                    if current is not observed:
+                        return False
+                    if expected_token is not None and current.active_turn_token != expected_token:
+                        return False
+                    if saved is False or getattr(self, "_routing_generation", 0) != revision:
+                        continue  # concurrent save on same entry; re-snapshot and retry cleanly
+                    current.active_turn_token = token
+                    current.active_turn_started_at = started_at
+                    if touched is not None:
+                        current.updated_at = touched
+                return True
 
     def mark_turn_active(self, session_key: str) -> Optional[str]:
         """Persist exact ownership of the running agent turn; returns the opaque token for

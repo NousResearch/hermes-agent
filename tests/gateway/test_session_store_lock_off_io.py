@@ -187,6 +187,7 @@ def test_mark_turn_active_and_set_prompt_pin_do_not_hold_lock_during_save(tmp_pa
         def slow_save(*args, **kwargs):
             in_save.set()
             assert release_save.wait(5.0)
+            return True
 
         def try_lock():
             with store._lock:
@@ -204,3 +205,55 @@ def test_mark_turn_active_and_set_prompt_pin_do_not_hold_lock_during_save(tmp_pa
         finally:
             release_save.set()
             worker.join(5.0)
+
+
+def test_stale_turn_marker_candidate_cannot_overwrite_concurrent_route_replacement(tmp_path, monkeypatch):
+    """If a route is replaced and persisted at a higher routing generation after
+    ``mark_turn_active`` snapshots the old entry, the stale candidate is skipped by revision
+    fencing and never overwrites the replacement row on disk."""
+    from types import SimpleNamespace
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    key = "agent:main:telegram:dm:42"
+    now = datetime.now(UTC)
+    store._entries[key] = SessionEntry(session_key=key, session_id="sid-old", created_at=now, updated_at=now, origin=source)
+
+    upserts: list[str] = []
+    fake_p = SimpleNamespace(
+        routing=SimpleNamespace(
+            upsert_routing_entry=lambda k, j, routing_scope=None: upserts.append(j),
+            save_routing_entries=lambda *a, **k: None,
+        )
+    )
+    monkeypatch.setattr(SessionStore, "_routing_persistence", property(lambda _self: fake_p))
+
+    orig_save_entry = store._save_entry
+    in_window = threading.Event()
+    release_window = threading.Event()
+
+    def paused_save_entry(*args, **kwargs):
+        in_window.set()
+        assert release_window.wait(5.0)
+        return orig_save_entry(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_save_entry", paused_save_entry)
+    result: list[str | None] = []
+    worker = threading.Thread(target=lambda: result.append(store.mark_turn_active(key)), daemon=True)
+    worker.start()
+    try:
+        assert in_window.wait(5.0)
+        with store._lock:
+            store._entries[key] = SessionEntry(session_key=key, session_id="sid-replacement", created_at=now, updated_at=now, origin=source)
+            data = store._routing_data_locked()
+            gen = store._next_routing_generation_locked()
+        store._persist_routing_data(data, gen)
+    finally:
+        release_window.set()
+        worker.join(5.0)
+
+    assert result == [None]
+    assert upserts == [], f"stale candidate overwrote replacement row: {upserts}"
+    assert store.peek_session_id(key) == "sid-replacement"

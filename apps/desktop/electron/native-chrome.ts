@@ -13,7 +13,7 @@
 
 import { OVERLAY_FALLBACK_WIDTH } from './titlebar-overlay-width'
 
-export const MAC_LIGHTS_WIDTH = 58
+export const MAC_LIGHTS_WIDTH = 60
 export const MAC_LIGHTS_HEIGHT = 14
 /** Minimum physical breathing room between native OS controls and renderer chrome. */
 export const NATIVE_CHROME_GAP = 8

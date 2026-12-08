@@ -6,7 +6,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 export const GLOBAL_NAV_DEFAULT_WIDTH = 200
 export const GLOBAL_NAV_MIN_WIDTH = 200
 export const GLOBAL_NAV_MAX_WIDTH = 240
-/** 80px matches Electron window-chrome.ts macOS traffic-light cluster (11px + 58px + 11px) so icons centre at x=40. */
+/** 80px matches Electron window-chrome.ts macOS traffic-light cluster (11px + 60px + 9px) so icons centre at x=40. */
 export const GLOBAL_NAV_COLLAPSED_WIDTH = 80
 export const GLOBAL_NAV_COLLAPSE_SNAP_PX = 160
 export const GLOBAL_NAV_EXPAND_SNAP_PX = 120

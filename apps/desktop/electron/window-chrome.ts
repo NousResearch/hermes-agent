@@ -29,8 +29,8 @@ export function portalShellPreferred(
 }
 
 /** Traffic lights vertically centred in the band, and horizontally centred
- *  inside the 80px global rail (58px macOS cluster at x = 11 leaves 11px on
- *  both sides, aligned with the 48px rail buttons centred at x = 40). */
+ *  inside the 80px global rail (60px macOS cluster at x = 11 leaves 11px and
+ *  9px, aligned with the 48px rail buttons centred at x = 40). */
 export function windowButtonPosition({ kind, portal }: { kind: WindowChromeKind; portal: boolean }) {
   return {
     x: portal && kind === 'chat' ? 11 : 12,

@@ -64,22 +64,25 @@ const receipt: PersistedTurn = {
   submission_id: SUBMISSION
 }
 
-/** The window as the stream drew it: the bound prompt, one unbound bubble per step, the bound reply. */
+const liveTool = (index: number) => ({
+  type: 'tool-call' as const,
+  toolCallId: `call_${index}`,
+  toolName: 'terminal',
+  args: { command: 'ls' } as never,
+  argsText: '{"command":"ls"}',
+  result: 'ok'
+})
+
+/**
+ * The window as the stream drew it: the bound prompt, one unbound bubble per
+ * step (each opening with the previous step's tool card, as the stream seals
+ * narration before each tool), and the bound reply carrying the last tool.
+ */
 function liveWindow(): ChatMessage[] {
   const bubbles: ChatMessage[] = Array.from({ length: STEPS }, (_, index) => ({
     id: `assistant-stream-${index + 1}`,
     role: 'assistant',
-    parts: [
-      { type: 'text', text: `\n\n${step(index + 1)}` },
-      {
-        type: 'tool-call',
-        toolCallId: `call_${index}`,
-        toolName: 'terminal',
-        args: { command: 'ls' } as never,
-        argsText: '{"command":"ls"}',
-        result: 'ok'
-      }
-    ]
+    parts: [...(index ? [liveTool(index - 1)] : []), { type: 'text', text: `\n\n${step(index + 1)}` }]
   }))
 
   return [
@@ -90,7 +93,7 @@ function liveWindow(): ChatMessage[] {
       role: 'assistant',
       rowId: 183,
       persistedTurn: receipt,
-      parts: [{ type: 'text', text: FINAL }]
+      parts: [liveTool(STEPS - 1), { type: 'text', text: FINAL }]
     }
   ]
 }
@@ -107,10 +110,12 @@ function stepRuns(messages: ChatMessage[]): number[] {
 const textIndex = (messages: ChatMessage[], needle: string) =>
   messages.findIndex(message => chatMessageText(message).includes(needle))
 
-function expectTurnOnce(messages: ChatMessage[]) {
-  const steps = stepRuns(messages)
+const toolRuns = (messages: ChatMessage[]) =>
+  messages.flatMap(message => message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
 
-  expect(steps).toEqual(Array.from({ length: STEPS }, (_, index) => index + 1))
+function expectTurnOnce(messages: ChatMessage[]) {
+  expect(stepRuns(messages)).toEqual(Array.from({ length: STEPS }, (_, index) => index + 1))
+  expect(toolRuns(messages)).toEqual(Array.from({ length: STEPS }, (_, index) => `call_${index}`))
   expect(messages.filter(message => message.role === 'user' && chatMessageText(message).includes(PROMPT))).toHaveLength(
     1
   )
@@ -144,8 +149,7 @@ describe('a turn longer than the newest page settling over its live bubbles', ()
     const window = [...settled, ...toChatMessages(next.slice(-2))]
     const refreshed = graftRefreshedTailOntoBackfill(newestPage(next), window)
 
-    expect(stepRuns(refreshed)).toEqual(Array.from({ length: STEPS }, (_, index) => index + 1))
-    expect(textIndex(refreshed, PROMPT)).toBe(0)
-    expect(chatMessageText(refreshed[refreshed.length - 1])).toBe('Picking it back up.')
+    expectTurnOnce(refreshed.slice(0, -2))
+    expect(refreshed.slice(-2).map(chatMessageText)).toEqual(['continue', 'Picking it back up.'])
   })
 })

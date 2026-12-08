@@ -237,6 +237,20 @@ export interface BoundaryCutSwap {
 }
 
 /**
+ * The page's copy of the receipt bubble, kept as the turn's receipt bubble: it
+ * keeps the receipt, so the next refresh recognises the same turn again, and
+ * the tool cards the live bubble drew in front of the reply (the last step's
+ * tool, which the dropped partial copy carried), which a text-only reply row
+ * cannot express.
+ */
+function asReceiptBubble(row: ChatMessage, live: ChatMessage, receipt: PersistedTurn): ChatMessage {
+  const stored = toolCallIds([row])
+  const tools = live.parts.filter(part => part.type === 'tool-call' && part.toolCallId && !stored.has(part.toolCallId))
+
+  return { ...row, persistedTurn: row.persistedTurn ?? receipt, parts: [...tools, ...row.parts] }
+}
+
+/**
  * A turn longer than one page settles with the newest page starting inside it:
  * the page holds the turn's later narration and tool rows (folded under the
  * page's first row), a turn user row the window never drew (the iteration-limit
@@ -248,11 +262,11 @@ export interface BoundaryCutSwap {
  * When the window holds the receipt turn from its prompt and the page starts
  * after the turn's first row, the window's unbound live bubbles are the whole
  * run. A page assistant row inside the receipt that the window binds none of,
- * and whose tool calls the live bubbles all carry, is that run's partial copy:
- * it goes, and the live bubbles take its place in the page, so the page's own
- * rows after it (the notice, the reply) keep their stored order. The page's
- * copy of the receipt bubble keeps the receipt, so the next refresh recognises
- * the same turn again.
+ * and whose every tool call the window's copy of the turn carries, is that
+ * run's partial copy: it goes, and the live bubbles take its place in the page,
+ * so the page's own rows after it (the notice, the reply) keep their stored
+ * order. The page's copy of the receipt bubble stands in for the live one
+ * (see `asReceiptBubble`).
  */
 export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], page: ChatMessage[]): BoundaryCutSwap {
   const pageRows = page.flatMap(transcriptRowIds)
@@ -271,12 +285,10 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
       return
     }
 
-    const indices = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt)
-    const live = indices
-      .map(index => window[index])
-      .filter(row => row.role === 'assistant' && !transcriptRowIds(row).length)
-    const bound = new Set(indices.flatMap(index => transcriptRowIds(window[index])))
-    const liveTools = toolCallIds(live)
+    const turn = windowTurnIndices(window, end, bounds.first, bounds.last, bounds.receipt).map(index => window[index])
+    const live = turn.filter(row => row.role === 'assistant' && !transcriptRowIds(row).length)
+    const bound = new Set(turn.flatMap(transcriptRowIds))
+    const turnTools = toolCallIds(turn)
 
     const partial = (row: ChatMessage) => {
       const rows = transcriptRowIds(row)
@@ -285,7 +297,7 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
         row.role === 'assistant' &&
         rows.length > 0 &&
         rows.every(id => id >= bounds.first && id <= bounds.last && !bound.has(id)) &&
-        [...toolCallIds([row])].every(id => liveTools.has(id))
+        [...toolCallIds([row])].every(id => turnTools.has(id))
       )
     }
 
@@ -296,12 +308,20 @@ export function swapPageRowsCutByTheBoundaryForLiveCopy(window: ChatMessage[], p
     }
 
     const moved = new Set(live)
-    const keepReceipt = (row: ChatMessage) =>
-      row.rowId !== undefined && row.rowId === message.rowId && !row.persistedTurn
-        ? { ...row, persistedTurn: bounds.receipt }
-        : row
 
-    const rest = swapped.page.flatMap((row, index) => (index === at ? live : partial(row) ? [] : [keepReceipt(row)]))
+    const rest = swapped.page.flatMap((row, index) => {
+      if (index === at) {
+        return live
+      }
+
+      if (partial(row)) {
+        return []
+      }
+
+      return [
+        row.rowId !== undefined && row.rowId === message.rowId ? asReceiptBubble(row, message, bounds.receipt) : row
+      ]
+    })
 
     swapped = { window: swapped.window.filter(row => !moved.has(row)), page: rest }
   })

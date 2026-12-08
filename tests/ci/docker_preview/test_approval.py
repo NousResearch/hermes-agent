@@ -57,3 +57,10 @@ def test_an_approval_in_the_environment_names_its_approver():
 def test_a_run_nobody_approved_stops_the_publish():
     with pytest.raises(PublishRefused, match="nobody approved"):
         approve(api(reviews=[]))
+
+
+def test_an_approval_for_another_environment_does_not_count():
+    reviews = [review("someone", env="container-publish")]
+
+    with pytest.raises(PublishRefused, match="nobody approved"):
+        approve(api(reviews=reviews))

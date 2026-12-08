@@ -71,3 +71,19 @@ def test_every_surface_gets_it_through_the_turn_notes_seam(waiting):
     agent = _person()
     messages = [{"role": "user", "content": "morning"}]
     assert "Dana: invoice due Friday." in _merge_gateway_notes(agent, messages, 0, "")
+
+
+def test_a_vetoed_turn_makes_no_summary_call_and_keeps_it_for_the_next_message(waiting):
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    messages = [{"role": "user", "content": "morning"}]
+    assert _merge_gateway_notes(_person(), messages, 0, "", blocked=True) == ""
+    assert waiting == []
+    assert "Dana: invoice due Friday." in _merge_gateway_notes(_person(), messages, 0, "")
+
+
+def test_status_counts_what_the_come_back_summaries_cost(waiting, monkeypatch):
+    from awareness.status import status_report
+
+    queue.record_event("comeback_cost", items=1, cost_usd=0.002)
+    report = status_report()
+    assert report.comeback_cost_usd == 0.002 and report.total_cost_usd >= 0.002

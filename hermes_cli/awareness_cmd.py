@@ -71,7 +71,7 @@ def _status(args) -> int:
     for row in table:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     print(f"Triage calls: {report.triage_calls}. Wakes: {report.wakes}. Digest cost: ${report.digest_cost_usd:.4f}. "
-          f"Total model cost: ${report.total_cost_usd:.4f}.")
+          f"Come-back notes: ${report.comeback_cost_usd:.4f}. Total model cost: ${report.total_cost_usd:.4f}.")
     print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
     return 0
 

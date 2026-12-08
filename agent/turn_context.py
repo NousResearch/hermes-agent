@@ -1005,7 +1005,8 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str,
+    *, blocked: bool = False,
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the gateway's staged notes, plugin go-live notices no
@@ -1015,7 +1016,10 @@ def _merge_gateway_notes(
     _turn_notes = "\n\n".join(
         part for part in (consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent), awareness_away_note(agent)) if part
+                          consume_skills_index_note(agent),
+                          # A vetoed turn never reaches a model: no paid summary, and the user is not
+                          # marked back, so their next allowed message still gets it.
+                          "" if blocked else awareness_away_note(agent)) if part
     )
     if not _turn_notes:
         return plugin_user_context
@@ -1414,7 +1418,7 @@ def build_turn_context(
     # prompt in memory for the whole conversation and would never re-check its skills index.
     stage_skills_index_note(agent, active_system_prompt, messages)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context
+        agent, messages, current_turn_user_idx, plugin_user_context, blocked=bool(plugin_block_message)
     )
 
     _bind_interrupt_scope(agent, ra)

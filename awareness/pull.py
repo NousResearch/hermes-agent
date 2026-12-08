@@ -309,6 +309,16 @@ def _resumable(definition: WatcherDefinition) -> bool:
     return definition.newest_first or not definition.item_stamp
 
 
+def _resume_page(definition: WatcherDefinition, next_page: str) -> str:
+    """Where the next tick resumes. A numbered page of a live search shifts when results are deleted
+    (an unread message moves onto a page already read), so it resumes one page early: the overlap
+    is re-read (deduplicated) and up to a page of deletions between ticks skips nothing. An opaque
+    page token belongs to its query snapshot and resumes as given."""
+    if definition.page_counter:
+        return str(max(1, int(next_page) - 1))
+    return next_page
+
+
 def _highest(stamps: list[Optional[str]]) -> Optional[str]:
     present = [s for s in stamps if s]
     return max(present, key=_as_number) if present else None
@@ -356,7 +366,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         if backlog and high and definition.cursor_from is CursorFrom.max_item:
             new_cursor = _highest([new_cursor, high])
     elif listing.next_page and handled == len(listing.items) and _resumable(definition):
-        new_cursor, resume = cursor, _Backlog(page=listing.next_page, values=dict(values), high=high)
+        new_cursor, resume = cursor, _Backlog(page=_resume_page(definition, listing.next_page),
+                                              values=dict(values), high=high)
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()

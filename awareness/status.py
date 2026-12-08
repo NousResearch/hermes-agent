@@ -40,6 +40,7 @@ class StatusReport:
     wakes: int
     wakes_today: int
     digest_cost_usd: float
+    comeback_cost_usd: float
     total_cost_usd: float
     waiting: int
     in_digest: int
@@ -88,11 +89,13 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     since = (now - timedelta(hours=24)).isoformat()
     rows: dict[str, AccountStatus] = {a.key: AccountStatus(a.key) for a in watched_accounts()}
     events = queue.events_since(since)
-    digest_cost = 0.0
+    digest_cost = comeback_cost = 0.0
     for event in events:
         kind, account = event["kind"], event["account"]
         if not account:
-            digest_cost += float(event["cost_usd"] or 0.0) if kind == "digest" else 0.0
+            cost = float(event["cost_usd"] or 0.0)
+            digest_cost += cost if kind == "digest" else 0.0
+            comeback_cost += cost if kind == "comeback_cost" else 0.0
             continue
         row = rows.setdefault(account, AccountStatus(account))
         row.cost_usd += float(event["cost_usd"] or 0.0)
@@ -110,6 +113,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     wakes = set().union(*(r.wakes for r in accounts))
     return StatusReport(
         accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
-        digest_cost_usd=digest_cost, total_cost_usd=digest_cost + sum(r.cost_usd for r in accounts),
+        digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
+        total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)))

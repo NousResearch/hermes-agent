@@ -55,13 +55,14 @@ def test_a_backlog_arrives_over_ticks_with_nothing_skipped(monkeypatch, max_page
 
 
 def _slack_feed(total: int, page_size: int = 10):
-    """Slack search, newest first: messages with ts 1..total; new ones can arrive meanwhile."""
-    state = {"total": total}
+    """Slack search, newest first: messages with ts 1..total; new ones can arrive and read ones can
+    be deleted meanwhile."""
+    state: dict = {"total": total, "deleted": set()}
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
         assert request.tool == "SLACK_SEARCH_MESSAGES"
         page = int(request.arguments.get("page") or 1)
-        newest_first = list(range(state["total"], 0, -1))
+        newest_first = [n for n in range(state["total"], 0, -1) if n not in state["deleted"]]
         rows = newest_first[(page - 1) * page_size:page * page_size]
         pages = -(-len(newest_first) // page_size)
         return {"response": {"data": {"messages": {
@@ -101,7 +102,9 @@ def test_a_slack_backlog_bigger_than_a_tick_resumes_and_skips_nothing(monkeypatc
     commit_tick("slack", [], "0")
     pull.run_watch_tick(account)
     state["total"] = 75  # five new messages arrive while the backlog is read
-    for _ in range(4):
+    pull.run_watch_tick(account)
+    state["deleted"] |= {70, 69, 68}  # and three it already read are deleted, shifting later pages up
+    for _ in range(8):
         pull.run_watch_tick(account)
     seen = sorted(int(float(c.item_id.split(":")[1])) for c in list_changes(None, limit=1000))
     assert seen == list(range(1, 76))

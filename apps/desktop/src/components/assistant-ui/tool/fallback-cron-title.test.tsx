@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
+import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { providePortalPresentation } from '@/store/shell-presentation'
 
 import { buildToolView, type ToolPart } from './fallback-model'
 import { summarizeToolRun } from './run-summary'
@@ -13,6 +16,9 @@ vi.mock('@assistant-ui/react', async importOriginal => ({
 }))
 
 const { ToolFallback } = await import('./fallback')
+
+// The classic shell's wording; fallback-cron-redesign.test.ts covers the redesign's routines.
+providePortalPresentation(atom(false))
 
 const LEFT_OUT = {
   success: false,

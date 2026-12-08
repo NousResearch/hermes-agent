@@ -935,6 +935,20 @@ export const frRedesign: RedesignOverlay = {
         'Serveur enregistré, mais le rechargement des outils MCP a échoué — ils seront chargés dans la prochaine discussion'
     },
     tool: {
+      cronRow: {
+        running: 'Configuration d’une routine en cours',
+        done: {
+          create: name => `« ${name} » configurée`,
+          update: name => `« ${name} » mise à jour`
+        },
+        unnamed: {
+          create: 'Routine configurée',
+          update: 'Routine mise à jour',
+          remove: 'Routine supprimée',
+          pause: 'Routine en pause',
+          resume: 'Routine reprise'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

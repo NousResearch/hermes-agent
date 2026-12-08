@@ -222,7 +222,10 @@ describe('preprocessMarkdown', () => {
       const output = preprocessMarkdown(input)
       const elapsedMs = performance.now() - start
 
-      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(250)
+      // 250ms fit a quiet runner; shared CI runners measure 260-290ms for the
+      // same linear scans, so the redos guard uses 400ms (still far below the
+      // multi-second blow-up a quadratic regression would show).
+      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(400)
 
       if (input.endsWith('file:///tmp/ok.png)')) {
         expect(output).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')

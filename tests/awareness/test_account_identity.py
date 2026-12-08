@@ -76,9 +76,9 @@ def test_watching_again_after_sign_in_moves_the_name_keyed_watch_instead_of_doub
 
     _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
     legacy = WatchAccount.parse("gmail/work")
-    first = start_watching(legacy)  # signed out: saved by name
+    first, _ = start_watching(legacy)  # signed out: saved by name
     commit_tick(legacy.key, [], "10")
-    second = start_watching(WatchAccount.parse("gmail/work@conn_1"))  # signed in: by connection id
+    second, _ = start_watching(WatchAccount.parse("gmail/work@conn_1"))  # signed in: by connection id
     watchers = [j for j in list_jobs(include_disabled=True) if j["name"].startswith("Watch ")]
     assert [j["id"] for j in watchers] == [first["id"]] == [second["id"]]
     assert [a.key for a in watched_accounts()] == ["gmail@conn_1"] and read_cursor("gmail@conn_1") == "10"
@@ -89,7 +89,7 @@ def test_an_interrupted_move_is_finished_by_the_next_tick(monkeypatch):
 
     _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
     legacy = WatchAccount.parse("gmail/work")
-    job = start_watching(legacy)
+    job, _ = start_watching(legacy)
     commit_tick(legacy.key, [], "10")
     rekey(legacy, WatchAccount.parse("gmail/work@conn_1"))  # consent moved, then the process died
     assert run_watch_job(job, legacy.key) == (True, "")  # the job still passes the old key
@@ -101,7 +101,7 @@ def test_a_move_waits_while_a_triage_or_wake_holds_the_rows(monkeypatch):
 
     addressed = _portal(monkeypatch, [{"connector": "gmail", "connectionId": "conn_1", "alias": "work"}])
     legacy = WatchAccount.parse("gmail/work")
-    job = start_watching(legacy)
+    job, _ = start_watching(legacy)
     commit_tick(legacy.key, [Change(app="gmail", item_id="m1", kind="email")], "10")
     set_states([StateChange(legacy.key, "m1", ChangeState.drained)])  # a triage took it
     assert run_watch_job(job, legacy.key) == (True, "")

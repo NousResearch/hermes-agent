@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
+from awareness.push import ingest_events, mirror_watch
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "run_watch_job", "start_watching",
@@ -94,9 +95,10 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
                       script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
 
 
-def start_watching(account: WatchAccount) -> dict[str, Any]:
-    """Consent plus the watcher job. A watch saved under the account's name before signing in is
-    moved to the connection id, never doubled."""
+def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]]:
+    """Consent plus the watcher job, and the Portal's event push when it has it: ``(job, push)``,
+    ``push`` being how the gateway delivers (``webhook``/``poll``) or None (pulling only). A watch
+    saved under the account's name before signing in is moved to the connection id, never doubled."""
     from awareness.consent import set_watching
 
     stored = _stored(account)
@@ -105,7 +107,8 @@ def start_watching(account: WatchAccount) -> dict[str, Any]:
     elif stored is not None:
         account = stored
     set_watching(account, True)
-    return ensure_watcher_job(account)
+    job = ensure_watcher_job(account)
+    return job, mirror_watch(account, True)
 
 
 def stop_watching(account: WatchAccount) -> bool:
@@ -118,6 +121,7 @@ def stop_watching(account: WatchAccount) -> bool:
     from awareness.queue import retire_account
 
     account = _stored(account) or account
+    mirror_watch(account, False)
     retire_account(account.key)
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
@@ -149,6 +153,7 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
             account = stored
     try:
         account = _resolved(job, account)
+        ingest_events()  # pushed changes first (a long-poll), then the pull catches anything else
         run_watch_tick(account)
     except (WatcherBroken, AccountGone) as exc:
         return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
@@ -167,5 +172,7 @@ def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
     if store.key != account.key and has_rows_in_flight(account.key):
         return WatchAccount(key=account.key, app=account.app, account=resolved.account)
     _move(account, store)
+    if store.key != account.key:
+        mirror_watch(store, True)  # saved before its id was known: the gateway can push it now
     logger.info("Watcher %s: watched as %s", account.key, store.entry)
     return resolved

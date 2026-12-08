@@ -186,7 +186,7 @@ def _fetch(reader: _Reader, call: Call, items_path: tuple, definition: WatcherDe
     return _Listing(items, response, complete=False, next_page=page)
 
 
-def _item_id(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional[str]:
+def item_key(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional[str]:
     parts = []
     for candidates in definition.item_id:
         part = next((v for v in (path_get(item, path) for path in candidates) if v not in (None, "")), None)
@@ -209,7 +209,7 @@ def _dmarc_pass_domains(definition: WatcherDefinition, value: str) -> str:
     return ",".join(domain.strip().strip('"').lower().rstrip(".") for domain in _DMARC_PASS.findall(value))
 
 
-def _summary(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
+def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
     """Short string fields only: a summary is for triage, never a copy of the item."""
     summary: dict[str, str] = {}
     for name, candidates in definition.summary.items():
@@ -231,11 +231,11 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
     and the items after that cut are left for the next tick."""
     if definition.detail is None:
         return items, len(items)
-    known = known_item_ids(account, [i for i in (_item_id(definition, item) for item in items) if i])
+    known = known_item_ids(account, [i for i in (item_key(definition, item) for item in items) if i])
     detailed: list[Mapping[str, Any]] = []
     reads = 0
     for index, item in enumerate(items):
-        item_id = _item_id(definition, item)
+        item_id = item_key(definition, item)
         if definition.detail_unless in item or item_id is None or item_id in known:
             detailed.append(item)
             continue
@@ -350,11 +350,11 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
     changes: dict[str, Change] = {}
     for item in items:
-        item_id = _item_id(definition, item)
+        item_id = item_key(definition, item)
         kind = rule(item, ctx) if item_id else None
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind,
-                                      summary=_summary(definition, item))
+                                      summary=summarize(definition, item))
     high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
     resume: Optional[_Backlog] = None
     if start_response is not None:

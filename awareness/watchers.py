@@ -68,7 +68,7 @@ class WatcherDefinition:
     trusted_authserv: tuple[str, ...] = ()
 
 
-_GMAIL_ID = (("id",), ("messageId",))
+_GMAIL_ID = (("id",), ("messageId",), ("message_id",))
 _GMAIL_SUMMARY = {
     "from": (("sender",), ("payload", "headers", {"name": "From"}, "value")),
     "subject": (("subject",), ("payload", "headers", {"name": "Subject"}, "value")),

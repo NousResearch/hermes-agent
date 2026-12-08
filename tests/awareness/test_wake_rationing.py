@@ -152,7 +152,7 @@ def test_a_proposal_written_while_the_digest_is_composed_lands_in_the_next_diges
 
 
 def test_only_the_providers_own_dmarc_verdict_vouches_for_a_sender():
-    from awareness.pull import _summary
+    from awareness.pull import summarize
     from awareness.watchers import DEFINITIONS
 
     gmail = DEFINITIONS["gmail"]
@@ -163,7 +163,7 @@ def test_only_the_providers_own_dmarc_verdict_vouches_for_a_sender():
             {"name": "From", "value": "Boss <boss@example.com>"},
             {"name": "Authentication-Results", "value": auth}]}}
         return QueuedChange(account="gmail", app="gmail", item_id="m1", kind="email",
-                            summary=_summary(gmail, message), received_at="2026-12-07T23:00:00+00:00",
+                            summary=summarize(gmail, message), received_at="2026-12-07T23:00:00+00:00",
                             source=ChangeSource.pull, state=ChangeState.wake)
 
     # Gmail's own verdict, with the DMARC clause past 200 characters of DKIM detail: trusted.

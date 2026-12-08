@@ -167,10 +167,12 @@ def _set_watch(account, on: bool) -> None:
     from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
 
     if on:
-        job = start_watching(account)
+        job, push = start_watching(account)
         print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
               f"wakes the agent only for what needs you (hermes awareness status). "
               f"Stop: hermes connectors watch {account.label} off")
+        if push:
+            print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
         return
     print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
 

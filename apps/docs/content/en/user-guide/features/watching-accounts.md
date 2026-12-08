@@ -56,6 +56,13 @@ ordinary job: `hermes cron list` and the Scheduled Jobs page show it, and `herme
 call and no tokens. Like a script it is bounded by `cron.script_timeout_seconds` and stops when the
 run is cancelled; a stopped tick commits nothing, so its changes are read again next time.
 
+**Pushed changes.** When the connector gateway has event push, `hermes connectors watch` also
+asks it to watch the account, and each check first reads what the gateway collected (one
+long-poll of up to 25 seconds per profile a minute). Pushed changes go into the same queue, filter
+and triage as pulled ones; a message pushed and later pulled is queued once. A gateway without event
+push answers 404 and Hermes keeps pulling, with nothing to set up. A pushed change never starts a
+turn by itself: it waits for triage and the wake limits like any other.
+
 A tick reads at most 5 pages and 50 message details. A bigger backlog arrives over the next ticks
 without skipping anything: Gmail moves its cursor to the last change it fully queued, and Calendar
 and Slack continue at the next page of the same query (saved after the items are queued), moving

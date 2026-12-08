@@ -61,6 +61,40 @@ def load_on_disk_store() -> MemoryStore:
     return store
 
 
+def load_local_review_store(existing: Optional[MemoryStore] = None) -> Optional[MemoryStore]:
+    """Open the active profile's store for an authorized local review command.
+
+    A profile can explicitly allow selected review targets while keeping built-in
+    memory tools and prompt injection disabled. An unset option keeps the ordinary
+    review behavior. Messaging handlers must continue to use load_on_disk_store().
+    """
+    from hermes_cli.config import load_config_readonly
+
+    try:
+        cfg = get_builtin_memory_config(load_config_readonly())
+        targets = cfg.get("local_review_targets")
+        if targets is None:
+            return existing if existing is not None else load_on_disk_store()
+        if not isinstance(targets, list) or any(target not in ("memory", "user") for target in targets):
+            return None
+        directory = get_hermes_home().resolve() / "memories"
+        if get_memory_dir().resolve() != directory or any(
+            (directory / name).resolve() != directory / name for name in ("MEMORY.md", "USER.md")
+        ):
+            return None
+        store = MemoryStore(
+            int(cfg.get("memory_char_limit", 2200)),
+            int(cfg.get("user_char_limit", 1375)),
+            memory_enabled="memory" in targets,
+            user_profile_enabled="user" in targets,
+        )
+        store.load_from_disk()
+        return store
+    except (OSError, RuntimeError, TypeError, ValueError):
+        logger.debug("Could not open the local memory review store", exc_info=True)
+        return None
+
+
 def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optional[str]:
     """Record on each staged replace/remove the FULL entry its old_text selects now. Approval
     then applies to exactly the entry the approver reviewed and refuses if it changed:

@@ -1043,6 +1043,9 @@ memory:
   
   # User profile: preferences, communication style, expectations
   user_profile_enabled: true
+  # Local /memory approve targets. null follows the built-in memory flags.
+  # An explicit list such as [user] lets local owners review that target while prompt injection is off.
+  # local_review_targets: null
 
   # External prefetch only: opt in to head/tail previews using hooks.output_spill.
   # Defaults to keeping the full provider-ranked recall. Restart to apply changes.

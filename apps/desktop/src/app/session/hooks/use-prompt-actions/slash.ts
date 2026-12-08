@@ -689,11 +689,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           startFreshSessionDraft({ title: arg })
         },
         // Same target ladder as every other session command: a split tile's
-        // `/branch` forks the tile's chat (and profile), not the foreground's.
-        // Never mints a session: a bare draft has nothing to fork.
+        // `/branch` forks the tile's chat on the tile's machine and profile, not
+        // the foreground's. Never mints a session: a bare draft has nothing to fork.
         branch: async ({ sessionHint }) => {
           await branchCurrentSession(
-            sessionHint ? { runtimeId: sessionHint, storedSessionId: initialStoredId } : undefined
+            sessionHint
+              ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
+              : undefined
           )
         },
         // Desktop owns the active turn, while the historical slash worker

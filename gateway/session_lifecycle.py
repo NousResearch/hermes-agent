@@ -90,6 +90,9 @@ class SessionLifecycleMixin:
         def _ensure_loaded_locked(self) -> None: ...
         def _save(self) -> None: ...
         def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False) -> None: ...
+        def _routing_data_locked(self) -> dict[str, Any]: ...
+        def _next_routing_generation_locked(self) -> int: ...
+        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> None: ...
         def _drop_routes_locked(self, keys: list[str]) -> None: ...
         def _has_active_processes_safe(self, session_key: str, *, context: str) -> bool: ...
 
@@ -193,14 +196,17 @@ class SessionLifecycleMixin:
         return "suspended" if entry.suspended else None
 
     def _update_entry(self, session_key: str, mutate) -> bool:
-        """Apply ``mutate(entry)`` under ``_lock`` and full-save; False when the entry is missing
-        or *mutate* returned False (nothing to persist)."""
+        """Apply ``mutate(entry)`` under ``_lock`` and full-save outside ``_lock``; False when the
+        entry is missing or *mutate* returned False (nothing to persist)."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            self._save()
-            return True
+            data = self._routing_data_locked()
+            generation = self._next_routing_generation_locked()
+        self._persist_routing_data(data, generation)
+        return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
         """``_update_entry`` that saves only the key's current row after releasing ``_lock``, as

@@ -770,6 +770,25 @@ def _apply_context_length(entry: dict[str, Any], model: str, body: CustomEndpoin
             level.pop("context_length", None)
 
 
+def _apply_context_pin(cfg: dict[str, Any], endpoint_id: str, model: str, base_url: str,
+                       body: CustomEndpointUpdate) -> None:
+    """Carry an edited Context to ``model.context_length`` when that pin is what this endpoint's
+    runtime reads: it outranks the endpoint's own override, so clearing only the endpoint left the
+    agent on the old ceiling while the panel showed Auto, and setting one never took effect."""
+    if "context_length" not in body.model_fields_set:
+        return
+    from agent.agent_init import config_context_length_for_runtime
+    model_cfg = cfg.get("model")
+    if not isinstance(model_cfg, dict):
+        return
+    if config_context_length_for_runtime(_endpoint_runtime(endpoint_id, model, base_url), cfg) is None:
+        return
+    if body.context_length is not None and body.context_length > 0:
+        model_cfg["context_length"] = int(body.context_length)
+    else:
+        model_cfg.pop("context_length", None)
+
+
 def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> tuple[str, dict[str, Any]]:
     name = (body.name or "").strip()
     base_url = (body.base_url or "").strip().rstrip("/")
@@ -911,6 +930,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]
             drop_model_key(cfg["model"], "api_key")
+    _apply_context_pin(cfg, endpoint_id, model, base_url, body)
 
     return endpoint_id, entry
 

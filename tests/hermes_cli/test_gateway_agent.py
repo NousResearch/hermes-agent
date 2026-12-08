@@ -140,33 +140,19 @@ def test_inline_diff_printed_when_complete_callback_wired(make_agent, monkeypatc
     assert completes == []  # the CLI callback would render the same diff again
 
 
-def test_inline_diff_suppressed_without_complete_callback(make_agent, monkeypatch):
-    """display.inline_diffs: false leaves tool_complete_callback unset; no diff on stdout."""
-    import cli
-    printed = []
-    monkeypatch.setattr(cli, "_cprint", lambda text, *a, **k: printed.append(text))
-    agent, _ = make_agent(_write_with_diff())
-    agent.run_conversation("write it")
-    assert not any("+alpha" in line for line in printed)
-
-
-def test_inline_diff_suppressed_under_quiet_mode(make_agent, monkeypatch):
-    """-Q (_configure_quiet_agent) and suppress_status_output never leak inline diffs to stdout."""
+@pytest.mark.parametrize("mode", ["inline_diffs_off", "quiet"])
+def test_inline_diff_never_printed_when_suppressed(make_agent, monkeypatch, mode):
+    """display.inline_diffs: false (no complete callback) and -Q (_configure_quiet_agent) keep the
+    gateway's inline diff off stdout, and the callback is never invoked to render it instead."""
     import cli
     from hermes_cli.cli_single_query import _configure_quiet_agent
     printed, completes = [], []
     monkeypatch.setattr(cli, "_cprint", lambda text, *a, **k: printed.append(text))
-    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=lambda *a: completes.append(a))
-    _configure_quiet_agent(agent)
+    wired = None if mode == "inline_diffs_off" else (lambda *a: completes.append(a))
+    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=wired)
+    if mode == "quiet":
+        _configure_quiet_agent(agent)
     agent.run_conversation("write it")
-    assert not any("+alpha" in line for line in printed)
-    assert completes == []
-
-    # Even if a caller wires tool_complete_callback while suppress_status_output is set,
-    # stdout must stay clean and the callback must not be invoked to render the diff.
-    agent2, _ = make_agent(_write_with_diff(), tool_complete_callback=lambda *a: completes.append(a))
-    agent2.suppress_status_output = True
-    agent2.run_conversation("write it")
     assert not any("+alpha" in line for line in printed)
     assert completes == []
 

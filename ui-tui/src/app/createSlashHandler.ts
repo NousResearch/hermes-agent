@@ -355,7 +355,13 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         // be shown as itself — the fallback's "not a quick/plugin/bundle/skill
         // command" refusal used to bury the real cause and imply the command
         // did not exist.
+        // The shared owner's client-local refusals (`reason: unsupported_command`)
+        // never dispatch, so the composer's images would stay staged at the gateway
+        // and ride the user's next ordinary turn. Release them like every other
+        // non-sending outcome.
         if (isUnsupportedCommand(execErr)) {
+          releaseStaged()
+
           return sys(describeSlashExecError(parsed.name, execErr))
         }
 

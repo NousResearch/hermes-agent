@@ -1566,6 +1566,55 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('drops the image a refused command was carrying', async () => {
+    patchUiState({ sid: 'sess' })
+    // Remote canonical: stageImagePath uploaded the bytes, so the gateway holds a copy even though
+    // the chips were client-side. A client-local refusal (`unsupported_command`) never reaches
+    // command.dispatch, so nothing else on this path would release the staged file.
+    vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'wss://owner.example/ws')
+
+    try {
+      const ctx = buildCtx({
+        gateway: {
+          gw: {
+            getLogTail: vi.fn(() => ''),
+            isCanonical: true,
+            request: vi.fn((method: string) => {
+              if (method === 'slash.exec') {
+                return Promise.reject(
+                  new JsonRpcGatewayError('unsupported_command', {
+                    code: 4001,
+                    data: { reason: 'unsupported_command' }
+                  })
+                )
+              }
+
+              return Promise.resolve({})
+            })
+          },
+          rpc: vi.fn(() => Promise.resolve({}))
+        }
+      })
+
+      createSlashHandler(ctx)('/zzz', {
+        attachments: [],
+        expand: (text: string) => text,
+        images: [{ path: '/staged.png', sid: 'sess' }]
+      })
+
+      await vi.waitFor(() => {
+        expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', {
+          path: '/staged.png',
+          session_id: 'sess'
+        })
+      })
+
+      expect(ctx.transcript.sys.mock.calls.flat().join(' ')).toContain('not available')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('keeps the images a sending command carries into the turn', async () => {
     patchUiState({ sid: 'sess' })
     const ctx = buildCtx({

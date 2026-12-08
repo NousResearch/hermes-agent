@@ -5343,13 +5343,11 @@ def _vision_main_provider_client(
     resolved_api_mode: Optional[str],
 ) -> tuple[Optional[Any], Optional[str]]:
     """Auto-detect step 1: try the main provider; (None, None) falls through to the aggregator chain."""
-    # A provider vision default (static override or catalog discovery) is a *known* multimodal
-    # model; the pinned chat model usually isn't, so only fall back to it when no default exists.
+    # Prefer a known multimodal default over the pinned chat model.
     provider_vision_default = _resolve_provider_vision_default(main_provider)
     vision_model = provider_vision_default or main_model
     if main_provider == "nous":
-        # Nous picks its vision model from Portal tier-aware slots inside _try_nous(vision=True);
-        # passing the chat model would override that and 404. Only auxiliary.vision.model may.
+        # Only a vision override may replace the tier-aware Portal default.
         sync_client, default_model = _resolve_strict_vision_backend(main_provider, resolved_model or provider_vision_default)
         if sync_client is None:
             return None, None
@@ -5365,8 +5363,7 @@ def _vision_main_provider_client(
             main_provider,
         )
         return None, None
-    # Custom endpoints carry no built-in base_url/api_key: recover the live main endpoint from
-    # set_runtime_main() or, with no live runtime recorded, the configured custom endpoint.
+    # Use the live custom endpoint when available.
     rpc_base_url = rpc_api_key = None
     rpc_api_mode = resolved_api_mode
     if main_provider == "custom" or main_provider.startswith("custom:"):
@@ -5388,26 +5385,29 @@ def _vision_main_provider_client(
 
 def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
-    async_mode: bool,
+    async_mode: bool, *, for_video: bool = False,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
+    """Try the active provider and then the vision fallback chain."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
     main_model = str(runtime.get("model") or _read_main_model())
     if main_provider.strip().lower() == "moa":
-        # MoA main_model is a preset NAME, not a wire model — unwrap to the preset's aggregator
-        # slot. The moa:// facade endpoint belongs to the virtual provider, not the real one.
+        # Unwrap the MoA preset; its virtual endpoint does not belong to the aggregator.
         _agg_provider, _agg_model = _resolve_moa_aggregator(main_model)
         if _agg_provider and _agg_model:
             main_provider, main_model = _agg_provider, _agg_model
             runtime = dict(runtime, base_url="", api_key="", api_mode="")
-    if main_provider and main_provider not in {"auto", "", "moa"}:
+    def accepts(provider: str) -> bool:
+        return not (for_video and resolved_model) or video_auto_route_matches_model(
+            provider, resolved_model, main_provider, main_model,
+        )
+
+    if main_provider and main_provider not in {"auto", "", "moa"} and accepts(main_provider):
         client, default_model = _vision_main_provider_client(main_provider, main_model, runtime, resolved_model, resolved_api_mode)
         if client is not None:
             return _finalize_vision_client(main_provider, client, default_model, resolved_model, async_mode)
-    # Aggregators use their dedicated vision model, not the user's main model.
     for candidate in _VISION_AUTO_PROVIDER_ORDER:
-        if candidate == main_provider:
-            continue  # already tried above
+        if candidate == main_provider or not accepts(candidate):
+            continue
         sync_client, default_model = _resolve_strict_vision_backend(candidate)
         if sync_client is not None:
             return _finalize_vision_client(candidate, sync_client, default_model, resolved_model, async_mode)
@@ -5423,13 +5423,9 @@ _ZAI_OPENAI_VISION_URLS = ("https://open.bigmodel.cn/api/paas/v4", "https://api.
 def resolve_vision_provider_client(
     provider: Optional[str] = None, model: Optional[str] = None, *, base_url: Optional[str] = None,
     api_key: Optional[str] = None, async_mode: bool = False,
-    main_runtime: Optional[dict[str, Any]] = None,
+    main_runtime: Optional[dict[str, Any]] = None, for_video: bool = False,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Resolve the client actually used for vision tasks.
-
-    Direct endpoint overrides beat provider selection; explicit providers may force
-    experimental backends; auto mode only tries backends known to work.
-    """
+    """Resolve a vision client, honoring explicit endpoints before automatic routing."""
     runtime = _normalize_main_runtime(main_runtime)
     requested, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         "vision", provider, model, base_url, api_key
@@ -5445,7 +5441,7 @@ def resolve_vision_provider_client(
         )
         return provider_for_base_override, client, (final_model if client is not None else None)
     if requested == "auto":
-        return _vision_auto_route(runtime, resolved_model, resolved_api_mode, async_mode)
+        return _vision_auto_route(runtime, resolved_model, resolved_api_mode, async_mode, for_video=for_video)
     if requested in _VISION_AUTO_PROVIDER_ORDER:
         sync_client, default_model = _resolve_strict_vision_backend(requested, resolved_model)
         return _finalize_vision_client(requested, sync_client, default_model, resolved_model, async_mode)
@@ -6000,6 +5996,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
 from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.auxiliary_wire import video_auto_route_matches_model
 
 
 class CompressionFastLane(NamedTuple):
@@ -7122,22 +7119,23 @@ def _resolve_call_client(
     api_key: Optional[str], resolved_provider: str, resolved_model: Optional[str],
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
     resolved_api_mode: Optional[str], main_runtime: Optional[dict[str, Any]], async_mode: bool,
+    video_model_override: bool,
 ) -> _ResolvedAuxRoute:
-    """Resolve the client for one aux call: vision chain, or cached text client with the
-    explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
+    """Resolve an auxiliary client or raise if no configured route is usable."""
     effective_provider = resolved_provider
     if task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
             model=resolved_model or model, base_url=resolved_base_url or base_url,
-            api_key=resolved_api_key or api_key, async_mode=async_mode, main_runtime=main_runtime,
+            api_key=resolved_api_key or api_key, async_mode=async_mode, main_runtime=main_runtime, for_video=video_model_override,
         )
-        if client is None and resolved_provider != "auto" and not resolved_base_url:
-            logger.warning("Vision provider %s unavailable, falling back to auto vision backends",
-                           resolved_provider)
+        if client is None and video_model_override and resolved_provider.lower() == "auto":
+            raise ValueError("Cannot match the video model to the automatic route. Set auxiliary.vision.provider explicitly.")
+        # A video model bound to an unavailable provider must not be reused on an auto route.
+        if client is None and resolved_provider != "auto" and not resolved_base_url and not video_model_override:
+            logger.warning("Vision provider %s unavailable, falling back to auto vision backends", resolved_provider)
             effective_provider, client, final_model = resolve_vision_provider_client(
-                provider="auto", model=resolved_model, async_mode=async_mode,
-                main_runtime=main_runtime)
+                provider="auto", model=resolved_model, async_mode=async_mode, main_runtime=main_runtime)
         if client is not None:
             resolved_provider = effective_provider or resolved_provider
     else:
@@ -7147,8 +7145,6 @@ def _resolve_call_client(
             task=task)
         effective_provider = _effective_provider_for_client(client, resolved_provider)
         if client is None:
-            # Explicit provider with no credentials: honor the task fallback_chain before
-            # raising (fallback entries may use OAuth / credential-pool auth).
             _explicit = (resolved_provider or "").strip().lower()
             if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
@@ -7163,8 +7159,7 @@ def _resolve_call_client(
                         fb_client, fb_model or "", is_vision=(task == "vision"))
                 resolved_provider = fb_label or resolved_provider
                 effective_provider = resolved_provider
-            # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
-            # model=None so each provider uses its own default.
+            # An unbound route lets each fallback provider use its own default.
             if client is None and not resolved_base_url:
                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",
                             task or "call", resolved_provider)
@@ -7200,9 +7195,7 @@ def _prepare_aux_request(
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
     route_info: Optional[dict[str, str]], async_mode: bool,
 ) -> _PreparedAuxRequest:
-    """Shared head of call_llm/async_call_llm: resolve route + client, publish it, build request kwargs.
-    Sync-only: compression fast lane, per-request ``extra_headers``, and ``base_info`` falling
-    back to the resolved base_url when the client exposes none."""
+    """Resolve, record and shape the primary request shared by both call paths."""
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         task, provider, model, base_url, api_key)
     if api_mode:
@@ -7214,6 +7207,11 @@ def _prepare_aux_request(
         resolved_provider=resolved_provider, resolved_model=resolved_model,
         resolved_base_url=resolved_base_url, resolved_api_key=resolved_api_key,
         resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
+        video_model_override=task == "vision" and bool(resolved_model) and any(
+            isinstance(part, dict) and part.get("type") == "video_url"
+            for msg in messages if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+        ),
     )
     effective_timeout = _effective_aux_timeout(task, timeout)
     # Codex-Responses-only: real SDK clients reject an unrecognized ``no_progress_timeout``
@@ -7241,8 +7239,7 @@ def _prepare_aux_request(
             logger.info("Auxiliary %s: using %s (%s)%s",
                          task, request_provider or "auto", final_model or "default",
                          f" at {base_info}" if base_info and "openrouter" not in base_info else "")
-    # Client's actual base_url so endpoint-specific temperature overrides work on
-    # auto-detected routes (api.moonshot.ai vs api.kimi.com/coding).
+    # Use the client's actual URL for endpoint-specific controls on auto routes.
     kwargs = _build_call_kwargs(
         request_provider, final_model, messages, temperature=temperature, max_tokens=max_tokens,
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
@@ -8022,8 +8019,7 @@ def extract_content_or_reasoning(response, *, max_reasoning_chars: int | None = 
     """Extract content from an LLM response, falling back to reasoning fields.
     Order: ``content`` (inline think blocks stripped) → ``reasoning``/``reasoning_content`` →
     ``reasoning_details`` (OpenRouter array). Accepts a response or bare message;
-    ``max_reasoning_chars`` bounds a reasoning fallback so unbounded chain-of-thought can't
-    become the compaction summary. Returns ``""`` if nothing found."""
+    ``max_reasoning_chars`` bounds reasoning fallback (0 disables it). Returns ``""`` if nothing found."""
     msg = _coerce_llm_message(response)
     if msg is None:
         return ""
@@ -8042,7 +8038,8 @@ def extract_content_or_reasoning(response, *, max_reasoning_chars: int | None = 
         cleaned = cleaned.strip()
         if cleaned:
             return cleaned
-    # Content is empty or reasoning-only — try structured reasoning fields
+    if max_reasoning_chars == 0:
+        return ""
     reasoning_parts: list[str] = []
     for field in ("reasoning", "reasoning_content"):
         val = _message_field(msg, field)

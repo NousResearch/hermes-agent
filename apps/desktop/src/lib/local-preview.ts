@@ -15,6 +15,263 @@ import type { PreviewTarget } from '@/store/preview'
 const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
 const REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES = Math.ceil(REMOTE_HTML_PREVIEW_MAX_BYTES / 3) * 4
 
+const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
+const STYLE_MARKUP_PROBE = /<[/\w!]/
+const CSS_IDENT_CHAR = /[A-Za-z0-9_-]/
+const CSS_WS_CHAR = /[ \t\n\r\f]/
+const FORBIDDEN_STYLE_ANCESTORS = new Set([
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'plaintext',
+  'script',
+  'template',
+  'textarea',
+  'title',
+  'xmp'
+])
+
+const remoteHtmlPurifiers = new WeakMap<object, ReturnType<typeof DOMPurify>>()
+
+function scanCssString(css: string, start: number): { end: number; text: string } {
+  const quote = css[start]
+  const len = css.length
+  let out = quote
+  let i = start + 1
+
+  while (i < len) {
+    const ch = css[i]
+
+    if (ch === '\\' && i + 1 < len) {
+      const next = css[i + 1]
+
+      if (next === '<') {
+        out += '\\3c '
+        i += 2
+        continue
+      }
+
+      if (next === '\r' && css[i + 2] === '\n') {
+        out += '\\\r\n'
+        i += 3
+        continue
+      }
+
+      out += css.slice(i, i + 2)
+      i += 2
+      continue
+    }
+
+    if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+      out += ch
+      i += 1
+      break
+    }
+
+    out += ch === '<' ? '\\3c ' : ch
+    i += 1
+  }
+
+  return { end: i, text: out }
+}
+
+function scanUnquotedCssUrl(css: string, start: number): { end: number; text: string } | null {
+  const len = css.length
+  let i = start + 4
+
+  while (i < len && CSS_WS_CHAR.test(css[i])) {
+    i += 1
+  }
+
+  if (i >= len || css[i] === '"' || css[i] === "'") {
+    return null
+  }
+
+  let out = css.slice(start, i)
+
+  while (i < len) {
+    const ch = css[i]
+
+    if (ch === '\\' && i + 1 < len) {
+      out += css[i + 1] === '<' ? '\\3c ' : css.slice(i, i + 2)
+      i += 2
+      continue
+    }
+
+    if (ch === ')' || ch === '\n' || ch === '\r' || ch === '\f') {
+      out += ch
+      i += 1
+      break
+    }
+
+    out += ch === '<' ? '\\3c ' : ch
+    i += 1
+  }
+
+  return { end: i, text: out }
+}
+
+function scanCssComment(css: string, start: number): { end: number; text: string } {
+  const end = css.indexOf('*/', start + 2)
+  const commentEnd = end === -1 ? css.length : end + 2
+  const comment = css.slice(start, commentEnd)
+
+  return { end: commentEnd, text: STYLE_MARKUP_PROBE.test(comment) ? '/**/' : comment }
+}
+
+function isUnquotedUrlStart(css: string, index: number): boolean {
+  const ch = css[index]
+
+  if (ch !== 'u' && ch !== 'U') {
+    return false
+  }
+
+  return css.slice(index, index + 4).toLowerCase() === 'url(' && (index === 0 || !CSS_IDENT_CHAR.test(css[index - 1]))
+}
+
+function scanSpecialCssToken(css: string, index: number): { end: number; text: string } | null {
+  const ch = css[index]
+
+  if (ch === '/' && css[index + 1] === '*') {
+    return scanCssComment(css, index)
+  }
+
+  if (ch === '"' || ch === "'") {
+    return scanCssString(css, index)
+  }
+
+  if (ch === '\\' && index + 1 < css.length) {
+    return { end: index + 2, text: css[index + 1] === '<' ? '\\3c ' : css.slice(index, index + 2) }
+  }
+
+  if (isUnquotedUrlStart(css, index)) {
+    return scanUnquotedCssUrl(css, index)
+  }
+
+  if (ch === '<' && css.startsWith('<!--', index)) {
+    return { end: index + 4, text: '/**/' }
+  }
+
+  return null
+}
+
+function neutralizeStyleMarkupTokens(css: string): string {
+  if (!STYLE_MARKUP_PROBE.test(css)) {
+    return css
+  }
+
+  const len = css.length
+  let out = ''
+  let i = 0
+  let parenDepth = 0
+
+  while (i < len) {
+    const token = scanSpecialCssToken(css, i)
+
+    if (token) {
+      out += token.text
+      i = token.end
+      continue
+    }
+
+    const ch = css[i]
+
+    if (ch === '(') {
+      parenDepth += 1
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1
+    } else if (ch === '<' && parenDepth > 0 && /\w/.test(css[i + 1] ?? '')) {
+      out += '< '
+      i += 1
+      continue
+    }
+
+    out += ch
+    i += 1
+  }
+
+  return out
+}
+
+function hasForbiddenStyleAncestor(node: Node): boolean {
+  for (let parent = node.parentNode; parent; parent = parent.parentNode) {
+    if (parent.nodeType !== 1) {
+      continue
+    }
+
+    const element = parent as Element
+
+    if (element.namespaceURI !== HTML_NAMESPACE || FORBIDDEN_STYLE_ANCESTORS.has(element.localName)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function hasOnlyTextChildren(element: Element): boolean {
+  if (element.firstElementChild !== null) {
+    return false
+  }
+
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType !== 3) {
+      return false
+    }
+  }
+
+  return true
+}
+
+// DOMPurify drops any <style> whose text matches /<[/\w!]/ under default SAFE_FOR_XML;
+// neutralize valid CSS tokens in HTML <style> blocks before its check so stylesheets survive.
+function getRemoteHtmlPurifier(): ReturnType<typeof DOMPurify> {
+  const existing = remoteHtmlPurifiers.get(window)
+
+  if (existing) {
+    return existing
+  }
+
+  const purifier = DOMPurify(window)
+
+  purifier.addHook('uponSanitizeElement', (currentNode, hookEvent) => {
+    if (
+      hookEvent.tagName !== 'style' ||
+      currentNode.nodeType !== 1 ||
+      (currentNode as Element).namespaceURI !== HTML_NAMESPACE
+    ) {
+      return
+    }
+
+    const element = currentNode as Element
+
+    if (!hasOnlyTextChildren(element) || hasForbiddenStyleAncestor(element)) {
+      return
+    }
+
+    const raw = element.textContent
+
+    if (typeof raw !== 'string') {
+      return
+    }
+
+    const rewritten = neutralizeStyleMarkupTokens(raw)
+
+    if (rewritten !== raw) {
+      if (element.childNodes.length === 1 && element.firstChild?.nodeType === 3) {
+        ;(element.firstChild as Text).data = rewritten
+      } else {
+        element.textContent = rewritten
+      }
+    }
+  })
+
+  remoteHtmlPurifiers.set(window, purifier)
+
+  return purifier
+}
+
 // Collapses `.`/`..` so a note's `../other.md` lands on the sibling, not on a
 // path the fs bridge rejects. Never climbs above the root of `base`.
 function joinPath(base: string, rel: string) {
@@ -103,7 +360,7 @@ export function remoteHtmlPreviewDocument(dataUrl: string): string | null {
   )
 
   const document = new DOMParser().parseFromString(
-    DOMPurify.sanitize(html, {
+    getRemoteHtmlPurifier().sanitize(html, {
       WHOLE_DOCUMENT: true,
       FORBID_TAGS: ['script', 'template', 'iframe', 'frame', 'object', 'embed'],
       FORBID_ATTR: ['href', 'xlink:href', 'action', 'formaction', 'target']

@@ -15,7 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools.bot_desktop import placement
+from bots.desktop import placement
 from browser import launcher as browser_launcher
 from browser import session as bs
 from browser import session_cloud as bs_cloud
@@ -35,7 +35,7 @@ def _reset_routing_state(monkeypatch):
     # Default: no CDP override
     monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: None)
     monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "")
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr(browser_launcher, "launch_chromium",
                         lambda key, **kw: (SimpleNamespace(cdp_url=_LOCAL_CDP, pid=4242), None))
 

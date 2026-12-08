@@ -8,7 +8,7 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Generator, Optional
 
 from persistence.sqlite._state.dbfile import collect_state_db_stats, count_db_holders, iter_deleted_sqlite_sidecar_holders
 from persistence.sqlite._state.holders import describe_holder_pid, foreign_state_db_holders, held_store_refusal, read_only_db_uri
@@ -156,7 +156,7 @@ class DoctorAdmin(AdminFile):
         return state_db_has_structural_damage(self.db_path)
 
     @contextmanager
-    def exclusive_repair_guard(self) -> Iterator[RepairGuard]:
+    def exclusive_repair_guard(self) -> Generator[RepairGuard, None, None]:
         """Hold one connection that excludes every other opener of the file for the block, yielding the operations
         that run on it; ``StoreContention`` (chaining the SQLite or OS error) when exclusion cannot be taken."""
         with _exclusive_repair_db_guard(self.db_path) as (guard, guard_error):

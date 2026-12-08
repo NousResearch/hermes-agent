@@ -232,7 +232,7 @@ def test_bridge_called_tts_suppresses_the_auto_voice_reply():
 def test_bridge_called_tts_audio_is_delivered():
     """The audio a bridge-called text_to_speech produced is attached to the reply, while a MEDIA:
     string in another bridge-called tool's result still is not."""
-    from gateway.run import _collect_auto_append_media_tags
+    from gateway.run_media_append import _collect_auto_append_media_tags
 
     tags, voice = _collect_auto_append_media_tags(_bridge_tts_turn("/tmp/voice/note.ogg"))
     assert tags == ["MEDIA:/tmp/voice/note.ogg"] and voice is True

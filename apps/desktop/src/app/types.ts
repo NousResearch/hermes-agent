@@ -2,6 +2,7 @@ import type * as React from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { Tiered } from '@/store/interface-mode'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface ContextSuggestion {
@@ -75,6 +76,7 @@ export interface SessionCompressResponse {
   status?: string
   summary?: {
     aborted?: boolean
+    blocked_by_data_policy?: boolean
     headline?: string
     noop?: boolean
     note?: null | string
@@ -150,6 +152,7 @@ export interface PersistedDisplayTranscriptProvenance {
 
 export interface ClientSessionState {
   storedSessionId: string | null
+  owner?: SessionOwnerScope
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
   messages: ChatMessage[]

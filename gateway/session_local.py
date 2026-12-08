@@ -325,7 +325,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import resolve_launch_route
+        from gateway.session_local_route import entry_default_model, resolve_launch_route
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
@@ -345,8 +345,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
-            policy = replace(policy, model=_resolve_gateway_model(policy.config()) or None)
-            if policy.model == GUEST_MODEL:
+            # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
+            entry_model = entry_default_model(params, config)
+            policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
+            if not entry_model and policy.model == GUEST_MODEL:
                 # Follows its profile, so the provider the user connects later replaces the trial model.
                 marks[FOLLOW_ADOPTED] = True
         if marks:
@@ -384,6 +386,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if params.get('project_id'):
+        from hermes_cli.projects_db import is_active_project_id
+        if not is_active_project_id(store.scope.profile_dir, params['project_id']):
+            raise AuthorityRefusal('invalid_project', field='project_id',
+                                   detail=f"unknown or archived project: {params['project_id']}")
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
@@ -475,15 +482,42 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
     # Stamp idle session.info at publish time rather than inside local_session_info so
     # CanonicalSnapshotInfo (extra='forbid') stays valid on session.create/resume.
     target = authority.sessions[ref.session_id] if live is None else live
-    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    handle_fn = getattr(authority, '_handle', None)
     stream = target.event_stream
+    read_then_lock = getattr(stream, 'read_then_lock', None)
+    if callable(handle_fn) and callable(read_then_lock):
+        from gateway.session_events import Overtaken
+
+        def read_snapshot():
+            frame = dict(local_session_info(authority, ref) if payload is None else payload)
+            return frame, handle_fn(ref)
+
+        def publish(snapshot):
+            frame, handle = snapshot
+            frame.setdefault('execution_generation', handle.execution_generation)
+            frame.setdefault('revision', handle.revision)
+            return stream.publish(ref.session_id, frame, event_type='session.info')
+
+        try:
+            return read_then_lock(read_snapshot, publish)
+        except Overtaken:
+            # Already-committed caller mutations (e.g. service_tier_config) must not fail, and we
+            # must never emit an unfenced stale revision: schedule a coalesced fresh publish instead.
+            import logging
+            logging.getLogger(__name__).warning(
+                'publish_local_session_info overtaken by durable frames for %s; scheduling fresh publish',
+                ref.session_id)
+            schedule_retry = getattr(authority, '_schedule_pending_retry', None)
+            if callable(schedule_retry):
+                schedule_retry(target, ref, include_local_info=True)
+            return None
+    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    if callable(handle_fn):
+        handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
+        info.setdefault('execution_generation', handle.execution_generation)
+        info.setdefault('revision', handle.revision)
     lock = getattr(stream, 'lock', None)
     with lock if lock is not None else nullcontext():
-        handle_fn = getattr(authority, '_handle', None)
-        if callable(handle_fn):
-            handle = handle_fn(ref)
-            info.setdefault('execution_generation', handle.execution_generation)
-            info.setdefault('revision', handle.revision)
         return stream.publish(ref.session_id, info, event_type='session.info')
 
 
@@ -534,15 +568,13 @@ def _resolve_session_effort_fields(
 def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     """Session-info ``reasoning_effort`` / ``_wire`` / ``service_tier`` / ``fast`` for one resolved route."""
     from agent.fast_mode import STATIC_TIERS
-    from agent.reasoning_effort import clamp_effort, route_supported_efforts
+    from agent.reasoning_effort import session_effort_wire
     from hermes_cli.models import resolve_fast_mode_overrides
     tier = tier or ''
     effort = ''
     if isinstance(config, dict):
         effort = 'none' if config.get('enabled') is False else str(config.get('effort') or '')
-    wire = ''
-    if effort and effort != 'none':
-        wire = str(clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url)) or '')
+    wire = session_effort_wire(effort, provider, model, api_mode, base_url)
     try:
         fast = tier in STATIC_TIERS and resolve_fast_mode_overrides(
             model, provider=provider or None, base_url=base_url or None, tier=tier) is not None
@@ -630,7 +662,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
-        from tools.approval import is_session_yolo_enabled
+        from approval.gate import is_session_yolo_enabled
         yolo = yolo or is_session_yolo_enabled(live.route)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:

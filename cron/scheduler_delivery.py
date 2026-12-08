@@ -188,7 +188,7 @@ def _redact_cron_payload(text: str, what: str) -> str:
     so the policy lives in one place. ``force=True`` because this is a safety boundary, not
     logging: the ``security.redact_secrets`` preference governs how much is scrubbed from the
     user's own logs and must not be able to turn scrubbing off on the way out to a chat (same
-    reasoning as ``tools/delegation_live_log.py``). Empty input is returned as-is; any failure
+    reasoning as ``agent/subagents/live_log.py``). Empty input is returned as-is; any failure
     inside the redactor replaces the payload entirely rather than letting an unscanned value out.
     """
     if not text:
@@ -759,8 +759,8 @@ def _get_standalone_send_timeout() -> int:
     """Wall-clock bound for one standalone-lane send (#115469).
 
     ``_send_to_platform``'s gateway-loop dispatch deliberately awaits its future with no
-    timeout ("the adapter and outer _run_async bound the wait") — but on this lane the
-    outer runner is a bare ``asyncio.run``, not ``model_tools._run_async``, so without a
+    timeout ("the adapter and outer run_async bound the wait") — but on this lane the
+    outer runner is a bare ``asyncio.run``, not ``tools.context.run_async``, so without a
     bound here a reconnecting transport pins the run (and the restart drain behind it)
     indefinitely. Mirrors the sibling lanes: live dispatch ``future.result(timeout=60)``,
     thread fallback ``result(timeout=30)``. ``cron.standalone_send_timeout_seconds``;
@@ -797,18 +797,18 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
     None means the target's durable receipt is settled (or a failure notice was recorded as
     ``suppressed`` — a durable disposition, never a send — and flagged on the job); anything
     else is an explicit unverified status string so Optional[str] callers cannot misreport
-    admission as delivery. ``profile`` is ``""`` for the job's own profile. There is no
-    second-writer fallback: a target whose authority is not ready gets the payload parked under
-    the same delivery id (``cron.bot_chat_legacy.defer``) and admitted by a later tick.
+    admission as delivery. ``profile`` is ``""`` for the job's own profile. No second writer: a payload
+    nothing admitted is parked under its delivery id (``cron.bot_chat_legacy.park``) for a later tick.
     """
     import hashlib
     import json
     import uuid
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
-    from tools.bot_live_delivery import (
+    from bots.live_delivery import (
         deliver_to_live_owner, find_canonical_live_owner, read_delivery_result,
     )
+    from cron.bot_chat_legacy import deferrable_failure, park
 
     job_id = job.get("id", "?")
     profile_label = profile or "(own)"
@@ -845,15 +845,16 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             try:
                 owner = find_canonical_live_owner(home)
             except ValueError:  # the target's gateway is down or starting: not a disposition
-                from cron.bot_chat_legacy import defer
-                defer(key, job, content, home, for_failure=for_failure)
-                job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "queued", "delivery_id": key}
-                return f"{target} queued (receipt {key}): target profile not running; admitted once it is"
+                return park(job, key, content, home, target, for_failure=for_failure, why="target profile not running")
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
-            # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
-            receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
-                **({"notification_category": "diagnostic"} if for_failure else {}))
+            try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
+                receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
+                    **({"notification_category": "diagnostic"} if for_failure else {}))
+            except Exception as exc:
+                if (why := deferrable_failure(exc)) is None:
+                    raise  # possibly admitted: keeps the unverified outcome
+                return park(job, key, content, home, target, for_failure=for_failure, why=why)
         if (receipt["message"] != message
                 or receipt.get("notification_category", "result") != ("diagnostic" if for_failure else "result")):
             raise ValueError("delivery id already belongs to a different payload")
@@ -1176,6 +1177,7 @@ class _TargetDelivery:
     # is not — so the queue gate keys on this flag, not on widening a string set.
     live_retryable: Optional[bool] = None
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
+    run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
 
     @property
     def is_relay(self) -> bool:
@@ -1325,9 +1327,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
-    # Relay egress discriminators (scope_id / user_id) from the persisted origin: the adapter's caches are cold
-    # after a restart. See cron/scheduler_delivery_origin.py.
-    _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)
+    _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)  # relay caches are cold after a restart
+    # Name the run's session: a channel keeping a transcript per delivery (mobile push) links it, not a copy.
+    route_metadata.update({"session_id": t.run_session_id} if t.run_session_id else {})
     return route_thread_id, route_metadata, media_metadata
 
 
@@ -1966,12 +1968,11 @@ def _deliver_result(
         if t is None:
             continue
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
+        t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files,
-            target_errors=target_errors, delivery_errors=delivery_errors,
-            unverified_targets=unverified_targets,
-        )
+            t, cleaned_delivery_content, media_files, target_errors=target_errors,
+            delivery_errors=delivery_errors, unverified_targets=unverified_targets)
         reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was

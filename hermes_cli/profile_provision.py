@@ -546,7 +546,7 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
             # Single-use OAuth grants stay in the root store; the profile reads them via the pool fallback.
             def _strip_grants():
                 from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-                stripped = strip_cloned_single_use_oauth_grants(path)
+                stripped = strip_cloned_single_use_oauth_grants(path, source_profile_dir=auth_home)
                 return tuple(sorted({*stripped["pool"], *stripped["providers"]}))
             kept_root = _try("OAuth grant strip", _strip_grants, ()) or ()
     mirrored["voice"] = _try("voice sections", lambda: _mirror_voice_sections(path), False)

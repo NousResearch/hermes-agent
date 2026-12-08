@@ -6,6 +6,8 @@ api_server-internal helpers are imported lazily inside each method: the origin i
 module (top-level import = cycle), and lazy lookup keeps ``patch("...api_server.X")`` effective.
 """
 
+from __future__ import annotations
+
 import asyncio
 import copy
 import json
@@ -21,7 +23,7 @@ from agent.i18n import t
 try:
     from aiohttp import web
 except ImportError:  # pragma: no cover - mirrors api_server's optional import
-    web = None  # type: ignore[assignment]
+    web: Any = None
 
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -862,7 +864,7 @@ class OpenAICompatRoutesMixin:
         agent_task.add_done_callback(_done)
         return agent_task, agent_ref
 
-    async def _handle_chat_completions(self, request: web.Request) -> web.Response:
+    async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _api_request_profile, _chat_usage_payload, _coerce_request_bool,
@@ -1367,7 +1369,7 @@ class OpenAICompatRoutesMixin:
                     replay['response'], headers=replay.get('headers') or {})
         return durable_key, idempotency_scope, idempotency_key, None
 
-    async def _handle_responses(self, request: web.Request) -> web.Response:
+    async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _coerce_request_bool,

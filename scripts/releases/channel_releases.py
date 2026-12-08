@@ -326,7 +326,7 @@ def verify_canary_outputs(request: dict, manifest: dict, reader) -> None:
                  for entry in live["files"]]
         if live["version"] != request["version"] or sorted(files, key=lambda x: x["url"]) != sorted(pinned["files"], key=lambda x: x["url"]):
             raise ChannelError("Canary macOS feed has not promoted these packages")
-        descriptor = ET.fromstring(reader.read_bytes("releases/win32/canary/canary.appinstaller"))
+        descriptor = ET.fromstring(reader.read_bytes("releases/win32/canary/canary.appinstaller"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; reads our own published canary feed file
         bundle = descriptor.find("{*}MainBundle")
         native = next(p for p in manifest["packages"] if p["platform"] == "win32")
         if bundle is None or any(bundle.get(k) != v for k, v in {
@@ -336,7 +336,8 @@ def verify_canary_outputs(request: dict, manifest: dict, reader) -> None:
         if not uri.startswith(base + "/releases/win32/canary/"):
             raise ChannelError("Canary Windows feed archive mismatch")
         r2.download_public_object(base, uri.removeprefix(base + "/"), root / "promoted.msixbundle",
-                                  expected_size=native["artifact"]["size"], expected_sha256=native["artifact"]["sha256"])
+                                  expected_size=native["artifact"]["size"], expected_sha256=native["artifact"]["sha256"],
+                                  ranged=True)
 
 
 def publish_release(policy: str, env: dict, root: Path) -> dict:

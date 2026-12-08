@@ -410,6 +410,48 @@ def test_atomic_write_leaves_no_staging_file_when_swap_fails(monkeypatch, tmp_pa
     assert sorted(p.name for p in startup.iterdir()) == []
 
 
+def _arrange_locked_scheduled_task(monkeypatch, tmp_path):
+    """A Scheduled Task ``schtasks /Delete`` will not remove: it stays registered."""
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway_alice")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: tmp_path / "Hermes_Gateway_alice.cmd")
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: tmp_path / "Hermes_Gateway_alice.vbs")
+    monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: tmp_path / "legacy.cmd")
+    monkeypatch.setattr(gateway_windows, "_startup_staging_path", lambda: tmp_path / "Hermes_Gateway_alice.tmp")
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", lambda args, timeout=0: (1, "", "ERROR: task is locked"))
+
+
+def test_uninstall_exits_nonzero_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
+    """A task schtasks would not delete keeps login start on: the ``gateway uninstall`` verb (and
+    ``--decline``) must see a failure, not exit 0."""
+    _arrange_locked_scheduled_task(monkeypatch, tmp_path)
+    monkeypatch.setattr(gateway, "_refuse_from_inside_gateway", lambda *a: None)
+    monkeypatch.setattr(gateway, "is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda *a, **k: "windows")
+    assert gateway_windows.uninstall() is False
+    with pytest.raises(SystemExit) as exc:
+        gateway._cmd_uninstall(SimpleNamespace(system=False))
+    assert exc.value.code == 1
+
+
+def test_full_uninstall_goes_on_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
+    """The full uninstaller warns about a lingering task and still reaches its PATH, env and data
+    cleanup: the gateway step must return False (not claim success or raise ``SystemExit``)."""
+    from hermes_cli import uninstall as full_uninstall
+
+    _arrange_locked_scheduled_task(monkeypatch, tmp_path)
+    monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
+    monkeypatch.setattr(gateway_windows, "stop", lambda: None)
+    warnings, successes = [], []
+    monkeypatch.setattr(full_uninstall, "log_warn", warnings.append)
+    monkeypatch.setattr(full_uninstall, "log_success", successes.append)
+    assert full_uninstall._remove_windows_gateway() is False
+    assert any("still registered" in msg for msg in warnings)
+    assert not successes
+
+
 def test_uninstall_and_reinstall_sweep_stale_startup_staging_file(monkeypatch, tmp_path):
     """Debris from a pre-fix failed swap is removed by uninstall() and by an install() that takes the
     Scheduled Task path (which never rewrites the Startup folder itself)."""

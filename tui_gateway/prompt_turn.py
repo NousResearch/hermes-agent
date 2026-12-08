@@ -11,9 +11,31 @@ from __future__ import annotations
 
 import dataclasses
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
+
+
+def _rebuild_for_user_device(sid: str, session: dict) -> None:
+    """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
+    # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    # The new agent runs this turn's model as the old one did: a /model --once pick is not a saved
+    # override, so the rebuild alone would fall back to the pinned or configured model.
+    old = session.get("agent")
+    running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
+    tokens = _set_session_context(sid, cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]
+    try:
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+    if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+        _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+    elif running and new is not None:
+        new.reasoning_config = running["reasoning_config"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
@@ -37,7 +59,7 @@ def _is_bot_mode_session(session: dict) -> bool:
     title lands after turn 1 and ``pending_title`` is cleared once it does), then the
     live title from the session store.
     """
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     hint = str(getattr(session.get("agent"), "_session_title_hint", "") or "").strip()
     if hint:  # any explicit hint decides; only an empty one costs a session-store read
         return hint == BOT_CHAT_TITLE
@@ -172,7 +194,7 @@ def _admit_prompt_turn(
         logger.info("Refusing turn for session %s: no agent attached (%s)", session.get("session_key") or sid, reason)
         _emit_terminal_turn_error(
             sid, session, reason,
-            error_surface={"layer": "runtime", "code": "agent_init_failed", "retryable": True})
+            error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
         return None
     return images, agent
 
@@ -464,11 +486,11 @@ def _run_post_turn_followups(
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         # _release_turn_scopes / _post_turn_housekeeping have released the worker's runtime scopes. Queue ownership,
         # notification policy and nested dispatch still belong to this session.
-        from tools.process_registry_awaiting import drained_for
-        from tools.process_registry_notifications import format_process_notification, should_surface_notification
+        from agent.completion_notices.awaiting import drained_for
+        from agent.completion_notices.rendering import format_process_notification, should_surface_notification
         key = session.get("session_key", "")
         owns = lambda e: process_registry._owns_event(
             e, key, lambda evt: _session_owns_notification_event(sid, session, evt), e.get("type") == "async_delegation")
@@ -681,7 +703,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     fail-closed refusal scope).  The config-model sync is skipped under a /model --once
     override (not pinned as model_override, the sync would clobber it); a model picked
     mid-turn is applied first so the explicit pick wins over a config change."""
-    from tools.approval_context import set_current_session_key
+    from approval.context import set_current_session_key
     scopes = st.scopes
     scopes.approval = set_current_session_key(session["session_key"])
     scopes.session_tokens = _set_session_context(session["session_key"], ui_session_id=sid)
@@ -705,6 +727,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
     _sync_agent_daybreak(agent)
@@ -826,11 +849,15 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
-        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
-            st.result = agent.run_conversation(run_message, **st.run_kwargs)
-            # A held last line that never became a marker is part of the reply: deliver it.
-            if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
-                _emit_delta(rest)
+        device_token = user_device_sidecar.bind(sid, str(session.get("session_key") or ""), session.get("transport"))
+        try:
+            with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
+                st.result = agent.run_conversation(run_message, **st.run_kwargs)
+                # A held last line that never became a marker is part of the reply: deliver it.
+                if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
+                    _emit_delta(rest)
+        finally:
+            user_device_sidecar.release(device_token)
     finally:
         # Stop AND join before anything emits: a tick surviving past message.complete would
         # roll the client's usage back to a stale snapshot (unbounded join: same worst case).
@@ -1092,7 +1119,7 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
     scopes = st.scopes
     with contextlib.suppress(Exception):
         if scopes.approval is not None:
-            from tools.approval_context import reset_current_session_key
+            from approval.context import reset_current_session_key
             reset_current_session_key(scopes.approval)
     _clear_session_context(scopes.session_tokens)
 

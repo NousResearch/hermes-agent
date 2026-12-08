@@ -35,6 +35,9 @@ TUI_CONTEXT_DIRS = [
     "tools/",
     "browser/",
     "speech/",
+    "approval/",
+    "bots/",
+    "terminal_backends/",
     "plugins/",
     "tui_gateway/",
     # Optional-skill scripts can run inside the backend process (a command

@@ -1,3 +1,12 @@
+import '../redesign/portal-artwork.css'
+import '../redesign/portal-typography.css'
+import '../redesign/portal-layout.css'
+import '../redesign/portal-shell.css'
+import '../redesign/portal-controls.css'
+import '../redesign/portal-floating.css'
+import '../redesign/portal-pages.css'
+import '../redesign/page-section.css'
+
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
 import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
@@ -5,12 +14,19 @@ import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } f
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
+import { closeFilesPane } from '@/app/contrib/close-files-pane'
+import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
+import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
+import { OverviewPane } from '@/app/redesign/overview-pane'
+import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
+import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
+import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import {
   $layoutTree,
   bindPaneVisibility,
@@ -33,6 +49,8 @@ import {
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { AppPromptOverlays } from '@/components/prompt-overlays'
+import { Codicon } from '@/components/ui/codicon'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
@@ -46,7 +64,6 @@ import {
   LayoutDashboard,
   PanelBottom,
   PanelTop,
-  SlidersHorizontal,
   Upload,
   Users,
   Zap
@@ -57,20 +74,21 @@ import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, setModeContext } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
   FILE_BROWSER_DEFAULT_WIDTH,
   FILE_BROWSER_MAX_WIDTH,
   FILE_BROWSER_MIN_WIDTH,
-  fileBrowserSide,
   setFileBrowserOpen,
   setSidebarOpen,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   sidebarSide
 } from '@/store/layout'
+import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
@@ -95,7 +113,8 @@ import {
 import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
 import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
-import { $statusbarVisible } from '@/store/statusbar-prefs'
+import { $portalShell } from '@/store/shell-variant'
+import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
@@ -115,16 +134,20 @@ import {
 import { AppContextMenu } from '../context-menu/app-context-menu'
 import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
-import { $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
+import { installDesignSystemPaletteRow } from '../redesign/design-system/palette'
+import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
 import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 import { Butterbar } from '../shell/butterbar'
 import { TermsButterbar } from '../shell/terms-butterbar'
 
+import { bindBotsPaneToShell } from './bots-pane-shell'
+import { DeveloperRail } from './developer-rail'
 import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
+import { LayoutTreeCover } from './route-cover'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
 
@@ -193,32 +216,39 @@ const workspaceTabDrag = (event: ReactPointerEvent<HTMLElement>, onTap: () => vo
   return true
 }
 
-registry.registerMany([
-  {
-    id: 'sessions',
-    area: 'panes',
-    // String fallback only (menus, drag ghosts); the tab itself renders
-    // `tabTitle` below so the strip follows `display.language` once it loads.
-    title: translateNow('sidebar.sessions'),
-    // Collapsible: leaves the grid on narrow viewports (edge overlay instead).
-    // dock: where a RE-ADOPTED pane lands (healed from a stale dismissal) —
-    // its default-ish spot beside main, not a random same-placement stack.
-    data: {
-      placement: 'left',
-      collapsible: true,
-      dock: { pane: 'workspace', pos: 'left' },
-      revealAliases: ['chat-sidebar'],
-      // Standing chrome: no close gestures at all — the tab is shown/hidden
-      // (zone menu Show/Hide rows + the auto-registered ⌘K toggle below).
-      hideOnly: true,
-      tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.sessions} />,
-      tabTitleText: () => translateNow('sidebar.sessions'),
-      width: `${SIDEBAR_DEFAULT_WIDTH}px`,
-      minWidth: `${SIDEBAR_DEFAULT_WIDTH}px`,
-      maxWidth: `${SIDEBAR_MAX_WIDTH}px`
-    },
-    render: () => <WiredPane part="sidebar" />
+const sessionsPane = {
+  id: 'sessions',
+  area: 'panes',
+  // String fallback only (menus, drag ghosts); the tab itself renders
+  // `tabTitle` below so the strip follows `display.language` once it loads.
+  title: translateNow('sidebar.sessions'),
+  // Collapsible: leaves the grid on narrow viewports (edge overlay instead).
+  // dock: where a RE-ADOPTED pane lands (healed from a stale dismissal) —
+  // its default-ish spot beside main, not a random same-placement stack.
+  data: {
+    placement: 'left',
+    collapsible: true,
+    dock: { pane: 'workspace', pos: 'left' },
+    revealAliases: ['chat-sidebar'],
+    // Standing chrome: no close gestures at all — the tab is shown/hidden
+    // (zone menu Show/Hide rows + the auto-registered ⌘K toggle below).
+    hideOnly: true,
+    tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.sessions} />,
+    tabTitleText: () => translateNow('sidebar.sessions'),
+    width: `var(--sessions-pane-width, ${SIDEBAR_DEFAULT_WIDTH}px)`,
+    // The redesign's rows and New-session split need more room (portal-sidebar.css).
+    minWidth: `var(--sessions-pane-min-width, ${SIDEBAR_DEFAULT_WIDTH}px)`,
+    maxWidth: `var(--sessions-pane-max-width, ${SIDEBAR_MAX_WIDTH}px)`,
+    // The redesign folds the sidebar when its sash is dragged well under the minimum (Figma
+    // 1054:22350), as ⌘B does; classic defines no fold width, so its sash stops at the minimum.
+    dragCollapseBelow: 'var(--sessions-pane-collapse-width, 0px)',
+    onDragCollapse: () => setSidebarOpen(false)
   },
+  render: () => <WiredPane part="sidebar" />
+}
+
+registry.registerMany([
+  sessionsPane,
   {
     id: 'workspace',
     area: 'panes',
@@ -233,28 +263,57 @@ registry.registerMany([
       uncloseable: true
     },
     render: renderWorkspacePane
+  }
+])
+
+// The developer tools (terminal, files, review). Their sizing depends on the shell: the redesign's
+// tool panel has one shared width (redesign/developer-tool-panel.ts), classic sizes each pane on its
+// own. A shell flip re-registers them in place; the render functions are shared constants, so the
+// panes keep their mounted bodies.
+const renderOverviewPane = () => idle(<OverviewPane />)
+const renderTerminalPane = () => <WiredPane part="terminal" />
+const renderFilesPane = () => idle(<FilesPane />)
+const renderReviewPane = () => idle(<ReviewPaneContent />)
+
+const toolPanes = (portal: boolean) => [
+  {
+    id: OVERVIEW_PANE_ID,
+    area: 'panes',
+    title: 'Overview',
+    // Pinned leftmost tab of the consolidated right side panel (Figma M0–M6): uncloseable,
+    // non-draggable, and hidden in classic shell.
+    data: {
+      placement: 'right',
+      collapsible: true,
+      uncloseable: true,
+      dock: { pane: 'workspace', pos: 'right' },
+      ...(portal
+        ? developerToolSizing('17.5rem')
+        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      tabLead: portal ? () => <Codicon name="dashboard" size="0.8125rem" /> : undefined,
+      tabTitle: () => 'Overview',
+      tabTitleText: () => 'Overview'
+    },
+    render: renderOverviewPane
   },
   {
     id: 'terminal',
     area: 'panes',
     // Register-time sample; the tab renders `tabTitle` (see sessions).
     title: translateNow('sidebar.terminal'),
-    // height sizes the fixed track (a single-pane zone declaring a height is a
-    // fixed track — the preset weight is moot): a short deck, not a third of
-    // the window.
-    //
-    // NO minHeight: a tool panel drags all the way down to its collapsed
-    // header (the sash floors it at COLLAPSED_ZONE_PX and folds the zone to
-    // its rail there). A real floor left a sliver of unusable terminal.
     data: {
       placement: 'bottom',
+      ...(portal
+        ? developerToolSizing('var(--terminal-panel-min-width, 0px)')
+        : { minWidth: 'var(--terminal-panel-min-width, 0px)' }),
       height: '20vh',
       maxHeight: '80vh',
       lifecycleKeepAlive: true,
+      tabLead: portal ? () => <Codicon name="terminal" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.terminal} />,
       tabTitleText: () => translateNow('sidebar.terminal')
     },
-    render: () => <WiredPane part="terminal" />
+    render: renderTerminalPane
   },
   {
     id: 'files',
@@ -266,13 +325,14 @@ registry.registerMany([
       collapsible: true,
       dock: { pane: 'workspace', pos: 'right' },
       revealAliases: ['file-browser'],
-      width: FILE_BROWSER_DEFAULT_WIDTH,
-      minWidth: FILE_BROWSER_MIN_WIDTH,
-      maxWidth: FILE_BROWSER_MAX_WIDTH,
+      ...(portal
+        ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
+        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      tabLead: portal ? () => <Codicon name="files" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.files} />,
       tabTitleText: () => translateNow('sidebar.files')
     },
-    render: () => idle(<FilesPane />)
+    render: renderFilesPane
   },
   {
     id: 'review',
@@ -284,15 +344,19 @@ registry.registerMany([
       placement: 'right',
       collapsible: true,
       revealAliases: [REVIEW_PANE_ID],
-      width: FILE_BROWSER_DEFAULT_WIDTH,
-      minWidth: FILE_BROWSER_MIN_WIDTH,
-      maxWidth: FILE_BROWSER_MAX_WIDTH,
+      ...(portal
+        ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
+        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
+      tabLead: portal ? () => <Codicon name="git-compare" size="0.8125rem" /> : undefined,
       tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.review} />,
       tabTitleText: () => translateNow('sidebar.review')
     },
-    render: () => idle(<ReviewPaneContent />)
+    render: renderReviewPane
   }
-])
+]
+registry.registerMany(toolPanes($portalShell.get()))
+$portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
+installDeveloperToolPanelWidth()
 
 // ---------------------------------------------------------------------------
 // Chrome contributions. The title bar and status bar are fixed chrome outside
@@ -365,15 +429,22 @@ registry.registerMany([
     } satisfies PaletteContribution
   },
   // Hiding the bar removes the surface that would otherwise offer it back, so
-  // ⌘K is the guaranteed door in (alongside the rebindable ⌘⇧S).
+  // ⌘K is the guaranteed door in (alongside the rebindable ⌘⇧S). A shell with no
+  // strip does not offer the action, so the palette drops the row there. The
+  // redesign flips its own bar, the same store ⌘⇧S uses — not the classic
+  // preference, which its shell never reads.
   paletteToggle({
     id: 'view.toggleStatusbar',
     label: 'Toggle status bar',
     action: 'view.toggleStatusbar',
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
-    get: () => $statusbarVisible.get(),
-    set: enabled => $statusbarVisible.set(enabled)
+    get: () =>
+      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+    set: enabled =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        : $statusbarVisible.set(enabled)
   }),
   paletteToggle({
     id: 'view.toggleProfileRail',
@@ -383,17 +454,6 @@ registry.registerMany([
     keywords: ['profile rail', 'profile bar', 'profile strip', 'profiles', 'sidebar', 'hide', 'show', 'chrome'],
     get: () => $profileRailVisible.get(),
     set: enabled => $profileRailVisible.set(enabled)
-  }),
-  // Simple hides most of the chrome that would offer the way back, so ⌘K is a
-  // guaranteed door (alongside the layout editor and Settings → Appearance).
-  paletteToggle({
-    id: 'view.simpleMode',
-    label: 'Simple mode',
-    action: 'view.toggleSimpleMode',
-    icon: SlidersHorizontal,
-    keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus', 'distraction'],
-    get: () => $interfaceMode.get() === 'simple',
-    set: toggleSimpleMode
   }),
   paletteToggle({
     id: 'view.toggleTabStrip',
@@ -446,8 +506,11 @@ registry.registerMany([
 ])
 
 registerLayoutPresets()
+installDesignSystemPaletteRow()
 
 declareDefaultTree(DEFAULT_TREE, BASIC_TREE)
+
+bindBotsPaneToShell()
 
 // Bundled plugins load AFTER core, so a same-id contribution from a plugin
 // deliberately overrides the core default (last writer wins). Third-party
@@ -502,6 +565,9 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  // A canonical bot chat's face lives in its tab, so only that main tab gets a
+  // lead; every other Portal main tab keeps today's icon-less width.
+  const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
 
   registry.register({
     id: 'workspace',
@@ -515,14 +581,24 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // The tab's status dot — the SAME primitive the sidebar row and session
-      // tiles render, so the main tab never disagrees with its sidebar row. A
-      // fresh draft has no session to key by, which IS its status: the dot
-      // resolves to `draft` and marks the tab rather than leaving a hole.
-      tabLead: () => <SessionStatusDot session={stored} storedSessionId={selected} />,
+      // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
+      // A bot-mode agent chat's tab is the one exception: its face replaces
+      // the floating identity pill so Advanced mode names the agent once.
+      tabLead: $portalShell.get()
+        ? botChatTab && selected
+          ? () => (
+              <BotChatTabLead
+                sessionId={selected}
+                title={
+                  stored
+                    ? storedSessionTitle(stored)
+                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
+                }
+              />
+            )
+          : undefined
+        : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
-      // label subscribes to it directly — typing renames the tab without
-      // re-registering the pane.
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.
       headerVeto: $workspaceIsPage.get(),
@@ -552,6 +628,9 @@ $sessions.listen(syncWorkspaceTitle)
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
+// The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
+// puts the bot's face in the tab. A runtime shell flip must re-register now.
+$portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
@@ -607,17 +686,25 @@ bindPaneVisibility(
   closeReview,
   () => openReview($reviewScopeCwd.get(), $reviewScopeTarget.get())
 )
-// ⌃` / statusbar toggle — the terminal COLLAPSES to a rail (tab stays), not
-// hides; PTYs stay alive while collapsed (see PersistentTerminal). Simple has
-// no terminal: where chrome is off a closed one hides, rail and all, and ⌃`
-// is the door for the session.
+// Overview is the pinned default view of the consolidated right side panel in Portal (hidden in classic).
+bindPaneVisibility(
+  OVERVIEW_PANE_ID,
+  computed([$overviewOpen, $portalShell], (open, portal) => open && portal),
+  closeOverviewPane,
+  openOverviewPane
+)
+// hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(
   'terminal',
   $terminalTakeover,
   () => setTerminalTakeover(false),
   () => setTerminalTakeover(true),
-  $showsAdvancedChrome
+  $terminalCollapsedRail
 )
+// The redesign's tool panel belongs to the chat on screen: off a chat it is out of sight (still
+// mounted), and each chat comes back to the tools it had open (app/redesign/chat-tool-panel.ts).
+bindChatToolPanels()
+bindChatToolRouteCollapse()
 // Without the statusbar, the rail is the only way to switch profiles or gateways.
 $profiles.subscribe(profiles => setModeContext({ profileCount: profiles.length }))
 $connectionsRegistry.subscribe(registry => setModeContext({ connectionCount: registry?.connections.length ?? 0 }))
@@ -783,15 +870,15 @@ registerPaneOpener('sessions', () => {
     setSidebarOpen(true)
   }
 })
-registerPaneCloser('files', () =>
-  paneRootSide('files') === fileBrowserSide() ? setFileBrowserOpen(false) : dismissTreePane('files')
-)
+registerPaneCloser('files', closeFilesPane)
+// The redesign's conversation header stands in for chat-only tab strips in every zone.
+provideZoneHeader(usePortalZoneHeader)
 
 // ---------------------------------------------------------------------------
 
 export function ContribController() {
   const sidebarOpen = useStore($sidebarOpen)
-  const statusbarVisible = useStore($statusbarVisible)
+  const statusbarVisible = useStore($statusbarShown)
 
   usePresenceRoute()
 
@@ -805,6 +892,7 @@ export function ContribController() {
         <AppContextMenu />
         <HudShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -814,6 +902,7 @@ export function ContribController() {
       <ContribWiring>
         <BrowserPopoutShell />
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
       </ContribWiring>
     )
   }
@@ -830,6 +919,7 @@ export function ContribController() {
         {/* App-owned answer to a plugin's ctx.preview.executeJavaScript. Plugins
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
+        <AppPromptOverlays />
         <div
           className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
           // Window-glass hook: this div and the sidebar-wrapper above it are
@@ -840,7 +930,13 @@ export function ContribController() {
           data-contrib-shell=""
           style={{ '--titlebar-height': '0px' } as CSSProperties}
         >
-          <LayoutTreeRoot titlebar />
+          <div className="flex min-h-0 flex-1">
+            <WiredPane part="globalNav" />
+            <LayoutTreeCover>
+              <LayoutTreeRoot titlebar />
+            </LayoutTreeCover>
+            <DeveloperRail />
+          </div>
 
           {/* "Close running tab?" — the busy/input-blocked tile close gate. */}
           <SessionTileCloseConfirm />

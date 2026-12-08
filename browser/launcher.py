@@ -121,13 +121,60 @@ def running_in_docker() -> bool:
         return False
 
 
+# The question Chromium itself asks before 'No usable sandbox!' (credentials.cc CanCreateProcessInNewUserNS):
+# may this user create a user namespace? Its PID/network layers are not part of that verdict, so the probe
+# does not ask for them. The child exits 0 when the kernel allows it, else 100 + errno.
+_USERNS_PROBE = ("import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); "
+                 "sys.exit(0 if libc.unshare(0x10000000) == 0 else 100 + ctypes.get_errno())")
+_EXIT_EPERM, _EXIT_ENOSPC = 100 + 1, 100 + 28
+_userns_blocked: Optional[bool] = None
+
+
+def userns_sandbox_blocked() -> bool:
+    """True when this host refuses the namespaces Chromium's sandbox needs, asked of the kernel in a child
+    (``unshare`` in this process would move it, and a threaded process is refused regardless).
+
+    Container markers cannot answer this: a seccomp-filtered runtime with no ``/.dockerenv`` (containerd,
+    gVisor, a hosted microVM) blocks ``unshare`` just like Docker, and Chromium then dies with 'No usable
+    sandbox!' on every launch, the dock's Browser icon included. Only a standing refusal counts and is cached:
+    EPERM (seccomp, a policy sysctl) or ENOSPC with ``user.max_user_namespaces=0``. A transient failure (the
+    per-user namespace quota momentarily exhausted, ENOMEM) keeps the sandbox and is asked again next launch."""
+    global _userns_blocked
+    if _userns_blocked is not None:
+        return _userns_blocked
+    if not os.path.exists("/proc/self/ns/user"):  # not Linux, or a kernel without user namespaces
+        _userns_blocked = False
+        return False
+    try:
+        rc = subprocess.run([sys.executable, "-I", "-S", "-c", _USERNS_PROBE], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # unprobeable: keep the sandbox, as before this check existed
+    if rc == 0 or rc == _EXIT_EPERM or (rc == _EXIT_ENOSPC and _max_user_namespaces() == "0"):
+        _userns_blocked = rc != 0
+        if _userns_blocked:
+            logger.info("browser: this host refuses the namespaces Chromium's sandbox needs (errno %d); "
+                        "launching Chromium with %s", rc - 100, " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
+        return _userns_blocked
+    return False
+
+
+def _max_user_namespaces() -> str:
+    try:
+        with open("/proc/sys/user/max_user_namespaces", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def needs_chromium_sandbox_bypass() -> bool:
-    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns)."""
+    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
+    whose kernel refuses the sandbox's namespaces)."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
         return True
-    return apparmor_restricts_unprivileged_userns()
+    return apparmor_restricts_unprivileged_userns() or userns_sandbox_blocked()
 
 
 def _chromium_missing_hint() -> str:
@@ -246,8 +293,20 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]
     argv += configured
+    argv = _merge_disable_features(argv)
     argv.append("about:blank")
     return argv
+
+
+def _merge_disable_features(argv: list[str]) -> list[str]:
+    """Fold every ``--disable-features=`` switch into one: Chromium honours only the LAST, so a
+    user's ``browser.chromium_args`` entry would otherwise silently re-enable a feature a launch
+    mode needs off (the real profile's Keychain key, the base ``Translate``)."""
+    switch = "--disable-features="
+    features = [f for a in argv if a.startswith(switch) for f in a[len(switch):].split(",") if f]
+    if not features:
+        return argv
+    return [a for a in argv if not a.startswith(switch)] + [switch + ",".join(dict.fromkeys(features))]
 
 
 def _spawn_kwargs() -> dict[str, Any]:
@@ -524,7 +583,7 @@ def _foreign_unreachable(user_data_dir: str) -> str:
             f"no browser runs there any more, delete {os.path.join(user_data_dir, 'SingletonLock')}.")
 
 
-def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare,
+def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, verify,
                   **launch) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Attach to, or launch, shared profile ``udd``'s one Chromium as ONE step under the profile's cross-process
     lock: of two processes starting it at once the later waits, then attaches (a second launch would wipe the
@@ -548,7 +607,17 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare,
             failure = prepare() if prepare is not None else None
             if failure:
                 return None, failure
-            return _launch_owned(key, executable, udd, ephemeral=False, home_key=home_key, **launch)
+            launched, err = _launch_owned(key, executable, udd, ephemeral=False, home_key=home_key, **launch)
+            if launched is not None and verify is not None:
+                try:
+                    refused = verify(launched)
+                except BaseException:  # re-raised: an interrupted verify must not leave the unverified launch registered
+                    _discard_fresh_launch(key, launched)
+                    raise
+                if refused:
+                    _discard_fresh_launch(key, launched)
+                    return None, refused
+            return launched, err
         with _lock:  # registered under the lock too: another key's stop must see this key as its heir
             _browsers[key] = attached
     return attached, None
@@ -558,6 +627,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
                     ephemeral: bool = True, headed: Optional[bool] = None, extra_args=(),
                     env: Optional[dict] = None, timeout: Optional[float] = None, sandbox_bypass: bool = True,
                     prepare: Optional[Callable[[], Optional[str]]] = None,
+                    verify: Optional[Callable[[LaunchedBrowser], Optional[str]]] = None,
                     ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Start (or reuse) the Chromium for ``key``; ``(browser, None)`` or ``(None, error)``.
 
@@ -568,7 +638,9 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     user's real browser) never gets the host's sandbox-bypass flags. ``prepare`` (a persistent dir only) runs
     right before a fresh launch, inside the same cross-process step, never when attaching: a profile copy
     written there can neither race another process's copy nor land under a browser that just came up; a
-    message it returns is the launch's error, as is."""
+    message it returns is the launch's error, as is. ``verify`` (a persistent dir only) checks a fresh launch
+    in that same step, before another process can attach; a message it returns stops that browser and is the
+    launch's error."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from hermes_constants import hermes_home_key
     if (refused := run_elsewhere_refusal()) is not None:  # that backend writes browser.executable_path
@@ -576,7 +648,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     # Loaded now, not first at teardown: stopping the browser from an atexit hook must not be this module's
     # first import (Python refuses new atexit registrations during shutdown, orphaning the browser). An
     # attacher needs it too: it is the one that stops a shared browser when it is the last holder.
-    import tools.process_registry
+    import terminal_backends.process_registry
     with _key_lock(key):  # one launch per key; other keys launch concurrently
         existing = get_browser(key)
         if existing is not None:
@@ -595,7 +667,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
                       sandbox_bypass=sandbox_bypass)
         if ephemeral:  # a per-process dir: nobody else starts or attaches to it
             return _launch_owned(key, executable, udd, ephemeral=True, home_key=home_key, **launch)
-        return _start_shared(key, executable, udd, home_key, prepare, **launch)
+        return _start_shared(key, executable, udd, home_key, prepare, verify, **launch)
 
 
 def _key_lock(key: str) -> threading.Lock:
@@ -645,6 +717,16 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         _procs[key] = proc
     logger.info("browser: launched Chromium pid %s for %s (port %s)", proc.pid, key, found[0])
     return browser, None
+
+
+def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:
+    """Stop a launch its ``verify`` refused. Still inside the profile's cross-process step, so nobody else holds
+    it, and ``stop_browser`` would take that step's lock a second time."""
+    with _lock:
+        proc = _procs.get(key)
+    _terminate(browser.pid, browser.start_time, proc)
+    with _lock:
+        _forget(key, browser)
 
 
 def _abandon_launch(proc: subprocess.Popen, starting: LaunchedBrowser) -> None:
@@ -747,7 +829,7 @@ def _terminate(pid: Optional[int], start_time: Optional[int], proc: Optional[sub
     """Parent-first teardown (tools/AGENTS.md): SIGTERM the browser alone, then its snapshot survivors."""
     if not pid:
         return
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     try:
         ProcessRegistry._terminate_host_pid(pid, start_time)
     except OSError as exc:

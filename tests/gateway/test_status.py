@@ -1127,6 +1127,16 @@ class TestScopedLockOwnerLabel:
         assert status.scoped_lock_owner_label(None) is None
         assert status.scoped_lock_owner_label("not-a-dict") is None
 
+    def test_conflict_with_unresolvable_holder_home_reads_foreign(self, tmp_path, monkeypatch):
+        # A home stamp that cannot be resolved proves nothing: foreign, exactly like no stamp.
+        from gateway.status_scoped_locks import scoped_lock_conflict
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        for home in (str(loop), "/bad\0home"):
+            assert scoped_lock_conflict({"pid": 4242, "hermes_home": home}, "Telegram bot token") == (
+                "Telegram bot token already in use (PID 4242). Stop the other gateway first.", False)
+
 
 class TestTakeoverMarker:
     """Tests for the --replace takeover marker.
@@ -1470,6 +1480,29 @@ class TestActiveAgentsTurnBoundaryWrite:
         # The state must survive the per-turn write — this is what makes the
         # _persist_active_agents helper safe to call on every turn.
         assert rec["gateway_state"] == "running"
+
+    def test_status_writes_never_restore_a_stale_desired_state(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state = tmp_path / "gateway_state.json"
+        state.write_text(json.dumps({"gateway_state": "running", "desired_state": "running"}), encoding="utf-8")
+        status.write_runtime_status(gateway_state="running")  # snapshot now holds desired_state=running
+
+        state.write_text(json.dumps({**json.loads(state.read_text(encoding="utf-8")), "desired_state": "stopped"}),
+                         encoding="utf-8")  # an operator stop, written out of process
+        status.write_runtime_status(gateway_state="stopped")
+
+        assert status.read_runtime_status()["desired_state"] == "stopped"
+
+    def test_status_writes_never_add_back_a_desired_state_the_file_no_longer_has(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state = tmp_path / "gateway_state.json"
+        state.write_text(json.dumps({"gateway_state": "running", "desired_state": "running"}), encoding="utf-8")
+        status.write_runtime_status(gateway_state="running")
+        state.write_text(json.dumps({"gateway_state": "running"}), encoding="utf-8")
+
+        status.write_runtime_status(gateway_state="stopped")
+
+        assert "desired_state" not in status.read_runtime_status()
 
 
 class TestGatewayBusyDerivation:

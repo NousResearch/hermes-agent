@@ -30,6 +30,7 @@ vertex = VertexProfile(
     env_vars=(),  # OAuth2 via service account / ADC — not a static key env var
     base_url="https://aiplatform.googleapis.com",  # real base_url computed at runtime
     auth_type="vertex", default_aux_model="google/gemini-3.6-flash",
+    models_dev_id="google-vertex",
     supports_model_listing=False,  # no /models route on the OpenAI-compat endpoint; setup ships a curated list
 )
 

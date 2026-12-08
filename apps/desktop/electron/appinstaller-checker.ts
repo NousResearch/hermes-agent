@@ -30,7 +30,7 @@ export interface AppInstallerCheckResult {
   stdout: string
 }
 
-type CheckerError = Error & { code?: string | number; killed?: boolean }
+type CheckerError = Error & { code?: string | number | null; killed?: boolean }
 
 /** Shape of the injected exec primitive (node's execFile in production). */
 export type ExecFileImpl = (

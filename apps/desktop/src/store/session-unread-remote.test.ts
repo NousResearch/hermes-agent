@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/types/hermes'
 
-const patch = vi.fn<(id: string, unread: boolean, profile?: null | string) => Promise<{ ok: boolean }>>(() =>
+type Owner = null | string | { connectionId?: null | string; profile?: null | string }
+
+const patch = vi.fn<(id: string, unread: boolean, profile?: Owner) => Promise<{ ok: boolean }>>(() =>
   Promise.resolve({ ok: true })
 )
 
 vi.mock('@/hermes', () => ({
   // The store only needs the REST mutation; keep the mock minimal.
   setApiRequestProfile: () => {},
-  setSessionUnreadRemote: (id: string, unread: boolean, profile?: null | string) => patch(id, unread, profile)
+  setSessionUnreadRemote: (id: string, unread: boolean, profile?: Owner) => patch(id, unread, profile)
 }))
 
 import { $sessions } from '@/store/session'
@@ -75,6 +77,16 @@ describe('clearUnreadOnOpen', () => {
 
     expect(patch).toHaveBeenCalledWith('a', false, 'p2')
     expect($sessions.get().find(s => s.id === 'a')?.unread).toBe(false)
+  })
+
+  it("routes the read to the gateway that listed the row, not the window's own", async () => {
+    // A remote-only profile listed from another gateway: this window's backend
+    // has no such profile and refuses the write.
+    $sessions.set([row('a', { connection_id: 'machine-b', profile: 'agent-a', unread: true })])
+
+    await clearUnreadOnOpen('a')
+
+    expect(patch).toHaveBeenCalledWith('a', false, { connectionId: 'machine-b', profile: 'agent-a' })
   })
 
   it('swallows a failed PATCH (the next honest refresh heals the dot)', async () => {

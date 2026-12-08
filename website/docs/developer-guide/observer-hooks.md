@@ -205,7 +205,7 @@ where the agent blocks for a person: sudo password prompts (`kind="sudo"`),
 `kind`, `request_id` (shared by the pair), `session_id`, `session_key`,
 `platform`, and a force-redacted `prompt`; the resolved hook adds `outcome`.
 The typed password or answer is never included. Smart (aux-LLM) approvals do
-not fire it. Source: `tools/human_input_hooks.py`.
+not fire it. Source: `approval/human_input_hooks.py`.
 
 ### Session Prompt Lifecycle
 
@@ -238,8 +238,8 @@ settled call, in that order.
 
 Calls are queued and run in order on one worker thread, never under the
 session's locks, on the agent thread or on the event loop, and always in the
-scope of the profile that owns the session, so on a multi-profile gateway only
-that profile's plugins see them. A slow callback delays later calls of these
+scope of the agent that owns the session, so on a multi-agent gateway only
+that agent's plugins see them. A slow callback delays later calls of these
 two hooks, nothing else.
 
 Use these hooks when you need to answer or track a specific prompt of a

@@ -125,6 +125,16 @@ def _get_enabled_plugins() -> Optional[set]:
         return None
 
 
+def plugin_tree_signature() -> tuple:
+    """What decides which platform plugins the bound home loads: every user platform manifest
+    (added, removed, replaced, edited) and the ``plugins.enabled`` / ``plugins.disabled`` lists.
+    Stat-cheap, so a long-lived process compares it instead of loading its plugins again."""
+    from hermes_cli.config import platform_manifest_stamp
+    enabled = _get_enabled_plugins()
+    return (platform_manifest_stamp(), None if enabled is None else frozenset(enabled),
+            frozenset(_get_disabled_plugins()))
+
+
 def scan_directory(
     path: Path, source: str, *, skip_names: Optional[set[str]] = None, prefix: str = "", depth: int = 0
 ) -> list[PluginManifest]:

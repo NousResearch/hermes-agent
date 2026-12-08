@@ -393,7 +393,7 @@ def register(ctx):
 
 - Callbacks receive **keyword arguments**. Always accept `**kwargs` for forward compatibility.
 - Callback exceptions are logged and skipped; later callbacks continue. A callback that fails the same way on every call (typically a signature naming a field the hook does not send, e.g. `tool_data` instead of `tool_name`/`args`) is reported **once** at WARNING — the message lists the fields the hook provides — and identical repeats go to DEBUG, so a mis-declared plugin cannot flood the log.
-- If a Python plugin callback on a **timeout-bounded** hook (hot-path observers such as `post_tool_call` / `pre_llm_call`, plus the policy hook `pre_tool_call`) **blocks** longer than `plugins.hook_callback_timeout` (default 30s, set `0` to disable, max 600), it is abandoned without joining the worker so the agent loop continues. Timed-out or still-running `pre_tool_call` callbacks **fail closed** (block the tool); other bounded hooks fail open (skip). Hooks with a documented caller-thread contract (`subagent_stop`) are never moved onto a timeout worker. Shell hooks keep their own per-entry `timeout`.
+- If a Python plugin callback on a **timeout-bounded** hook (hot-path observers such as `on_tool_start` / `post_tool_call` / `pre_llm_call`, plus the policy hook `pre_tool_call`) **blocks** longer than `plugins.hook_callback_timeout` (default 30s, set `0` to disable, max 600), it is abandoned without joining the worker so the agent loop continues. Timed-out or still-running `pre_tool_call` callbacks **fail closed** (block the tool); other bounded hooks fail open (skip). Hooks with a documented caller-thread contract (`subagent_stop`) are never moved onto a timeout worker. Shell hooks keep their own per-entry `timeout`.
 - The catalog below is descriptive: **observers** ignore returns, **transforms** accept the first valid string replacement, and **directive/control** hooks consume documented return shapes. Plugin middleware is a separate registry and surface, not another hook category.
 - Correlation fields such as `turn_id`, `api_request_id`, `task_id`, `session_id`, and `api_call_count` are hook-specific and may be absent. Treat IDs as opaque.
 - Tool hooks also carry `conversation_id`: the conversation's first session id, which stays the same when a rotating compression replaces `session_id`, and which a delegated subagent shares with its delegator. Key per-conversation state on it.
@@ -453,6 +453,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | Hook | Category | Exact timing and return behavior | Explicit payload fields | Privacy / sensitivity |
 |---|---|---|---|---|
 | [`pre_tool_call`](#pre_tool_call) | Directive/control | Once before execution; any valid `block` wins over any `approve` (then the first valid `approve`), and `modify` returns are shallow-merged into the tool arguments. | `tool_name`, `args`, `task_id`, `session_id`, `conversation_id`, `tool_call_id`, `turn_id`, `api_request_id`, `middleware_trace` | Raw arguments may contain user content, paths, commands, or secrets. |
+| [`on_tool_start`](#on_tool_start) | Observer | Once after `pre_tool_call`, guardrails, and ACP edit approval approve execution, immediately before the handler runs; bounded fail-open like `post_tool_call`, return ignored and never blocks execution. | `tool_name`, `args`, `task_id`, `session_id`, `conversation_id`, `tool_call_id`, `turn_id`, `api_request_id`, `middleware_trace` | Final (possibly `pre_tool_call`-modified) arguments may contain user content, paths, commands, or secrets. |
 | `post_tool_call` | Observer | After blocked, error, or successful result; return ignored. | `tool_name`, `args`, `result`, `task_id`, `session_id`, `conversation_id`, `tool_call_id`, `turn_id`, `api_request_id`, `duration_ms`, `status`, `error_type`, `error_message`, `middleware_trace` | Result/error text may contain arbitrary tool or user content and secrets. |
 | `transform_tool_result` | Transform | After `post_tool_call`, before conversation append; first string replaces the result. | `tool_name`, `args`, `result`, `task_id`, `session_id`, `conversation_id`, `tool_call_id`, `turn_id`, `api_request_id`, `duration_ms`, `status`, `error_type`, `error_message` | Exposes the full model-bound result and arguments. |
 | `transform_terminal_output` | Transform | After bounded foreground process capture, before final output limiting; first string replaces output. | `command`, `output`, `returncode`, `task_id`, `env_type` | Command/output may contain credentials. |
@@ -629,6 +630,24 @@ def warn_dangerous(tool_name, **kwargs):
 def register(ctx):
     ctx.register_hook("pre_tool_call", warn_dangerous)
 ```
+
+---
+
+### `on_tool_start`
+
+Fires **immediately after** `pre_tool_call`, guardrails, and ACP edit approval approve a tool call and right before the tool handler runs. Use `on_tool_start` (instead of `pre_tool_call`) for pure pre-execution observers such as tracing, telemetry, or UI notifications that should never block tool execution.
+
+**Callback signature:**
+
+```python
+def my_callback(tool_name: str, args: dict, task_id: str, session_id: str,
+                conversation_id: str, tool_call_id: str, turn_id: str,
+                api_request_id: str, middleware_trace: list, **kwargs):
+```
+
+**Fires:** Once per approved tool call (inline, registry, `tool_search`, `tool_describe`, and unwrapped deferred `tool_call` inner tools — never for the `tool_call` bridge wrapper itself). Does **not** fire when a call is blocked by `pre_tool_call`, guardrails, scope checks, or ACP edit approval. Receives final arguments after any `pre_tool_call` `modify` rewrites.
+
+**Return value:** Ignored. `on_tool_start` is timeout-bounded and **fail-open** like `post_tool_call`: exceptions and timeouts are logged and skipped and never block tool execution.
 
 ---
 
@@ -2051,7 +2070,7 @@ Shell hooks are registered by calling `agent.shell_hooks.register_from_config(cf
 ```yaml
 hooks:
   <event_name>:                  # Must be in VALID_HOOKS
-    - matcher: "<regex>"         # Optional; used for pre/post_tool_call only
+    - matcher: "<regex>"         # Optional; used for pre_tool_call/on_tool_start/post_tool_call only
       command: "<shell command>" # Required; runs via shlex.split, shell=False
       timeout: <seconds>         # Optional; default 60, capped at 300
       fail_closed: <bool>        # Optional; default false. pre_tool_call only.

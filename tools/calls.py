@@ -422,6 +422,13 @@ def handle_function_call(
     # Tool Search bridge: tool_search / tool_describe are catalog reads handled
     # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
     # approval, guardrails) sees the real tool name, never the bridge.
+    if function_name in {"tool_search", "tool_describe"}:
+        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+        if blocked is not None:
+            result, error_type, error_message = blocked
+            return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
     bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
     if bridged is not None:
         result, underlying = bridged
@@ -470,9 +477,10 @@ def handle_function_call(
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
-        if not skip_pre_tool_call_hook:
-            _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
-                                     middleware_trace=trace)
+        # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
+        # outer executors skip their own emit for calls routed through handle_function_call.
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
 
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:

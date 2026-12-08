@@ -29,12 +29,25 @@ _DIR_OP_RETRY_DELAY_S = 0.15
 
 
 def _locked_dir_message(slug: str, action: str, exc: OSError) -> str:
-    """Actionable replacement for the bare ``PermissionError`` (#143908)."""
+    """Actionable replacement for the bare ``PermissionError`` (#143908).
+
+    Names the holders that actually exist on Windows (the gateway, plus a
+    managed_worker/kanban_worker_client pair per ``running`` task), because
+    ``hermes gateway restart`` alone does not clear a board whose tasks are
+    still running (#143908, Restart Manager attribution), and points at a
+    shell outside the gateway, since the desktop app's own terminal is inside
+    the process tree that ``_refuse_from_inside_gateway`` rejects.
+    """
+    flag = " --delete" if action == "delete" else ""
     return (
         f"could not {action} board {slug!r}: {exc}. "
-        "The board directory is locked by another process — on Windows the Hermes "
-        "gateway keeps kanban.db (and its -wal/-shm files) open. Run "
-        "`hermes gateway restart`, then try again."
+        "The Hermes gateway holds this board's kanban.db (and its -wal/-shm files) "
+        "open, and on Windows the directory cannot be moved while any process holds "
+        "it — if a task on this board is running, archive it first: the board's "
+        "worker processes hold the same files. From a shell outside the running "
+        "gateway (not the desktop app's terminal), run: "
+        f"`hermes gateway restart && hermes kanban boards rm {slug}{flag}` — active "
+        "chats reconnect automatically after the restart."
     )
 
 

@@ -487,6 +487,12 @@ class TestRemoveBoardLockedDir:
         msg = str(excinfo.value)
         assert "could not archive board 'locked'" in msg
         assert "hermes gateway restart" in msg
+        # The advice must not dead-end: name the CLI chain, the shell caveat, and
+        # the worker holders that a gateway restart alone does not clear.
+        assert "hermes kanban boards rm locked" in msg
+        assert "--delete" not in msg
+        assert "worker processes hold the same files" in msg
+        assert "outside the running gateway" in msg
         # The PermissionError must be chained, not leaked as the raised type.
         assert isinstance(excinfo.value.__cause__, PermissionError)
         # Nothing was moved: the board is still a live, unarchived board.
@@ -501,6 +507,8 @@ class TestRemoveBoardLockedDir:
             raise PermissionError(13, "The process cannot access the file", str(path))
 
         monkeypatch.setattr(shutil, "rmtree", locked_rmtree)
-        with pytest.raises(ValueError, match="could not delete board 'lockedrm'"):
+        with pytest.raises(ValueError, match="could not delete board 'lockedrm'") as excinfo:
             kb.remove_board("lockedrm", archive=False)
+        # Hard delete must suggest the same CLI chain with --delete.
+        assert "hermes kanban boards rm lockedrm --delete" in str(excinfo.value)
         assert kb.board_dir("lockedrm").is_dir()

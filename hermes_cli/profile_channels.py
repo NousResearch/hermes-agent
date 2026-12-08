@@ -272,7 +272,7 @@ def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict
         return values
     from hermes_cli.env_loader import resolve_profile_dotenv
     with contextlib.suppress(Exception):
-        resolved = resolve_profile_dotenv(env_path.parent, include_managed=False, env_path=env_path)
+        resolved = resolve_profile_dotenv(env_path.parent, include_managed=False)
         for key, value in resolved.items():
             if (wanted is None or key in wanted) and value and value.strip():
                 values[key] = value.strip()

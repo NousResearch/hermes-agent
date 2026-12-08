@@ -65,11 +65,13 @@ class TestDotenvParserCore:
 
     def test_outside_env_reads_tracks_external_refs(self):
         assignments = dotenv_parser.parse_dotenv_text(
-            "LOCAL=abc\nDERIVED=${LOCAL}\nEXT=${OUTSIDE:-def}\nCHAIN=${EXT}\n"
+            "LOCAL=abc\nDERIVED=${LOCAL}\nBARE\nFROM_BARE=${BARE:-def}\nEXT=${OUTSIDE:-def}\nCHAIN=${EXT}\n"
         )
         reads = dotenv_parser.outside_env_reads(assignments)
         assert reads["LOCAL"] == set()
         assert reads["DERIVED"] == set()
+        assert "BARE" not in reads
+        assert reads["FROM_BARE"] == {"BARE"}
         assert reads["EXT"] == {"OUTSIDE"}
         assert reads["CHAIN"] == {"OUTSIDE"}
 
@@ -162,3 +164,29 @@ class TestLaunchAndRoutedParity:
 
         assert env_loader.resolve_profile_dotenv(launch_home, include_managed=False)["TELEGRAM_BOT_TOKEN"] == "user-tok"
         assert env_loader.resolve_profile_dotenv(launch_home, include_managed=True)["TELEGRAM_BOT_TOKEN"] == "managed-tok"
+
+    def test_managed_only_service_choice_and_overridden_scrubbing(self, tmp_path, monkeypatch):
+        """Managed-only choice expands even without a home .env; overridden home passwords still scrub."""
+        home = tmp_path / "home"
+        managed_dir = tmp_path / "managed"
+        home.mkdir()
+        managed_dir.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.delenv("MY_CHOICE", raising=False)
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: managed_dir)
+
+        (managed_dir / ".env").write_text(
+            "MY_CHOICE=decline\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=managed-pass-9999\n",
+            encoding="utf-8",
+        )
+        # No home/.env yet: managed-only choice still resolves.
+        expanded = _expand_choice_from_dotenv({"gateway": {"service_install_choice": "${MY_CHOICE}"}})
+        assert expanded["gateway"]["service_install_choice"] == "decline"
+
+        # Home/.env sets a different password that managed/.env overrides: BOTH must be scrubbed.
+        (home / ".env").write_text(
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=home-pass-1111\n", encoding="utf-8",
+        )
+        scrubbed = _secret_values(home)
+        assert "home-pass-1111" in scrubbed
+        assert "managed-pass-9999" in scrubbed

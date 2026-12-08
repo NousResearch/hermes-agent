@@ -168,3 +168,29 @@ def test_a_chat_whose_desktop_declared_the_computer_never_moves_to_a_compute_wor
     off = _DesktopSocket()  # the setting Off (the default): nothing to keep in-process for, the worker runs it
     apply_client_capabilities(off, {"device": {"device_id": "testdevice02", "mode": "off"}})
     assert server._session_uses_compute_host({**lazy, "transport": off}, cfg) is True
+
+
+def test_a_chat_shared_by_two_computers_keeps_the_one_that_attached_or_submitted(tmp_path):
+    """Two Desktops with execution on view one sidecar chat: another computer viewing it never takes it
+    over; submitting from a computer (its own socket) makes that computer the chat's device."""
+    from gateway.user_device_bridge import session_route
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    from tui_gateway.transport import FanoutTransport
+    first, second = _DesktopSocket(), _DesktopSocket()
+    apply_client_capabilities(first, {"device": {**_descriptor(tmp_path, tmp_path), "device_id": "computer-one"}})
+    apply_client_capabilities(second, {"device": {**_descriptor(tmp_path, tmp_path), "device_id": "computer-two"}})
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    shared = FanoutTransport(first, second)
+
+    def device():
+        return session_route(user_device_sidecar._OWNER, sid).descriptor["device_id"]
+    assert user_device_sidecar.note(sid, first)["device_id"] == "computer-one"  # it opened the chat
+    user_device_sidecar.note(sid, shared)  # the second computer is now watching too
+    assert device() == "computer-one"
+    user_device_sidecar.note(sid, second)  # it submits
+    assert device() == "computer-two"
+    user_device_sidecar.note(sid, shared)
+    assert device() == "computer-two"
+    user_device_sidecar.note(sid, first)  # the earlier one submits again
+    assert device() == "computer-one" and session_route(user_device_sidecar._OWNER, sid).transport is first

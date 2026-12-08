@@ -68,9 +68,14 @@ def declares_device(transport: Any) -> bool:
 def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:
     """*transport* attached to or submitted in sidecar session *sid*; returns the session's device
     descriptor (what its agent is built for), ``None`` without one."""
-    # A chat shared with a web viewer holds a FanoutTransport: the declaring Desktop is one of its peers.
+    # A chat shared with a web viewer holds a FanoutTransport: the declaring Desktop is one of its peers. Once
+    # the chat has a device, another computer viewing it never takes it over (only submitting from it does,
+    # through the submitting socket itself); its own computer's peers still follow it across a reconnect.
+    route = session_route(_OWNER, sid) if isinstance(transport, FanoutTransport) else None
+    owner = route.descriptor.get("device_id") if route is not None else None
     for peer in _peers(transport):
-        if peer is not None:
+        declared = _declared(peer)
+        if peer is not None and (owner is None or (declared or {}).get("device_id") == owner):
             note_connection(_OWNER, sid, peer, route_type=SidecarDeviceRoute)
     route = session_route(_OWNER, sid)
     return route.descriptor if route is not None else None

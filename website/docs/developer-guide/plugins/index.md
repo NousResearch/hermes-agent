@@ -677,6 +677,34 @@ a catalog re-pin that adds it asks the user before updating. Like capabilities,
 this is consent and visibility. It is **not a sandbox**: in-process plugin code
 can still read any file the user can, and reviewers reject plugins that do.
 
+**xAI Grok sign-in:** declare `requires_auth: [xai-oauth]` and the same helper
+sends the user's Grok sign-in (`hermes auth add xai-oauth`) to `https://api.x.ai`
+only. If the agent has only an `XAI_API_KEY`, the request is refused with
+`ProviderNotSignedIn` instead of billing the metered key.
+
+**Realtime websockets:** some endpoints are sockets, not requests: a live-voice
+call's control channel, for example. Open them with
+`credentialed_provider_websocket` so the sign-in still never reaches your code:
+
+```python
+from hermes_cli.plugin_provider_requests import ProviderNotSignedIn, credentialed_provider_websocket
+
+def open_grok_voice():
+    # A blocking websockets.sync connection: call it from a worker thread in async code.
+    return credentialed_provider_websocket(
+        "xai-oauth", "wss://api.x.ai/v1/realtime?model=grok-voice-latest", timeout=15)
+```
+
+`credentialed_provider_websocket(provider, url, *, headers=None, timeout=30.0, subprotocols=None, max_size=2**20, ping_interval=20.0)`
+returns an open `websockets.sync.client.ClientConnection` (`send`, `recv`,
+iteration and the usual close method). It applies the same caller, `requires_auth` and origin
+checks as the HTTP helper, with `wss` checked as the websocket form of `https`.
+`ws://` URLs, URLs with user info and other hosts are refused before the sign-in
+is read. Hermes attaches the sign-in to the opening handshake only, removes it
+from the connection's recorded handshake request, never logs the handshake
+headers, ignores environment proxies, and fails a redirect instead of following
+it. Call it from your own function, as with the HTTP helper.
+
 **Usage panels:** don't call the usage endpoints yourself. Use
 `agent.account_usage.fetch_account_usage("openai-codex", read_only=True)`. It
 returns an `AccountUsageSnapshot` (plan, session/weekly windows with
@@ -812,7 +840,7 @@ this Hermes understands still loads with a warning.
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
-| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
+| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (`openai-codex`, `xai-oauth`). Required by `credentialed_provider_request` and `credentialed_provider_websocket`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
 | `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml

@@ -19,6 +19,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import Optional
@@ -607,11 +608,20 @@ def startup_syntax_error(sources: dict[str, bytes | None], pyproject: bytes | No
 
 def read_target_files(git_cmd, root: Path, target_ref: str, relpaths) -> dict[str, bytes | None]:
     """``{rel: bytes}`` of each path as committed at ``target_ref`` (None: absent there or unreadable),
-    in ONE ``git cat-file --batch`` instead of one ``git show`` per file."""
+    in ONE ``git cat-file --batch`` instead of one ``git show`` per file.
+
+    The complete request lives in a temporary file, not a pipe. On macOS, a request larger than the
+    stdin pipe and an early blob larger than the stdout pipe can otherwise leave Python and git both
+    blocked in ``write(2)`` before ``subprocess`` gets another chance to drain either direction.
+    """
     names = list(dict.fromkeys(relpaths))
     found: dict[str, bytes | None] = dict.fromkeys(names)
     request = "".join(f"{target_ref}:{rel}\n" for rel in names).encode("utf-8")
-    cp = run_git(git_cmd, ["cat-file", "--batch"], cwd=str(root), input=request, capture_output=True, timeout=120)
+    with tempfile.TemporaryFile() as requests:
+        requests.write(request)
+        requests.seek(0)
+        cp = run_git(git_cmd, ["cat-file", "--batch"], cwd=str(root), stdin=requests,
+                     capture_output=True, timeout=120)
     out, pos = (cp.stdout or b"") if cp.returncode == 0 else b"", 0
     for rel in names:
         end = out.find(b"\n", pos)

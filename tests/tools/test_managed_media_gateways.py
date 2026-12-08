@@ -9,6 +9,7 @@ from hermes_cli.nous_account import NousPortalAccountInfo
 
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+SPEECH_DIR = Path(__file__).resolve().parents[2] / "speech"
 
 
 def _load_tool_module(module_name: str, filename: str):
@@ -27,8 +28,11 @@ def _restore_tool_and_agent_modules():
         for name, module in sys.modules.items()
         if name == "tools"
         or name.startswith("tools.")
+        or name.startswith("speech.")
         or name == "agent"
         or name.startswith("agent.")
+        or name == "plugins"
+        or name.startswith("plugins.")
         or name in {"fal_client", "openai"}
     }
     try:
@@ -38,8 +42,11 @@ def _restore_tool_and_agent_modules():
             if (
                 name == "tools"
                 or name.startswith("tools.")
+                or name.startswith("speech.")
                 or name == "agent"
                 or name.startswith("agent.")
+                or name == "plugins"
+                or name.startswith("plugins.")
                 or name in {"fal_client", "openai"}
             ):
                 sys.modules.pop(name, None)
@@ -71,7 +78,7 @@ def _install_fake_tools_package():
             session_id="debug-session",
             log_call=lambda *a, **k: None,
             save=lambda: None,
-            get_session_info=lambda: {},
+            get_session_info=dict,
         )
     )
     sys.modules["tools.managed_tool_gateway"] = _load_tool_module(
@@ -177,6 +184,7 @@ def _install_fake_openai_module(captured, transcription_response=None):
         APIConnectionError=Exception,
         APITimeoutError=Exception,
         BadRequestError=type("BadRequestError", (Exception,), {}),
+        APIStatusError=type("APIStatusError", (Exception,), {}),
     )
     sys.modules["openai"] = fake_module
 
@@ -185,6 +193,16 @@ def test_managed_fal_submit_uses_gateway_origin_and_nous_token(monkeypatch):
     captured = {}
     _install_fake_tools_package()
     _install_fake_fal_client(captured)
+    # The fake fal_client above answers every SDK touch; the real lazy-dep gate
+    # (a version-pinned metadata check) must not refuse first on an install
+    # without the fal extra. Replace the sys.modules entry itself so the
+    # loader's ``from tools.lazy_deps import ensure`` resolves to the stub no
+    # matter which tools package object a prior test left behind.
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.lazy_deps",
+        types.SimpleNamespace(ensure=lambda *args, **kwargs: None),
+    )
     monkeypatch.delenv("FAL_KEY", raising=False)
     monkeypatch.setenv("FAL_QUEUE_GATEWAY_URL", "http://127.0.0.1:3009")
     monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", "nous-token")
@@ -219,7 +237,7 @@ def test_openai_tts_uses_managed_audio_gateway_when_direct_key_absent(monkeypatc
     monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", "nous-token")
 
     tts_tool = _load_tool_module("tools.tts_tool", "tts_tool.py")
-    monkeypatch.setattr(sys.modules["tools.tts_tool_openai"].uuid, "uuid4", lambda: "tts-call-123")
+    monkeypatch.setattr(sys.modules["speech.synthesis.openai_compatible"].uuid, "uuid4", lambda: "tts-call-123")
     output_path = tmp_path / "speech.mp3"
     tts_tool._generate_openai_tts("hello world", str(output_path), {"openai": {}})
 
@@ -263,8 +281,8 @@ def test_transcription_uses_model_specific_response_formats(monkeypatch, tmp_pat
     monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", "nous-token")
 
     transcription_tools = _load_tool_module(
-        "tools.transcription_tools",
-        "transcription_tools.py",
+        "speech.transcription.transcriber",
+        SPEECH_DIR / "transcription" / "transcriber.py",
     )
     transcription_tools._load_stt_config = lambda: {"provider": "nous"}
     audio_path = tmp_path / "audio.wav"
@@ -282,8 +300,8 @@ def test_transcription_uses_model_specific_response_formats(monkeypatch, tmp_pat
         transcription_response=types.SimpleNamespace(text="hello from gpt-4o"),
     )
     transcription_tools = _load_tool_module(
-        "tools.transcription_tools",
-        "transcription_tools.py",
+        "speech.transcription.transcriber",
+        SPEECH_DIR / "transcription" / "transcriber.py",
     )
 
     json_result = transcription_tools.transcribe_audio(

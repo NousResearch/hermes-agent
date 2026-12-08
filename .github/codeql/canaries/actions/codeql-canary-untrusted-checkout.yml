@@ -1,0 +1,28 @@
+# CodeQL detection canary for actions/untrusted-checkout/medium. Not a live workflow: it sits
+# outside .github/workflows, and codeql-canaries.yml copies it there only inside its own scan.
+# It is a reusable workflow that nothing calls, has no permissions and runs nothing after the
+# checkout. The query only considers workflow_call, pull_request_target, workflow_run and
+# issue_comment workflows, so a plain pull_request trigger would not be flagged.
+name: CodeQL canary (never runs)
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  untrusted-head:
+    # EXPECT ALERT: checks out the pull request's head commit.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+  default-ref:
+    # EXPECT CLEAN: checks out the default merge ref.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false

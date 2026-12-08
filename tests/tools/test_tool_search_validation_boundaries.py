@@ -10,7 +10,7 @@ import pytest
     ["$defs", "definitions", "dependencies", "dependentSchemas", "patternProperties", "properties"],
 )
 def test_schema_map_names_do_not_change_value_normalization(keyword):
-    from tools.tool_search_validation import _schema_for_local_validation
+    from tools.deferral import _schema_for_local_validation
 
     schema = {"type": "integer", "nullable": True}
     normalized = _schema_for_local_validation({keyword: {"nullable": schema}})

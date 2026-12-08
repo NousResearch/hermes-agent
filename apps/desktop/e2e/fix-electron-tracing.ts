@@ -29,8 +29,9 @@
  * the Electron / PlaywrightInternal classes and that tracing still merges.
  */
 
-import { _electron as electron, type BrowserContext } from '@playwright/test'
 import * as crypto from 'node:crypto'
+
+import { type BrowserContext, _electron as electron } from '@playwright/test'
 
 const electronContexts = new Set<BrowserContext>()
 const originalLaunch = electron.launch.bind(electron)

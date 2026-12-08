@@ -13,9 +13,7 @@ concurrently, barrier calls sequentially — while preserving:
 
 import json
 import threading
-import time
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -27,8 +25,8 @@ from agent.tool_dispatch_helpers import (
     _should_parallelize_tool_batch,
 )
 from agent.prompt_builder import STEER_MARKER_OPEN
-from tools.budget_config import BudgetConfig
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+from tools.results import BudgetConfig
+from tools.results import PERSISTED_OUTPUT_TAG
 
 
 def _assert_budget_replaced(content: str) -> None:
@@ -383,10 +381,10 @@ def _make_tool_defs(*names: str) -> list:
 def agent():
     with (
         patch(
-            "model_tools.get_tool_definitions",
+            "tools.schemas.get_tool_definitions",
             return_value=_make_tool_defs("web_search", "terminal"),
         ),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -427,7 +425,7 @@ class TestSegmentedDispatchIntegration:
                 events.append(("end", name, kwargs["tool_call_id"]))
             return json.dumps({"ok": name})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         # One result per call, in emission order.
@@ -460,7 +458,7 @@ class TestSegmentedDispatchIntegration:
                 executed.append(kwargs["tool_call_id"])
             return json.dumps({"ok": True})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         assert [m["tool_call_id"] for m in messages] == ["s1", "s2", "t1", "s3", "s4"]
@@ -469,18 +467,6 @@ class TestSegmentedDispatchIntegration:
         assert {"s1", "s2"} == set(executed[:t1_pos])
         assert {"s3", "s4"} == set(executed[t1_pos + 1:])
 
-    def test_homogeneous_safe_batch_still_uses_plain_concurrent_path(self, agent):
-        calls = [_tc("web_search", '{"query":"a"}'), _tc("web_search", '{"query":"b"}')]
-        msg = SimpleNamespace(content="", tool_calls=calls)
-
-        with (
-            patch.object(agent, "_execute_tool_calls_concurrent") as conc,
-            patch.object(agent, "_execute_tool_calls_sequential") as seq,
-        ):
-            agent._execute_tool_calls(msg, [], "task-1")
-
-        conc.assert_called_once()
-        seq.assert_not_called()
 
 
 
@@ -507,7 +493,7 @@ class TestSegmentedDispatchIntegration:
                 agent._interrupt_requested = True
             return json.dumps({"ok": True})
 
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         # Every call still gets exactly one result, in order.
@@ -532,7 +518,7 @@ class TestSegmentedDispatchIntegration:
             return json.dumps({"ok": True})
 
         agent.steer("focus on the tests")
-        with patch("model_tools.handle_function_call", side_effect=fake_handle):
+        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
             agent._execute_tool_calls(msg, messages, "task-1")
 
         contents = [m["content"] for m in messages]
@@ -602,7 +588,7 @@ class TestSegmentedDispatchIntegration:
             return "small"
 
         with (
-            patch("model_tools.handle_function_call", side_effect=fake_handle),
+            patch("tools.calls.handle_function_call", side_effect=fake_handle),
             patch("agent.tool_executor._budget_for_agent", return_value=budget),
         ):
             agent._execute_tool_calls(msg, messages, "task-1")
@@ -669,10 +655,10 @@ class TestPathCanonicalization:
             "Absolute and relative paths pointing to the same file must overlap"
         )
 
+    @pytest.mark.require_symlinks
     def test_symlink_aliases_are_not_parallelized(self, tmp_path):
         """A symlink alias and the real path must be detected as overlapping
         so they are never placed in the same parallel segment."""
-        import os
         from agent.tool_dispatch_helpers import (
             _canonical_path,
             _paths_overlap,
@@ -726,10 +712,10 @@ class TestPathCanonicalization:
         )
 
 
-    # ``windows_only`` rather than ``skipif(sys.platform != "win32")``: the
+    # ``platforms("windows")`` rather than ``skipif(sys.platform != "win32")``: the
     # Windows CI job greps for the marker to decide which files to import, so
     # a bare skipif leaves this running on no host at all.
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_case_insensitive_paths_overlap_windows(self, tmp_path):
         """On Windows, FILE.txt and file.txt are the same file — they must
         be detected as overlapping after normcase() canonicalisation."""

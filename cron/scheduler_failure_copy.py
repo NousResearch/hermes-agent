@@ -9,7 +9,7 @@ the real output directory — "cron output" alone sent operators hunting.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from hermes_constants import display_hermes_home
 
@@ -19,7 +19,7 @@ def cron_output_dir_display(job_id: str) -> str:
     return f"{display_hermes_home()}/cron/output/{job_id}/"
 
 
-_HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)?\b)\W{0,3}(\b[45]\d\d\b)", re.I)
+_HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)?\b)\W{0,3}(\b[45]\d\d\b)", re.IGNORECASE)
 _LEADING_EXC_TYPE = re.compile(r"^(?:[\w.]+\.)?([A-Z]\w*(?:Error|Timeout|Exception))\s*:")
 
 
@@ -59,11 +59,16 @@ _PROVIDER_FAILURE_ACTION: dict[str, str] = {
         "`hermes cron edit {job_id} --provider <name>`."
     ),
     "auth": (
-        "Sign in again with /login (or `hermes auth add <provider>` in a terminal), or pin a "
+        "Sign in again with /login (or `{relogin}` in a terminal), or pin a "
         "working provider with `hermes cron edit {job_id} --provider <name>`, then "
         "`hermes cron run {job_id}` to retry."
     ),
     "model_not_found": "Pick another model with `hermes cron edit {job_id} --model <name>`.",
+    "upstream_blocked": (
+        "A firewall in front of the provider blocked the request (not your key): set a User-Agent "
+        "via `extra_headers` on the provider's custom_providers entry, or pin another provider with "
+        "`hermes cron edit {job_id} --provider <name>`."
+    ),
     "context_overflow": "Shorten the job's prompt with `hermes cron edit {job_id} --prompt <text>`.",
 }
 _PROVIDER_FAILURE_ACTION["auth_permanent"] = _PROVIDER_FAILURE_ACTION["auth"]
@@ -73,13 +78,56 @@ _PROVIDER_FAILURE_ACTION["content_policy_blocked"] = (
     "Reword the job's prompt with `hermes cron edit {job_id} --prompt <text>`, or pick another "
     "model with `hermes cron edit {job_id} --model <name>`."
 )
+_PROVIDER_FAILURE_ACTION["provider_policy_blocked"] = (
+    "Retrying won't help: check the account's status and data/privacy settings with the provider, "
+    "or pin another model with `hermes cron edit {job_id} --model <name>`."
+)
+_PROVIDER_FAILURE_ACTION["region_blocked"] = (
+    "Retrying won't help from here: pin a provider or model that serves this region with "
+    "`hermes cron edit {job_id} --provider <name>` and `--model <name>`."
+)
+_PROVIDER_FAILURE_ACTION["reasoning_configuration"] = (
+    "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), "
+    "or pin another model with `hermes cron edit {job_id} --model <name>`."
+)
+_PROVIDER_FAILURE_ACTION["guardrail_blocked"] = (
+    "The provider's prompt-injection guardrail blocked the request (not your key; tool output is "
+    "scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → "
+    "Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+)
+_DISCONTINUED_LOGIN_ACTION = (
+    "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, "
+    "then `hermes cron run {job_id}` to retry."
+)
 _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit it with `hermes cron edit {job_id}`."
 
 
+def _inherited_discontinued_login() -> tuple[str, str]:
+    """``(slug, command)`` for the cron/main default an unpinned job ran on when its sign-in is
+    discontinued (its remedy applies to this job too); ``("", "")`` otherwise, so every other default
+    keeps the placeholder. ``command`` is set when the slug came from ``cron.model_provider``: the
+    job reads that key before ``model.provider``, and ``hermes model`` writes only the latter."""
+    from agent.turn_failure_copy import discontinued_login_remedy
+    from cron.scheduler_preflight import cron_default_provider
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import profile_cli_selector
+
+    cfg = load_config_readonly() or {}
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    cron_slug = cron_default_provider(cfg)
+    slug = cron_slug or str(model.get("provider") or "").strip()
+    if not discontinued_login_remedy(slug):
+        return "", ""
+    hermes = f"hermes {profile_cli_selector()}"
+    return slug, (f"{hermes}config set cron.model_provider <provider>` and its model with "
+                  f"`{hermes}config set cron.model <model>" if cron_slug else "")
+
+
 def provider_failure_notice(
-    job_name: str, job_id: str, reason: str, *, backup_provider_phrase: str,
+    job_name: str, job_id: str, reason: str, *, backup_provider_phrase: str, provider: Any = None,
 ) -> Optional[str]:
-    """The notice for a provider-shaped ``reason``, or None when the reason is not one."""
+    """The notice for a provider-shaped ``reason``, or None when the reason is not one.
+    ``provider`` is the job's pinned slug (if any) so the auth action names its exact sign-in."""
     cause = _provider_failure_cause(reason)
     if cause is None:
         return None
@@ -89,7 +137,17 @@ def provider_failure_notice(
             f"`hermes cron run {job_id}` tries now."
         )
     else:
-        action = _PROVIDER_FAILURE_ACTION.get(reason, _DEFAULT_FAILURE_ACTION).format(job_id=job_id)
+        template = _PROVIDER_FAILURE_ACTION.get(reason, _DEFAULT_FAILURE_ACTION)
+        relogin = remedy = ""
+        if "{relogin}" in template:  # only the auth copy names a command; skip the lookup otherwise
+            from agent.turn_failure_copy import discontinued_login_remedy, relogin_command_hint
+
+            relogin = relogin_command_hint(provider)
+            slug, command = ("", "") if provider else _inherited_discontinued_login()
+            remedy = discontinued_login_remedy(provider or slug, command=command)
+        action = template.format(job_id=job_id, relogin=relogin)
+        if remedy:  # a discontinued sign-in: switching providers is the fix, not signing in again
+            action = _DISCONTINUED_LOGIN_ACTION.format(remedy=remedy, job_id=job_id)
     return (
         f"⚠️ Cron '{job_name}' failed: {cause}. {action} "
         f"Run log: `hermes cron runs {job_id}`."
@@ -103,6 +161,17 @@ def generic_failure_notice(job_name: str, job_id: str, cleaned_error: str) -> st
         f"See the full run with `hermes cron runs {job_id}` (output saved under "
         f"{cron_output_dir_display(job_id)}); run it again with `hermes cron run {job_id}`, "
         f"edit it with `hermes cron edit {job_id}`, or pause it with `hermes cron pause {job_id}`."
+    )
+
+
+def delivery_failed_notice(job_name: str, job_id: str, reason: str, *, uncertain: bool = False) -> str:
+    """The run finished, but its result did not reach the target (the run itself did not fail).
+    ``uncertain``: the sender died mid-send, so the result may have arrived after all."""
+    outcome = "its result may not have been delivered" if uncertain else "delivering its result failed"
+    return (
+        f"⚠️ Cron '{job_name}' ran, but {outcome}: {reason}. "
+        f"The output is saved under {cron_output_dir_display(job_id)}; see `hermes cron runs {job_id}`, "
+        f"or change where it goes with `hermes cron edit {job_id} --deliver <target>`."
     )
 
 
@@ -130,6 +199,6 @@ def blocked_config_notice(job_name: str, reason: str) -> str:
         reason += "."
     return (
         f"⛔ Cron '{job_name}' did not run: {reason} Nothing was charged. Hermes will try again at "
-        "the next scheduled time once this is fixed and will not repeat this alert; check with "
+        "the next scheduled time and will not repeat this alert; check with "
         "`hermes cron doctor`."
     )

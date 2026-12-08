@@ -48,6 +48,10 @@ export interface DistributionLabelInput {
   source?: DesktopVersionInfo['source']
 }
 
+export function isSourceDesktopBuild(version: DistributionLabelInput): boolean {
+  return version.payload === 'bootstrap' && (version.source === 'local' || version.source === 'fallback')
+}
+
 /**
  * The i18n key for the Distribution row, or null when nothing is known well
  * enough to show a row (no distribution stamp at all).
@@ -73,13 +77,13 @@ export function distributionLabelKey(version: DistributionLabelInput): Distribut
     return version.source && version.source !== 'unknown' ? 'versionDetailsDistributionSource' : null
   }
 
-  if (version.payload === 'bootstrap') {
-    if (version.source === 'local' || version.source === 'fallback') {
-      return version.installedByScript
-        ? 'versionDetailsDistributionSourceInstallerDesktop'
-        : 'versionDetailsDistributionSourceDesktop'
-    }
+  if (isSourceDesktopBuild(version)) {
+    return version.installedByScript
+      ? 'versionDetailsDistributionSourceInstallerDesktop'
+      : 'versionDetailsDistributionSourceDesktop'
+  }
 
+  if (version.payload === 'bootstrap') {
     return 'versionDetailsDistributionDesktopInstaller'
   }
 

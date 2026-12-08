@@ -113,3 +113,29 @@ def test_changing_digest_at_reschedules_the_one_digest_job(monkeypatch):
     assert [(j["id"], j["schedule"]["expr"]) for j in moved] == [(digest[0]["id"], "30 9 * * *")]
     assert "T09:30:00" in moved[0]["next_run_at"]
 
+
+def test_a_home_channel_added_after_creation_receives_the_next_wake(monkeypatch):
+    from awareness import pipeline
+    from cron.builtin_jobs import builtin_runner
+    from cron.jobs import get_job
+    from cron.scheduler_delivery import _resolve_delivery_targets
+
+    monkeypatch.delenv("TELEGRAM_HOME_CHANNEL", raising=False)
+    pipeline.ensure_pipeline_jobs()
+    tick = pipeline._job(pipeline.TICK_RUNNER)
+    assert tick is not None and tick["deliver"] == "local"  # no Inbox client, no home channel yet
+
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: "Dana needs your OK.")
+    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
+    runner = builtin_runner(tick["script"])
+    assert runner is not None
+    # With nowhere else to go a wake is filed to the Inbox, which must not pin later wakes there.
+    assert runner(tick, None, None) == (True, "")
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "4242")  # the user sets a home channel later
+    assert runner(tick, None, None) == (True, "Dana needs your OK.")
+
+    # The run's output goes where the scheduler resolves the dispatched record: the new home channel.
+    assert [(t["platform"], str(t["chat_id"])) for t in _resolve_delivery_targets(tick)] == [("telegram", "4242")]
+    assert get_job(tick["id"])["deliver"] == "telegram"

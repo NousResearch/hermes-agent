@@ -198,7 +198,7 @@ def _deliver(store: Any, target: Target, text: str) -> str:
     return ""
 
 
-def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
+def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
     """One tick; returns the job output (empty = nothing for the scheduler to deliver)."""
     from awareness.notices import due_watcher_notices, mark_told, notice_text
     from awareness.session import ensure_session, open_store, resolve_target
@@ -212,7 +212,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
         reply = _ration_and_wake(store, session_id, now)
         notes = [notice_text(broken)] if broken else []
         _save_notes(store, notes)
-        output = _deliver(store, resolve_target(store), "\n\n".join([*notes, *([reply] if reply else [])]).strip())
+        output = _deliver(store, _route(job, resolve_target(store)), "\n\n".join([*notes, *([reply] if reply else [])]).strip())
         if broken:
             mark_told(broken)
             for incident in broken:
@@ -235,7 +235,7 @@ def _digest_cutoff(event: dict) -> str:
     return str(event["ref"])
 
 
-def run_digest(*, now: Optional[datetime] = None) -> str:
+def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
     from awareness.digest import DigestInput, compose_digest, proposals_from
     from awareness.notices import open_watcher_incidents
     from awareness.session import ensure_session, open_store, resolve_target
@@ -263,14 +263,14 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
         _save_notes(store, [text])
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
-        return _deliver(store, resolve_target(store), text)
+        return _deliver(store, _route(job, resolve_target(store)), text)
     finally:
         store.close()
 
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
     sync_digest_schedule()
-    return True, run_awareness_tick()
+    return True, run_awareness_tick(job=job)
 
 
 def sync_digest_schedule() -> Optional[dict]:
@@ -289,7 +289,20 @@ def sync_digest_schedule() -> Optional[dict]:
 
 
 def run_digest_job(job: dict, _argument: str) -> tuple[bool, str]:
-    return True, run_digest()
+    return True, run_digest(job=job)
+
+
+def _route(job: Optional[dict], target: Target) -> Target:
+    """Point the firing job's delivery at ``target``, resolved now (Inbox, else the first home
+    channel), not when the job was created: the scheduler delivers this run's output through the
+    dispatched job record, and the saved job follows so every surface shows the real destination."""
+    from cron.jobs import update_job
+
+    deliver = "local" if target.inbox else str(target.platform)
+    if job is not None and job.get("deliver") != deliver:
+        job["deliver"] = deliver
+        update_job(job["id"], {"deliver": deliver})
+    return target
 
 
 def _job(runner: str) -> Optional[dict]:

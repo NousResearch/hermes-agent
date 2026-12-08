@@ -138,7 +138,8 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
 
 The session speaks in your **Inbox** (Desktop and the Web app; the Awareness session is filed there
 as one unread item) when the profile has used an Inbox client, otherwise on the first platform with a
-home channel, otherwise in the Inbox for whenever you open it.
+home channel, otherwise in the Inbox for whenever you open it. The destination is chosen each time a
+message goes out, so a home channel you set up later receives the next wake, notice or digest.
 
 ## The daily digest
 

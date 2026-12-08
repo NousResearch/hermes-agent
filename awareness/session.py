@@ -96,8 +96,12 @@ def _has_inbox_client(store: Any) -> bool:
     from cron.inbox import INBOX_DEFAULT_SOURCES, INBOX_MARKER
     from persistence.conversation.sessions import SessionCountQuery
 
-    if store.sessions.recent_model_config_key_ids(INBOX_MARKER, 1):
-        return True
+    # Sessions filed to the Inbox by some job, not counting the awareness session's own filing (which
+    # happens when there is no home channel either, and must not pin delivery to the Inbox for good).
+    for session_id in store.sessions.recent_model_config_key_ids(INBOX_MARKER, 20):
+        row = store.sessions.get(session_id)
+        if row is not None and row.source != SOURCE:
+            return True
     return store.sessions.count_sessions(SessionCountQuery(sources=tuple(INBOX_DEFAULT_SOURCES))) > 0
 
 

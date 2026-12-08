@@ -408,6 +408,41 @@ def _stored_conversation(agent):
     return [message.as_openai_message() for message in store.messages.read_conversation(agent.session_id)]
 
 
+def _clear_persistence_failure(agent):
+    """Before an in-place recovery turn, retry the worker store's pending saves.
+
+    A managed worker's store (agent/runtime_session_store.py) keeps a persistence failure sticky
+    until an explicit ``retry_pending``: an owner that stopped answering for longer than the
+    store's own resend window leaves every later write raising that stale ``owner_unavailable``
+    even after the owner answers again, so the recovery turn died at admission and the worker
+    exited 1. ``retry_pending`` replays the pending journal entry under its own sequence (the
+    owner's receipt resolves a save it already committed) and clears the failure once that lands.
+
+    Returns ``'none'`` when the store held no failure (or is the owner's own SessionDB, which has
+    no ``retry_pending``), ``'cleared'`` when it held one and can write again, and ``'failing'``
+    when the retry failed and the failure stays recorded.
+    """
+    store = getattr(agent, '_session_db', None)
+    retry = getattr(store, 'retry_pending', None)
+    if not getattr(store, 'failure', None) or not callable(retry):
+        return 'none'
+    try:
+        retry()
+    except Exception:  # health: allow BLE001 -- the store records it; the recovery budget decides
+        import logging
+        logging.getLogger(__name__).warning('kanban recovery: session store still failing; '
+                                            'this recovery attempt counts as failed', exc_info=True)
+        return 'failing'
+    return 'cleared'
+
+
+def _failed_again(result):
+    """The previous turn's result, marked as one more retryable failure (the owner is still away)."""
+    failed = dict(result) if isinstance(result, dict) else {}
+    failed.update(failed=True, failure_retryable=True)
+    return failed
+
+
 def _run_task_turns(agent, frame, history, context):
     from agent.skill_commands import build_preloaded_skills_prompt
     skills, loaded, missing = build_preloaded_skills_prompt(context['skills'], task_id=agent.session_id)
@@ -418,8 +453,31 @@ def _run_task_turns(agent, frame, history, context):
 
     def recover(nudge):
         nonlocal result
+        store_state = _clear_persistence_failure(agent)
+        if store_state == 'failing':
+            # The owner is still away: this attempt failed like the turn before it, and the
+            # recovery loop's own budget and backoff decide whether another one follows.
+            result = _failed_again(result)
+            return
         prior = result.get('messages') if isinstance(result, dict) else None
-        result = agent.run_conversation(nudge, conversation_history=prior or _stored_conversation(agent),
+        if store_state == 'cleared' or not prior:
+            # After a store failure the in-memory messages are not what was saved: only the first
+            # refused save was journaled (and now replayed); every later save in that turn hit the
+            # sticky failure and was never journaled. Handing those messages over as history would
+            # let the flush stamp them as already saved without writing them, so the model would
+            # see rows the transcript lacks. Resume from the saved transcript instead; the
+            # recovery nudge already tells the model to re-check its work.
+            try:
+                prior = _stored_conversation(agent)
+            except Exception:  # health: allow BLE001 -- only a worker store failure is booked
+                if not getattr(agent._session_db, 'failure', None):
+                    raise
+                import logging
+                logging.getLogger(__name__).warning('kanban recovery: session store still failing; '
+                                                    'this recovery attempt counts as failed', exc_info=True)
+                result = _failed_again(result)
+                return
+        result = agent.run_conversation(nudge, conversation_history=prior,
                                         turn_author=KANBAN_TURN_AUTHOR)
     # Same in-place retry as the one-shot CLI worker (agent/kanban_turn_recovery.py), but the
     # carrier is this frame's bound claim, never the owner process's environment.

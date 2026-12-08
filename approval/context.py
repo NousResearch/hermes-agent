@@ -350,8 +350,9 @@ def _get_approval_config() -> dict:
         return {}
 
 
-# A ``deny`` mapping key in any YAML spelling (block, flow, quoted), comments included: a parse
-# failure leaves only the raw text, and a false hit costs a block until the file is fixed.
+# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
+# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
+# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
 _DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
 
 

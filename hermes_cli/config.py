@@ -2135,8 +2135,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 lkg_copy = _last_known_good_fallback(config_path, path_key, cache_sig, e)
                 if lkg_copy is not None:
                     return copy.deepcopy(lkg_copy) if want_deepcopy else lkg_copy
-                # Defaults stand in for the unreadable file: never the next last-known-good,
-                # never saveable, and cached like the LKG path.
+                # Defaults stand in for the unreadable file: never the next last-known-good, never saveable, cached like LKG.
                 fallback = FailedConfigRead(
                     _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None:
@@ -2145,7 +2144,8 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded)
+        if user_sig is not None and user_config:  # an absent or empty file is no last-known-good: it held no rules (#165098)
+            _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded)
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:
             # The cache stores its own deepcopy so load_config() callers can mutate freely while

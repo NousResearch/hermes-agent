@@ -423,6 +423,19 @@ class TestDenyRulesSurviveUnreadableConfig:
         for result in self._verdict("ls -la"):
             assert result["approved"] is False and result["user_deny"] is True
 
+    @pytest.mark.parametrize("earlier", ("absent", "empty", "empty, fresh process"))
+    def test_absent_or_empty_earlier_file_is_no_last_known_good(self, config_file, earlier):
+        """A process that loaded before the file existed (or while it was empty) holds only defaults."""
+        import hermes_cli.config as hc
+        if earlier != "absent":
+            config_file.write_text("", encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None  # the earlier load
+        if earlier.endswith("fresh process"):
+            hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()  # only the good backup of the empty file is left
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        for result in self._verdict("./scripts/deploy.sh production"):
+            assert result["approved"] is False and result["user_deny"] is True
+
     def test_last_known_good_keeps_its_rules_and_stays_usable(self, config_file):
         config_file.write_text(self.DENY, encoding="utf-8")
         assert mod._match_user_deny_rule("./scripts/deploy.sh x") is not None  # a good load

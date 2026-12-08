@@ -242,12 +242,19 @@ interface RenderedView {
  * "Worked for" line (532a8133ae01); the folded rows are still the turn's transcript, so open
  * every fold before reading. A duplicate stays a duplicate when its fold is open.
  */
-async function openWorkFolds(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    for (const toggle of window.document.querySelectorAll<HTMLElement>(
+export async function openWorkFolds(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const closed = window.document.querySelectorAll<HTMLElement>(
       '[data-slot="aui_thread-viewport"] [data-slot="aui_turn-work-summary"] [aria-expanded="false"]'
-    )) {
+    )
+
+    for (const toggle of closed) {
       toggle.click()
+    }
+
+    // Let the opened rows commit before the caller reads the transcript.
+    if (closed.length) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     }
   })
 }

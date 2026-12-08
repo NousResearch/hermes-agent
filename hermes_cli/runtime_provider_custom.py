@@ -87,10 +87,9 @@ def main_endpoint_key_for(model_cfg: Any, base_url: str) -> str:
     this URL takes the named route (the pool owning it, then the entry's own credential;
     ``model.key_env`` never applies); a bare ``custom`` route takes the pool owning the URL, then
     the first usable ``model.api_key`` / ``model.key_env``, then an owning entry's or the
-    host-gated env keys. One exception is openrouter.ai without an owning pool: on the bare
-    ``custom`` and implicit routes, inference uses OpenRouter credential precedence rather than
-    the model block's. Elsewhere ``auto`` / unset gets the first usable model-block or host-gated
-    env key; other providers get the model block's usable key, not their built-in env/OAuth lookup.
+    host-gated env keys (on openrouter.ai the implicit ``auto`` route uses OpenRouter credential
+    precedence rather than the model block's). Elsewhere ``auto`` / unset gets the first usable
+    model-block or host-gated env key; other providers get the model block's usable key, not their built-in env/OAuth lookup.
 
     Not ``resolve_runtime_provider`` itself: a probe must not count or rotate a pool row, mint a
     ``key_cmd`` token or install a plugin. So a pool yields the row its strategy would select
@@ -868,11 +867,16 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
         return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.
-    # ``model.key_env`` only when this alias endpoint IS the configured model.base_url (#67453).
+    # ``model.api_key`` / ``model.key_env`` only when this alias endpoint IS the configured bare
+    # ``custom`` model.base_url (#67453); a same-URL entry with another key no longer lends its pool.
     # A ``providers:`` entry that owns the URL and declares a credential supplies it instead of
     # the host-gated env keys (on the entry's built-in's host those are another account's).
     declared, entry_key = _owning_entry_credential(rp, base_url)
-    candidates = [(explicit_api_key or "").strip(), _model_cfg_key_env_for(rp._get_model_config(), base_url),
+    model_cfg = rp._get_model_config()
+    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
+    model_literal = _clean(model_cfg.get("api_key") or model_cfg.get("api")) if own_block else ""
+    candidates = [(explicit_api_key or "").strip(), "" if "${" in model_literal else model_literal,
+                  _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
     return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)

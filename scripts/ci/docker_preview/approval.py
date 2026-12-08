@@ -5,7 +5,7 @@ people allowed to publish; GitHub pauses the job until one of them approves it.
 """
 from __future__ import annotations
 
-from scripts.ci.docker_preview.github import Fetch
+from scripts.ci.docker_preview.github import Fetch, get
 
 # The environment the approve job waits in; the workflow writes it literally and a test keeps
 # the two equal.
@@ -13,4 +13,5 @@ APPROVAL_ENVIRONMENT = "preview-publish-approval"
 
 
 def require_approval(github: Fetch, repository: str, run_id: int) -> list[str]:
+    get(github, f"/repos/{repository}/actions/runs/{run_id}/approvals")
     return []

@@ -227,15 +227,15 @@ When you call `ctx.register_platform()`, the following integration points are ha
 | `hermes status` | Lists plugin platforms alongside built-ins, one row each, using the gateway's own configured check |
 | `hermes gateway setup` | Plugin platforms appear in setup menu |
 | `hermes tools` / `hermes skills` | Plugin platforms in per-platform config |
-| Token lock (multi-profile) | Use `acquire_scoped_lock()` in your `connect()` |
+| Token lock (multi-agent) | Use `acquire_scoped_lock()` in your `connect()` |
 | Orphaned config warning | Descriptive log when plugin is missing |
 | Service-event authorization | `trusted_inbound=True` skips user allowlists/pairing (see below) |
 | Display defaults | `display_tier` picks the built-in tool-progress/streaming tier |
-| Profile clone credential strip | `shared_env_prefixes` keeps tool-shared keys when the adapter is not in use |
+| Agent clone credential strip | `shared_env_prefixes` keeps tool-shared keys when the adapter is not in use |
 
-### Service adapters: `trusted_inbound`, `display_tier`, `shared_env_prefixes`
+### Service adapters: `trusted_inbound`, `display_tier`, `shared_env_prefixes`, `credential_exclusive`
 
-Three optional `ctx.register_platform(...)` / `PlatformEntry` fields exist for adapters that bridge a
+These optional `ctx.register_platform(...)` / `PlatformEntry` fields exist for adapters that bridge a
 service rather than a chat network. The [Home Assistant plugin](https://github.com/NousResearch/hermes-official-plugins/tree/main/homeassistant)
 is the reference consumer.
 
@@ -243,7 +243,8 @@ is the reference consumer.
 |---|---|---|
 | `trusted_inbound` | `bool = False` | Every inbound event comes from the service the adapter authenticated to with its own credential; there is no human sender. The gateway's user allowlists and DM pairing do not apply to this platform. Home Assistant's event bus is the consumer. **Never set it for a chat platform** — it would let anyone who can message the bot drive the agent. |
 | `display_tier` | `str = ''` | One of `'high'`, `'medium'`, `'low'`, `'minimal'`: the built-in per-platform display defaults tier (tool progress, streaming, interim messages) used when the user has no `display.platforms.<name>` override. Empty keeps the generic plugin default. Home Assistant uses `'minimal'`. |
-| `shared_env_prefixes` | `tuple[str, ...] = ()` | Env prefixes the platform shares with a non-channel capability, such as the same plugin's tools (Home Assistant: `('HASS_',)`). [Profile clones](../user-guide/profiles.md) strip keys under these prefixes only when the source profile actually runs the adapter, so a profile that only uses the tools keeps its credentials. |
+| `shared_env_prefixes` | `tuple[str, ...] = ()` | Env prefixes the platform shares with a non-channel capability, such as the same plugin's tools (Home Assistant: `('HASS_',)`). [Agent clones](../user-guide/profiles.md) strip keys under these prefixes only when the source agent actually runs the adapter, so an agent that only uses the tools keeps its credentials. |
+| `credential_exclusive` | `bool = True` | `False` when the credential is not a single-owner bot identity, so every agent may hold the same value (a push-relay install key, where each agent's adapter delivers on its own). A multiplexed gateway then never parks a second agent's adapter over it, and `hermes profile list`, `hermes profile create --clone-channels`, `hermes gateway migrate --multiplex`, `hermes doctor` and `hermes gateway status` report no shared credential for the platform. Leave it `True` for any chat bot token. |
 
 ```python
 import dataclasses
@@ -307,10 +308,11 @@ lists each import of it.
 | Fetch a URL with an existing `aiohttp.ClientSession`, every redirect hop SSRF-checked (credential-bearing cross-origin hops refused, one `total` timeout for the chain) | `async with gateway.platforms.helpers.ssrf_checked_aiohttp_get(session, url, **get_kwargs) as resp:` (raises `ValueError` on a blocked hop) |
 | Own DM/group policy (`dm_policy` / `group_policy` / allowlists) | `from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin` |
 | Resolve an approval from a native button | `from tools.approval import resolve_gateway_approval_card` (pass the card's request id; a call without one resolves nothing. Every request starts Deny-only: render through `_send_exec_approval_prompt` so the base `send_exec_approval` can lift the mark once the card shows the whole command. `resolve_gateway_approval` answers the oldest pending request) |
-| Refuse a click from someone who may not answer the approval (not its requester when `approvals.approvers` is narrowed; not allowed `/approve` / `/deny` when the chat sets `allow_admin_from`) | `from gateway.approval_actor import approval_refusal, refusal_text`: call `approval_refusal(session_key, clicker_id, extra=self.config.extra, request_id=..., choice=choice)` before resolving (the `choice` lets the chat's slash admin gate check the answer's own `/approve` or `/deny`); a non-`None` result is the requester's name, reply privately with `refusal_text(name)` and leave the approval pending. Then settle with `resolve_gateway_approval_card(session_key, choice, request_id, actor_id=clicker_id, extra=self.config.extra)`, which rechecks the clicker against the entry it settles in the same critical section. Slash-confirm and clarify taps use `slash_confirm_refusal(session_key, confirm_id, clicker_id, extra=...)` and `clarify_refusal(clarify_id, clicker_id, extra=...)` the same way, before `slash_confirm.resolve` / `resolve_gateway_clarify` / `mark_awaiting_text` |
+| Refuse a click from someone who may not answer the approval (not its requester when `approvals.approvers` is narrowed; not allowed `/approve` / `/deny` when the chat sets `allow_admin_from`) | `from gateway.approval_actor import approval_refusal, approval_is_list_only, refusal_text`: call `approval_refusal(session_key, clicker_id, extra=self.config.extra, request_id=..., choice=choice)` before resolving (the `choice` lets the chat's slash admin gate check the answer's own `/approve` or `/deny`); a non-`None` result is the requester's name, reply privately with `refusal_text(name)` and leave the approval pending (stay silent instead when `approval_is_list_only(session_key, request_id)` is true: under `approvals.approvers_only` a visible refusal in a peer-bot room can become another bot's input). Then settle with `resolve_gateway_approval_card(session_key, choice, request_id, actor_id=clicker_id, extra=self.config.extra)`, which rechecks the clicker against the entry it settles in the same critical section. Slash-confirm and clarify taps use `slash_confirm_refusal(session_key, confirm_id, clicker_id, extra=...)` and `clarify_refusal(clarify_id, clicker_id, extra=...)` the same way, before `approval.slash_confirm.resolve` (§ Resolve a slash-command confirm from a native card) / `resolve_gateway_clarify` / `mark_awaiting_text` |
 | Refuse a picker-card (`send_model_picker` / `send_choice_picker`) or `/update` prompt click from someone other than its opener | `from gateway.approval_actor import picker_refusal, update_prompt_refusal, refusal_text`: `picker_refusal(on_selected, clicker_id, extra=self.config.extra)` with the callback the picker was sent with, or `update_prompt_refusal(clicker_id, extra=self.config.extra)`; a non-`None` result is the opener's name: reply privately with `refusal_text(name)` and leave the card open. The opener and the chat scope's admins always pass |
 | Native clarify buttons | `tools.clarify_gateway`: `get_pending(clarify_id)` (the pending entry or `None`; read `session_key`, `choices`, `multi_select`), `resolve_gateway_clarify(clarify_id, text)`, `mark_awaiting_text(clarify_id)`, `SKIPPED` |
 | `setup_fn` wizard steps | `hermes_cli.gateway_setup_wizard`: `print_setup_header(title)`, `confirm_reconfigure(label, *env_vars)`, `offer_home_channel(home_var, user_id, what)`, `save_env_values(**values)`, `prompt_csv(text, default)`; prompts from `hermes_cli.setup` (`prompt`, `prompt_choice`, `prompt_yes_no`); output from `hermes_cli.cli_output` (`print_info`, `print_success`, `print_warning`, `print_error`); `.env` access through `hermes_cli.config` (`save_env_value`, `get_env_value`) |
+| Recognize a silence marker (`[SILENT]`, `NO_REPLY`) in reply text and strip a closing one, by the text rules Hermes uses (a reply that is only a marker; a marker closing a real reply on its own line; a marker inside a sentence is prose). These are text checks: whether a turn may stay silent is the gateway's decision, and where a reply is expected it can send a notice in place of a bare marker, so do not use them to drop text the gateway hands your adapter to send | `from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker, is_autonomous_silence_response`: `is_intentional_silence_response(text)` is `True` only when the whole reply is a marker; `strip_trailing_silence_marker(text)` returns the reply without a closing own-line marker (anything else, a bare marker included, comes back unchanged); for an autonomous run with no user waiting (cron, webhook) use `is_autonomous_silence_response(text)`, which is also `True` when the bracketed sentinel opens the reply (`[SILENT] nothing new`) or a marker sits on its own first or last line |
 
 ```python
 from gateway.platforms.helpers import platform_http_client
@@ -323,6 +325,32 @@ async def connect(self) -> bool:
 
 `get_pending()` returns `None` once the clarify was answered, timed out or cleared, so compare the
 result by identity with the entry your card was rendered for before acting on a click.
+
+### Resolve a slash-command confirm from a native card
+
+`send_slash_confirm(chat_id, title, message, session_key, confirm_id, metadata=None)` renders Approve
+Once / Always Approve / Cancel for a slash command with an expensive side effect (`/reload mcp`). A click
+answers it with `approval.slash_confirm.resolve(session_key, confirm_id, choice)`, `choice` being
+`"once"`, `"always"` or `"cancel"`. It runs the command's handler at most once and returns the text to
+show, or `None` when the confirm was already answered, superseded by a newer one, or older than five
+minutes. Check the clicker with `slash_confirm_refusal` first. Releases up to 0.23.5 ship the module
+only as `tools.slash_confirm`; both spellings are public, and the old one keeps importing on newer
+releases.
+
+```python
+from approval.slash_confirm import resolve
+from gateway.approval_actor import refusal_text, slash_confirm_refusal
+
+async def on_confirm_click(self, chat_id, session_key, confirm_id, choice, clicker_id, metadata):
+    requester = slash_confirm_refusal(session_key, confirm_id, clicker_id, extra=self.config.extra)
+    if requester is not None:
+        return refusal_text(requester)  # reply privately; the confirm stays pending
+    result = await resolve(session_key, confirm_id, choice)
+    if result:
+        # Same metadata the card was sent with, so the result lands in the card's thread.
+        await self.send(chat_id, result, metadata=metadata)
+    return None
+```
 
 ### Read a conversation's model settings
 
@@ -349,18 +377,18 @@ The result is a fresh `SessionModelSettings` dictionary (type import:
 `from gateway.platforms.session_model import SessionModelSettings`) with exactly
 `session_key`, `model`, `provider`, and `base_url`, all strings. It is detached in both
 directions: editing it cannot change the conversation, and later model switches cannot
-change a previously returned result. An unattached adapter or rejected profile route
+change a previously returned result. An unattached adapter or rejected agent route
 returns `None`. An attached adapter with **no session** still returns configured defaults.
 
 For each setting, a nonempty in-memory session override (or, if absent, the persisted pick) wins over the channel default
-(model/provider), then the owning profile's configured model settings. Channel model and
+(model/provider), then the owning agent's configured model settings. Channel model and
 provider defaults apply independently, including provider-only overrides. The display `base_url`
 falls back independently to the global configured endpoint even when the selected provider changes;
 it can belong to a different provider. Do not present that provider/endpoint pair as routing information.
 Missing model and endpoint are `""`; missing provider is `"openrouter"`, as in Inline's existing display.
 Both a flat `model: name` and the mapping form (`default`, or legacy `model`) are supported.
 The source's existing routing identity, or the adapter's canonical routing resolver on a
-copy of the source, selects the profile; the caller's source is not modified.
+copy of the source, selects the agent; the caller's source is not modified.
 
 This is a **settings display snapshot**, not a credential or live-inference introspection API.
 It does not allocate a session or agent, load a persisted override into memory, resolve
@@ -377,7 +405,7 @@ and leaves the legacy override view and all existing model-switch behavior uncha
 
 `BasePlatformAdapter.list_session_model_picker_providers(source, *, max_models=100,
 include_moa=True)` is the synchronous catalog counterpart. It shares the display accessor's
-source canonicalization, owning-profile config scope, session > channel > config precedence,
+source canonicalization, owning-agent config scope, session > channel > config precedence,
 and persisted-pick fallback. It returns `None` without a runner or for a rejected route;
 an attached adapter with no session can still list configured providers. It does not create
 a session or agent, rehydrate an override, or change conversation settings.
@@ -385,12 +413,12 @@ a session or agent, rehydrate an override, or change conversation settings.
 Core passes the **raw effective endpoint**, current model/provider, configured `providers`,
 custom providers (the same merged view the built-in `/model` picker uses), and
 `model_catalog.excluded_providers` to its picker catalog implementation.
-The owning profile scope remains bound throughout the catalog call, including when this
+The owning agent scope remains bound throughout the catalog call, including when this
 method is invoked through `asyncio.to_thread`. Do not feed the display URL into discovery.
 Custom endpoint live probes are disabled: those probes can save discovered models to config.
 Configured and cached custom model lists still participate, including raw endpoint matching.
 Catalogs use the built-in `/model` picker's non-blocking path: remote catalogs come from the disk
-cache and stale ones refresh in the background under the owning profile. File reads and a short
+cache and stale ones refresh in the background under the owning agent. File reads and a short
 local LM Studio probe (1.5 s timeout) remain, so **run this method
 off the event loop**. `max_models` is the catalog's per-provider hint, not a hard total cap;
 curated/aggregator providers may be uncapped. `include_moa` includes the synthetic MoA row.
@@ -483,15 +511,15 @@ Target resolution is shared across all three outbound surfaces. Parser output
 is normalized first and channel-directory IDs are trusted. A plugin parser must
 explicitly accept native target syntax; unresolved strings are never passed
 through opaquely. Unknown platforms and validator failures return a diagnostic
-instead of silently attempting delivery. Plugin force-reload/profile
+instead of silently attempting delivery. Plugin force-reload/agent
 transitions unregister owned entries, so parsers and handlers cannot leak into
-the next profile.
+the next agent.
 
 ## Env-Driven Auto-Configuration
 
 Most users set up a platform by dropping env vars into `~/.hermes/.env` rather than editing `config.yaml`. The `env_enablement_fn` hook lets your plugin pick those env vars up **before** the adapter is constructed, so `hermes gateway status`, `get_connected_platforms()`, and cron delivery see the correct state without instantiating the platform SDK.
 
-Read env through `gateway.platforms._shared.get_scoped_secret` — never `os.getenv`. Under `gateway.multiplex_profiles` the process env holds the DEFAULT profile's values; a secondary profile's `.env` exists only in its secret scope, and a raw read would enable your platform for the wrong profile with the wrong credentials. `seed_extra_from_env` builds the seed dict from a `(ENV_VAR, extra_key, conv)` table through that reader.
+Read env through `gateway.platforms._shared.get_scoped_secret` — never `os.getenv`. Under `gateway.multiplex_profiles` the process env holds the DEFAULT agent's values; a secondary agent's `.env` exists only in its secret scope, and a raw read would enable your platform for the wrong agent with the wrong credentials. `seed_extra_from_env` builds the seed dict from a `(ENV_VAR, extra_key, conv)` table through that reader.
 
 ```python
 from gateway.platforms._shared import get_scoped_secret, seed_extra_from_env
@@ -865,8 +893,8 @@ Six touchpoints:
 
 ### 8. Toolsets
 
-1. **`toolsets.py`** — Add `"hermes-newplat"` toolset definition with `_HERMES_CORE_TOOLS`
-2. **`toolsets.py`** — Add `"hermes-newplat"` to the `"hermes-gateway"` includes list
+1. **`tools/toolsets.py`** — Add `"hermes-newplat"` toolset definition with `_HERMES_CORE_TOOLS`
+2. **`tools/toolsets.py`** — Add `"hermes-newplat"` to the `"hermes-gateway"` includes list
 
 ### 9. Optional: Platform Hints
 
@@ -973,7 +1001,7 @@ When the gateway's reconnect watcher replaces a failed adapter with a new instan
 
 ### Token Locks
 
-If the adapter holds a persistent connection with a unique credential, add a scoped lock to prevent two profiles from using the same credential:
+If the adapter holds a persistent connection with a unique credential, add a scoped lock to prevent two agents from using the same credential:
 
 ```python
 from gateway.status import acquire_scoped_lock, release_scoped_lock
@@ -994,6 +1022,6 @@ async def disconnect(self):
 | Adapter | Pattern | Complexity | Good reference for |
 |---------|---------|------------|-------------------|
 | `plugins/platforms/bluebubbles/adapter.py` | REST + webhook | Medium | Simple REST API integration |
-| `plugins/platforms/weixin/adapter.py` | Long-poll + CDN | High | Media handling, encryption |
-| `plugins/platforms/wecom/callback_adapter.py` | Callback/webhook | Medium | HTTP server, AES crypto, multi-app |
+| `weixin/adapter.py` in [hermes-official-plugins](https://github.com/NousResearch/hermes-official-plugins/tree/main/weixin) | Long-poll + CDN | High | Media handling, encryption |
+| `wecom/callback_adapter.py` in [hermes-labs-plugins](https://github.com/NousResearch/hermes-labs-plugins/tree/main/wecom) | Callback/webhook | Medium | HTTP server, AES crypto, multi-app |
 | `plugins/platforms/irc/adapter.py` | Long-poll + IRC protocol | High | Full-featured plugin adapter with scoped token lock |

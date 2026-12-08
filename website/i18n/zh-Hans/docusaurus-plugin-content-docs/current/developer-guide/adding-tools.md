@@ -15,7 +15,7 @@ description: "如何向 Hermes Agent 添加新工具——schema、handler、注
 - [插件](../user-guide/features/plugins.md)
 - [构建 Hermes 插件](./plugins/index.md)
 
-大多数自定义工具创建场景默认使用插件。只有当你明确希望在 `tools/` 和 `toolsets.py` 中发布新的内置工具时，才遵循本页面。
+大多数自定义工具创建场景默认使用插件。只有当你明确希望在 `tools/` 和 `tools/toolsets.py` 中发布新的内置工具时，才遵循本页面。
 :::
 
 以下情况应创建 **Skill**：该能力可以通过指令 + shell 命令 + 现有工具来实现（如 arXiv 搜索、git 工作流、Docker 管理、PDF 处理）。
@@ -24,12 +24,13 @@ description: "如何向 Hermes Agent 添加新工具——schema、handler、注
 
 ## 概述
 
-添加一个工具涉及 **2 个文件**：
+添加一个工具涉及 **3 个文件**：
 
 1. **`tools/your_tool.py`** — handler、schema、check 函数、`registry.register()` 调用
-2. **`toolsets.py`** — 将工具名称添加到 `_HERMES_CORE_TOOLS`（或特定 toolset）
+2. **`tools/registry.py`** — 将模块名添加到 `_TOOL_MODULES`（启动时导入的工具模块列表）
+3. **`tools/toolsets.py`** — 将工具名称添加到 `_HERMES_CORE_TOOLS`（或特定 toolset）
 
-任何包含顶层 `registry.register()` 调用的 `tools/*.py` 文件都会在启动时被自动发现——无需手动维护导入列表。
+如果 `tools/` 下某个文件在顶层调用了 `registry.register()` 却不在 `_TOOL_MODULES` 中，`just check` 会失败。
 
 ## 第一步：创建内置工具文件
 
@@ -118,7 +119,7 @@ registry.register(
 
 ## 第二步：将内置工具添加到 Toolset
 
-在 `toolsets.py` 中添加工具名称：
+在 `tools/toolsets.py` 中添加工具名称：
 
 ```python
 # If it should be available on all platforms (CLI + messaging):
@@ -135,9 +136,18 @@ _HERMES_CORE_TOOLS = [
 },
 ```
 
-## ~~第三步：添加发现导入~~（不再需要）
+## 第三步：登记模块
 
-包含顶层 `registry.register()` 调用的工具模块会由 `tools/registry.py` 中的 `discover_builtin_tools()` 自动发现。无需手动维护导入列表——只需在 `tools/` 中创建文件，启动时即可自动加载。
+将模块名添加到 `tools/registry.py` 的 `_TOOL_MODULES` 中：
+
+```python
+_TOOL_MODULES: tuple[str, ...] = (
+    ...
+    "tools.your_tool",
+)
+```
+
+`discover_builtin_tools()` 在启动时按顺序导入该列表中的模块，且只导入这些模块。如果某个注册了工具的模块不在列表中，`scripts/check_tool_discovery.py`（`just check` 的一部分）会失败。以包形式存在的工具从 `tools/<pkg>/tool.py` 注册，并登记为 `tools.<pkg>.tool`。
 
 ## 异步 Handler
 
@@ -155,7 +165,7 @@ registry.register(
     schema=WEATHER_SCHEMA,
     handler=lambda args, **kw: weather_tool_async(args.get("location", "")),
     check_fn=check_weather_requirements,
-    is_async=True,  # registry calls _run_async() automatically
+    is_async=True,  # registry calls run_async() automatically
 )
 ```
 
@@ -201,7 +211,7 @@ OPTIONAL_ENV_VARS = {
 ## 检查清单
 
 - [ ] 已创建包含 handler、schema、check 函数和注册调用的工具文件
-- [ ] 已在 `toolsets.py` 中添加到适当的 toolset
+- [ ] 已在 `tools/toolsets.py` 中添加到适当的 toolset
 - [ ] 已确认该工具确实应为内置/核心工具而非插件
 - [ ] Handler 返回 JSON 字符串，错误以 `{"error": "..."}` 形式返回
 - [ ] 可选：已将 API 密钥添加到 `hermes_cli/config.py` 的 `OPTIONAL_ENV_VARS`

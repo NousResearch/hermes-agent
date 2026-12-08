@@ -9,6 +9,7 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import importlib
 import logging
 import mimetypes
 import os
@@ -26,6 +27,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from agent.file_safety import (
     HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, deny_key, deny_path_under, get_nt_namespace_error,
@@ -33,6 +35,7 @@ from agent.file_safety import (
 )
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
@@ -44,14 +47,19 @@ from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
-    _is_unmapped_container_path, _managed_file_entry, _managed_response_meta, _resolve_managed_path,
-    _session_workspace,
+    _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
+    _resolve_managed_path, _session_workspace,
 )
 from hermes_cli.web_models import (
-    ChatImageUpload, FileTicketRequest, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
+    ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
     ManagedFileUpload,
 )
+from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes, atomic_write_text
+
+# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
+_file_safety = importlib.import_module("agent.file_safety")
+hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -102,9 +110,12 @@ _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
 # anywhere in the path so the trees are blocked wherever they sit under the root,
 # no HERMES_HOME resolution (``whatsapp/session``, not every ``session`` dir).
 # vault/ is covered by its file names above: a bare ``vault`` component is too
-# common (an Obsidian vault) to hide wherever it appears.
+# common (an Obsidian vault) to hide wherever it appears. A backend migration's
+# backups (and its record beside them) are refused only directly under a Hermes or
+# profile home (_HOME_ONLY_STORES): a project's own ``backend_migration/`` is not one.
+_HOME_ONLY_STORES = ("backend_migration", "backend_migration.json")
 _SENSITIVE_MANAGED_DIR_PARTS = tuple(
-    tuple(PurePosixPath(store).parts) for store in CREDENTIAL_STORE_DIRS if store != "vault")
+    tuple(PurePosixPath(store).parts) for store in CREDENTIAL_STORE_DIRS if store not in ("vault", *_HOME_ONLY_STORES))
 
 # OS/CLI credential trees (~/.ssh, ~/.aws, ~/.config/gh, ...) as lowercase component
 # sequences, matched as consecutive path components for the same reason: the default
@@ -123,7 +134,7 @@ def _is_sensitive_filename(name: str) -> bool:
     return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES
 
 
-def _is_sensitive_path(path: Path) -> bool:
+def _is_sensitive_path(path: PurePath) -> bool:
     """True when the basename is sensitive OR any path component (case-
     insensitive) is a credential directory. Guards reads (list/read/download,
     #57505) and, via :func:`_refuse_sensitive_write`, writes (#85387).
@@ -138,22 +149,36 @@ def _is_sensitive_path(path: Path) -> bool:
     )
 
 
+def _local_stores() -> tuple[set[str], list[str], list[str]]:
+    """The resolved home credential stores and, case-folded, the Hermes-home-only store paths
+    (``<home>/backend_migration`` and ``.json``, for the active home, the root and every profile home)."""
+    files, dirs = resolved_home_credential_stores()
+    return files, dirs, [os.path.join(str(home), name).casefold()
+                         for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+
+
+def _is_home_only_store(real: str, anchored: list[str]) -> bool:
+    folded = real.casefold()  # without regard to case, as the name checks: a case-insensitive mount opens either
+    return any(folded == store or folded.startswith(store + os.sep) for store in anchored)
+
+
 def _is_local_sensitive_path(
-    path: Path, stores: Optional[tuple[set[str], list[str]]] = None, real: Optional[str] = None,
+    path: Path, stores: Optional[tuple[set[str], list[str], list[str]]] = None, real: Optional[str] = None,
 ) -> bool:
     """:func:`_is_sensitive_path`, or *path* (a path on THIS host) resolves to or under a home
     credential store: names alone miss ``~/.ssh -> ~/keys`` (both ``~/.ssh/id_rsa`` and
     ``~/keys/id_rsa`` resolve into the store). *stores* lets a directory scan resolve the
-    store locations once (:func:`agent.file_safety.resolved_home_credential_stores`), and
+    store locations once (:func:`_local_stores`), and
     *real* its entries' resolved paths (:func:`_scan_entry_realpath`)."""
     if _is_sensitive_path(path):
         return True
-    files, dirs = stores if stores is not None else resolved_home_credential_stores()
+    files, dirs, anchored = stores if stores is not None else _local_stores()
     try:
         real = real if real is not None else os.path.realpath(path)
     except (OSError, ValueError):
         return True  # fail closed: a path that cannot be resolved cannot be cleared
-    return deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+    return (deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+            or _is_home_only_store(real, anchored))
 
 
 def _scan_entry_realpath(base: str, entry: os.DirEntry) -> Optional[str]:
@@ -360,7 +385,7 @@ def _fs_find_git_root(start: Path) -> str | None:
 def _fs_default_cwd(profile: Optional[str] = None) -> str:
     """The host folder a new session or browser terminal of *profile* starts in: its
     ``terminal.cwd`` when that names a folder, else the home folder."""
-    from tools.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
 
     with _profile_scope(profile) as scoped:
         if scoped is None:
@@ -389,6 +414,8 @@ def _fs_default_cwd(profile: Optional[str] = None) -> str:
 
 
 def _fs_git_branch(cwd: str) -> str:
+    if resolve_usable_git() is None:
+        return ""
     try:
         # git emits UTF-8 (branch names, localized "not a git repository" stderr); the locale codec
         # (cp936 on zh-CN Windows) raised inside communicate()'s reader threads on every poll (#83851).
@@ -402,18 +429,13 @@ def _fs_git_branch(cwd: str) -> str:
         return ""
 
 
-def _fs_backend(profile: Optional[str] = None):
-    """Return the profile's SSH workspace adapter, or None for host-local FS.
+def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dict]:
+    """Build the profile's env-overlayed SSH terminal config and adapter cache key.
 
-    Only an uncached adapter dials the host: the profile's first file request since the server
-    started, or the first after a setting the adapter is built from changes. When that dial fails,
-    or the settings cannot dial at all (no host or user, no ``ssh`` on PATH), the request answers
-    503 ``SSH workspace is unavailable`` and the log names the cause the 503 hides. A cached
-    adapter is not re-dialed here: a host that goes down after it connected fails the read itself,
-    which each route answers on its own.
+    Shared by ``_fs_backend`` (file routes) and ``get_status`` (``fs_rename`` capability)
+    so profiles supplying SSH settings via ``.env`` resolve the exact same adapter.
     """
-    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, get_ssh_workspace_fs
-    from tools.terminal_tool_config import coerce_ssh_remote_cwd
+    from terminal_backends.config import coerce_ssh_remote_cwd
 
     with _profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
@@ -429,6 +451,23 @@ def _fs_backend(profile: Optional[str] = None):
         if not terminal.get(key) and profile_env.get(env_name):
             terminal[key] = profile_env[env_name]
     profile_key = (profile or "current").strip().lower() or "current"
+    return profile_key, terminal
+
+
+def _fs_backend(profile: Optional[str] = None):
+    """Return the profile's SSH workspace adapter, or None for host-local FS.
+
+    Only an uncached adapter dials the host: the profile's first file request since the server
+    started, or the first after a setting the adapter is built from changes. When that dial fails,
+    or the settings cannot dial at all (no host or user, no ``ssh`` on PATH), the request answers
+    503 ``SSH workspace is unavailable`` and the log names the cause the 503 hides. A cached
+    adapter is not re-dialed here: a host that goes down after it connected fails the read itself,
+    which each route answers on its own.
+    """
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, get_ssh_workspace_fs
+
+    _fs_profile_home(profile)  # 409 for a profile a plugin runs elsewhere, before its config names a machine to dial
+    profile_key, terminal = resolve_ssh_terminal_config(profile)
     try:
         return get_ssh_workspace_fs(profile_key, terminal)
     except SshWorkspaceFsError as exc:
@@ -489,20 +528,24 @@ def _raise_fs_backend_error(exc: Exception) -> None:
     status = {
         "EACCES": 403,
         "ECONN": 503,
+        "EEXIST": 409,
         "EFBIG": 413,
         "EINVAL": 400,
         "EIO": 502,
         "ENOENT": 404,
         "ENOTREG": 400,
+        "EUNSUPPORTED": 501,
     }.get(exc.code, 400)
     detail = {
         "EACCES": "File is not readable",
         "ECONN": "SSH workspace is unavailable",
+        "EEXIST": "Path already exists",
         "EFBIG": "File too large",
         "EINVAL": "Invalid path",
         "EIO": "SSH workspace request failed",
         "ENOENT": "File not found",
         "ENOTREG": "Only regular files can be read",
+        "EUNSUPPORTED": "SSH rename requires Python 3 and atomic no-replace rename support on the remote host",
     }.get(exc.code, str(exc) or "Filesystem request failed")
     raise HTTPException(status_code=status, detail=detail)
 
@@ -748,7 +791,7 @@ def list_managed_files(request: Request, path: Optional[str] = None):
     if not target.is_dir():
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
-    stores, base = resolved_home_credential_stores(), os.path.realpath(target)
+    stores, base = _local_stores(), os.path.realpath(target)
     with _io_errors("Directory is not readable", "Could not read directory"), os.scandir(target) as scan:
         entries = []
         for entry in scan:
@@ -1021,7 +1064,7 @@ def upload_managed_file(payload: ManagedFileUpload, request: Request):
 
 
 async def stream_upload_to_path(
-    file: UploadFile,
+    file: StarletteUploadFile,  # a parsed form's part, or FastAPI's subclass
     target: Path,
     *,
     too_large: str,
@@ -1130,7 +1173,7 @@ _FS_LIST_ERRNO = (
 
 
 def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
-    entries, stores, base = [], resolved_home_credential_stores(), os.path.realpath(target)
+    entries, stores, base = [], _local_stores(), os.path.realpath(target)
     with os.scandir(target) as scan:
         for entry in scan:
             real = _scan_entry_realpath(base, entry)
@@ -1307,6 +1350,75 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 
+def _configured_terminal_backend(profile: Optional[str] = None) -> str:
+    with _profile_scope(profile):
+        terminal = dict(load_config().get("terminal") or {})
+    return str(terminal.get("backend") or "local").strip().lower()
+
+
+@router.post("/api/fs/rename")
+async def fs_rename(
+    payload: FsRename,
+    request: Request,
+    profile: Optional[str] = None,
+):
+    """Rename a workspace file or directory in place (server-backed File Browser rename)."""
+    _require_token(request)
+    profile_home = _fs_profile_home(profile)
+    backend = await asyncio.to_thread(_fs_backend, profile)
+    if backend is not None:
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+        name = validate_rename_name(payload.name)
+        try:
+            renamed = await asyncio.to_thread(backend.rename, payload.path, name)
+        except SshWorkspaceFsError as exc:
+            if exc.code == "EFS_UNSUPPORTED":
+                return JSONResponse(
+                    status_code=501,
+                    content={
+                        "code": "atomic_rename_unsupported",
+                        "detail": "Atomic rename is not supported on this filesystem",
+                    },
+                )
+            _raise_fs_backend_error(exc)
+        return {"ok": True, "path": renamed}
+
+    configured = await asyncio.to_thread(_configured_terminal_backend, profile)
+    if configured != "local":
+        return JSONResponse(
+            status_code=501,
+            content={
+                "code": "rename_backend_unsupported",
+                "detail": f"Filesystem rename is not supported for terminal backend '{configured}'",
+            },
+        )
+
+    policy = _managed_files_policy(request)
+
+    def _do_local_rename() -> Path:
+        with _config_profile_scope(profile):
+            return rename_local(
+                payload.path,
+                payload.name,
+                policy=policy,
+                profile_home=profile_home,
+                refuse_sensitive_write=_refuse_sensitive_write,
+            )
+
+    try:
+        renamed_path = await asyncio.to_thread(_do_local_rename)
+    except AtomicRenameUnsupportedError as exc:
+        return JSONResponse(
+            status_code=501,
+            content={
+                "code": "atomic_rename_unsupported",
+                "detail": exc.strerror or "Atomic rename is not supported on this filesystem",
+            },
+        )
+    return {"ok": True, "path": str(renamed_path)}
+
+
 async def _fs_download_path(
     path: str, profile: Optional[str], session_id: Optional[str], *, session: Optional[dict] = None,
     decode_fallback: bool = True, own_sandbox_only: bool = False,
@@ -1380,13 +1492,13 @@ async def fs_read_data_url(
     # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
         await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
     # over a slow link, and a rewritten one is fetched fresh.
-    validators = {"Cache-Control": "private, no-cache", "ETag": _fs_etag(target, st)}
+    validators = {"Cache-Control": "private, no-cache", "ETag": f'"{stamp}"'}
     if {validators["ETag"], "*"} & _if_none_match(request):
         return Response(status_code=304, headers=validators)
 
@@ -1399,10 +1511,122 @@ async def fs_read_data_url(
     return await asyncio.to_thread(_render)
 
 
-def _fs_etag(target: Path, st: os.stat_result) -> str:
-    """A validator that changes whenever the file at *target* does."""
-    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}"
-    return '"' + hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32] + '"'
+def _fs_change_time_ns(target: Path, st: os.stat_result) -> int:
+    """Metadata change timestamp for *target* (POSIX ``st_ctime_ns``; on Windows,
+    NTFS ``FILE_BASIC_INFO.ChangeTime`` because ``st_ctime_ns`` is creation time)."""
+    if sys.platform != "win32":
+        return st.st_ctime_ns
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_longlong),
+            ("LastAccessTime", ctypes.c_longlong),
+            ("LastWriteTime", ctypes.c_longlong),
+            ("ChangeTime", ctypes.c_longlong),
+            ("FileAttributes", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateFileW(
+        str(target),
+        0x0080,  # FILE_READ_ATTRIBUTES
+        0x00000007,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        None,
+        3,  # OPEN_EXISTING
+        0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+        None,
+    )
+    invalid_handle = ctypes.c_void_p(-1).value
+    if handle in (None, 0, invalid_handle):
+        return st.st_ctime_ns
+    try:
+        info = _FileBasicInfo()
+        if kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+            return int(info.ChangeTime)
+        return st.st_ctime_ns
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
+    """Opaque change validator shared by ``/api/fs/stat`` and ``/api/fs/read-data-url`` ETag
+    (catches edits, resizes, same-size/same-mtime in-place rewrites via change time, and atomic swaps)."""
+    change_time = _fs_change_time_ns(target, st)
+    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{change_time}"
+    return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def _fs_regular_file_with_stamp(
+    target: Path, profile_home: Optional[Path] = None,
+) -> tuple[Path, os.stat_result, str]:
+    """Resolve and validate *target* alongside its shared change validator off the event loop."""
+    resolved, st = _fs_regular_file(target, profile_home)
+    return resolved, st, _fs_stat_stamp(resolved, st)
+
+
+def _guard_remote_target_path(backend, path: str, target: str) -> None:
+    """Enforce sensitive-path checks across requested, normalized, and realpath-resolved SSH targets."""
+    # SSH probe realpaths symlinks; guard the requested name too, so ~/.ssh -> ~/keys
+    # cannot make a requested ~/.ssh/id_ed25519 readable, and judge normalize's spelling too.
+    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
+    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+
+
+def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:
+    """*path* resolved on the SSH workspace to a regular file with its size and change stamp."""
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+    try:
+        target, size, raw_meta = backend.stat_file(path)
+    except SshWorkspaceFsError as exc:
+        _raise_fs_backend_error(exc)
+    _guard_remote_target_path(backend, path, target)
+    stamp = hashlib.sha256(f"{target}\0{size}\0{raw_meta}".encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    return target, size, stamp
+
+
+@router.get("/api/fs/stat")
+async def fs_stat(
+    path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
+    """Return lightweight change metadata for a readable file without reading its bytes."""
+    session = await _fs_owned_session(session_id, profile)
+    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    if backend is not None:
+        target, size, stamp = await asyncio.to_thread(_remote_stat_target, backend, path)
+        return JSONResponse(
+            {"path": target, "size": size, "stamp": stamp},
+            headers={"Cache-Control": "no-store"},
+        )
+    profile_home = _fs_profile_home(profile)
+    target = await _fs_download_path(path, profile, session_id, session=session)
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, profile_home)
+    return JSONResponse(
+        {
+            "mtimeMs": st.st_mtime_ns / 1_000_000,
+            "path": str(target),
+            "size": st.st_size,
+            "stamp": stamp,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _if_none_match(request: Request) -> set[str]:
@@ -1417,12 +1641,7 @@ def _remote_download_target(backend, path: str) -> tuple[str, int]:
         target, size = backend.inspect_file(path)
     except SshWorkspaceFsError as exc:
         _raise_fs_backend_error(exc)
-    # SSH inspect_file realpaths symlinks; guard the requested name too, so
-    # ~/.ssh -> ~/keys cannot make a requested ~/.ssh/id_ed25519 readable.
-    # Judge the spelling inspect_file resolved too: normalize strips whitespace and joins a relative path to the cwd.
-    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
-    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
-        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    _guard_remote_target_path(backend, path, target)
     return target, size
 
 

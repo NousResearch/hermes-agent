@@ -25,9 +25,14 @@ from fastapi import APIRouter, HTTPException
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS
 from gateway.status import resolve_gateway_liveness, retained_gateway_state
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.catalog_platform_listing import (
+    available_catalog_platforms,
+    install_catalog_platform,
+    platform_list_signature,
+)
 from hermes_cli.config import OPTIONAL_ENV_VARS, get_env_path
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
-from hermes_constants import get_process_hermes_home
+from hermes_constants import get_hermes_home, get_process_hermes_home
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_whatsapp_session import _backup_whatsapp_session
@@ -39,7 +44,7 @@ from hermes_cli.web_routers._common import (
     redacted_credential_preview,
 )
 from hermes_cli.web_models import (
-    MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
+    MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
     WhatsAppOnboardingApply, WhatsAppOnboardingStart,
 )
 
@@ -85,22 +90,10 @@ _MESSAGING_ENV_FALLBACKS: dict[str, dict[str, Any]] = {
         ("EMAIL_SMTP_HOST", "SMTP server host (e.g. smtp.gmail.com)", "SMTP host", {}),
         ("TWILIO_ACCOUNT_SID", "Twilio Account SID", "Twilio Account SID", {"url": "https://www.twilio.com/console"}),
         ("TWILIO_AUTH_TOKEN", "Twilio Auth Token", "Twilio Auth Token", {"password": True}),
-        ("WECOM_BOT_ID", "WeCom group bot ID", "WeCom Bot ID", {}),
-        ("WECOM_SECRET", "WeCom group bot secret", "WeCom Secret", {"password": True}),
-        ("WECOM_CALLBACK_CORP_ID", "WeCom corp ID", "WeCom Corp ID", {}),
-        ("WECOM_CALLBACK_CORP_SECRET", "WeCom app corp secret", "WeCom Corp Secret", {"password": True}),
-        ("WECOM_CALLBACK_AGENT_ID", "WeCom app agent ID", "WeCom Agent ID", {}),
-        ("WECOM_CALLBACK_TOKEN", "WeCom callback verification token", "WeCom Token", {}),
-        ("WECOM_CALLBACK_ENCODING_AES_KEY", "WeCom callback AES encoding key", "WeCom AES Key", {"password": True}),
-        ("WEIXIN_ACCOUNT_ID", "iLink Bot account ID obtained through QR login in hermes gateway setup", "iLink Bot account ID", {}),
-        ("WEIXIN_TOKEN", "iLink Bot token obtained through QR login in hermes gateway setup", "iLink Bot token", {"password": True}),
-        ("WEIXIN_BASE_URL", "iLink API base URL saved by QR login (default: https://ilinkai.weixin.qq.com)", "iLink API base URL", {}),
-        ("FEISHU_APP_ID", "Feishu / Lark app ID", "App ID", {}),
-        ("FEISHU_APP_SECRET", "Feishu / Lark app secret", "App secret", {"password": True}),
-        ("FEISHU_ENCRYPT_KEY", "Feishu / Lark encrypt key", "Encrypt key", {"password": True}),
-        ("FEISHU_VERIFICATION_TOKEN", "Feishu / Lark verification token", "Verification token", {"password": True}),
         ("DINGTALK_CLIENT_ID", "DingTalk client ID (App key)", "Client ID", {}),
         ("DINGTALK_CLIENT_SECRET", "DingTalk client secret (App secret)", "Client secret", {"password": True}),
+        ("QQ_APP_ID", "QQ Bot App ID from QQ Open Platform (q.qq.com)", "QQ App ID", {"url": "https://q.qq.com"}),
+        ("QQ_CLIENT_SECRET", "QQ Bot Client Secret from QQ Open Platform", "QQ Client Secret", {"password": True}),
     )
 }
 
@@ -136,8 +129,10 @@ def _validate_messaging_env_value(rules: dict[str, tuple[Any, str]], key: str, v
 _ALLOWLIST_KEY_RE = re.compile(r"_ALLOWED(?:_[A-Z]+)?$")
 
 
-def _messaging_env_info(key: str) -> dict[str, Any]:
-    info = OPTIONAL_ENV_VARS.get(key) or _MESSAGING_ENV_FALLBACKS.get(key) or {}
+def _messaging_env_info(key: str, declared: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Field copy and secrecy for *key*: ``declared`` is the card's own declaration (its plugin
+    manifest, read when the card was built), so a plugin installed mid-run is labelled and masked."""
+    info = declared or OPTIONAL_ENV_VARS.get(key) or _MESSAGING_ENV_FALLBACKS.get(key) or {}
     is_password = bool(info.get("password", False))
     return {
         "description": info.get("description", ""),
@@ -256,7 +251,7 @@ def _messaging_platform_payload(
 
     env_vars = []
     for key in entry["env_vars"]:
-        value, info = env_value(key), _messaging_env_info(key)
+        value, info = env_value(key), _messaging_env_info(key, entry.get("env_info", {}).get(key))
         env_vars.append({
             "key": key, "required": key in entry["required_env"], "is_set": bool(value) or key in source_keys,
             "redacted_value": redacted_credential_preview(value),
@@ -449,8 +444,9 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
         raise HTTPException(status_code=500, detail=f"npm install failed for WhatsApp bridge: {detail or 'no output'}")
 
 
-def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess.Popen:
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
+def _spawn_whatsapp_pairing_process(session_path: Path, mode: str, web_version: str = "") -> subprocess.Popen:
+    """*web_version* is the pin the start route validated before it touched the session ("" = automatic)."""
+    from gateway.platforms.whatsapp_common import apply_web_version_env, resolve_whatsapp_bridge_dir
     from hermes_constants import ensure_private_store, find_node_executable, with_hermes_node_path
 
     bridge_dir = resolve_whatsapp_bridge_dir()
@@ -472,11 +468,12 @@ def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess
             raise HTTPException(status_code=500, detail=f"Node.js preparation failed: {exc}") from exc
     store_umask = ensure_private_store(session_path)  # pairing writes creds.json + signal keys (#80090)
 
-    from tools.environments.local import hermes_subprocess_env
-    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode and policy below.
+    from terminal_backends.local import hermes_subprocess_env
+    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode, policy and version pin below.
     env = with_hermes_node_path(hermes_subprocess_env())
     env["WHATSAPP_MODE"] = mode
     env["WHATSAPP_DM_POLICY"] = "pairing"
+    apply_web_version_env(env, web_version)
     # Owned: a SIGKILLed dashboard must not leave a pairing bridge holding the session dir.
     return spawn_owned(
         [node, str(bridge_script), "--pair-only", "--pair-json", "--session", str(session_path)],
@@ -573,7 +570,7 @@ def _watch_whatsapp_pairing(pairing_id: str, proc: subprocess.Popen) -> None:
         proc=proc)
 
 
-def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str) -> None:
+def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str, web_version: str = "") -> None:
     with _whatsapp_onboarding_lock:
         record = _whatsapp_onboarding_sessions.get(pairing_id)
         if not record or record.status in _WHATSAPP_ONBOARDING_TERMINAL_STATUSES:
@@ -585,7 +582,7 @@ def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str) -> Non
 
     try:
         try:
-            proc = _spawn_whatsapp_pairing_process(session_path, mode)
+            proc = _spawn_whatsapp_pairing_process(session_path, mode, web_version)
         except Exception as exc:
             _fail_whatsapp_pairing(pairing_id, str(exc))
             return
@@ -691,12 +688,24 @@ def _launch_whatsapp_pairing(pairing_id: str, record: _WhatsAppOnboardingSession
     try:
         record.expiry_timer.start()
         spawn_context_thread(_run_whatsapp_pairing, name="whatsapp-pairing",
-                             args=(pairing_id, session_path, record.mode)).start()
+                             args=(pairing_id, session_path, record.mode, record.web_version)).start()
         launched = True
     finally:
         if not launched:
             record.status = "error"
             _release_whatsapp_reservation(record)
+
+
+def _validated_web_version() -> str:
+    """This profile's whatsapp.web_version, read once before a reset moves the session aside and handed
+    to the pairing worker, so a config edit in between cannot launch with a pin nobody validated; 400
+    when malformed (the pairing meant to replace the session would fail on it)."""
+    from gateway.platforms.whatsapp_common import web_version_from_config, whatsapp_web_version
+
+    try:
+        return whatsapp_web_version(web_version_from_config(get_hermes_home()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/api/messaging/whatsapp/onboarding/start")
@@ -725,6 +734,7 @@ async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Opti
         if already_linked:
             pairing_id = _register_whatsapp_session(session_path, record)
         else:
+            record.web_version = _validated_web_version()
             _reserve_whatsapp_session(record)
             launched = False
             try:
@@ -995,11 +1005,44 @@ async def get_messaging_platforms(profile: Optional[str] = None):
         # the gateway status readers do NOT (they resolve process-level paths), so the profile directory is
         # passed explicitly for those (#71211).
         with _profile_scope(profile) as scoped_dir:
+            # Taken before the list is built: a move while it builds shows up as a changed signature on
+            # the page's next poll instead of being lost.
+            signature = platform_list_signature(get_hermes_home())
             return {
+                "signature": signature,
                 "env_path": str(get_env_path()),
                 "gateway_start_command": " ".join(["hermes", *_gateway_subcommand(profile, "start")]),
                 "platforms": _platform_payloads(scoped_dir, _messaging_platform_catalog()),
+                # Catalog platforms this profile can add: picking one installs it (POST below).
+                "available": [row.to_dict() for row in available_catalog_platforms()],
             }
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/api/messaging/platforms/signature")
+async def get_messaging_platforms_signature(profile: Optional[str] = None):
+    """The digest ``GET /api/messaging/platforms`` returns as ``signature``, without building the list:
+    the Channels page polls it while visible and reloads when it moves (a platform plugin the background
+    default install or another terminal added, the gateway coming up), the dashboard's twin of Desktop's
+    ``platforms.changed``. Stat-cheap, so it skips ``_profile_scope``'s process-wide lock."""
+    def _run():
+        with _config_profile_scope(profile):
+            return {"signature": platform_list_signature(get_hermes_home())}
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/api/messaging/catalog/{name}/install")
+async def install_messaging_catalog_platform(name: str, body: MessagingCatalogInstall, profile: Optional[str] = None):
+    """Install and enable one catalog platform into the target profile, through the catalog install
+    every surface uses (pinned commit, kill list, scan). A refusal is ``ok: false`` with the reason and
+    the one command that installs it; the card's platforms are the ids it registered. The install
+    clones and resolves dependencies, so it runs outside ``_profile_scope``'s process-wide lock (the
+    installer serializes its own config writes), like the Plugins page's installs."""
+    def _run():
+        with _config_profile_scope(body.profile or profile):
+            return install_catalog_platform(name)
 
     return await asyncio.to_thread(_run)
 
@@ -1107,10 +1150,61 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
             "env_keys=%s cleared_keys=%s",
             platform_id, target_profile or "current", body.enabled, sorted(body.env), sorted(body.clear_env),
         )
-        # A live multiplexer serving this named profile builds the adapter from the new token now
-        # (its periodic rescan would otherwise pick it up within a cycle); no gateway restart.
-        hot_served = await asyncio.to_thread(_notify_multiplexer_hot_serve, target_profile)
-        return {"ok": True, "platform": platform_id, "hot_served": hot_served}
+        # The running gateway serving this profile starts/restarts/stops the platform's adapter now
+        # and says whether it could; only a "no" (or no answer) leaves a restart to the user.
+        live = await asyncio.to_thread(_apply_platform_live, target_profile, platform_id)
+        return {"ok": True, "platform": platform_id, "hot_served": live["applied"], "live": live}
+
+
+# Platform states after which a restart would change nothing: it runs (or is reconnecting) live, or
+# the saved config does not enable it.
+_LIVE_SETTLED_STATES = frozenset({"connected", "retrying", "disabled", "not_configured", "shared", None})
+
+
+def _apply_platform_live(profile: Optional[str], platform_id: str) -> dict:
+    """Ask the gateway serving ``profile`` (its own, or the multiplexer serving it) to reconcile that
+    profile's platforms now. ``{"applied", "state"?, "detail"?}``: ``applied`` False means only a restart
+    applies the save (no gateway answered, one predating the verb, or the adapter could not be built)."""
+    from hermes_cli.gateway import _current_profile_name
+    from hermes_cli.gateway_platform_live import reconcile_running_gateway_platforms
+    from hermes_constants import get_hermes_home
+    name = (profile or "").strip() or _current_profile_name() or "default"
+    with _profile_scope(profile):
+        home = Path(get_hermes_home())
+    answer = reconcile_running_gateway_platforms(name, home)
+    if answer is None:
+        # A multiplexer predating the verb still rebuilds a named profile from its rescan.
+        return {"applied": _notify_multiplexer_hot_serve(profile)}
+    if answer.get("pending"):
+        return {"applied": True, "state": "connecting"}
+    state = (answer.get("platforms") or {}).get(platform_id)
+    if state not in _LIVE_SETTLED_STATES and (missing := _missing_credentials(profile, platform_id)):
+        # Enabled before its credentials were saved: a restart would not start it either.
+        return {"applied": True, "state": "not_configured", "detail": f"needs {', '.join(missing)}"}
+    live = {"applied": bool(answer.get("applied")) and state in _LIVE_SETTLED_STATES, "state": state}
+    if answer.get("error"):
+        live["detail"] = str(answer["error"])
+    elif state == "unavailable":
+        live["detail"] = ((answer.get("reasons") or {}).get(platform_id)
+                          or "the running gateway could not build this platform's adapter")
+    return live
+
+
+def _missing_credentials(profile: Optional[str], platform_id: str) -> list[str]:
+    """What ``profile`` still lacks for the gateway to call the platform configured (its own
+    ``get_connected_platforms`` verdict over the env-overlaid config): the registration's unset
+    ``required_env`` names, or ``["credentials"]`` when it names none. Empty when it is configured."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import platform_registry
+    with _profile_scope(profile):
+        config = load_gateway_config()
+        platform = next((p for p in config.platforms if p.value == platform_id), None)
+        if platform is None or platform in config.get_connected_platforms():
+            return []
+        entry = platform_registry.get(platform_id)
+        env = load_env()
+        names = list(entry.required_env) if entry is not None else []
+        return [n for n in names if not str(env.get(n) or "").strip()] or ["credentials"]
 
 
 def _notify_multiplexer_hot_serve(profile: Optional[str]) -> bool:
@@ -1185,7 +1279,7 @@ def _messaging_platform_posture(
     - pairing grants: approved users in the profile's pairing store (the gateway honors
       the store as a UNION with the allowlists)
     - adapter/config-enforced policy (``dm_policy: allowlist`` with an ``allow_from``):
-      the own-policy adapters (WeCom, Weixin, QQBot, WhatsApp) gate at intake
+      the own-policy adapters (WeCom, WhatsApp, plugins such as Weixin and QQ Bot) gate at intake
 
     Everything failing → deny-all: the connection is up but no sender can get through,
     which the Channels "Test" button must not render as a plain green "connected".

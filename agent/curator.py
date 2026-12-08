@@ -9,6 +9,7 @@ all auto-transitions; the fork uses the auxiliary client and never touches the m
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import logging
 import os
@@ -21,9 +22,20 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import get_disabled_skill_names, get_skill_desc_limit
+from agent.skill_utils import get_disabled_skill_names
 from tools import skill_usage
 from utils import atomic_json_write
+
+
+# v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
+_skill_utils = importlib.import_module("agent.skill_utils")
+
+
+def _default_skill_desc_limit() -> int:
+    return getattr(_skill_utils, "SKILL_PROMPT_DESC_LIMIT", 60)
+
+
+get_skill_desc_limit = getattr(_skill_utils, "get_skill_desc_limit", _default_skill_desc_limit)
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +202,7 @@ def _archive_as_curator(_u, name: str) -> bool:
     try:
         return _u.archive_skill(name)[0]
     finally:
-        if tok is not None:
+        if tok is not None and callable(reset_ledger_actor):
             with contextlib.suppress(Exception):
                 reset_ledger_actor(tok)
 
@@ -824,8 +836,8 @@ def _render_report_markdown(p: dict[str, Any]) -> str:
     final = (p.get("llm_final") or "").strip()
     if final:
         lines += ["## LLM final summary\n", final, ""]
-    elif not error and (p.get("llm_summary") or ""):
-        lines += ["## LLM summary\n", p.get("llm_summary"), ""]
+    elif not error and isinstance(p.get("llm_summary"), str) and p["llm_summary"]:
+        lines += ["## LLM summary\n", p["llm_summary"], ""]
     lines += ["## Recovery\n", "- Restore an archived skill: `hermes curator restore <name>`",
               "- All archives live under `~/.hermes/skills/.archive/` and are recoverable by `mv`",
               "- See `run.json` in this directory for the full machine-readable record.", ""]

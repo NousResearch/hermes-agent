@@ -16,7 +16,7 @@ from persistence.authority.runtime import parse_mutation
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_session
-from tools.bot_live_delivery import _locked, _read, _write
+from bots.live_delivery import _locked, _read, _write
 
 KEY = "a" * 32
 
@@ -116,7 +116,7 @@ def test_one_unanswerable_receipt_does_not_stop_the_others(tmp_path, caplog):
 
 def test_the_runtime_api_starts_after_a_deleted_bot_chat_expired(tmp_path, monkeypatch):
     import gateway.run_api
-    from gateway.run_runtime import start_gateway_runtime_api
+    from gateway.run_runtime_listener import start_gateway_runtime_api
     db = _receipt_then_deleted(tmp_path, status="queued", days_ago=8)
     try:
         async def fake_api(runner):

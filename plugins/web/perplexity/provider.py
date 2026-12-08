@@ -206,7 +206,7 @@ class PerplexityWebSearchProvider(WebSearchProvider):
         belongs in ``web_extract`` rather than a results list.
         """
         try:
-            from tools.interrupt import is_interrupted
+            from tools.context import is_interrupted
 
             if is_interrupted():
                 return {"success": False, "error": "Interrupted"}
@@ -246,7 +246,7 @@ class PerplexityWebSearchProvider(WebSearchProvider):
         become items with ``error``; a missing key errors every URL.
         """
         try:
-            from tools.interrupt import is_interrupted
+            from tools.context import is_interrupted
 
             if is_interrupted():
                 return [{"url": u, "error": "Interrupted", "title": ""} for u in urls]

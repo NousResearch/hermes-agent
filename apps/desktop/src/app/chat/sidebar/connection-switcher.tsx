@@ -41,7 +41,7 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
   const [menuOpen, setMenuOpen] = useState(false)
   const connectionListRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   const connections = useMemo(() => sortConnectionsForDisplay(registry?.connections ?? []), [registry?.connections])
 
@@ -220,7 +220,6 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {localDeviceDialog}
     </div>
   )
 }

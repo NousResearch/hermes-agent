@@ -112,7 +112,7 @@ jobs:
   bundled-e2e:
     name: packaged bundle (open-app-update)
     if: inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update'
-    runs-on: ${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-latest-32-core' }}
+    runs-on: ${{ inputs.bundle-arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -184,8 +184,8 @@ jobs:
         || (contains(fromJSON('["installer-script+desktop", "hermes-desktop-app-update", "desktop-installer@latest"]'), inputs.update-method) && inputs.tag-has-desktop)
         || (inputs.update-method == 'open-app-update' && inputs.tag-has-desktop
             && contains(fromJSON('["desktop-installer@latest", "installer-script+desktop"]'), inputs.install-method)))
-    # The standard runner is free for public repos; extra cores save little time on installs and updates.
-    runs-on: windows-latest
+    # Extra cores save little time on installs and updates.
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     env:
@@ -230,12 +230,14 @@ jobs:
       # is not on PATH for workflow steps; the import check proves it landed.
       # py-spy lands beside it: the driver's hang watchdog dumps the stack of
       # every Python process of a stuck install or update before stopping it.
+      # psutil too: leg_retry.py stops a first-pass gateway only once its start time
+      # (psutil's, as gateway.status records it) proves it is the one gateway.pid names.
       - name: Install the pseudoconsole runner's dependency
         shell: pwsh
         run: |
           $uvDir = Get-ChildItem $env:HERMES_RUNTIME_DIR -Filter 'uv-*' -Directory | Select-Object -First 1
           if (-not $uvDir) { throw "uv not found under $env:HERMES_RUNTIME_DIR" }
-          & (Join-Path $uvDir.FullName 'uv.exe') pip install --system --python $env:HERMES_PYTHON --quiet "pywinpty==3.0.5" "py-spy==0.4.2"
+          & (Join-Path $uvDir.FullName 'uv.exe') pip install --system --python $env:HERMES_PYTHON --quiet "pywinpty==3.1.2" "py-spy==0.4.2" "psutil==7.2.2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import winpty; print('pty-run dependency ready')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -258,7 +260,18 @@ jobs:
       # (<HERMES_HOME>\tools), as on a user's machine. setup-pm reaches the
       # driver's own tooling only through HERMES_PYTHON (and PATH for older
       # installers' uv/ripgrep).
-      - name: Stage serve repo (main -> ${{ inputs.install-ref }})
+      # The whole leg is ONE step: stage -> install -> update -> verify-stamp share the workroot,
+      # so e2e-assets/leg_retry.py reruns all four from a clean workroot when any fails, and the
+      # leg passes only when a whole pass does (a pass on the retry is flagged FLAKY). The
+      # gateway the first pass's desktop detached outside the job is stopped by the identity its
+      # hermes-home records (it keeps the first pass's mock URL), then the first pass's workroot
+      # moves to <workroot>-attempt-1 and is collected below as attempt-1/. A
+      # known failure exits 0, so it is never retried and verify-stamp does not run after it
+      # (known-failure legs legitimately never reach the new HEAD). verify-stamp runs last on
+      # purpose: the bootstrap marker can complete on a later run than the install, so stamp
+      # truthfulness is asserted after the new runtime's launch and smoke checks.
+      - name: Install ${{ inputs.install-ref }} (${{ inputs.install-method }}), update to ${{ inputs.update-ref }} (${{ inputs.update-method }})
+        id: update
         shell: powershell
         env:
           INSTALL_METHOD: ${{ inputs.install-method }}
@@ -267,43 +280,13 @@ jobs:
           UPDATE_REF: ${{ inputs.update-ref }}
           SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase stage -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $env:SETUP_EXE_URL
-
-      - name: Install ${{ inputs.install-ref }} (${{ inputs.install-method }})
-        shell: powershell
-        env:
-          INSTALL_METHOD: ${{ inputs.install-method }}
-          UPDATE_METHOD: ${{ inputs.update-method }}
-          INSTALL_REF: ${{ inputs.install-ref }}
-          SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase install -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -SetupExeUrl $env:SETUP_EXE_URL
-
-      - name: Update ${{ inputs.install-ref }} -> ${{ inputs.update-ref }} (${{ inputs.update-method }})
-        id: update
-        shell: powershell
-        env:
-          INSTALL_METHOD: ${{ inputs.install-method }}
-          UPDATE_METHOD: ${{ inputs.update-method }}
-          INSTALL_REF: ${{ inputs.install-ref }}
-          SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase update -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -SetupExeUrl $env:SETUP_EXE_URL
-
-      # After everything, including the new runtime's launch and its smoke
-      # checks: the bootstrap marker can complete on a later run than the
-      # install, so stamp truthfulness is asserted here — not in the install
-      # phase. Known-failure legs legitimately never reach the new HEAD.
-      - name: Verify install stamps describe the updated checkout
-        if: steps.update.outputs.known_failure == ''
-        shell: powershell
-        env:
-          INSTALL_METHOD: ${{ inputs.install-method }}
-          UPDATE_METHOD: ${{ inputs.update-method }}
-          INSTALL_REF: ${{ inputs.install-ref }}
-          SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase verify-stamp -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -SetupExeUrl $env:SETUP_EXE_URL
+          $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
+          $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
+          python tests\install\e2e-assets\leg_retry.py --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
+            --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
+            --phase stage --phase install --phase update --phase verify-stamp -- `
+            powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $env:SETUP_EXE_URL
+          exit $LASTEXITCODE
 
       - name: Stage known-failure receipt
         if: steps.update.outputs.known_failure != ''
@@ -343,16 +326,21 @@ jobs:
         run: |
           $out = "gui-e2e-proof"
           New-Item -ItemType Directory -Path $out -Force | Out-Null
-          $work = $env:HERMES_E2E_WORKROOT
-          $home_ = Join-Path $work "hermes-home"
-          foreach ($pair in @(
-            @{ src = (Join-Path $work "proof");                          dst = "proof" },
-            @{ src = (Join-Path $work "logs");                           dst = "driver-logs" },
-            @{ src = (Join-Path $work "shas.json");                      dst = "shas.json" },
-            @{ src = (Join-Path $home_ "logs");                          dst = "logs" },
-            @{ src = (Join-Path $home_ ".hermes-update-result.json");    dst = ".hermes-update-result.json" }
-          )) {
-            if (Test-Path $pair.src) { Copy-Item $pair.src (Join-Path $out $pair.dst) -Recurse -Force }
+          $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
+          # A leg that passed on retry (leg_retry.py) left its first pass in <workroot>-attempt-1.
+          foreach ($root in @(@{ work = $work; out = $out }, @{ work = "$work-attempt-1"; out = (Join-Path $out "attempt-1") })) {
+            if (-not (Test-Path -LiteralPath $root.work)) { continue }
+            New-Item -ItemType Directory -Path $root.out -Force | Out-Null
+            $home_ = Join-Path $root.work "hermes-home"
+            foreach ($pair in @(
+              @{ src = (Join-Path $root.work "proof");                     dst = "proof" },
+              @{ src = (Join-Path $root.work "logs");                      dst = "driver-logs" },
+              @{ src = (Join-Path $root.work "shas.json");                 dst = "shas.json" },
+              @{ src = (Join-Path $home_ "logs");                          dst = "logs" },
+              @{ src = (Join-Path $home_ ".hermes-update-result.json");    dst = ".hermes-update-result.json" }
+            )) {
+              if (Test-Path $pair.src) { Copy-Item $pair.src (Join-Path $root.out $pair.dst) -Recurse -Force }
+            }
           }
 
       - name: Upload proof + logs

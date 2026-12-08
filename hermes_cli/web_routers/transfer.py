@@ -139,6 +139,9 @@ async def append_transfer_chunk(request: Request, profile: Optional[str] = None)
         raise HTTPException(status_code=413, detail="Chunk is too large")
     create = not upload_id
     if create:
+        # The restore at the end would refuse; refuse before a many-GB upload instead.
+        from hermes_cli.web_routers.ops import refuse_without_config_file
+        refuse_without_config_file("Receiving a transfer")
         if offset:
             raise HTTPException(status_code=400, detail="A new upload starts at offset 0")
         upload_id = secrets.token_hex(_UPLOAD_ID_LEN // 2)
@@ -153,8 +156,9 @@ async def append_transfer_chunk(request: Request, profile: Optional[str] = None)
 
 @router.post("/api/ops/transfer/restore")
 async def restore_transfer(request: Request, profile: Optional[str] = None):
-    """Restore a finished transfer upload with ``hermes import --keep-host --messaging-off``: the
-    agent's bots arrive switched off, so the computer it came from keeps answering."""
+    """Restore a finished transfer upload with ``hermes import --keep-host --messaging-off
+    --routines-paused``: the agent's bots arrive switched off and its scheduled jobs paused, so the
+    computer it came from keeps answering and stays the only one running each routine."""
     from hermes_cli.web_routers.ops import _spawn_import
     profile = destructive_profile(profile, "POST /api/ops/transfer/restore")
     body = await _bounded_json(request)
@@ -167,7 +171,7 @@ async def restore_transfer(request: Request, profile: Optional[str] = None):
     if not await asyncio.to_thread(zipfile.is_zipfile, path):
         path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="The upload is not a valid zip file")
-    started = _spawn_import(str(path), True, profile, keep_host=True, messaging_off=True)
+    started = _spawn_import(str(path), True, profile, keep_host=True, messaging_off=True, routines_paused=True)
     await asyncio.to_thread(_prune_uploads, path)
     return {**started, "archive": str(path), "keep_host": True}
 

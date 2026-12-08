@@ -197,7 +197,7 @@ class _HttpSession:
 async def test_outbound_image_fetch_uses_the_same_cap(monkeypatch, headers, yielded):
     """send_image's external fetch shares read_body_capped with the inbound mxc read."""
     import aiohttp
-    from tools import url_safety
+    from utils import url_safety
 
     response = _Response([b"x" * 8] * 4, headers=headers)
     response.content_type = "image/png"

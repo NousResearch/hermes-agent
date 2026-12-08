@@ -559,9 +559,9 @@ def _pass_in_flight(root: Path) -> bool:
     try:
         pid = int(lock_path.read_text(encoding="utf-8-sig").split()[0])
     except OSError as exc:
-        # Windows msvcrt byte-0 locks are mandatory for other readers (ERROR_LOCK_VIOLATION = 33);
-        # since this process does not hold the lock, that error proves another live process does.
-        return getattr(exc, "winerror", None) == 33
+        # Windows msvcrt byte-0 locks are mandatory for other readers: the CRT read fails with EACCES
+        # (a PermissionError carrying no winerror). This process does not hold the lock, so another does.
+        return os.name == "nt" and isinstance(exc, PermissionError)
     except (ValueError, IndexError):
         return False
     return pid > 0 and pid != os.getpid() and pid_exists_stdlib(pid)

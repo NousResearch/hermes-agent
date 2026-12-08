@@ -49,6 +49,35 @@ Captured from production Hermes failures, fixed host-side in NousResearch/hermes
 `schemas/facts.v0.json`, `schemas/listing.v0.json` and the Arazzo sources by `scripts/grammar.sh`
 in the models-metadata repository.
 
+## The Arazzo side: the spec a consumer sees vs the convenience code it does not
+
+A listing item's `describedby` descriptor (OCI: media type
+`application/vnd.oai.workflows+json;version=1.1.0`, sha256 digest, size, URLs) points at an
+Arazzo 1.1 document. That document is the whole wire contract: `sourceDescriptions` (the
+provider's own published OpenAPI description plus the facts host, `openapi/facts-host.v0.json`,
+serving `/facts/{document}`) and `workflows` whose steps name operations with parameters,
+success criteria and outputs that land on facts paths — e.g. upstream `arazzo/openai`
+(`api`, `codex_on_chatgpt_plan`), `arazzo/claude-sonnet-5.5` (`anthropic`, `openrouter`,
+`nous`) and `arazzo/ollama` (`profile`, `account`).
+
+That declarative side is all a spec-only consumer ever sees. Google's Gemini CLI, mapped in
+the upstream `spec/coverage.md` (16 of its per-model configuration fields land on facts paths),
+reads the Arazzo document and facts documents and executes them with its own runner, following
+the adapter recipe (`spec/recipe.md`) itself. It does not see — and the spec does not require —
+the code-generation convenience built around the same documents upstream: the pinned runner
+packages (Python wraps Jentic `arazzo-runner` 0.9.6, including rewriting
+`$sourceDescriptions.<name>.<operationId>` to the bare id that runner resolves;
+JS wraps `@usearazzo/runner`), `scripts/describe.py` refreshing descriptor digests, or
+`scripts/resolve.py` statically resolving workflows into `examples/effective/`. Those are
+local conveniences for hosts and clients that choose them; none of them travel with the spec.
+
+This plugin sits on the spec side of that boundary. Its grammar is flattened from the schemas
+*and* the Arazzo sources, so a fact is only "known" when a workflow step can actually produce
+it. It validates documents against that grammar and mirrors workflow step checks as
+`capture_check` findings. It does not run Arazzo workflows, fetch `sourceDescriptions`, verify
+descriptor digests, or ship runner code — a host that wants execution runs a runner of its own
+on the same documents Google's side runs.
+
 ## Present in Hermes vs new in this change
 
 | Capability | Already in Hermes (unchanged by this PR) | New in this PR |

@@ -58,6 +58,28 @@ def test_a_scope_keeps_the_folder_it_resolved_when_its_symlink_is_repointed(tmp_
     assert rebuilt != scope
 
 
+def test_each_scope_built_through_a_link_names_where_it_leads_then(tmp_path):
+    home_a = tmp_path / "profiles" / "a"
+    home_a.mkdir(parents=True)
+    link = tmp_path / "active-home"
+    link.symlink_to(home_a, target_is_directory=True)
+    assert ProfileScope(profile_dir=link, name="active").profile_dir == home_a.resolve()
+    # CONTRACT: the folder renamed and the link moved after it: the next scope names the folder's new path.
+    renamed = tmp_path / "profiles" / "renamed"
+    home_a.rename(renamed)
+    link.unlink()
+    link.symlink_to(renamed, target_is_directory=True)
+    assert ProfileScope(profile_dir=link, name="active").profile_dir == renamed.resolve()
+    assert ProfileScope(profile_dir=renamed, name="active").profile_dir == renamed.resolve()
+    # CONTRACT: a folder replaced in place by a link to another folder: the next scope names that folder.
+    other = tmp_path / "profiles" / "other"
+    other.mkdir()
+    renamed.rmdir()
+    renamed.symlink_to(other, target_is_directory=True)
+    assert ProfileScope(profile_dir=renamed, name="active").profile_dir == other.resolve()
+    assert canonical_home_key(link) == os.path.normcase(str(other.resolve()))
+
+
 def test_a_folder_not_on_disk_gets_its_lenient_key(tmp_path):
     missing = tmp_path / "not-yet" / ".." / "later"
     # CONTRACT: a home that does not exist yet resolves leniently, before the folder is created.

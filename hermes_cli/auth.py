@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
-from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
@@ -500,7 +500,7 @@ def _global_auth_file_path() -> Optional[Path]:
         global_root = get_default_hermes_root()
     except Exception:
         return None
-    return None if _same_path(get_hermes_home(), global_root) else global_root / "auth.json"
+    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
 
 
 def _load_global_auth_store() -> dict[str, Any]:

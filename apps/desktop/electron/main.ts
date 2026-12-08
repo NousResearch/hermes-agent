@@ -597,7 +597,7 @@ import { registerStreamWorkClock } from './stream-work-clock'
 import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
-import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
+import { isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
 import {
   applyWindowsBackdrop,
   defaultTranslucencyState,
@@ -677,7 +677,7 @@ import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
-import { type WindowChromeKind } from './window-chrome'
+import { CLASSIC_TITLEBAR_HEIGHT } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
 import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
@@ -1405,15 +1405,12 @@ const BOOT_FAKE_STEP_MS = (() => {
 const APP_NAME: string = IDENTITY_APP_NAME || process.env.HERMES_DESKTOP_APP_NAME || 'Hermes'
 const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
 
-// Native chrome follows the band the renderer draws, from the shell choice in the shared UI
-// preferences read before the first window exists, so it is created at the right height.
+// Native chrome follows the shell the renderer draws, from the shell choice in the shared UI
+// preferences read before the first window exists, so it is created in the right place.
 const windowChrome = createWindowChromeBands<BrowserWindow>({
   isMac: IS_MAC,
   portal: adoptShellPreference(tryReadUiPreferences(uiPreferencesPath(uiPreferencesRoot(HERMES_HOME)))?.values),
-  relayout: win => {
-    applyTitleBarOverlay(win, getTitleBarOverlayOptions(win))
-    sendWindowStateChanged(undefined, win)
-  }
+  relayout: win => sendWindowStateChanged(undefined, win)
 })
 
 // Right-edge window-control reservation lives in titlebar-overlay-width.ts
@@ -1615,11 +1612,11 @@ function getWindowBackgroundColor() {
 // height). Windows, Linux and WSLg paint their caption cluster in the renderer
 // (app/shell/window-controls.tsx) and request no overlay, so `false` here leaves their
 // windows frameless with no native buttons. See titleBarOverlayOptions.
-function getTitleBarOverlayOptions(win?, kind: WindowChromeKind = windowChrome.kindOf(win)) {
+function getTitleBarOverlayOptions() {
   return titleBarOverlayOptions({
     platform: IS_MAC ? 'mac' : IS_WINDOWS ? 'windows' : IS_WSL ? 'wslg' : 'linux',
     darwinMajor: DARWIN_MAJOR,
-    titlebarHeight: windowChrome.titlebarHeightFor(kind)
+    titlebarHeight: CLASSIC_TITLEBAR_HEIGHT
   })
 }
 
@@ -1630,9 +1627,9 @@ function getTitleBarOverlayOptions(win?, kind: WindowChromeKind = windowChrome.k
  * native buttons. Linux and WSLg — whose GTK/WM chrome varies across window managers — are
  * frameless (`frame: false`). Every non-macOS window paints its own cluster in the renderer.
  */
-function nativeWindowFrameOptions(kind: WindowChromeKind): BrowserWindowConstructorOptions {
+function nativeWindowFrameOptions(): BrowserWindowConstructorOptions {
   if (IS_MAC) {
-    return { titleBarStyle: 'hidden', titleBarOverlay: getTitleBarOverlayOptions(undefined, kind) }
+    return { titleBarStyle: 'hidden', titleBarOverlay: getTitleBarOverlayOptions() }
   }
 
   if (IS_WINDOWS) {
@@ -11578,7 +11575,7 @@ function spawnSecondaryWindow({
     minWidth: SESSION_WINDOW_MIN_WIDTH,
     minHeight: SESSION_WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    ...nativeWindowFrameOptions('chat'),
+    ...nativeWindowFrameOptions(),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -11680,7 +11677,7 @@ function spawnBrowserWindow(tabId) {
     minWidth: BROWSER_WINDOW_MIN_WIDTH,
     minHeight: BROWSER_WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    ...nativeWindowFrameOptions('browser'),
+    ...nativeWindowFrameOptions(),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -11788,7 +11785,7 @@ function createInstanceWindow(
     minWidth: WINDOW_MIN_WIDTH,
     minHeight: WINDOW_MIN_HEIGHT,
     title: 'Hermes',
-    ...nativeWindowFrameOptions('chat'),
+    ...nativeWindowFrameOptions(),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,
@@ -12873,7 +12870,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     // macOS keeps `titleBarStyle: 'hidden'` with its traffic-light overlay. Windows keeps the
     // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;
     // Linux/WSLg are frameless. Windows/Linux/WSLg paint min/max/close in the renderer.
-    ...nativeWindowFrameOptions('chat'),
+    ...nativeWindowFrameOptions(),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
     ...chatWindowSurfaceOptions(),
     icon,

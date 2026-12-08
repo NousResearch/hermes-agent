@@ -10,10 +10,8 @@ import { PORTAL_SHELL_RELEASE_ENABLED } from '../../shared/src/portal-shell-flag
 
 /** Shared-preferences key of the redesign opt-out (src/store/shell-variant.ts). */
 export const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
-/** Classic: Electron's compact band. */
+/** Electron's compact band. The redesign dropped its 60px header, so its windows keep this one too. */
 export const CLASSIC_TITLEBAR_HEIGHT = 34
-/** Redesign: Figma's 60px header (906:19463). */
-export const PORTAL_TITLEBAR_HEIGHT = 60
 /** Native traffic-light cluster height on macOS. */
 export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
 
@@ -29,16 +27,13 @@ export function portalShellPreferred(
 ): boolean {
   return enabled && values?.[SHELL_CHOICE_KEY] !== 'false'
 }
-export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind; portal: boolean }): number {
-  return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
-}
 
 /** Traffic lights vertically centred in the band, and horizontally centred
  *  inside the 80px global rail (58px macOS cluster at x = 11 leaves 11px on
  *  both sides, aligned with the 48px rail buttons centred at x = 40). */
-export function windowButtonPosition(titlebarHeight: number): { x: number; y: number } {
+export function windowButtonPosition({ kind, portal }: { kind: WindowChromeKind; portal: boolean }) {
   return {
-    x: titlebarHeight === PORTAL_TITLEBAR_HEIGHT ? 11 : 12,
-    y: Math.round(titlebarHeight / 2 - MACOS_TRAFFIC_LIGHTS_HEIGHT / 2)
+    x: portal && kind === 'chat' ? 11 : 12,
+    y: Math.round(CLASSIC_TITLEBAR_HEIGHT / 2 - MACOS_TRAFFIC_LIGHTS_HEIGHT / 2)
   }
 }

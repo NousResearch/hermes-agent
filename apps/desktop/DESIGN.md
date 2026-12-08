@@ -350,7 +350,7 @@ and the capability catalog; unchecked tracks are neutral 14% fills.
 The global rail (rail 16292:15233) carries no brand badge: Figma hides that layer and draws the
 window's traffic lights at the top of the column, so Figma starts the destinations 90px down on a 50px pitch; the
 build starts them at 77px on a 45px pitch, the developer rail's own start and rhythm, so the two
-rails share their rows (the lights sit in the 60px band above either way): 30px navy tiles with
+rails share their rows (the lights sit in the 34px band above either way): 30px navy tiles with
 16px glyphs at .4 ink, the open one a
 brighter tile with its glyph in full ink; the foot (notifications, usage, Settings) carries 20px glyphs 40px off the
 floor, and Routines draws a clock. The rail never moves between states and has no edge of its own. The redesigned chat sidebar

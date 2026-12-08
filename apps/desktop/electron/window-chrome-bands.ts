@@ -1,6 +1,6 @@
 // The live side of window-chrome.ts: which band each open window is drawn
 // with, and moving every one of them when the shell choice changes (no
-// restart). Main supplies the platform overlay/notify step as `relayout`.
+// restart). Main supplies the notify step as `relayout`.
 //
 // The first window is created from the shared store read at startup. The
 // shell choice has been a shared key since it existed, so a renderer cache
@@ -11,8 +11,7 @@
 import {
   portalShellPreferred,
   windowButtonPosition,
-  type WindowChromeKind,
-  windowTitlebarHeight
+  type WindowChromeKind
 } from './window-chrome'
 
 type ButtonPosition = ReturnType<typeof windowButtonPosition>
@@ -28,7 +27,7 @@ interface WindowChromeBandsOptions<W> {
   isMac: boolean
   /** The shell choice read from the shared UI preferences before the first window exists. */
   portal: boolean
-  /** Re-apply the platform overlay and tell the renderer where its controls now sit. */
+  /** Tell the renderer where its controls now sit. */
   relayout: (win: W) => void
 }
 
@@ -37,9 +36,8 @@ export function createWindowChromeBands<W extends BandWindow>({ isMac, portal, r
   const bandWindows = new Set<W>()
   const classicChromeWindows = new WeakSet<object>()
 
-  const titlebarHeightFor = (kind: WindowChromeKind) => windowTitlebarHeight({ kind, portal: portalShell })
   const kindOf = (win?: null | object): WindowChromeKind => (win && classicChromeWindows.has(win) ? 'browser' : 'chat')
-  const buttonPositionFor = (kind: WindowChromeKind) => windowButtonPosition(titlebarHeightFor(kind))
+  const buttonPositionFor = (kind: WindowChromeKind) => windowButtonPosition({ kind, portal: portalShell })
 
   function placeButtons(win: W) {
     if (isMac && !win.isDestroyed()) {
@@ -50,7 +48,6 @@ export function createWindowChromeBands<W extends BandWindow>({ isMac, portal, r
   return {
     buttonPositionFor,
     kindOf,
-    titlebarHeightFor,
     /** Register a window drawn with a titlebar band and seat its traffic lights. */
     track(win: W, kind: WindowChromeKind) {
       if (kind === 'browser') {

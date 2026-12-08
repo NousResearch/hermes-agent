@@ -1,5 +1,3 @@
-import type { BrowserWindow } from 'electron'
-
 /** Trailing reservation in CSS px: the 138px self-drawn cluster (`WindowControls`) plus the
  *  portal card's 6px inset it sits inside. */
 export const OVERLAY_FALLBACK_WIDTH = 144
@@ -31,8 +29,6 @@ export function nativeOverlayWidth({ isWindows = false, isWsl = false, isMac = f
   return OVERLAY_FALLBACK_WIDTH
 }
 
-export type TitleBarOverlayOptions = false | { height: number }
-
 /**
  * Electron's Window Controls Overlay options for every desktop host. Only macOS
  * uses the API at all (to reserve the traffic-light band's height). Windows,
@@ -49,23 +45,6 @@ export function titleBarOverlayOptions({
   }
 
   return { height: macTitleBarOverlayHeight({ darwinMajor, titlebarHeight }) }
-}
-
-/** Apply refreshed options, tolerating platforms/builds without native overlays. */
-export function applyTitleBarOverlay(
-  win: BrowserWindow | null | undefined,
-  options: TitleBarOverlayOptions | null | undefined
-) {
-  if (!options || typeof options !== 'object') {
-    return
-  }
-
-  try {
-    win?.setTitleBarOverlay?.(options)
-  } catch {
-    // Overlay not supported on this platform/build — leave the frameless
-    // titlebar as-is.
-  }
 }
 
 // macOS Tahoe ships as Darwin 25 (Sequoia is 24); the Darwin number is truthful,

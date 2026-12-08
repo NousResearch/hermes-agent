@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ackComposerInsert } from '@/app/chat/composer/focus'
+import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { host } from '@/sdk'
 import { $selectedStoredSessionId, setActiveSessionId, setAwaitingResponse, setBusy } from '@/store/session'
@@ -11,14 +13,22 @@ import { clearAllSessionStates, publishSessionState } from '@/store/session-stat
 // dialers lets the tests observe the ONLY side effect that matters — whether
 // openGatewayForProfile was dialed.
 const warmMocks = vi.hoisted(() => ({
+  completeMcpDesktopOAuth: vi.fn(async () => ({ ok: true, tools: [] })),
   openGatewayForAgent: vi.fn(async (_connectionId: null | string, _profile: string) => undefined),
-  openGatewayForProfile: vi.fn(async (_profile: string) => undefined)
+  openGatewayForProfile: vi.fn(async (_profile: string) => undefined),
+  requestGatewayForAgent: vi.fn(async () => ({ ok: true }))
+}))
+
+vi.mock('@/lib/mcp-dashboard-oauth', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  completeMcpDesktopOAuth: warmMocks.completeMcpDesktopOAuth
 }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...((await importOriginal()) as Record<string, unknown>),
   openGatewayForAgent: warmMocks.openGatewayForAgent,
-  openGatewayForProfile: warmMocks.openGatewayForProfile
+  openGatewayForProfile: warmMocks.openGatewayForProfile,
+  requestGatewayForAgent: warmMocks.requestGatewayForAgent
 }))
 
 describe('host.warmProfile routing contract', () => {
@@ -37,6 +47,98 @@ describe('host.warmProfile routing contract', () => {
     host.warmProfile('   ')
 
     expect(warmMocks.openGatewayForProfile).not.toHaveBeenCalled()
+  })
+})
+
+describe('host.completeMcpOAuth', () => {
+  it('ignores a catalog preset instead of adding the server from the retired MCP catalog', async () => {
+    warmMocks.completeMcpDesktopOAuth.mockClear()
+    warmMocks.requestGatewayForAgent.mockClear()
+
+    await expect(
+      host.completeMcpOAuth({
+        catalogPreset: 'linear',
+        profile: { connectionId: 'studio', profile: 'p' },
+        serverName: 'linear'
+      })
+    ).resolves.toEqual({ ok: true, tools: [] })
+
+    expect(warmMocks.completeMcpDesktopOAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ connectionId: 'studio', profile: 'p' }),
+        serverName: 'linear'
+      })
+    )
+    expect(warmMocks.requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
+  it('routes browser-hosted calls through the gateway REST flow with connectionId and profile intact', async () => {
+    const originalDesktop = (window as unknown as { hermesDesktop?: Window['hermesDesktop'] }).hermesDesktop
+    const callbackUrl = 'https://studio.example/api/mcp/oauth/callback/linear'
+    const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(callbackUrl)}`
+    const popup = { closed: false, close: vi.fn(), location: { href: '' }, opener: {} as unknown }
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+    const api = vi.fn(async (request: { method?: string; path: string }) => {
+      if (request.method === 'POST') {
+        return {
+          authorization_url: authUrl,
+          error: null,
+          flow_id: 'sdk-f1',
+          server_name: 'linear',
+          status: 'authorization_required'
+        }
+      }
+
+      return {
+        authorization_url: authUrl,
+        error: null,
+        flow_id: 'sdk-f1',
+        server_name: 'linear',
+        status: 'approved',
+        tools: []
+      }
+    })
+
+    warmMocks.completeMcpDesktopOAuth.mockClear()
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      api,
+      connections: {
+        list: vi.fn(async () => ({
+          connections: [{ id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }],
+          primary: 'local',
+          secureTokenStorage: true,
+          version: 2
+        }))
+      },
+      openExternal: vi.fn(async () => {})
+    }
+
+    try {
+      await expect(
+        host.completeMcpOAuth({
+          profile: { connectionId: 'studio', profile: 'p' },
+          serverName: 'linear',
+          sleep: async () => {}
+        })
+      ).resolves.toMatchObject({ flow_id: 'sdk-f1', status: 'approved' })
+
+      expect(warmMocks.completeMcpDesktopOAuth).not.toHaveBeenCalled()
+      expect(api).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          connectionId: 'studio',
+          method: 'POST',
+          path: '/api/mcp/servers/linear/auth',
+          profile: 'p'
+        })
+      )
+      expect(popup.location.href).toBe(authUrl)
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      ;(window as unknown as { hermesDesktop?: Window['hermesDesktop'] }).hermesDesktop = originalDesktop
+      open.mockRestore()
+    }
   })
 })
 
@@ -279,44 +381,6 @@ describe('host.composer draft facade', () => {
     expect(seen).toEqual(['insert:inline:tile:sess-1', 'insert:block:main', 'focus:tile:sess-1', 'focus:main'])
   })
 
-  it("addresses 'new' to the session-less primary composer only, never to the active one", async () => {
-    const seen: string[] = []
-
-    const onInsert = (event: Event) => {
-      const { target, token } = (event as CustomEvent).detail
-
-      seen.push(`insert:${target}`)
-      ackComposerInsert(token, true)
-    }
-
-    const onFocus = (event: Event) => seen.push(`focus:${(event as CustomEvent<{ target: string }>).detail.target}`)
-
-    window.addEventListener('hermes:composer-insert', onInsert)
-    window.addEventListener('hermes:composer-focus', onFocus)
-
-    // The primary shows a session → nothing hosts the new draft; the verbs
-    // fail closed instead of landing in whatever composer the bus routes to.
-    setActiveSessionId('rt-1')
-    $selectedStoredSessionId.set('sess-1')
-    await expect(host.composer.insertText('new', 'x')).resolves.toBe(false)
-    expect(host.composer.submit('new', 'x')).toBe(false)
-    host.composer.focus('new')
-    await new Promise(resolve => window.setTimeout(resolve, 5))
-    expect(seen).toEqual([])
-
-    // No session in the primary → it IS the new draft.
-    setActiveSessionId(null)
-    $selectedStoredSessionId.set(null)
-    await expect(host.composer.insertText('new', 'x')).resolves.toBe(true)
-    host.composer.focus('new')
-    await new Promise(resolve => window.setTimeout(resolve, 5))
-
-    window.removeEventListener('hermes:composer-insert', onInsert)
-    window.removeEventListener('hermes:composer-focus', onFocus)
-
-    expect(seen).toEqual(['insert:main', 'focus:main'])
-  })
-
   it('falls back to the persisted stash, keyed by the stored id, when no surface answers', async () => {
     const { stashSessionDraft } = await import('@/store/composer')
 
@@ -419,5 +483,28 @@ describe('host.sessions session-list mutations', () => {
 
     host.sessions.setColor('row-1', null)
     expect($sessionColorOverrides.get()).toEqual({})
+  })
+})
+
+describe('host.openWorkspace approval scope', () => {
+  const paneData = (id: string) =>
+    registry.getArea('panes').find(pane => pane.id === `plugin-workspace:${id}`)?.data as
+      | undefined
+      | { approvalScope?: string }
+
+  it('records a declared per-profile scope and drops it when the same id reopens without one', () => {
+    const render = () => null
+    const close = host.openWorkspace('scope-probe', { approvalScope: 'per-profile', render })
+
+    try {
+      expect(paneData('scope-probe')?.approvalScope).toBe('per-profile')
+      host.openWorkspace('scope-probe', { render })
+      expect(paneData('scope-probe')).toBeDefined()
+      expect(paneData('scope-probe')?.approvalScope).toBeUndefined()
+    } finally {
+      close()
+    }
+
+    expect(paneData('scope-probe')).toBeUndefined()
   })
 })

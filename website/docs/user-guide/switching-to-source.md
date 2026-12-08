@@ -17,7 +17,7 @@ User data normally lives outside the application:
 | Native Windows | `%LOCALAPPDATA%\hermes\` |
 | Official Docker container | `/opt/data/`, mapped to host storage |
 
-`HERMES_HOME` and the selected profile can override these defaults. Record the
+`HERMES_HOME` and the selected agent can override these defaults. Record the
 actual source and destination homes before changing installations.
 
 ## 1. Back up and stop the old runtime
@@ -36,7 +36,7 @@ Quit the desktop and stop gateways/services that you own before the handoff.
 Desktop quit and `hermes gateway stop` are different operations: quitting the
 app does not necessarily stop an independently managed messaging gateway.
 
-The per-profile gateway lock prevents duplicate gateways. Session locks and
+The per-agent gateway lock prevents duplicate gateways. Session locks and
 SQLite concurrency are separate concerns; starting a second process does not
 itself switch SQLite journal mode. For the handoff, avoid mixed code versions
 writing the same home while either version performs migrations.
@@ -89,7 +89,7 @@ generations and writable tool storage.
 
 ## 4. Select data deliberately
 
-For normal use on the same host, select the same `HERMES_HOME` and profile as
+For normal use on the same host, select the same `HERMES_HOME` and agent as
 the previous installation. For development, a separate home is safer because
 new code can migrate stored data.
 
@@ -165,6 +165,6 @@ diagnostics and garbage collection rather than deleting the shared data root.
 - **Missing dependencies:** run `python -m pm.cli install` from the intended
   source environment, then restart the affected Hermes process.
 - **Gateway already running:** inspect `hermes gateway status` for the
-  selected profile. Stop the identified owner; do not kill unrelated processes.
+  selected agent. Stop the identified owner; do not kill unrelated processes.
 - **Different skills after first run:** newer code can sync bundled skills into
   the data home. A source checkout is not a read-only view of that home.

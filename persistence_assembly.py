@@ -37,11 +37,26 @@ __all__ = [
     "profile_scope",
     "storage_health",
     "store_exists",
+    "store_home_key",
     "store_location",
     "store_owner_name",
+    "transcript_write_patience_s",
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
+
+
+def transcript_write_patience_s() -> float:
+    """The store's own transcript-writer lock patience, in seconds: the longest legitimate
+    server-side answer time for a persisted write.
+
+    Application code issuing a request whose server-side handling includes such a write
+    must derive its reply deadline from this value, never hardcode one, or the client
+    deadline can silently fall below the store's own budget and book a successful commit
+    as failed (the #145022 worker-persist signature; see
+    ``agent.runtime_session_store._worker_rpc_patience_s``)."""
+    from persistence.sqlite._holder import StoreHolder
+    return StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
 
 # The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
 _FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
@@ -149,16 +164,18 @@ def _provider_for_home(home: Path) -> str:
         section = load_config_readonly().get("persistence")
     else:
         config_path = home / "config.yaml"
-        if config_path.exists():
-            from utils import fast_safe_load
+        # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,
+        # which means the default provider — one stat instead of two per call on a ~590/min path.
+        from utils import load_yaml_file_readonly
 
-            try:
-                with open(config_path, encoding="utf-8") as fh:
-                    loaded = fast_safe_load(fh)
-            except Exception:  # health: allow BLE001 -- an unreadable foreign config means the default provider
-                loaded = None
-            if isinstance(loaded, dict):
-                section = loaded.get("persistence")
+        try:
+            # mtime-cached: the change watcher calls this several times a second across every served home,
+            # and an unchanged profile must not re-parse its YAML each time (#159451).
+            loaded = load_yaml_file_readonly(config_path)
+        except Exception:  # health: allow BLE001 -- an unreadable or missing foreign config means the default
+            loaded = None
+        if isinstance(loaded, dict):
+            section = loaded.get("persistence")
     provider = "sqlite"
     if isinstance(section, dict) and section.get("provider"):
         provider = str(section["provider"])
@@ -170,12 +187,12 @@ def _provider_for_home(home: Path) -> str:
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
-              read_patience_s: Optional[float] = None) -> Any:
+              read_patience_s: Optional[float] = None, check_drift: bool = False) -> Any:
     """The one provider branch."""
     if provider == "sqlite":
         from persistence.sqlite import SQLiteBackend
 
-        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s)
+        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
     raise ValueError(f"unknown persistence provider {provider!r}")
 
 
@@ -224,14 +241,19 @@ def open_persistence(scope: ProfileScope, *, eager: bool = False) -> Persistence
 
 
 @contextmanager
-def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] = None) -> Iterator[Persistence]:
+def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] = None,
+                            check_drift: bool = False) -> Iterator[Persistence]:
     """An owned, read-only handle over one target, closed on exit or by its ``close``.
 
     ``target`` is a profile name, a Hermes home directory, or a database file (a ``state.db`` path or any existing
     file). The store must exist: a reader never creates, migrates or repairs it. The handle's first use reads the
     configured provider and assembles its backend; closing the handle closes that backend. ``patience_s`` is how
     long the handle's open and its reads wait for a store another connection holds before raising
-    ``StoreContention`` (a verb that sets its own wait reads with that one); None keeps the backend's read wait."""
+    ``StoreContention`` (a verb that sets its own wait reads with that one); None keeps the backend's read wait.
+    With ``check_drift`` the handle's connection, when it opens (``ready()`` or the first repository read; fetching a
+    repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
+    raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
+    reports every open failure to its caller only and leaves the process's last session-store init error alone."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
@@ -242,7 +264,7 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
 
     def bind() -> Any:
         backend = _assemble(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: store}, read_only=True,
-                            read_patience_s=patience_s)
+                            read_patience_s=patience_s, check_drift=check_drift)
         backends.append(backend)
         return backend.open(scope)
 
@@ -288,6 +310,18 @@ def open_profile_repair(scope: ProfileScope, *, read_only: bool) -> ProfileRepai
     has no physical admin capability."""
     return _admin_door(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: _state_db(scope)}, read_only,
                        lambda backend: backend.open_profile_repair(scope, read_only=read_only))
+
+
+def store_home_key(store: Any) -> Optional[str]:
+    """Which profile's store *store* (a Persistence handle or SessionDB) writes, or None."""
+    if isinstance(store, Persistence):
+        return store.scope.hermes_home_key
+    path = getattr(store, "db_path", None)
+    if path is None:
+        return None
+    from hermes_constants import hermes_home_key
+
+    return hermes_home_key(Path(path).parent)
 
 
 def store_location(scope: ProfileScope) -> Optional[Path]:

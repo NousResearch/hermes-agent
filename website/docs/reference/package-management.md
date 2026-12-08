@@ -43,7 +43,7 @@ that interpreter with the update context and receipt. The parent does not clear
 Current source updates hand the selected checkout to a fresh completion owner.
 Its bootstrap Python disables site-package initialization before asking PM to
 sync the recorded extras and enabled plugins. The selected Python then owns
-frontend builds, profile/configuration maintenance, gateway restarts and runtime
+frontend builds, agent/configuration maintenance, gateway restarts and runtime
 verification. Git, already-current retries and ZIP fallback use this same path.
 The original command keeps the update lock while waiting; a missing or failed
 completion result cannot report success. Correlated PM failures remain in the
@@ -103,7 +103,7 @@ provides its runtime through derivations. See the
 ## Writable state
 
 The platform default data root is `~/.hermes` on POSIX and
-`%LOCALAPPDATA%\hermes` on Windows. `HERMES_HOME` and profiles can change
+`%LOCALAPPDATA%\hermes` on Windows. `HERMES_HOME` and agents can change
 which data root a process uses.
 
 | State | Default location |
@@ -112,17 +112,33 @@ which data root a process uses.
 | Resumable downloads | `cache/partials/` under that root, not inside a signed payload. |
 | Per-install selection and journal | `installs/INSTALL_KEY/` under the dependency-state root. |
 | Python generations | `installs/INSTALL_KEY/environments/`. |
+| PM runtime generations | `installs/INSTALL_KEY/pm-runtime/generations/`. |
+| Generation leases | `installs/INSTALL_KEY/leases/environments/GENERATION/` and `leases/pm-runtime/GENERATION/`. |
+| Install and runtime-preparation locks | `installs/INSTALL_KEY/locks/`. |
 | Sync and update receipts | `logs/update_receipts/` under the active home. |
 
 The install key derives from the canonical source or payload-repository path.
-Separate checkouts therefore have separate Python selections. Profiles that
+Separate checkouts therefore have separate Python selections. Agents that
 share an installation can contribute dependencies to the same environment.
-Their configuration and credentials remain profile-scoped.
+Their configuration and credentials remain agent-scoped.
 
 Do not edit facts or generation paths manually. Launchers resolve the selected
 environment before third-party imports. Processes retain their existing imports
 until they restart. Garbage collection preserves selected generations and
 lease-managed generations with live readers.
+
+A launch writes its leases and locks beside the generations, never inside
+them. A sandbox (Landlock, a rootless container mount, systemd
+`ReadOnlyPaths=`) can therefore keep `environments/` and
+`pm-runtime/generations/` read-only and grant write access to
+`installs/INSTALL_KEY/leases/` and `installs/INSTALL_KEY/locks/` alone. Those
+two paths do not change between builds, so the policy needs no new exception
+after an update. Both directories exist after the first launch on a writable
+install. Processes started on an earlier release keep leasing inside each
+generation (`.leases/`) and locking `installs/INSTALL_KEY/.install.lock` and
+`pm-runtime/.prepare.lock` until they exit. Garbage collection honours a lease
+in either place, and installers also lock the old files whenever they can open
+them.
 
 Downloads share a lock per partial URL. A failed or paused transfer cannot
 publish a partial destination, and garbage collection cannot delete a live
@@ -188,6 +204,9 @@ union, validates the candidate, and publishes configuration or plugin files and
 metadata with the environment selection. It rejects inputs changed during
 preparation. A durable journal permits recovery before application imports,
 including code-only updates that do not require a new environment.
+The default-plugins pass that installs a plugin into every agent sends all of
+its requests to one PM worker, one at a time; each request still carries its
+own agent's environment and is validated and published alone.
 
 Plugin selection changes, including pack enables, use the same admission
 transaction. PM reads the latest selection under its shared lock before applying
@@ -701,6 +720,16 @@ dates, so package mirrors that publish no upload times work. The one exemption
 is CA trust stores (`certifi`): a release that distrusts a compromised CA is
 locked the day it ships, since waiting keeps the bad root trusted. Set a mirror with `index-url` in `pip.conf`,
 which Hermes passes to uv, or with `UV_INDEX_URL`.
+
+Ambient `UV_*` settings cannot redirect the project, interpreter or cache Hermes
+installs into. Regular builds keep uv's index settings (including
+`UV_EXTRA_INDEX_URL` and named-index credentials) and these transport settings:
+`UV_NATIVE_TLS`, `UV_INSECURE_HOST`, `UV_HTTP_TIMEOUT`, `UV_HTTP_RETRIES` and
+`UV_CONCURRENT_DOWNLOADS`. The pinned runtime build keeps only the transport
+settings. On a slow link where `hermes update` times out downloading several
+large wheels at once, set `UV_CONCURRENT_DOWNLOADS=1` before raising
+`UV_HTTP_TIMEOUT`. An update started from an older Hermes may drop both while
+it hands off; if that update times out, run `hermes update` again.
 
 `hermes pm lock` is the one step that applies the check. Run against a mirror
 without upload times, it stops with `has no publish time`; use

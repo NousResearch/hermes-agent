@@ -2,11 +2,11 @@
 sidebar_position: 3
 ---
 
-# Profile 分发：共享完整 Agent
+# 智能体分发：共享完整智能体 {#profile-分发共享完整-agent}
 
-**Profile 分发**将一个完整的 Hermes agent——个性、技能、cron 任务、MCP 连接、配置——打包为一个 git 仓库。任何有权访问该仓库的人都可以用一条命令安装整个 agent，就地更新，并保持自己的记忆、会话和 API 密钥不受影响。
+**智能体分发**将一个完整的 Hermes agent——个性、技能、cron 任务、MCP 连接、配置——打包为一个 git 仓库。任何有权访问该仓库的人都可以用一条命令安装整个 agent，就地更新，并保持自己的记忆、会话和 API 密钥不受影响。
 
-如果说 [profile](./profiles.md) 是本地 agent，那么分发就是让该 agent 可共享的形式。
+如果说 [智能体](./profiles.md) 位于一台机器上，那么分发就是让该智能体可共享的形式。
 
 ## 这意味着什么
 
@@ -65,8 +65,8 @@ hermes profile install github.com/you/my-research-agent --alias
 
 不适合的场景：
 
-- **你只想在自己的机器上备份一个 profile。** 使用 [`hermes profile export` / `import`](../reference/profile-commands.md#hermes-profile-export)——那正是这两个命令的用途。
-- **你想随 agent 一起共享 API 密钥。** `auth.json`、`.env` 以及 Hermes 从 profile 读取的其他凭据存储（`.op.env`、`npmrc`、OAuth 与机器人 token 文件、`honcho.json`、`mem0.json`、`teams_pipeline_store.json`、`mcp-tokens/`、`vault/`、`proxy/`、浏览器 profile、平台会话，以及位于根目录或嵌套在技能目录下的 `.ssh/`、`.aws/`、`.gnupg/`、`.kube/`、`.docker/`、`.azure/`、`.config/gh/`、`.config/gcloud/` 和 `.envrc`）被刻意排除在分发之外。每个安装者使用自己的凭据。（导出文件同样会去除它们。）
+- **你只想在自己的机器上备份一个智能体。** 使用 [`hermes profile export` / `import`](../reference/profile-commands.md#hermes-profile-export)——那正是这两个命令的用途。
+- **你想随 agent 一起共享 API 密钥。** `auth.json`、`.env` 以及 Hermes 从智能体读取的其他凭据存储（`.op.env`、`npmrc`、OAuth 与机器人 token 文件、`honcho.json`、`mem0.json`、`teams_pipeline_store.json`、`mcp-tokens/`、`vault/`、`proxy/`、浏览器 profile、平台会话，以及位于根目录或嵌套在技能目录下的 `.ssh/`、`.aws/`、`.gnupg/`、`.kube/`、`.docker/`、`.azure/`、`.config/gh/`、`.config/gcloud/` 和 `.envrc`）被刻意排除在分发之外。每个安装者使用自己的凭据。（导出文件同样会去除它们。）
 - **你想共享记忆 / 会话 / 对话历史。** 这些是用户数据，不是分发内容，永远不会被发送。
 
 ## 生命周期：从作者到安装者再到更新
@@ -77,9 +77,9 @@ hermes profile install github.com/you/my-research-agent --alias
 
 ## 作者篇：发布分发
 
-### 第一步——从一个可用的 profile 开始
+### 第一步——从一个可用的智能体开始 {#第一步从一个可用的-profile-开始}
 
-像构建其他 profile 一样构建并打磨 agent：
+像构建其他智能体一样构建并打磨 agent：
 
 ```bash
 hermes profile create research-bot
@@ -131,7 +131,7 @@ git push -u origin main --tags
 该仓库现在就是一个分发。任何有访问权限的人都可以安装它。
 
 :::note
-git 仓库包含 **profile 目录中除已从分发中排除的内容之外的所有内容**：`auth.json`、`.env`、`memories/`、`sessions/`、`state.db*`、`logs/`、`workspace/`、`*_cache/`、`local/`。这些文件保留在你的机器上。你也可以添加 `.gitignore` 来排除其他路径。
+git 仓库包含 **智能体目录中除已从分发中排除的内容之外的所有内容**：`auth.json`、`.env`、`memories/`、`sessions/`、`state.db*`、`logs/`、`workspace/`、`*_cache/`、`local/`。这些文件保留在你的机器上。你也可以添加 `.gitignore` 来排除其他路径。
 :::
 
 ### 第四步——为版本发布打标签
@@ -175,7 +175,7 @@ research-bot/
 |---|---|---|
 | **分发所有** | `SOUL.md`、`config.yaml`、`mcp.json`、`skills/`、`cron/`、`distribution.yaml` | 从新克隆中替换 |
 | **配置覆盖** | `config.yaml` | 默认实际保留——安装者可能已调整模型或 provider。更新时传入 `--force-config` 可重置。 |
-| **用户所有** | `memories/`、`sessions/`、`state.db*`、`auth.json`、`.env` 及其他凭据存储（包括位于分发所有目录之下的存储，例如 `platforms/pairing/` 和 `platforms/whatsapp/session/`）及 Hermes 为它们保留的恢复副本（`state-snapshots/`、`auth.json.corrupt`、`.env.bak-*`）、`logs/`、`workspace/`、`plans/`、`home/`、`*_cache/`、`local/` | 永不触碰，且 `distribution_owned` 不能声明凭据存储。如果更新在你的 profile 中存放凭据存储的目录位置上发送了一个文件（例如名为 `platforms` 的文件），则会在写入任何内容之前被拒绝 |
+| **用户所有** | `memories/`、`sessions/`、`state.db*`、`auth.json`、`.env` 及其他凭据存储（包括位于分发所有目录之下的存储，例如 `platforms/pairing/` 和 `platforms/whatsapp/session/`）及 Hermes 为它们保留的恢复副本（`state-snapshots/`、`auth.json.corrupt`、`.env.bak-*`）、`logs/`、`workspace/`、`plans/`、`home/`、`*_cache/`、`local/` | 永不触碰，且 `distribution_owned` 不能声明凭据存储。如果更新在你的智能体中存放凭据存储的目录位置上发送了一个文件（例如名为 `platforms` 的文件），则会在写入任何内容之前被拒绝 |
 
 你可以在 manifest 中覆盖分发所有列表：
 
@@ -202,7 +202,7 @@ hermes profile install github.com/you/research-bot --alias
 
 1. 将仓库克隆到临时目录。
 2. 读取 `distribution.yaml`，显示 manifest（名称、版本、描述、作者、所需环境变量）。
-3. 对照你的 shell 环境和目标 profile 现有的 `.env` 检查每个必需的环境变量，标记为 `✓ set` 或 `needs setting`，让你清楚需要配置哪些内容。
+3. 对照你的 shell 环境和目标智能体现有的 `.env` 检查每个必需的环境变量，标记为 `✓ set` 或 `needs setting`，让你清楚需要配置哪些内容。
 4. 请求确认。传入 `-y` / `--yes` 可跳过。
 5. 将分发所有的文件复制到 `~/.hermes/profiles/research-bot/`（或 manifest 中 `name` 解析到的位置）。
 6. 写入 `.env.EXAMPLE`，其中所需密钥以注释形式列出——复制为 `.env` 并填入。
@@ -232,9 +232,9 @@ hermes profile install git@github.com:your-org/internal-bot.git
 hermes profile install ~/my-profile-in-progress/
 ```
 
-### 覆盖 profile 名称
+### 覆盖智能体名称 {#覆盖-profile-名称}
 
-两个用户希望以不同的 profile 名称使用同一个分发：
+两个用户希望以不同的智能体名称使用同一个分发：
 
 ```bash
 # Alice
@@ -245,7 +245,7 @@ hermes profile install github.com/acme/support-bot --name support-eu --alias
 
 ### 填写环境变量
 
-安装后，agent 的 profile 中包含一个 `.env.EXAMPLE`：
+安装后，agent 的目录中包含一个 `.env.EXAMPLE`：
 
 ```
 # Environment variables required by this Hermes distribution.
@@ -291,7 +291,7 @@ Environment variables:
   SERPAPI_KEY (optional) — SerpAPI key for web search
 ```
 
-`hermes profile list` 还会显示 `Distribution` 列，让你一眼看出哪些 profile 来自仓库，哪些是手动构建的：
+`hermes profile list` 还会显示 `Distribution` 列，让你一眼看出哪些智能体来自仓库，哪些是手动构建的：
 
 ```
  Profile          Model                        Gateway      Alias        Distribution
@@ -540,12 +540,12 @@ hermes profile install ~/.hermes/profiles/research-bot --name research-bot-test
 
 ## 安全与信任
 
-Profile 分发默认不带签名。你信任的是：
+智能体分发默认不带签名。你信任的是：
 
 - **git 托管平台**（GitHub / GitLab / 其他平台）能够提供作者推送的原始内容。
 - **作者**不会发布恶意的 SOUL、技能或 cron 任务。
 
-来自分发的 cron 任务**不会自动调度**——安装器会打印 `hermes -p <name> cron list`，你需要显式启用它们。SOUL.md 和技能在你开始与 profile 对话后立即生效，因此如果你从不熟悉的来源安装，请在第一次运行前阅读它们。
+来自分发的 cron 任务**不会自动调度**——安装器会打印 `hermes -p <name> cron list`，你需要显式启用它们。SOUL.md 和技能在你开始与智能体对话后立即生效，因此如果你从不熟悉的来源安装，请在第一次运行前阅读它们。
 
 粗略类比：安装分发就像安装浏览器扩展或 VS Code 扩展。低摩擦、高权限，信任来源。对于公司内部分发，使用私有仓库和你现有的 git 认证——无需额外配置。
 
@@ -553,20 +553,20 @@ Profile 分发默认不带签名。你信任的是：
 
 ## 底层实现
 
-有关实现细节、精确的 CLI 行为和所有标志，请参阅 [Profile 命令参考](../reference/profile-commands.md#distribution-commands)。
+有关实现细节、精确的 CLI 行为和所有标志，请参阅 [智能体命令参考](../reference/profile-commands.md#distribution-commands)。
 
 简要说明：
 
 - `install`、`update`、`info` 位于 `hermes profile` 下——不是独立的命令树。
 - manifest 格式为 YAML，schema 极简（仅 `name` 为必填）。
 - 安装器使用你本地的 `git` 二进制文件进行克隆，因此 shell 已处理的任何认证（SSH 密钥、credential helper）都能透明生效。
-- 克隆完成后，`.git/` 会被剥离——已安装的 profile 本身不是 git checkout，避免了"不小心将 `.env` 提交到分发 git 历史"的陷阱。
-- 保留的 profile 名称（`hermes`、`test`、`tmp`、`root`、`sudo`）在安装时会被拒绝，以避免与常见二进制文件冲突。
+- 克隆完成后，`.git/` 会被剥离——已安装的智能体本身不是 git checkout，避免了"不小心将 `.env` 提交到分发 git 历史"的陷阱。
+- 保留的智能体名称（`hermes`、`test`、`tmp`、`root`、`sudo`）在安装时会被拒绝，以避免与常见二进制文件冲突。
 
 ## 另请参阅
 
-- [Profiles：运行多个 Agent](./profiles.md) — 基础概念
-- [Profile 命令参考](../reference/profile-commands.md) — 每个标志、每个选项
+- [智能体](./profiles.md) — 基础概念
+- [智能体命令参考](../reference/profile-commands.md) — 每个标志、每个选项
 - [`hermes profile export` / `import`](../reference/profile-commands.md#hermes-profile-export) — 本地备份 / 恢复（非分发）
 - [在 Hermes 中使用 SOUL](../guides/use-soul-with-hermes.md) — 编写个性
 - [个性与 SOUL](./features/personality.md) — SOUL 在 agent 中的作用

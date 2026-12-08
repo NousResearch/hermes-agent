@@ -5,19 +5,22 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Collection, Optional
+from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
+from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
+from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
-from storage_errors import is_malformed_db_error
+from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _enter_fts_fail_open, _present_fts_tables
+from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _present_fts_tables
 from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
-from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, escape_like as _escape_like
+from persistence.sqlite.conversation._store.sql_common import MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like
 
 
 logger = logging.getLogger("hermes_state")
@@ -85,6 +88,7 @@ _LIKE_COALESCED_COLUMN_SQL = (
 )
 
 
+_FTS_RANK_ORDER_BY = "ORDER BY rank"
 _FTS_ORDER_BY = {"newest": "ORDER BY m.timestamp DESC, rank", "oldest": "ORDER BY m.timestamp ASC, rank"}
 
 
@@ -176,16 +180,31 @@ def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_
         """
 
 
+# A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
+# content; a demoted tool result's stub), live or archived by a later compaction. Undo rows and verbatim carried
+# copies have no such twin.
+SUPERSEDED_ORIGINAL_SQL = (
+    "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
+    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+
+
 def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
-    after_ts: Optional[int] = None, before_ts: Optional[int] = None) -> None:
+    after_ts: Optional[int] = None, before_ts: Optional[int] = None,
+    session_ids: Optional[list[str]] = None, compacted_in_session: Optional[str] = None) -> None:
     """Append the visibility/source/role/session-start predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
     rewind/undo rows (active=0, compacted=0) are hidden. ``after_ts``/``before_ts`` bound
-    ``sessions.started_at`` (inclusive / exclusive) inside the query so LIMIT cannot be
-    filled by out-of-window hits."""
-    if not include_inactive:
+    ``sessions.started_at`` (inclusive / exclusive) and ``session_ids`` scopes to those
+    sessions, both inside the query so LIMIT cannot be filled by out-of-scope hits. ``compacted_in_session``
+    keeps only that session's rows that left its live transcript: compaction-archived rows plus
+    superseded originals (``SUPERSEDED_ORIGINAL_SQL``)."""
+    if compacted_in_session is not None:
+        where.append(f"m.session_id = ? AND (m.compacted = 1 OR {SUPERSEDED_ORIGINAL_SQL})")
+        params.append(compacted_in_session)
+    elif not include_inactive:
         where.append("(m.active = 1 OR m.compacted = 1)")
     # display_kind="hidden" rows are model-facing scaffolding the person never saw; a hit would confuse.
     where.append("COALESCE(m.display_kind, '') <> 'hidden'")
@@ -204,6 +223,9 @@ def _search_filter_clauses(
     if before_ts is not None:
         where.append("s.started_at < ?")
         params.append(int(before_ts))
+    if session_ids is not None:
+        where.append(f"m.session_id IN ({','.join('?' for _ in session_ids) or 'NULL'})")
+        params.extend(session_ids)
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -448,22 +470,103 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     return sql, params
 
 
+class _RankProbeIoerr(sqlite3.OperationalError):
+    """A disk I/O error from the rank probe, carrying the corruption error it was diagnosing:
+    ``_read_retrying_ioerr`` replays it as an IOERR, and ``_fts_match_read`` fails closed with the
+    carried error once the retry budget is spent."""
+
+    def __init__(self, ioerr: sqlite3.OperationalError, unattributed: sqlite3.DatabaseError):
+        super().__init__(str(ioerr))
+        self.unattributed = unattributed
+
+
+def _attribute_ranked_corruption(
+    conn: sqlite3.Connection, table: str, match_query: str, order_by_sql: str, exc: sqlite3.DatabaseError,
+) -> sqlite3.DatabaseError:
+    """The error to raise for a failed MATCH read: FTS5 runs ``ORDER BY rank`` in a nested sorter
+    statement whose error SQLite masks to the primary code, so index damage bm25 reports as
+    ``SQLITE_CORRUPT_VTAB`` arrives as bare ``SQLITE_CORRUPT`` and would latch the whole store.
+    For that case only, re-ask the index on the same connection without the sort, which keeps the
+    extended code. A disk I/O error from that probe raises ``_RankProbeIoerr`` for a replay; any other
+    outcome keeps *exc*, so damage the index does not reproduce fails closed."""
+    if order_by_sql != _FTS_RANK_ORDER_BY or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_CORRUPT:
+        return exc
+    try:
+        # bm25() is refused inside an aggregate, so stream the rows.
+        for _ in conn.execute(f"SELECT bm25({table}) FROM {table} WHERE {table} MATCH ?", (match_query,)):
+            pass
+    except sqlite3.OperationalError as probe_exc:
+        if _DISK_IO_ERROR_MARKER in str(probe_exc).lower():
+            raise _RankProbeIoerr(probe_exc, exc) from probe_exc  # _read_retrying_ioerr replays the read
+        logger.debug("%s rank-corruption probe could not run; keeping the original error", table, exc_info=True)
+    except sqlite3.DatabaseError as probe_exc:
+        if is_fts_scoped_corruption_error(probe_exc):
+            logger.warning("%s ranked MATCH reported bare SQLITE_CORRUPT; the index alone reports %s, "
+                           "so this is index damage, not a corrupt state.db", table, probe_exc)
+            return probe_exc
+        logger.debug("%s rank-corruption probe failed another way; keeping the original error", table, exc_info=True)
+    return exc
+
+
+def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, **kwargs) -> list[dict[str, Any]]:
+    """One MATCH read whose corruption error is attributed inside ``_read_retrying_ioerr``'s callback,
+    before the storage-health latch sees it (see ``_attribute_ranked_corruption``). A probe IOERR that
+    outlasts the retry budget is published and raised here as the original, unattributed error."""
+    sql, params = _fts_match_sql(table, match_query, order_by_sql, **kwargs)
+
+    def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        try:
+            return conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            attributed = _attribute_ranked_corruption(conn, table, match_query, order_by_sql, exc)
+            if attributed is exc:
+                raise
+            raise attributed from exc
+
+    if order_by_sql != _FTS_RANK_ORDER_BY:
+        return [dict(row) for row in holder._read_retrying_ioerr(read)]
+    try:
+        # One snapshot for the failed read and its probe: a peer rebuild in between must not hide the damage.
+        return [dict(row) for row in _in_one_read(holder, read)]
+    except _RankProbeIoerr as exc:
+        # The probe's IOERR outlasted the retry budget: the corruption it was diagnosing stays unattributed,
+        # so it fails closed as the read reported it.
+        note_storage_error(holder.db_path, exc.unattributed)
+        raise exc.unattributed from exc
+
+
+def _detach_fts_for_search(holder: StoreHolder, exc: sqlite3.DatabaseError) -> bool:
+    """``_enter_fts_fail_open`` for a search read. A read-only handle cannot write the stale
+    breadcrumb: it stops using the indexes for its own lifetime only. Nothing is persisted, so the
+    damage stays on disk until a writable handle reaches it (a search or a write that hits it detaches
+    the index for repair) or ``optimize-storage`` rebuilds."""
+    if not holder.read_only:
+        return _enter_fts_fail_open(holder, exc)
+    if not holder._fts_enabled or not is_fts_scoped_corruption_error(exc):
+        return False
+    logger.warning("FTS search on a read-only handle hit index damage (%s); this handle answers from canonical "
+                   "rows. A writable handle that hits it detaches the index for repair, or run `hermes sessions optimize-storage`.",
+                   exc)
+    _mark_fts_detached(holder)
+    return True
+
+
 def _match_rows(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, *, fail_open: Optional[str] = None,
                 operational_debug: Optional[str] = None, **kwargs) -> Optional[list[dict[str, Any]]]:
     """Run one MATCH against *table*; ``None`` when the query cannot execute (tokenizer /
-    syntax) so the caller falls back. *fail_open* names the index for the
-    substring-capable routes: a corruption-class ``DatabaseError`` there detaches the
-    derived indexes (``_enter_fts_fail_open``) and answers from canonical rows — a live
+    syntax, or any other ``OperationalError``) and, with *fail_open*, after a corruption-class
+    ``DatabaseError`` detached the derived indexes; the caller decides the fallback. A live
     search never runs the unbounded rebuild. Other ``DatabaseError``s propagate."""
-    sql, params = _fts_match_sql(table, match_query, order_by_sql, **kwargs)
     try:
-        return [dict(row) for row in holder._read_all(sql, params)]
+        return _fts_match_read(holder, table, match_query, order_by_sql, **kwargs)
     except sqlite3.OperationalError:
         if operational_debug:
             logger.debug(operational_debug, exc_info=True)
         return None
     except sqlite3.DatabaseError as exc:
-        if fail_open is None or not _enter_fts_fail_open(holder, exc):
+        if fail_open is None or not _detach_fts_for_search(holder, exc):
             raise
         logger.warning(
             "%s FTS search hit a corruption error (%s); detached FTS and falling back to canonical LIKE.",
@@ -537,8 +640,7 @@ def _refresh_fts_stale_state(holder: StoreHolder) -> None:
     except sqlite3.Error:
         return
     if stale is not None:
-        holder._fts_stale = True
-        holder._fts_enabled = holder._trigram_available = False
+        _mark_fts_detached(holder)
 
 
 def _finalize_search_matches(
@@ -571,35 +673,87 @@ def _finalize_search_matches(
     return matches
 
 
+@contextmanager
+def _search_admission(holder: StoreHolder):
+    """Hold one of the file's search permits around a message search, so long searches leave pooled readers for
+    ordinary reads. No permit is needed by a handle that never borrows a pooled reader (read-only, non-WAL), or by a
+    thread that already holds one: its search reads on that reader, and waiting for a permit while holding it could
+    leave the admitted searches without a reader to run on."""
+    if not holder._wal_active or holder.read_only or getattr(holder._thread_read_conn, "conn", None) is not None:
+        yield
+        return
+    with holder._read_budget.search_permits:
+        yield
+
+
 def search_messages(
     holder: StoreHolder, query: str, source_filter: list[str] | None = None, exclude_sources: list[str] | None = None,
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
-    after_ts: Optional[int] = None, before_ts: Optional[int] = None,
+    after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
+    compacted_in_session: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
     started = time.time()
+    searching_from = None
     rows = None
     try:
-        rows = _search_messages_impl(holder,
-            query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
-            limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
-            after_ts=after_ts, before_ts=before_ts)
+        with _search_admission(holder):
+            searching_from = time.time()
+            rows = _search_messages_impl(holder,
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
+                limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
+                after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
+                compacted_in_session=compacted_in_session)
         return rows
     finally:
-        elapsed_ms = (time.time() - started) * 1000.0
+        # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
+        # query that queued behind long ones is not logged as a slow query.
+        ended = time.time()
+        elapsed_ms = (ended - (searching_from or ended)) * 1000.0
+        waited_ms = ((searching_from or ended) - started) * 1000.0
         if elapsed_ms >= _search_slow_ms():
-            logger.info("slow session search: path=%s elapsed=%.0fms rows=%s query=%r",
-                        _describe_search_path(holder, query), elapsed_ms, len(rows) if rows is not None else "err",
-                        query[: 200])
+            logger.info("slow session search: path=%s elapsed=%.0fms admission_wait=%.0fms rows=%s query=%r",
+                        _describe_search_path(holder, query), elapsed_ms, waited_ms,
+                        len(rows) if rows is not None else "err", query[: 200])
+
+
+def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],
+                           filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]]) -> list[dict[str, Any]]:
+    """Search canonical rows while FTS is detached. Latin retries use this path on the
+    triggering and later requests: exact terms, then any term on a miss. A triggering
+    CJK trigram failure uses the separate any-term fallback in _search_cjk."""
+    matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
+    relaxed = None if matches or _contains_cjk(query) else _or_relaxed_query(query)
+    if relaxed is not None:
+        matches = _search_messages_like_fallback(holder, relaxed, limit=limit, offset=offset, sort=sort, **filters)
+    return _finalize_search_matches(holder, matches, result_fields=result_fields)
+
+
+class _SearchFilters(TypedDict):
+    include_inactive: bool
+    source_filter: list[str] | None
+    exclude_sources: list[str] | None
+    role_filter: list[str] | None
+    after_ts: Optional[int]
+    before_ts: Optional[int]
+    session_ids: Optional[list[str]]
+    compacted_in_session: Optional[str]
+
+
+class _SearchRoute(_SearchFilters):
+    order_by_sql: str
+    limit: int
+    offset: int
 
 
 def _search_messages_impl(
     holder: StoreHolder, query: str, source_filter: list[str] | None = None, exclude_sources: list[str] | None = None,
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
-    after_ts: Optional[int] = None, before_ts: Optional[int] = None,
+    after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
+    compacted_in_session: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -607,16 +761,24 @@ def _search_messages_impl(
     CJK LIKE fallback ignores it). Rewound rows (``active=0, compacted=0``) are excluded
     by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
     ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
-    trigram, LIKE fallback, unindexed-gap supplement)."""
+    trigram, LIKE fallback, unindexed-gap supplement); so does ``session_ids`` (search
+    inside those sessions only)."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
     query = _sanitize_fts5_query(query)
     if not query:
         return []
-    filters = dict(include_inactive=include_inactive, source_filter=source_filter,
-                   exclude_sources=exclude_sources, role_filter=role_filter,
-                   after_ts=after_ts, before_ts=before_ts)
+    filters: _SearchFilters = {
+        "include_inactive": include_inactive,
+        "source_filter": source_filter,
+        "exclude_sources": exclude_sources,
+        "role_filter": role_filter,
+        "after_ts": after_ts,
+        "before_ts": before_ts,
+        "session_ids": session_ids,
+        "compacted_in_session": compacted_in_session,
+    }
     # New oversized tool results index only a bounded prefix; an explicit tool-role search is the
     # opt-in full-body path and scans canonical rows via LIKE.
     if role_filter and "tool" in role_filter:
@@ -624,13 +786,24 @@ def _search_messages_impl(
         return _finalize_search_matches(holder, matches, result_fields=result_fields)
     _refresh_fts_stale_state(holder)
     if holder._fts_stale:
-        matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
-        return _finalize_search_matches(holder, matches, result_fields=result_fields)
+        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
     if not holder._fts_enabled:
         return []
 
-    order_by_sql = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, "ORDER BY rank")
-    route = dict(order_by_sql=order_by_sql, limit=limit, offset=offset, **filters)
+    order_by_sql = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
+    route: _SearchRoute = {
+        "order_by_sql": order_by_sql,
+        "limit": limit,
+        "offset": offset,
+        "include_inactive": include_inactive,
+        "source_filter": source_filter,
+        "exclude_sources": exclude_sources,
+        "role_filter": role_filter,
+        "after_ts": after_ts,
+        "before_ts": before_ts,
+        "session_ids": session_ids,
+        "compacted_in_session": compacted_in_session,
+    }
     # Tool rows and FTS_TRIGRAM_EXCLUDED_SOURCES sessions are excluded from the trigram
     # index (see FTS_TRIGRAM_SQL); an explicit filter for them must scan the base table.
     wants_unindexed_rows = (bool(role_filter) and "tool" in role_filter) or (
@@ -639,9 +812,8 @@ def _search_messages_impl(
     if is_cjk:
         matches = _search_cjk(holder, query, wants_unindexed_rows, route)
     else:
-        sql, params = _fts_match_sql("messages_fts", query, **route)
         try:
-            matches = [dict(row) for row in holder._read_all(sql, params)]
+            matches = _fts_match_read(holder, "messages_fts", query, **route)
         except sqlite3.OperationalError:
             return []  # FTS5 syntax error despite sanitization
         except sqlite3.DatabaseError as exc:
@@ -651,9 +823,9 @@ def _search_messages_impl(
             # MATCH read, the same class the write path handles (#66296). OperationalError (query
             # syntax) is a subclass caught above; this arm is the corruption parent. The existing
             # stale-open/repair paths retain rebuild ownership.
-            if not _enter_fts_fail_open(holder, exc):
+            if not _detach_fts_for_search(holder, exc):
                 raise
-            matches = _search_messages_like_fallback(holder, query, limit=limit, offset=offset, sort=sort, **filters)
+            return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
 
     # Deferred-rebuild supplement: while the backfill is pending the FTS indexes miss
     # the (progress, high_water] gap; top up with a bounded LIKE scan so old messages
@@ -673,7 +845,7 @@ def _search_messages_impl(
     if not matches and not is_cjk and not (bool(role_filter) and "tool" in role_filter):
         fb_query = _quote_fts_tokens(query.strip('"').strip())
         if holder._trigram_available and _trigram_eligible_tokens(query):
-            matches = _match_rows(holder, "messages_fts_trigram", fb_query, **route) or matches
+            matches = _match_rows(holder, "messages_fts_trigram", fb_query, fail_open="Trigram", **route) or matches
 
     # OR-relaxed retry: the implicit AND between terms means a paraphrased multi-word query
     # misses a stored sentence that lacks even ONE word ("when does Sarah like her standup
@@ -689,10 +861,13 @@ def _search_messages_impl(
             matches = _match_rows(holder, "messages_fts", relaxed, fail_open="OR-relaxed",
                                        operational_debug="OR-relaxed FTS retry failed; keeping empty result",
                                        **route) or matches
+    if not matches and holder._fts_stale:
+        # A retry detached the indexes: answer as every later request on this store will.
+        return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
 
 
-def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: dict[str, Any]) -> list[dict[str, Any]]:
+def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute) -> list[dict[str, Any]]:
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
     excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
@@ -706,9 +881,18 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
     like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
     like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
-    filters = {k: route[k] for k in ("include_inactive", "source_filter", "exclude_sources", "role_filter",
-                                     "after_ts", "before_ts")}
-    _search_filter_clauses(like_where, like_params, **filters)
+    _search_filter_clauses(
+        like_where,
+        like_params,
+        include_inactive=route["include_inactive"],
+        source_filter=route["source_filter"],
+        exclude_sources=route["exclude_sources"],
+        role_filter=route["role_filter"],
+        after_ts=route["after_ts"],
+        before_ts=route["before_ts"],
+        session_ids=route["session_ids"],
+        compacted_in_session=route["compacted_in_session"],
+    )
     # instr() for the snippet uses the first search token.
     return _like_rows(holder, like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],
                            order_by="ORDER BY m.timestamp DESC", limit_sql="LIMIT ? OFFSET ?")
@@ -783,15 +967,14 @@ def rebuild_fts(holder: StoreHolder) -> int:
             return 0
         with holder._lock:
             holder._raise_if_db_replaced()
-            if holder._conn is None:
-                holder._reopen_after_close_locked(context="write")
+            conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
             for tbl in _present_fts_tables(holder):
                 try:
-                    holder._conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
-                    holder._conn.commit()
+                    conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
+                    conn.commit()
                     rebuilt += 1
                 except sqlite3.DatabaseError as exc:  # SQLITE_CORRUPT is not an OperationalError (#133375)
-                    holder._conn.rollback()
+                    conn.rollback()
                     if is_malformed_db_error(exc):
                         logger.error(
                             "FTS rebuild failed with a corruption-class error for %s: %s; "

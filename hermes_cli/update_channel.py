@@ -49,53 +49,138 @@ CHANNEL_STABLE = "stable"
 CHANNEL_CANARY = "canary"
 
 
-# A canary source identity: the exact stable version plus a full UTC build
-# timestamp in SemVer build metadata. Build metadata is precedence-invisible,
-# so channel movement comes only from the R2 head, never version comparison.
-# THIS is the single authority; producers and consumers import it rather than
-# re-typing the shape.
-_CANARY_TAG_RE = re.compile(
-    r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-    r"\+canary\.20\d{6}T\d{6}Z$"
-)
+# A canary tag: the build kind as a prefix, then a full UTC build timestamp, then the exact stable
+# version it builds on -- ``canary.<YYYYMMDDTHHMMSSZ>-v<stable>``, the same claim shape as a stable
+# release's ``rc.N-v<stable>``. It never matches ``v*``, so nothing that lists release tags mistakes
+# it for one. The canary's *version* (what the app, the Termux package and the feeds report) stays
+# SemVer: ``<stable>+canary.<stamp>`` (release_version). THIS is the single authority; producers and
+# consumers import it rather than re-typing the shape.
+_VERSION_CORE = r"(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
+_CANARY_TAG_RE = re.compile(rf"^canary\.(?P<stamp>20\d{{6}}T\d{{6}}Z)-v(?P<core>{_VERSION_CORE})$")
+# A commit build's claim tag: the same shape with the ``commit`` kind --
+# ``commit.<YYYYMMDDTHHMMSSZ>-v<pyproject version at the commit>``. The tag points at the built
+# commit (any pushed commit, not only main's), and its version is ``<core>+commit.<stamp>``. Commit
+# builds publish to no channel, feed or release and their installs refuse updates (install stamp
+# ``source: commit-build``).
+_COMMIT_TAG_RE = re.compile(rf"^commit\.(?P<stamp>20\d{{6}}T\d{{6}}Z)-v(?P<core>{_VERSION_CORE})$")
+# Every prefix-kind claim tag that is its own release identity: kind, stamp, core.
+_KIND_TAG_RE = re.compile(rf"^(?P<kind>canary|commit)\.(?P<stamp>20\d{{6}}T\d{{6}}Z)-v(?P<core>{_VERSION_CORE})$")
 
 # A stable release tag: v<major>.<minor>.<patch>, no suffix. The major is
 # capped at three digits so the historical CalVer tags (v2026.7.20) can never
 # pass as SemVer and reach a stable feed, Docker publish, or the source
 # updater. THIS is the single authority for the stable shape; every stable
 # selector imports it rather than re-typing the rule.
-STABLE_TAG_RE = re.compile(r"^v(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
+STABLE_TAG_RE = re.compile(rf"^v{_VERSION_CORE}$")
+
+
+# The retired canary shape, ``v<stable>+canary.<stamp>``. Nothing produces it; release tooling reads
+# it only in records published before the prefix shape (a channel head's previous manifest, a live
+# macOS feed), so the first prefix-shaped canary can order itself after them and replace them.
+_LEGACY_CANARY_TAG_RE = re.compile(rf"^v(?P<core>{_VERSION_CORE})\+canary\.(?P<stamp>20\d{{6}}T\d{{6}}Z)$")
+
+
+def published_canary_timestamp(tag: Any) -> str | None:
+    """The build stamp of a published canary tag of either shape (ordering against old records)."""
+    if not isinstance(tag, str):
+        return None
+    match = _CANARY_TAG_RE.fullmatch(tag.strip()) or _LEGACY_CANARY_TAG_RE.fullmatch(tag.strip())
+    return match["stamp"] if match else None
+
+
+def published_release_version(tag: Any) -> str | None:
+    """release_version, also reading the retired canary shape of already-published records."""
+    version = release_version(tag)
+    if version is None and isinstance(tag, str) and _LEGACY_CANARY_TAG_RE.fullmatch(tag.strip()):
+        version = tag.strip()[1:]
+    return version
 
 
 def is_canary_tag(tag: Any) -> bool:
-    """True for a canonical canary source identity."""
+    """True for a canonical canary tag (``canary.<stamp>-vX.Y.Z``)."""
     if not isinstance(tag, str):
         return False
-    value = tag.strip()
-    return bool(_CANARY_TAG_RE.fullmatch(value))
+    return bool(_CANARY_TAG_RE.fullmatch(tag.strip()))
 
 
 def canary_timestamp(tag: Any) -> str | None:
-    """Return the UTC receipt stamp from a canonical canary tag."""
-    if not is_canary_tag(tag):
+    """Return the UTC build stamp from a canonical canary tag."""
+    match = _CANARY_TAG_RE.fullmatch(tag.strip()) if isinstance(tag, str) else None
+    return match["stamp"] if match else None
+
+
+def is_commit_tag(tag: Any) -> bool:
+    """True for a canonical commit build claim tag (``commit.<stamp>-vX.Y.Z``)."""
+    if not isinstance(tag, str):
+        return False
+    return bool(_COMMIT_TAG_RE.fullmatch(tag.strip()))
+
+
+def commit_timestamp(tag: Any) -> str | None:
+    """Return the UTC claim stamp from a canonical commit build tag."""
+    match = _COMMIT_TAG_RE.fullmatch(tag.strip()) if isinstance(tag, str) else None
+    return match["stamp"] if match else None
+
+
+def tag_kind(tag: Any) -> str | None:
+    """``stable``, ``canary`` or ``commit`` for a release identity tag, else None."""
+    if not isinstance(tag, str):
         return None
-    return tag.strip().split("+canary.", 1)[1]
+    value = tag.strip()
+    if STABLE_TAG_RE.fullmatch(value):
+        return "stable"
+    match = _KIND_TAG_RE.fullmatch(value)
+    return match["kind"] if match else None
+
+
+def tag_core(tag: Any) -> str | None:
+    """The ``X.Y.Z`` a stable, canary or commit tag builds on, else None."""
+    if not isinstance(tag, str):
+        return None
+    value = tag.strip()
+    if STABLE_TAG_RE.fullmatch(value):
+        return value[1:]
+    match = _KIND_TAG_RE.fullmatch(value)
+    return match["core"] if match else None
+
+
+def release_version(tag: Any) -> str | None:
+    """The version a release identity tag carries: ``X.Y.Z`` (stable), ``X.Y.Z+canary.<stamp>``
+    or ``X.Y.Z+commit.<stamp>``.
+
+    Never derive it by stripping a leading ``v``: canary and commit tags start with their kind.
+    """
+    if not isinstance(tag, str):
+        return None
+    value = tag.strip()
+    if STABLE_TAG_RE.fullmatch(value):
+        return value[1:]
+    match = _KIND_TAG_RE.fullmatch(value)
+    return f"{match['core']}+{match['kind']}.{match['stamp']}" if match else None
 
 
 def canary_tag_for_date(version: str, date_utc: str) -> str:
-    """Return ``v<stable>+canary.<full UTC timestamp>``.
+    """Return ``canary.<full UTC timestamp>-v<stable>``.
 
-    The stable core is unchanged. The suffix is build metadata, so the source
-    identity compares equal to the stable and only the R2 channel head moves a
-    canary subscriber.
+    The stable core is unchanged; the version it publishes carries the stamp only as SemVer build
+    metadata, so only the R2 channel head moves a canary subscriber.
     """
     core = version.removeprefix("v")
     if not STABLE_TAG_RE.fullmatch("v" + core):
         raise ValueError(f"invalid stable version for canary: {version!r}")
     if not re.fullmatch(r"20\d{6}T\d{6}Z", date_utc):
         raise ValueError(f"invalid canary UTC timestamp: {date_utc!r}")
-    return f"v{core}+canary.{date_utc}"
+    return f"canary.{date_utc}-v{core}"
 
+
+def commit_tag_for_date(version: str, date_utc: str) -> str:
+    """Return ``commit.<full UTC timestamp>-v<version>`` for a commit build claim."""
+    core = version.removeprefix("v")
+    if not STABLE_TAG_RE.fullmatch("v" + core):
+        raise ValueError(f"invalid version for a commit build: {version!r}")
+    if not re.fullmatch(r"20\d{6}T\d{6}Z", date_utc):
+        raise ValueError(f"invalid commit build UTC timestamp: {date_utc!r}")
+    return f"commit.{date_utc}-v{core}"
 
 
 def install_id(project_root: Optional[Path] = None) -> str:
@@ -106,6 +191,26 @@ def install_id(project_root: Optional[Path] = None) -> str:
     if project_root is None:
         project_root = install_root()
     return install_key(Path(project_root))
+
+
+def channel_config_path(home: Optional[Path] = None) -> Path:
+    """Root ``config.yaml`` owning ``update.installs`` records for *home*'s Hermes root.
+
+    Always forwards an explicit *home* into ``get_default_hermes_root`` so task-local
+    ``_hermes_home_override`` scopes (multiplex gateway / REST) and isolated custom
+    ``<root>/profiles/<name>`` trees resolve to their own root instead of ``os.environ``.
+    """
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    effective = Path(home) if home is not None else get_hermes_home()
+    return get_default_hermes_root(home=effective) / "config.yaml"
+
+
+def read_channel_config(home: Optional[Path] = None) -> dict:
+    """Read the root ``config.yaml`` owning per-install update channels (fail-closed)."""
+    from hermes_cli.config import require_readable_config_before_write
+
+    return require_readable_config_before_write(channel_config_path(home))
 
 
 def _read_stamp(root: Path) -> dict:
@@ -218,7 +323,7 @@ def set_install_channel(
     channel: str,
     project_root: Optional[Path] = None,
 ) -> str:
-    """Persist ``channel`` for THIS install in config.yaml. Returns the id.
+    """Persist ``channel`` for THIS install in root config.yaml. Returns the id.
 
     Refuses when the update source belongs to the OS or package owner,
     including Microsoft Store, rather than this configuration.
@@ -298,14 +403,12 @@ def adopt_retired_channel(request: dict) -> bool:
     return _write_channel_record(
         install_id(Path(request["source"])), request["source"],
         validate_name(retirement["destination"]),
-        expected=retirement["original"], config_path=Path(request["home"]) / "config.yaml")
+        expected=retirement["original"], config_path=channel_config_path(Path(request["home"])))
 
 
 def _write_channel_record(sha16: str, path: str, channel: str, *,
                           expected: dict | None = None, config_path: Path | None = None) -> bool:
-    from hermes_cli.config import get_config_path
-
-    config_path = config_path if config_path is not None else get_config_path()
+    config_path = config_path if config_path is not None else channel_config_path()
     with _channel_write_lock(config_path):
         return _write_channel_record_locked(sha16, path, channel, expected, config_path)
 
@@ -352,7 +455,7 @@ def stale_channel_records(config: Optional[dict]) -> list[tuple[str, dict, str]]
       new record claimed it; this one is a leftover).
     * ``"missing"``  — nothing at the recorded path: offer GC (keep-on-doubt).
     * ``"unclaimed"`` — the sha16 matches no live install record
-      (``installs/<sha16>/install.json``): offer GC.
+      (``installs/<sha16>/facts.json``): offer GC.
     """
     stale: list[tuple[str, dict, str]] = []
     for sha16, record in _install_records(config).items():
@@ -373,10 +476,10 @@ def stale_channel_records(config: Optional[dict]) -> list[tuple[str, dict, str]]
                 continue
 
         # Cross-check against the live install-state records: a channel
-        # record whose sha16 has no installs/<sha16>/install.json was
+        # record whose sha16 has no installs/<sha16>/facts.json was
         # either hand-written or its install never booted post-record.
         try:
-            if not (installs_root() / sha16 / "install.json").is_file():
+            if not (installs_root() / sha16 / "facts.json").is_file():
                 stale.append((sha16, record, "unclaimed"))
         except Exception as exc:
             logger.debug("installs root unavailable: %s", exc)

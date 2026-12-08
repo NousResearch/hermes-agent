@@ -299,5 +299,5 @@ GitHub allows 5,000 API requests/hour for authenticated users. Each PR review us
 - **[Webhook-Based PR Reviews](./webhook-github-pr-review.md)** — get instant reviews when PRs are opened (requires a public endpoint)
 - **[Daily Briefing Bot](./daily-briefing-bot.md)** — combine PR reviews with your morning news digest
 - **[Build a Plugin](../developer-guide/plugins/index.md)** — wrap the review logic into a shareable plugin
-- **[Profiles](../user-guide/profiles.md)** — run a dedicated reviewer profile with its own memory and config
+- **[Agents](../user-guide/profiles.md)** — run a dedicated reviewer agent with its own memory and config
 - **[Fallback Providers](../user-guide/features/fallback-providers.md)** — ensure reviews run even when one provider is down

@@ -86,10 +86,10 @@ Off-turn paths bind the same way: `session_lifecycle.py::_finalize_session` / `_
 enter `_session_profile_runtime_scope(session)` around `on_session_end`, the memory commit and
 `agent.close()` (their callers are unscoped reapers, Timers, atexit and pool threads); background
 threads start via `agent.memory_provider.spawn_context_thread`, never bare `threading.Thread`;
-children act for the served profile through `tools/environments/local.py::served_profile_child_env`
-(`hermes -p X` workers, `key_cmd` helpers, browser drivers), never `dict(os.environ)`. Grep for
-unscoped handlers before adding one: `rg -n "^(async )?def " tui_gateway/methods_*.py | rg -v
-_profile_scoped`. Probe with two on-disk homes and a `.env` name present only in the secondary:
+children act for the served profile through `terminal_backends/local.py::served_profile_child_env`
+(`hermes -p X` workers, `key_cmd` helpers, browser drivers), never `dict(os.environ)`. Find
+unscoped handlers before adding one: `search_files` for `^(async )?def ` with
+`file_glob="methods_*.py"` in `tui_gateway/`, `context=1`, and check each for `_profile_scoped`. Probe with two on-disk homes and a `.env` name present only in the secondary:
 call the method for that session and assert the secondary's value resolves and the launch
 profile's does not, and that `os.environ` is unchanged afterwards.
 
@@ -186,7 +186,10 @@ run through the messaging gateway's own dispatch (`gateway/run_inbound_hooks.py`
 access policy, 30 s sanitized-env exec with redacted output, plugin session env).
 All other commands return `unsupported_command`, including bundles, runtime/config
 mutation, approval/secret slash shortcuts, and lifecycle commands. Use the existing generation-bound control RPCs where
-available. Catalog presence alone does not imply execution support. No legacy
+available. Catalog presence alone does not imply execution support: each registry command's catalog
+meta carries `slash_exec` (this owner's `command_verdict` for the bare command), and Ink offers a
+registry command in completion and `/help` only when it handles it itself or `slash_exec` is true
+(`ui-tui/src/app/slashOffer.ts`). No legacy
 fallback is installed on the canonical transport.
 
 ## Canonical native projections

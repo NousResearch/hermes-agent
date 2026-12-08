@@ -998,6 +998,80 @@ def test_reassign_endpoint_switches_profile(client):
 # Diagnostics endpoint (/api/plugins/kanban/diagnostics)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("analyze", [False, True])
+def test_board_read_cost_does_not_grow_with_heartbeat_history(client, monkeypatch, analyze):
+    api = sys.modules["hermes_dashboard_plugin_kanban_test"]
+    with contextlib.closing(kbc.connect()) as conn:
+        task = kb.create_task(conn, title="Completed card")
+        kb.complete_task(conn, task, summary="Finished follow-up t_ffff00001234")
+
+    instructions = 0
+    open_board = api._board_conn
+
+    def count_steps():
+        nonlocal instructions
+        instructions += 100
+        return 0
+
+    @contextlib.contextmanager
+    def measured_board(board):
+        with open_board(board) as (slug, conn):
+            conn.set_progress_handler(count_steps, 100)
+            try:
+                yield slug, conn
+            finally:
+                conn.set_progress_handler(None, 0)
+
+    monkeypatch.setattr(api, "_board_conn", measured_board)
+
+    def read_card():
+        nonlocal instructions
+        instructions = 0
+        data = client.get("/api/plugins/kanban/board").json()
+        done = next(col for col in data["columns"] if col["name"] == "done")
+        assert done["tasks"][0]["diagnostics"][0]["data"]["phantom_refs"] == ["t_ffff00001234"]
+        return data["latest_event_id"], instructions
+
+    tail_before, steps_before = read_card()
+    with contextlib.closing(kbc.connect()) as conn:
+        with kb.write_txn(conn):
+            conn.executemany(
+                "INSERT INTO task_events(task_id, kind, created_at) VALUES (?, 'heartbeat', 1)",
+                [(task,)] * 5000,
+            )
+        if analyze:
+            conn.execute("ANALYZE")
+
+    tail_after, steps_after = read_card()
+    assert tail_after == tail_before + 5000
+    # Count SQLite VM work, independent of the machine's speed. Even one
+    # instruction per historical heartbeat would exceed this margin.
+    assert steps_after <= steps_before + 1000, (steps_before, steps_after)
+
+
+def test_board_clears_only_warnings_that_arrived_before_an_edit(client):
+    old_phantom = "t_aaaa00000001"
+    new_phantom = "t_bbbb00000002"
+    with contextlib.closing(kbc.connect()) as conn:
+        task_id = kb.create_task(conn, title="Check completion references")
+        # IDs follow insertion order even when the clock moves backwards.
+        with kb.write_txn(conn):
+            conn.executemany(
+                "INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+                [
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [old_phantom]}), 300),
+                    (task_id, "edited", None, 200),
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [new_phantom]}), 100),
+                ],
+            )
+
+    response = client.get("/api/plugins/kanban/board")
+    assert response.status_code == 200
+    card = next(card for col in response.json()["columns"] for card in col["tasks"] if card["id"] == task_id)
+    warnings = [d["data"]["phantom_ids"] for d in card["diagnostics"] if d["kind"] == "hallucinated_cards"]
+    assert warnings == [[new_phantom]]
+
+
 def test_diagnostics_endpoint_surfaces_blocked_hallucination(client):
     conn = kbc.connect()
     try:

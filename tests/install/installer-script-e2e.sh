@@ -100,7 +100,15 @@ SERVE_REPO="$WORK_ROOT/serve.git"
 
 step() { printf '\n=== %s ===\n' "$*"; }
 ok()   { printf '  OK %s\n' "$*"; }
-fail() { printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2; exit 1; }
+fail() {
+  # An in-app update's build error is only in the handoff log; owed-build.py prints its end
+  # when the update owes the build, and nothing otherwise (see its docstring).
+  # Only the sandbox home this driver selects: a fail() before that must not read the caller's.
+  [ "${HERMES_HOME:-}" != "${WORK_ROOT:-}/home/.hermes" ] \
+    || python3 -B "$REPO_ROOT/tests/install/e2e-assets/owed-build.py" "$HERMES_HOME" >&2 || true
+  printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2
+  exit 1
+}
 # shellcheck source=../e2e-assets/ts-prefix.sh
 source "$(dirname "$0")/e2e-assets/ts-prefix.sh" 2>/dev/null || ts_prefix() { cat; }
 # shellcheck source=../e2e-assets/preserve-plugins.sh

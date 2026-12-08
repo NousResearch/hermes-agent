@@ -50,7 +50,9 @@ class Store:
     @property
     def db_path(self) -> Path:
         from persistence_assembly import profile_scope, store_location
-        return store_location(profile_scope(home=self.home))
+        loc = store_location(profile_scope(home=self.home))
+        assert loc is not None
+        return loc
 
 
 @dataclass
@@ -107,11 +109,23 @@ class _EmptyStore:
     def list_gateway_routing_rows(self):
         return []
 
+    def stale_legacy_receipt_ids(self, profile):
+        return []
+
     def key_profiles_for_chat(self, platform, chat_id):
         return set()
 
 
 _EMPTY_STORE = _EmptyStore()
+
+
+def _rekey_stale_receipt(db, sid: str, profile: str) -> dict[str, int]:
+    """Align one stale receipt. ``rekey_legacy_main_sessions`` counts only session rows it renamed
+    (none here: the row moved already); its transaction rewrites every ``agent:main:`` route in
+    *sid*'s receipts, and ``--apply`` runs with no gateway owning the store, so the planned stale
+    receipt is the one rewritten."""
+    db.rekey_legacy_main_sessions([sid], profile)
+    return {"receipts_rekeyed": 1}
 
 
 # ── enumeration ───────────────────────────────────────────────────────────────
@@ -160,6 +174,11 @@ class RepairPlan:
         self.routing_store = next((s for s in stores if s.routing), None)
         self.legacy_main = legacy_main
         self.multiplexes = _gateway_multiplexes(self.routing_store.home) if self.routing_store else False
+        from hermes_cli.profiles import profile_is_standalone
+        # A profile that still opts out of the host multiplexer is an island: its agent:main rows
+        # and routing index are its own live gateway's state, never strays for this command.
+        self.standalone_profiles = {
+            s.profile: s.profile != "default" and profile_is_standalone(s.home) for s in stores}
         self.findings: list[Finding] = []
         self._moves: dict[tuple[Path, Path], _MoveBatch] = {}
 
@@ -197,9 +216,14 @@ class RepairPlan:
                     f"{store.profile} store", reason=held[row["id"]]))
                 continue
             self._plan_foreign_row(store, row, moving)
+        self._plan_stale_receipts(db, store)
         for row in crossed["mislabelled"]:
             if row["id"] in moving:
                 continue  # the move stamps the right label
+            if store.profile != "default" and row["session_key"].startswith("agent:main:"):
+                # The named profile may own this standalone gateway's legacy chat.
+                # Never relabel it to default without an explicit legacy-main decision.
+                continue
             self._add(Finding(
                 "mislabelled", store.profile, row["id"],
                 f"profile_name={row['profile_name']!r} but key {row['session_key']!r} belongs to "
@@ -218,6 +242,8 @@ class RepairPlan:
     def _would_move(self, store: Store, row: dict[str, Any]) -> bool:
         """Mirror of :meth:`_plan_foreign_row`: does the plan copy this row to another store?"""
         if row["key_profile"] == "default" and store.profile != "default":
+            if self.standalone_profiles.get(store.profile, False):
+                return False
             return self.legacy_main == "move" and self.routing_store is not None
         return row["key_profile"] in self.claimed
 
@@ -238,7 +264,24 @@ class RepairPlan:
             "wrong_store", store.profile, sid, detail, action=f"move to the {key_profile} store",
             _fix=self._move_batch(store, self.by_profile[key_profile]).fix_for(sid)))
 
+    def _plan_stale_receipts(self, db, store: Store) -> None:
+        """Receipts an older ``--legacy-main rekey`` left on ``agent:main:`` while their row moved
+        on: the row already says whose chat it is, so aligning the receipt is not a choice. Resume
+        reads past them, but every write (reset, compression) rereads the stored receipt."""
+        if store.profile == "default" or self.standalone_profiles.get(store.profile, False):
+            return
+        for sid in db.stale_legacy_receipt_ids(store.profile):
+            self._add(Finding(
+                "stale_receipt", store.profile, sid,
+                f"session row is on agent:{store.profile}: but its receipt still routes agent:main:",
+                action=f"rekey the receipt to agent:{store.profile}:",
+                _fix=lambda s, st=store, i=sid: _rekey_stale_receipt(s.db(st), i, st.profile)))
+
     def _plan_legacy_main_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
+        if self.standalone_profiles.get(store.profile, False):
+            # The store belongs to a profile that still runs its own gateway: agent:main is the
+            # namespace its own standalone launcher minted, not a default-profile leak.
+            return
         sid = row["id"]
         detail = (f"legacy default-namespace key {row['session_key']!r} ({row['message_count']} messages) "
                   f"in the {store.profile} store")
@@ -271,6 +314,8 @@ class RepairPlan:
 
     def _scan_routing(self, session: _Session, store: Store) -> None:
         from persistence.core.keys import session_key_profile
+        if self.standalone_profiles.get(store.profile, False):
+            return  # an opted-out profile owns its routing index; never move or delete its rows
         rows = session.db(store).list_gateway_routing_rows()
         for row in rows:
             key_profile = session_key_profile(row["session_key"])
@@ -286,6 +331,10 @@ class RepairPlan:
                         _fix=lambda s, st=store, r=row: {
                             "routing_deleted": s.db(st).delete_gateway_routing_rows([(r["scope"], r["session_key"])])}))
                 continue
+            if not row["scope"] and not (key_profile == "default" and self.legacy_main == "move"):
+                # Un-scoped local/API routes live in the owning profile's store: a rekey keeps a
+                # legacy route here, but a legacy-main move hands its session (and route) to default.
+                continue
             if key_profile == store.profile and not self.multiplexes:
                 continue  # a standalone gateway's own index lives in its own store
             routing_store = self.routing_store
@@ -299,9 +348,23 @@ class RepairPlan:
 
     def _move_routing_row(self, session: _Session, store: Store, routing_store: Store,
                           row: dict[str, Any]) -> dict[str, int]:
+        """Move the row as it exists at apply time, not as the scan saw it.
+
+        A legacy-main rekey in the same run has already renamed the key inside the source store;
+        re-reading lets one pass finish both repairs instead of re-adopting the old key into the
+        routing index and leaving the renamed row behind for a second run.
+        """
+        from session_rules.route_entries import _session_key_namespace
+        candidates = [row["session_key"]]
+        if candidates[0].startswith("agent:main:"):
+            candidates.append(_session_key_namespace(store.profile) + candidates[0][len("agent:main"):])
+        source = session.db(store)
+        current = source.gateway_routing_row(row["scope"], candidates)
+        if current is None:
+            return {}
         adopted = session.db(routing_store).insert_gateway_routing_rows_if_absent(
-            [(row["scope"], row["session_key"], row["entry_json"], row["updated_at"])])
-        deleted = session.db(store).delete_gateway_routing_rows([(row["scope"], row["session_key"])])
+            [(current["scope"], current["session_key"], current["entry_json"], current["updated_at"])])
+        deleted = source.delete_gateway_routing_rows([(current["scope"], current["session_key"])])
         return {"routing_adopted": adopted, "routing_deleted": deleted}
 
     def _scan_voice_modes(self, session: _Session, store: Store) -> None:

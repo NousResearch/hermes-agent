@@ -2580,12 +2580,11 @@ class TestImportHonorsHermesHomeOverride:
 
         zip_path = self._make_backup_zip(tmp_path)
 
-        import argparse
+        from hermes_cli import backup as backup_mod
 
-        from hermes_cli.backup import run_import
-
-        args = argparse.Namespace(zipfile=str(zip_path), force=True)
-        run_import(args)
+        # Pinned where run_import looks it up (bound by name at import), as the siblings do.
+        monkeypatch.setattr(backup_mod, "_get_platform_default_hermes_home", lambda: root)
+        backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True))
 
         assert (profile / "config.yaml").read_text() == (
             "model:\n  provider: anthropic\n"

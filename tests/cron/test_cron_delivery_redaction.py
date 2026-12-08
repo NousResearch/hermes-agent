@@ -66,8 +66,8 @@ def _deliver_bot_chat(job: dict, content: str) -> str:
 
     # The canonical lane admits the turn to the target profile's live Bot Chat owner; the
     # admission record is the outward seam (no local CLI child is ever spawned).
-    with patch("tools.bot_live_delivery.find_canonical_live_owner", return_value={"session_id": "bot"}), \
-            patch("tools.bot_live_delivery.deliver_to_live_owner", side_effect=_fake_deliver):
+    with patch("bots.live_delivery.find_canonical_live_owner", return_value={"session_id": "bot"}), \
+            patch("bots.live_delivery.deliver_to_live_owner", side_effect=_fake_deliver):
         err = _deliver_to_bot_chat(dict(job, execution_id="r1"), content, "")
     assert err is None, err
     return captured["message"]

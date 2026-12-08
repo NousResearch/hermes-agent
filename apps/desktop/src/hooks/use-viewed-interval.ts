@@ -10,7 +10,7 @@ import { useEffect, useRef } from 'react'
 export function useViewedInterval(callback: () => void, intervalMs: number, enabled = true): void {
   const callbackRef = useRef(callback)
 
-  // eslint-disable-next-line no-restricted-syntax -- latest-callback ref avoids restarting the interval each render
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- latest-callback ref avoids restarting the interval each render
   useEffect(() => {
     callbackRef.current = callback
   }, [callback])

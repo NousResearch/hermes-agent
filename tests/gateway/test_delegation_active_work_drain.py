@@ -1,6 +1,6 @@
 """Regression: the gateway graceful-shutdown drain was structurally blind to in-flight
 background subagents (``delegate_task(background=true)``). They run as daemon threads in the
-owning process, tracked by ``tools.async_delegation`` and therefore outside
+owning process, tracked by ``agent.subagents.background`` and therefore outside
 ``GatewayRunner._running_agents`` -- the dict every other active-work check reads. A graceful
 restart (an upgrade) could report ``active_at_start=0`` and exit, killing a near-finished
 subagent mid-write; the next boot's ``recover_abandoned_delegations`` then delivers only
@@ -22,7 +22,7 @@ from tests.gateway.restart_test_helpers import make_restart_runner
 
 
 def _reset_async_delegation_records():
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
     with ad._records_lock:
         ad._records.clear()
 
@@ -39,7 +39,7 @@ class TestDrainWaitsForBackgroundDelegations:
     async def test_drain_waits_for_in_flight_delegation(self, monkeypatch):
         """A delegation-only workload must make the drain wait (not report idle and return
         instantly) -- the exact repro from the upgrade-killed-subagent incident."""
-        import tools.async_delegation as ad
+        import agent.subagents.background as ad
 
         from tests.waiting import async_wait_until
 
@@ -65,7 +65,7 @@ class TestDrainWaitsForBackgroundDelegations:
         )
 
     def test_active_work_count_includes_delegations(self, monkeypatch):
-        import tools.async_delegation as ad
+        import agent.subagents.background as ad
 
         runner, _ = make_restart_runner()
         monkeypatch.setattr(ad, "active_count", lambda: 0)
@@ -76,7 +76,7 @@ class TestDrainWaitsForBackgroundDelegations:
         )
 
     def test_drain_work_counts_exposes_delegation_slot(self, monkeypatch):
-        import tools.async_delegation as ad
+        import agent.subagents.background as ad
 
         runner, _ = make_restart_runner()
         monkeypatch.setattr(ad, "active_count", lambda: 2)
@@ -91,14 +91,14 @@ class TestManagedWorkerDelegationDrain:
 
     def test_drain_returns_zero_when_idle(self, monkeypatch):
         import agent.managed_worker as mw
-        import tools.async_delegation as ad
+        import agent.subagents.background as ad
 
         monkeypatch.setattr(ad, "active_count", lambda: 0)
         assert mw._drain_background_delegations(5.0) == 0
 
     def test_drain_zero_budget_returns_remaining(self, monkeypatch):
         import agent.managed_worker as mw
-        import tools.async_delegation as ad
+        import agent.subagents.background as ad
 
         monkeypatch.setattr(ad, "active_count", lambda: 2)
         # budget 0 -> the first liveness check already past the deadline -> returns the count.

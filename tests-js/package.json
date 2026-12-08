@@ -6,11 +6,11 @@
   },
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ../scripts/build/run-tsrs.mjs --noEmit -p tsconfig.json",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "lint": "oxlint --deny-warnings .",
+    "lint:fix": "oxlint --fix .",
     "fix": "pnpm run lint:fix"
   },
   "devDependencies": {
@@ -29,7 +29,7 @@
     "vitest": "4.1.12"
   },
   "dependencies": {
-    "@playwright/test": "1.64.0",
+    "@playwright/test": "1.65.0",
     "zod": "4.6.7"
   }
 }

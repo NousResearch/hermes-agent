@@ -11,6 +11,8 @@ import { $routeTiles, closeRouteTile, openRouteTile } from './route-tiles'
 
 const PAGE = '/connections'
 const PAGE_PANE = `route-tile:${PAGE}`
+const OTHER = '/agents'
+const OTHER_PANE = `route-tile:${OTHER}`
 const disposers: (() => void)[] = []
 
 beforeEach(() => {
@@ -18,7 +20,8 @@ beforeEach(() => {
 
   for (const [id, data] of [
     ['workspace', { placement: 'main', uncloseable: true }],
-    [PAGE_PANE, { minWidth: '22rem' }]
+    [PAGE_PANE, { minWidth: '22rem' }],
+    [OTHER_PANE, { minWidth: '22rem' }]
   ] as const) {
     disposers.push(
       registry.register({
@@ -38,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closeRouteTile(PAGE)
+  closeRouteTile(OTHER)
   disposers.splice(0).forEach(dispose => dispose())
 })
 
@@ -68,5 +72,34 @@ describe('openRouteTile on an open page', () => {
     openRouteTile(PAGE, 'left')
 
     expect(rowOrder()).toEqual([PAGE_PANE, 'workspace'])
+  })
+})
+
+// One page per side of the chat: a second page asked for an occupied side replaces it.
+describe('openRouteTile on a side another page holds', () => {
+  it('closes the page on that side and opens the new one in its place', () => {
+    openRouteTile(OTHER, 'left')
+
+    expect($routeTiles.get()).toEqual([{ dir: 'left', path: OTHER }])
+  })
+
+  it('moving an open page onto an occupied side closes the occupant, read from the live tree', () => {
+    // The page's hint says left, but it was dragged right of the chat.
+    $routeTiles.set([
+      { dir: 'left', path: PAGE },
+      { dir: 'left', path: OTHER }
+    ])
+    $layoutTree.set(
+      split('row', [
+        group([OTHER_PANE], { id: 'grp-other' }),
+        group(['workspace'], { id: 'grp-main' }),
+        group([PAGE_PANE], { id: 'grp-page' })
+      ])
+    )
+
+    openRouteTile(PAGE, 'left')
+
+    expect($routeTiles.get()).toEqual([{ dir: 'left', path: PAGE }])
+    expect(rowOrder().indexOf(PAGE_PANE)).toBeLessThan(rowOrder().indexOf('workspace'))
   })
 })

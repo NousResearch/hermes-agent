@@ -1,0 +1,19 @@
+name: agentstatus-mycapnos-5
+title: "Nicotine-Free Vape Alternative | Flavored Air | CAPNOS 3"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 579c610ca8a3774970d3900f6f34c6ea28cbec16
+subdir: plugins/mycapnos-5
+version: "1.0.0"
+description: "Public MCP for Nicotine-Free Vape Alternative | Flavored Air | CAPNOS 3, hosted by AgentStatus at https://mycapnos-5.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://mycapnos-5.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

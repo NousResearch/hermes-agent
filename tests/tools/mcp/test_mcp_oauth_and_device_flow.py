@@ -471,6 +471,16 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
         srv.device_login()
         assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
 
+    # The resource origin as its own server, advertised by PRM as a root issuer with a trailing slash or
+    # implied without PRM (no slash), is one server: the device flow keeps the configured client there.
+    for name, first_at, then in (("origin_prm_then_none", f"{origin}/", None), ("origin_none_then_prm", None, f"{origin}/")):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.current = first_at
+        srv.device_login()
+        srv.current = then
+        srv.device_login()
+        assert srv.token_posts[-1] == (origin, "configured", True), name
+
     # Evidence that names another server stays evidence after a browser sign-in there registers a new
     # client: back on its own host without PRM, the configured client signs in again.
     srv = _MovingAuthServer(hermes_home, monkeypatch, name="device_before_the_fix_browser_elsewhere")

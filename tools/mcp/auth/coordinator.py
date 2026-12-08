@@ -345,8 +345,9 @@ def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: st
     nothing ties it to a server yet. Evidence that names another server stays evidence: it is not
     persisted as a binding, since only the server it names can settle it (a path-scoped issuer recorded
     on a server without PRM is that host's origin when the server returns there)."""
+    from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
     owner = storage.configured_client_issuer(client_id) or settle_configured_client_evidence(storage, client_id, issuer)
-    return owner if owner and owner != issuer else None
+    return owner if owner and not issuers_match(owner, issuer) else None
 
 
 def enforce_refresh_token_issuer(context: Any) -> None:

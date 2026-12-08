@@ -46,11 +46,10 @@ PREVIEW_SCHEMA = {
         "Open, close, or read the preview pane beside the chat. open: show "
         "a web URL (bare domains fine), a localhost dev server, or a file path "
         "(HTML renders live) — opens for the current window only. close: dismiss "
-        "the whole pane, or one tab via url. read: what the pane currently shows "
-        "— returns {kind, url, title, text, start, end, total_chars}; a Browser "
-        "tab's text is the rendered page's visible text, paged with start/count "
-        "(char offsets); a file tab answers identity only (read the file with "
-        "read_file)."
+        "the whole pane, or one tab via url. read: returns {kind, url, title, text, "
+        "start, end, total_chars}. Live previews (including rendered HTML files) "
+        "return visible text, paged with start/count (char offsets). If the page "
+        "can't be read, the result identifies the tab and includes a note."
     ),
     "parameters": {
         "type": "object",

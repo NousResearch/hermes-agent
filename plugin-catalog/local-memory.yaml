@@ -1,11 +1,11 @@
 name: local-memory
 repo: https://github.com/zahidabdillahdev/local-memory
-sha: 5dd58f1c300d4611d99d742b629d914caae454db
+sha: 3c9e1862cd65d7023e9020da2401c4030430667a
 description: "Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating"
 maintainer: zahidabdillahdev
 tier: community
 category: memory
-version: "1.0.3"
+version: "1.0.4"
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/zahidabdillahdev/local-memory#readme
 readme: true

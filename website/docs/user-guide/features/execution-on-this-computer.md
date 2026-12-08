@@ -54,11 +54,16 @@ for it.
 Background commands work too: `terminal(background=true, device="user")` starts the process on your
 computer, and `process_manage` polls, reads and stops it there.
 
+Turning the setting **Off** stops new access and any command still running in the foreground. It is
+not a kill switch: a background command you already approved keeps running on your computer, the way
+a server started with `nohup` would, and the agent can no longer poll or stop it. Stop it yourself
+(or ask the agent to before turning the setting off) if it should not outlive your approval.
+
 ## The shell on your computer
 
 Commands run with a POSIX shell, so the agent's file tools work the same everywhere:
 
-- **macOS / Linux**: `bash` (falling back to `sh`).
+- **macOS / Linux**: `bash` (required: without it nothing can run and the setting says so).
 - **Windows**: Git Bash, from [Git for Windows](https://git-scm.com/download/win). Paths look like
   `/c/Users/you`, and PowerShell is reachable with `powershell.exe -NoProfile -Command ...`. Without Git
   for Windows nothing can run; the setting shows a warning and the agent is told so.
@@ -71,6 +76,9 @@ process tree on a timeout or when the agent's turn is interrupted.
 
 - The Desktop app is the authority. Every action carries a grant the app itself issued for this chat
   and this setting; the app refuses anything else, and turning the setting **Off** revokes them at once.
+  **Allow once** covers one tool call and lapses after 2 minutes at most; **Allow for this chat**
+  lasts the working day. The agent you connected is the one you are trusting: the grant protects the
+  Off setting, other connections and other chats, not one command from the next within a call.
 - Requests go only to the app window that turned the setting on: another viewer of the same chat
   (the web dashboard, a second window) never receives them and cannot answer them.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a

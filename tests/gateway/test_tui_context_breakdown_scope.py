@@ -501,3 +501,64 @@ def test_an_idle_named_provider_compares_its_saved_window_with_the_entry_url(tmp
     moved = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
         **row.model_config[CONTEXT_ROUTE_MODEL_CONFIG_KEY], 'base_url': new}})
     assert _saved_window(moved, model, _configured_url(config(new), 'mygw')) == 500_000
+
+
+def test_a_pinned_lookup_never_confirms_another_sessions_catalog_guess(tmp_path, monkeypatch):
+    """Two sessions on one custom route whose ``/models`` lists the model without a window: one pins
+    ``model.context_length``, the other runs on the built-in name match. The pinned lookup is that caller's own
+    choice, so the unpinned session still saves no window, even when the pin equals its guess."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: {model: {'id': model}})
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    unpinned = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert unpinned.context_length == 1_050_000
+    pinned = ContextCompressor(model=model, base_url=url + '/', provider='custom', quiet_mode=True,
+                               config_context_length=1_050_000)
+    assert pinned.context_length == 1_050_000
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=unpinned, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    persist_usage_anchor(agent, {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2,
+                                 'base_last_role': 'assistant', 'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'})
+    route = patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+    assert 'context_length' not in route
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 0
+
+
+def test_an_idle_named_provider_launched_on_its_own_url_keeps_that_endpoints_window(tmp_path, monkeypatch):
+    """A named provider session created with an explicit ``base_url``: its turns call that launch URL (not the
+    entry's) while ``model.base_url`` still names it, so the idle read keeps the window saved for it. Once the
+    route moves off the launch URL, the entry's URL decides again."""
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway import session_policy, session_tui_reads
+    from gateway.session_worker_construct import route_runtime
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, launch, entry = 'gpt-6-sol', 'https://launch.example/v1', 'https://entry.example/v1'
+    config = {'model': {'default': model, 'provider': 'mygw', 'base_url': launch},
+              'providers': {'mygw': {'name': 'mygw', 'base_url': entry, 'api_key': 'none'}}}
+    policy = SimpleNamespace(request_json=json.dumps({'base_url': launch}),
+                             effective=lambda authority, secrets=True: (config, model))
+    runtime, _ = route_runtime(policy, config, model, 'synthetic-key')
+    assert runtime['base_url'].rstrip('/') == launch
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'custom', 'base_url': launch, 'context_length': 500_000}})
+
+    assert session_tui_reads._idle_lookup(config, model, row, launch_url=launch) == 500_000
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: policy)
+    monkeypatch.setattr(session_policy, 'profile_read_scope', lambda *a, **k: __import__('contextlib').nullcontext())
+    authority = SimpleNamespace(runner=None)
+    assert session_tui_reads._idle_window(authority, SimpleNamespace(source=None), row) == 500_000
+    # A later pick moved model.base_url off the launch URL: the creation request no longer applies.
+    moved = {**config, 'model': {**config['model'], 'base_url': entry}}
+    assert session_tui_reads._idle_lookup(moved, model, row, launch_url=launch) == 0

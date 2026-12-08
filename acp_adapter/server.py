@@ -1017,7 +1017,6 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         """Persist, emit provenance/final text, drain queued prompts, report usage."""
         # A /steer the turn ended before absorbing runs as this session's next prompt, as literal text.
         pending_steer = result.pop("pending_steer", None) if isinstance(result, dict) else None
-        stopped = bool(state.cancel_event and state.cancel_event.is_set())  # the user's own Stop
         try:
             # Key presence, not truthiness: ``messages=[]`` is a legitimate cleared transcript (#10844);
             # only a result without the key leaves the history untouched.
@@ -1075,18 +1074,25 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                         update.message_id = state.message_ids.current()
                     state.message_ids.close()
                 await conn.session_update(session_id, update)
-            if pending_steer and stopped and conn:
-                # Stopped by the user: no new turn starts on its own, but the steer comes back visibly.
-                await conn.session_update(session_id, acp.update_agent_message_text(
-                    f"Your /steer was not sent because the turn was stopped: {pending_steer}"))
 
         finally:
             # Go idle before draining so recursive prompt() calls can acquire the session.
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
+                # Read under the lock cancel() sets it under: a Stop that lands while the reply
+                # above is sent still keeps the steer from starting a turn.
+                stopped = bool(state.cancel_event and state.cancel_event.is_set())  # the user's own Stop
                 if pending_steer and not stopped:
                     state.queued_prompts.append(_LiteralPrompt(pending_steer))
+            if pending_steer and stopped and conn:
+                # Stopped by the user: no new turn starts on its own, but the steer comes back visibly.
+                try:
+                    await conn.session_update(session_id, acp.update_agent_message_text(
+                        f"Your /steer was not sent because the turn was stopped: {pending_steer}"))
+                except Exception:
+                    logger.warning("Could not return a stopped turn's /steer to %s: %s", session_id, pending_steer,
+                                   exc_info=True)
             await self._drain_queued_prompts(state, session_id, conn)
 
         usage = None

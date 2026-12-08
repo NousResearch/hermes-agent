@@ -85,3 +85,30 @@ async def test_a_steer_handed_back_by_a_stopped_turn_is_returned_visibly(server)
     assert response.stop_reason == "cancelled"
     assert seen == ["hi"], "a new turn started after the user's Stop"
     assert any("late steer" in text for text in _texts(events)), "the steer vanished without a trace"
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_final_reply_is_sent_keeps_the_steer_from_running(server):
+    """The user's Stop can land while ``_finish_turn`` awaits the final-reply update: the steer
+    handed back by that turn must not start a turn, and comes back visibly instead."""
+    server, manager = server
+    resp = await server.new_session(cwd=".")
+    state = manager.get_session(resp.session_id)
+    state.cancel_event = threading.Event()
+    seen, events = _wire(server, state, [
+        {"final_response": "first reply", "messages": [], "pending_steer": "my steer"},
+    ])
+    record = server._conn.session_update.side_effect
+
+    async def stop_during_final_reply(sid, update):
+        await record(sid, update)
+        if getattr(getattr(update, "content", None), "text", None) == "first reply":
+            assert state.is_running
+            await server.cancel(sid)
+
+    server._conn.session_update = AsyncMock(side_effect=stop_during_final_reply)
+    await server.prompt(prompt=[TextContentBlock(type="text", text="first")], session_id=resp.session_id)
+
+    assert seen == ["first"], "the steer started a turn after the user's Stop"
+    assert state.queued_prompts == []
+    assert any("my steer" in text for text in _texts(events)), "the steer vanished without a trace"

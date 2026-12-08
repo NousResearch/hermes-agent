@@ -56,6 +56,11 @@ ordinary job: `hermes cron list` and the Scheduled Jobs page show it, and `herme
 call and no tokens. Like a script it is bounded by `cron.script_timeout_seconds` and stops when the
 run is cancelled; a stopped tick commits nothing, so its changes are read again next time.
 
+A tick reads at most 5 pages and 50 message details. A bigger backlog arrives over the next ticks
+without skipping anything: Gmail moves its cursor to the last change it fully queued, and Calendar
+and Slack continue at the next page of the same query (saved after the items are queued), moving
+the cursor only when the backlog is finished.
+
 A tick reads the app's change feed with the same read-only gate as
 [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors-call):
 

@@ -24,8 +24,9 @@ from hermes_time import now as _hermes_now
 
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "known_item_ids",
-    "list_changes", "list_in_states", "prune", "read_cursor", "read_state", "record_event", "rekey_account",
+    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since", "hold_untriaged",
+    "known_item_ids", "list_changes", "list_in_states", "prune", "read_cursor", "read_state", "record_event",
+    "rekey_account", "resume_key",
     "retire_account", "set_states", "take_for_triage", "write_state",
 ]
 
@@ -219,6 +220,16 @@ def write_state(key: str, value: str) -> Optional[str]:
                         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
                      (key, value, now))
     return row["value"] if row is not None else None
+
+
+def delete_state(key: str) -> None:
+    with _transaction() as conn:
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (key,))
+
+
+def resume_key(account: str) -> str:
+    """The awareness_state key of an account's unfinished backlog (where its next tick resumes)."""
+    return f"resume:{account}"
 
 
 def read_cursor(account: str) -> Optional[str]:
@@ -423,6 +434,8 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE OR IGNORE awareness_cursors SET account=? WHERE account=?", (new, old))
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (old,))
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
+        conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
 
 
 def retire_account(account: str) -> int:
@@ -431,4 +444,5 @@ def retire_account(account: str) -> int:
     with _transaction() as conn:
         cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
                            "('new', 'drained', 'wake', 'digest')", (account,))
+        conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(account),))
     return int(cur.rowcount or 0)

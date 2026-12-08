@@ -7,6 +7,7 @@ cursor in one transaction, so a failed tick never skips changes.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -16,7 +17,8 @@ from typing import Any, Mapping, Optional
 
 from awareness.consent import WatchAccount
 from awareness.filters import FILTERS, TickContext
-from awareness.queue import Change, commit_tick, known_item_ids, prune, read_cursor, record_event
+from awareness.queue import (Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
+                             record_event, resume_key, write_state)
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
@@ -140,6 +142,7 @@ class _Listing:
     items: list[Mapping[str, Any]]  # feed order; each carries ``_stamp`` when the definition has stamps
     response: Any                   # the last page read
     complete: bool                  # False: the page budget ran out with pages left
+    next_page: Optional[str] = None  # where the listing continues when not complete
 
 
 def _page_items(definition: WatcherDefinition, response: Any, items_path: tuple, scoped: bool) -> list[Mapping[str, Any]]:
@@ -167,10 +170,9 @@ def _reached_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]
 
 
 def _fetch(reader: _Reader, call: Call, items_path: tuple, definition: WatcherDefinition,
-           values: Mapping[str, Optional[str]], *, scoped: bool) -> _Listing:
-    """Pages of one listing call, up to ``_MAX_PAGES``."""
+           values: Mapping[str, Optional[str]], *, scoped: bool, page: Optional[str] = None) -> _Listing:
+    """Pages of one listing call, up to ``_MAX_PAGES``, from ``page`` (a resumed backlog) or the first."""
     items: list[Mapping[str, Any]] = []
-    page: Optional[str] = None
     response: Any = None
     for _ in range(_MAX_PAGES):
         extra = ({definition.page_arg: int(page) if definition.page_counter else page}
@@ -181,7 +183,7 @@ def _fetch(reader: _Reader, call: Call, items_path: tuple, definition: WatcherDe
         page = _next_page(definition, response)
         if not page or _reached_cursor(definition, page_items, values.get("cursor")):
             return _Listing(items, response, complete=True)
-    return _Listing(items, response, complete=False)
+    return _Listing(items, response, complete=False, next_page=page)
 
 
 def _item_id(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional[str]:
@@ -280,6 +282,38 @@ def _as_number(value: str) -> float:
         return 0.0
 
 
+@dataclass(frozen=True)
+class _Backlog:
+    """A listing bigger than one tick's page budget, read across ticks: the next tick continues at
+    ``page`` with the query ``values`` the backlog started with (page tokens belong to their query),
+    and ``high`` is the newest stamp seen so far. Only for feeds whose cursor cannot move part way
+    (newest-first, or moved to the tick's start); an ascending feed moves its cursor instead."""
+
+    page: str
+    values: dict[str, Optional[str]]
+    high: Optional[str] = None
+
+    @classmethod
+    def load(cls, account: str) -> Optional[_Backlog]:
+        stored = read_state(resume_key(account))
+        if stored is None:
+            return None
+        raw = json.loads(stored[0])
+        return cls(page=str(raw["page"]), values=dict(raw["values"]), high=raw.get("high"))
+
+    def save(self, account: str) -> None:
+        write_state(resume_key(account), json.dumps({"page": self.page, "values": self.values, "high": self.high}))
+
+
+def _resumable(definition: WatcherDefinition) -> bool:
+    return definition.newest_first or not definition.item_stamp
+
+
+def _highest(stamps: list[Optional[str]]) -> Optional[str]:
+    present = [s for s in stamps if s]
+    return max(present, key=_as_number) if present else None
+
+
 def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
     """Read the account's changes since its cursor, filter them, queue them, advance the cursor."""
     definition = _definition_for(account)
@@ -287,7 +321,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     started = now or _hermes_now()
     tick_start = started.isoformat(timespec="seconds")
     cursor = read_cursor(account.key)
-    values: dict[str, Optional[str]] = {
+    backlog = _Backlog.load(account.key) if cursor is not None else None
+    values: dict[str, Optional[str]] = backlog.values if backlog else {
         "cursor": cursor, "now": tick_start,
         "horizon": (started + timedelta(days=definition.window_days)).isoformat(timespec="seconds"),
     }
@@ -297,7 +332,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if cursor is None and definition.bootstrap is not None:
         listing = _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values, scoped=False)
     else:
-        listing = _fetch(reader, definition.feed, definition.items, definition, values, scoped=True)
+        listing = _fetch(reader, definition.feed, definition.items, definition, values, scoped=True,
+                         page=backlog.page if backlog else None)
     items, handled = _with_details(reader, definition, account.key, listing.items, values)
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
@@ -309,18 +345,30 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         if item_id and kind:
             changes[item_id] = Change(app=definition.app, item_id=item_id, kind=kind,
                                       summary=_summary(definition, item))
+    high = _highest([backlog.high if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
+    resume: Optional[_Backlog] = None
     if start_response is not None:
         found = path_get(start_response, definition.start_cursor_path)
         new_cursor = str(found) if found not in (None, "") else None
     elif complete:
-        new_cursor = _next_cursor(definition, listing.response, items, cursor, tick_start)
+        # A finished backlog ends where it began (its own tick start) or at its newest item.
+        new_cursor = _next_cursor(definition, listing.response, items, cursor, str(values["now"]))
+        if backlog and high and definition.cursor_from is CursorFrom.max_item:
+            new_cursor = _highest([new_cursor, high])
+    elif listing.next_page and handled == len(listing.items) and _resumable(definition):
+        new_cursor, resume = cursor, _Backlog(page=listing.next_page, values=dict(values), high=high)
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()
     queued = commit_tick(account.key, list(changes.values()), new_cursor)
+    # Saved only after the items are committed: a crash in between re-reads them, never skips them.
+    if resume is not None:
+        resume.save(account.key)
+    elif backlog is not None:
+        delete_state(resume_key(account.key))
     record_event("tick", account=account.key, items=len(items), filtered=len(items) - len(changes))
     prune(tick_start)
-    logger.info("Watcher %s: %d seen, %d new, %d filtered, cursor %s", account.key, len(items), queued,
-                len(items) - len(changes), new_cursor)
+    logger.info("Watcher %s: %d seen, %d new, %d filtered, cursor %s%s", account.key, len(items), queued,
+                len(items) - len(changes), new_cursor, f", resumes at page {resume.page}" if resume else "")
     return TickResult(app=definition.app, seen=len(items), queued=queued,
                       filtered=len(items) - len(changes), cursor=new_cursor)

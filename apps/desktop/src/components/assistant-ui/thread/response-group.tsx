@@ -7,7 +7,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
-import { TranscriptRowKeysContext } from './row-keys'
+import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
   finiteSeconds,
   type TurnWorkFold,
@@ -49,12 +49,15 @@ interface ResponseRow {
   id: string
   role: string
   hasText: boolean
+  rows: number[]
 }
 
 interface ResponseSection {
   key: string
   ids: string[]
   assistantIds: string[]
+  /** The durable rows the section's messages stand for. */
+  rows: number[]
   response: boolean
   /** The user row the response answers, which times its work. */
   promptId?: string
@@ -89,18 +92,27 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
-    const signature = useAuiState(s =>
-      JSON.stringify(
+    const signature = useAuiState(s => {
+      const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
+
+      return JSON.stringify(
         ids.flatMap(id => {
           const message = messageById(s.thread.messages, id)
 
           // A history replacement can notify this row before its parent updates ids.
           return message
-            ? [{ id, role: responseMessageRole(message), hasText: contentHasVisibleText(message.content) }]
+            ? [
+                {
+                  id,
+                  role: responseMessageRole(message),
+                  hasText: contentHasVisibleText(message.content),
+                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])]
+                }
+              ]
             : []
         })
       )
-    )
+    })
 
     const sections = useMemo(() => {
       const rows = JSON.parse(signature) as ResponseRow[]
@@ -116,13 +128,16 @@ export const ResponseMessages = memo(
         const previous = result.at(-1)
 
         const section: ResponseSection =
-          response && previous?.response ? previous : { key: row.id, ids: [], assistantIds: [], response, promptId }
+          response && previous?.response
+            ? previous
+            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId }
 
         if (section !== previous) {
           result.push(section)
         }
 
         section.ids.push(row.id)
+        section.rows.push(...row.rows)
 
         if (row.role === 'assistant' && row.hasText) {
           section.assistantIds.push(row.id)
@@ -135,7 +150,7 @@ export const ResponseMessages = memo(
     return sections.map(section =>
       section.response ? (
         <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
-          <TurnWorkSection ids={section.ids} promptId={section.promptId} sectionKey={section.key}>
+          <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
             {section.ids.map(id => (
               <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
             ))}
@@ -189,23 +204,33 @@ function TurnWorkSection({
   children,
   ids,
   promptId,
-  sectionKey
+  rows
 }: {
   children: ReactNode
   ids: readonly string[]
   promptId?: string
-  sectionKey: string
+  rows: readonly number[]
 }) {
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
   const workFold = useTurnWorkFold(ids, promptId)
   const fold = showToolActivity ? workFold : null
-  // The turn's list key, not its first id: settling re-reads the turn under its
-  // stored ids, and an opened fold must stay open across that.
-  const rowKey = use(TranscriptRowKeysContext).keyFor(sectionKey)
-  const runtimeId = useStore(useSessionView().$runtimeId)
-  const disclosureId = `turn-work:${runtimeId ?? ''}:${rowKey}`
+  // An opened fold stays open while the turn is re-read under other ids and
+  // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
+  // key is the response's lasting identity in the chat's stored session.
+  const rowKeys = use(TranscriptRowKeysContext)
+  const view = useSessionView()
+  const transcriptStoredId = useStore(view.$transcriptStoredId)
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  // The selection names the stored chat before its runtime attaches; the transcript's own id after.
+  const scope = transcriptStoredId || storedId || runtimeId || ''
+  const disclosureId = `turn-work:${scope}:${responseKeys.key(
+    scope,
+    ids.map(id => rowKeys.keyFor(id)),
+    rows
+  )}`
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
   const folded = Boolean(fold) && !open
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import shlex
 
-from hermes_cli.cli_commands_session_tools import _lines, _t
+from hermes_cli.cli_commands_session_tools import _lines, _t, _tn
 
 
 def _cron(**kwargs) -> dict:
@@ -174,8 +174,46 @@ def _edit_lines(subcommand: str, opts: dict) -> list[str]:
             else f"  {_t('cron.skills_none')}"]
 
 
+def _wants_all(subcommand: str, opts: dict) -> bool:
+    """``pause all`` / ``resume all`` (or ``--all``): the whole profile's jobs, not one id. A job whose
+    id or name is ``all`` wins over the bare word; ``--all`` always means every job."""
+    if subcommand not in {"pause", "resume"}:
+        return False
+    if opts["all"]:
+        return True
+    if opts["positionals"][:1] != ["all"]:
+        return False
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        return resolve_job_ref("all") is None
+    except AmbiguousJobReference:  # several jobs named "all": the one-job path reports the ambiguity
+        return False
+
+
+def pause_all_lines() -> list[str]:
+    """``/cron pause all``: every active job, each tagged so ``resume all`` finds it again."""
+    from cron.pause_all import pause_all
+    count = len(pause_all().paused)
+    return [_tn("cron.paused_all", count)] if count else [_t("cron.paused_all_none")]
+
+
+def resume_all_lines() -> list[str]:
+    """``/cron resume all``: only the jobs ``pause all`` paused; the user's own pauses stay."""
+    from cron.pause_all import resume_all
+    result = resume_all()
+    out = [_tn("cron.resumed_all", len(result.resumed)) if result.resumed
+           else _t("cron.resumed_all_failed_only") if result.failed else _t("cron.resumed_all_none")]
+    if result.kept_paused:
+        out.append(f"  {_tn('cron.kept_paused', len(result.kept_paused))}")
+    out += [f"  {_t('cron.resume_all_failed', name=job.get('name', job['id']), job_id=job['id'], error=error)}"
+            for job, error in result.failed]
+    return out
+
+
 def _job_action_lines(subcommand: str, opts: dict) -> list[str]:
-    """pause / resume / run / remove (aliases rm, delete) on one job id."""
+    """pause / resume / run / remove (aliases rm, delete) on one job id; ``pause|resume all``."""
+    if _wants_all(subcommand, opts):
+        return pause_all_lines() if subcommand == "pause" else resume_all_lines()
     positionals = opts["positionals"]
     if not positionals:
         return [_t("cron.usage_action", subcommand=subcommand)]

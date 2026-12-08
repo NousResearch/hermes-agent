@@ -301,6 +301,8 @@ Cron jobs now have a fuller lifecycle than just create/remove.
 /cron list
 /cron pause <job_id>
 /cron resume <job_id>
+/cron pause all
+/cron resume all
 /cron run <job_id>
 /cron remove <job_id>
 ```
@@ -311,6 +313,8 @@ Cron jobs now have a fuller lifecycle than just create/remove.
 hermes cron list
 hermes cron pause <job_id_or_name>
 hermes cron resume <job_id_or_name>
+hermes cron pause --all
+hermes cron resume --all
 hermes cron run <job_id_or_name>
 hermes cron cancel <job_id_or_name>
 hermes cron remove <job_id_or_name>
@@ -332,6 +336,39 @@ What they do:
   tick never starts one. With no gateway up, agent jobs are skipped with a logged reason
   (`hermes cron list` shows it) and fire on the next tick after `hermes gateway start`; their
   schedule is not advanced or penalised. `no_agent` script jobs still run from a bare tick.
+
+### Pausing every job: `/cron pause all`
+
+`/cron pause all` (`hermes cron pause --all` from a shell) pauses every active job in the current
+profile in one step and prints how many it paused and how to undo it:
+
+```
+(^_^)b Paused 3 jobs. Runs already in progress finish; nothing was stopped.
+  Undo: /cron resume all
+```
+
+Each job it pauses gets the pause reason `Paused by pause all (resume all resumes it)`.
+`/cron resume all` (`hermes cron resume --all`) resumes only the jobs still carrying that reason,
+so a job you paused yourself, one created paused, or one Hermes paused (a revoked pairing, a
+scheduler auto-pause) stays paused:
+
+```
+(^_^)b Resumed 3 jobs that /cron pause all paused.
+  1 job you paused yourself stays paused (/cron resume <job_id> resumes it).
+```
+
+A job that is running when you pause it finishes that run; pausing only stops future fires. A
+one-shot whose time passed while it was paused cannot be resumed and is listed as still paused.
+Both commands act on the calling profile's jobs only; other profiles are untouched. They run from
+the classic CLI, the TUI and the Desktop composer; in the TUI and Desktop, `pause all`,
+`resume all` and `/cron list` are the `/cron` forms that run (pausing one job there still points
+you to the classic CLI or the Routines page). If a job is named `all`, `/cron pause all` pauses
+that job; `/cron pause --all` still pauses every job. A run in flight when you pause all cannot
+resume its job afterwards: a pause already in place keeps its reason.
+
+Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
+one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as
+paused in `/cron list --all`, the dashboard and the Routines page.
 
 **Name-based lookup.** The mutating verbs (`pause`, `resume`, `run`, `cancel`, `remove`, `edit`) plus the agent's `cronjob_manage` tool now accept a job **name** (case-insensitive) in place of the hex ID. The agent and CLI both prefer an exact ID match if one exists; ambiguous name matches (multiple jobs sharing the same name) are refused with the full list of candidate IDs so you can pick one explicitly. Names are not unique, so this guard is load-bearing — it prevents silently mutating the wrong job when two share a name.
 

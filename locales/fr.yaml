@@ -3218,6 +3218,8 @@ cli:
         /cron edit <job_id> --clear-skills
         /cron pause <job_id>
         /cron resume <job_id>
+        /cron pause all
+        /cron resume all
         /cron run <job_id>
         /cron remove <job_id>
       current_jobs: "Tâches actuelles :"
@@ -3258,6 +3260,16 @@ cli:
       paused: "(^_^)b Tâche mise en pause : {name} ({job_id})"
       resumed: "(^_^)b Tâche reprise : {name} ({job_id})"
       triggered: "(^_^)b Tâche déclenchée : {name} ({job_id})"
+      paused_all_one: "(^_^)b 1 tâche mise en pause. Une exécution déjà en cours se termine ; rien n'a été arrêté.\n  Annuler : /cron resume all"
+      paused_all_other: "(^_^)b {count} tâches mises en pause. Les exécutions déjà en cours se terminent ; rien n'a été arrêté.\n  Annuler : /cron resume all"
+      paused_all_none: "(._.) Aucune tâche active à mettre en pause."
+      resumed_all_one: "(^_^)b 1 tâche reprise, mise en pause par /cron pause all."
+      resumed_all_other: "(^_^)b {count} tâches reprises, mises en pause par /cron pause all."
+      resumed_all_none: "(._.) Aucune tâche n'a été mise en pause par /cron pause all."
+      resumed_all_failed_only: "(x_x) Aucune tâche n'a été reprise."
+      kept_paused_one: "1 tâche que vous avez mise en pause vous-même reste en pause (/cron resume <job_id> la reprend)."
+      kept_paused_other: "{count} tâches que vous avez mises en pause vous-même restent en pause (/cron resume <job_id> en reprend une)."
+      resume_all_failed: "(x_x) Toujours en pause : {name} ({job_id}) : {error}"
     suggestions:
       failed: "La commande suggestions a échoué : {error}"
     blueprint:

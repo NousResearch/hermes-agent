@@ -141,6 +141,27 @@ describe('desktop slash command curation', () => {
     ])
   })
 
+  it('execs /cron list, pause and resume from the catalog and gates the other forms', () => {
+    // The registry offers /cron (no terminal-only reason) narrowed to these forms, offline dump included.
+    expect((desktopSlashRegistry as Record<string, string | null>)['/cron']).toBeNull()
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      canon: { ...REGISTRY_CATALOG.canon, '/cron': '/cron' },
+      commands: {
+        ...REGISTRY_CATALOG.commands,
+        '/cron': { argument_mode: null, desktop: null, desktop_subcommands: ['list', 'pause', 'resume'] }
+      }
+    })
+
+    for (const arg of ['pause all', 'resume all', 'list']) {
+      expect(isDesktopSlashCommand('/cron', arg)).toBe(true)
+      expect(desktopSubcommandUnavailableMessage('/cron', arg)).toBeNull()
+    }
+
+    expect(desktopSubcommandUnavailableMessage('/cron', 'run abc123')).toContain('not available in the desktop app')
+    rememberDesktopCommandsCatalog(REGISTRY_CATALOG)
+  })
+
   it('groups complete.slash rows by backend kind, not the desktop table', () => {
     // A registry command the table has never heard of is still a command.
     expect(slashCompletionGroup('/refine', 'command')).toBe('Commands')

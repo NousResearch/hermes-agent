@@ -1,0 +1,121 @@
+"""``pause all`` / ``resume all``: resume brings back only what pause-all paused."""
+from argparse import Namespace
+from types import SimpleNamespace
+
+import pytest
+
+from cron import jobs
+from cron.pause_all import PAUSE_ALL_REASON
+
+
+def _states(home):
+    with jobs.use_cron_store(home):
+        return {job["name"]: (job["enabled"], job.get("paused_reason")) for job in jobs.load_jobs()}
+
+
+@pytest.fixture()
+def three_jobs(tmp_path):
+    """Two active jobs and one the user paused by itself."""
+    with jobs.use_cron_store(tmp_path):
+        for name in ("digest", "backup", "mine"):
+            jobs.create_job("ping", "every 1h", name=name)
+        jobs.pause_job("mine", reason="paused from /cron")
+    return tmp_path
+
+
+def test_resume_all_leaves_the_users_own_pause_paused(three_jobs):
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    with jobs.use_cron_store(three_jobs):
+        paused = cron_command_lines("pause all")
+    assert "2" in paused[0] and "/cron resume all" in paused[0], paused
+    assert _states(three_jobs) == {"digest": (False, PAUSE_ALL_REASON), "backup": (False, PAUSE_ALL_REASON),
+                                   "mine": (False, "paused from /cron")}
+
+    with jobs.use_cron_store(three_jobs):
+        resumed = cron_command_lines("resume all")
+    assert "2" in resumed[0] and "1 job you paused yourself stays paused" in resumed[1], resumed
+    assert _states(three_jobs) == {"digest": (True, None), "backup": (True, None),
+                                   "mine": (False, "paused from /cron")}
+
+    with jobs.use_cron_store(three_jobs):  # nothing left for resume all: the user's pause is still reported
+        again = cron_command_lines("resume --all")
+    assert "No jobs were paused" in again[0] and "stays paused" in again[1], again
+
+
+def test_pause_all_reaches_a_recurring_job_stuck_in_error(tmp_path):
+    """A recurring job in ``state=error`` still fires once its next run computes again, so it is paused."""
+    from cron.pause_all import pause_all
+
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("ping", "every 1h", name="stuck")
+        jobs.update_job(job["id"], {"state": "error"})
+        assert [j["id"] for j in pause_all().paused] == [job["id"]]
+        assert not jobs.is_job_runnable(jobs.get_job(job["id"]))
+
+
+def test_resume_all_names_a_job_it_could_not_resume(tmp_path):
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("ping", "every 1h", name="soon")
+        cron_command_lines("pause all")
+        jobs.update_job(job["id"], {"schedule": {"kind": "once", "run_at": "2020-01-01T00:00:00+00:00"}})
+        lines = cron_command_lines("resume all")
+    assert lines[0] == "(x_x) No jobs were resumed.", lines
+    assert lines[1].strip().startswith("(x_x) Still paused: soon"), lines
+
+
+def test_hermes_cron_pause_all_then_resume_all(three_jobs, capsys):
+    from hermes_cli.cron import cron_command
+
+    with jobs.use_cron_store(three_jobs):
+        assert cron_command(Namespace(cron_command="pause", job_id=None, all_jobs=True)) == 0
+        out = capsys.readouterr().out
+        assert "Paused 2 jobs." in out and "hermes cron resume --all" in out, out
+        assert cron_command(Namespace(cron_command="resume", job_id=None, all_jobs=True,
+                                      run_at=None, run_now=False)) == 0
+        out = capsys.readouterr().out
+    assert "Resumed 2 jobs; 1 you paused yourself stays paused." in out, out
+    assert _states(three_jobs)["mine"] == (False, "paused from /cron")
+
+
+def test_a_viewer_may_send_pause_all_and_resume_all_but_no_one_job_write():
+    from gateway.session_commands import AuthorityRefusal, _refuse_unsupported
+
+    viewer, ref = SimpleNamespace(subscriptions={"s"}), SimpleNamespace(session_id="s")
+    for arg in ("pause all", "resume all", "pause --all"):
+        _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
+    for arg in ("pause abc123", "resume abc123", "run abc123"):
+        with pytest.raises(AuthorityRefusal):
+            _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
+
+
+def test_a_fire_in_flight_during_pause_all_cannot_lift_it(tmp_path, monkeypatch):
+    """A fire whose admission went unknown after pause all must not restamp the pause: its receipt
+    lifts only the pause it recorded, so a restamp let the run resume the job pause all stopped."""
+    import json
+
+    from cron.pause_all import pause_all
+    from cron.scheduler_authority import _lift_pause, journal_path, pause_for_unknown
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("ping", "every 1h", name="digest")
+        journal = journal_path(job["id"], "exec-1")
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({"params": {}, "receipt": None}), encoding="utf-8")
+        pause_all()
+        pause_for_unknown(job["id"], "exec-1", "Canonical cron unknown; no automatic re-execution")
+        _lift_pause(job["id"], json.loads(journal.read_text(encoding="utf-8")).get("pause_recorded"))
+    assert _states(tmp_path) == {"digest": (False, PAUSE_ALL_REASON)}
+
+
+def test_a_job_named_all_is_paused_by_name(tmp_path):
+    from hermes_cli.cli_cron_lines import cron_command_lines
+
+    with jobs.use_cron_store(tmp_path):
+        jobs.create_job("ping", "every 1h", name="all")
+        jobs.create_job("ping", "every 1h", name="other")
+        cron_command_lines("pause all")
+    assert _states(tmp_path) == {"all": (False, "paused from /cron"), "other": (True, None)}

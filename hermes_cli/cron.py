@@ -955,10 +955,66 @@ def _run_outcome(job: dict[str, Any]) -> str:
     return job.get("execution_skipped") or "It will run on the next scheduler tick."
 
 
+def _one_job_or_all(args, verb: str) -> Optional[int]:
+    """Exit code for a bad ``<job_id>`` / ``--all`` pair; None when exactly one is given."""
+    if bool(getattr(args, "job_id", None)) == bool(getattr(args, "all_jobs", False)):
+        print(color(f"Give a job ID or --all: hermes cron {verb} <job_id> | hermes cron {verb} --all",
+                    Colors.RED))
+        return 1
+    return None
+
+
+def cron_pause_all() -> int:
+    """``hermes cron pause --all``: pause every active job in this profile."""
+    from cron.pause_all import pause_all
+    paused = pause_all().paused
+    if not paused:
+        print(color("No active jobs to pause.", Colors.YELLOW))
+        return 0
+    print(color(f"Paused {len(paused)} job{'s' if len(paused) != 1 else ''}.", Colors.GREEN))
+    for job in paused:
+        print(f"  {job.get('name', job['id'])} ({job['id']})")
+    print("  Running jobs finish their current run; nothing was stopped.")
+    print("  Undo: hermes cron resume --all")
+    return 0
+
+
+def cron_resume_all() -> int:
+    """``hermes cron resume --all``: resume only the jobs ``pause --all`` paused."""
+    from cron.pause_all import resume_all
+    result = resume_all()
+    count, kept = len(result.resumed), len(result.kept_paused)
+    head = (f"Resumed {count} job{'s' if count != 1 else ''}" if count
+            else "No jobs were resumed" if result.failed
+            else "No jobs were paused by 'hermes cron pause --all'")
+    if kept:
+        head += f"; {kept} you paused yourself {'stays' if kept == 1 else 'stay'} paused"
+    print(color(head + ".", Colors.GREEN if count else Colors.YELLOW))
+    for job in result.resumed:
+        print(f"  {job.get('name', job['id'])} ({job['id']})  next run: {job.get('next_run_at')}")
+    for job, error in result.failed:
+        print(color(f"  Still paused: {job.get('name', job['id'])} ({job['id']}): {error}", Colors.RED))
+    return 1 if result.failed else 0
+
+
+def cron_pause(args) -> int:
+    """Pause one job, or every active job with ``--all``."""
+    if (bad := _one_job_or_all(args, "pause")) is not None:
+        return bad
+    return cron_pause_all() if getattr(args, "all_jobs", False) else _job_action("pause", args.job_id, "Paused")
+
+
 def cron_resume(args) -> int:
-    """Resume a paused job or explicitly re-arm a completed one-shot."""
+    """Resume a paused job or explicitly re-arm a completed one-shot; ``--all`` resumes pause --all's."""
     run_at = getattr(args, "run_at", None)
     run_now = getattr(args, "run_now", False)
+    if (bad := _one_job_or_all(args, "resume")) is not None:
+        return bad
+    if getattr(args, "all_jobs", False):
+        if run_at or run_now:
+            print(color("--at and --run-now re-arm one job; they do not combine with --all.", Colors.RED))
+            return 1
+        return cron_resume_all()
     if run_at and run_now:
         print(color("Use exactly one of --at or --run-now.", Colors.RED))
         return 1
@@ -1053,7 +1109,7 @@ _CRON_SUBCOMMANDS = {
     "notepad": lambda a: cron_notepad(a),
     "create": lambda a: cron_create(a),
     "edit": lambda a: cron_edit(a),
-    "pause": lambda a: _job_action("pause", a.job_id, "Paused"),
+    "pause": lambda a: cron_pause(a),
     "resume": lambda a: cron_resume(a),
     "run": lambda a: _job_action("run", a.job_id, "Triggered"),
     "cancel": lambda a: cron_cancel(a),

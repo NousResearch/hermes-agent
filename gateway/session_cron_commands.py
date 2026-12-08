@@ -18,6 +18,14 @@ def cron_read(tokens):
     return None
 
 
+def cron_bulk_pause(tokens) -> bool:
+    """True for ``pause all`` / ``resume all`` (or ``--all``), the one ``/cron`` write a viewer's connection
+    may send: the brake a user reaches for from whatever window is open. It only flips stored pause fields and
+    returns at once, unlike ``run``, which waits for its job; one-job writes keep main's viewer refusal."""
+    return (len(tokens) == 2 and tokens[0].lower() in {'pause', 'resume'}
+            and tokens[1].lower() in {'all', '--all'})
+
+
 async def run_cron(authority, arg) -> dict:
     """``/cron <arg>`` off the owner loop in the owning profile: the store is written here, never by a client."""
     from gateway.session_info_reads import owner_lines

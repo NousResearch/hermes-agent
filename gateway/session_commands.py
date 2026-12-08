@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import shlex
 
-from gateway.session_cron_commands import cron_read
+from gateway.session_cron_commands import cron_bulk_pause, cron_read
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,8 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 # (GatewayConnection.call_until), which waits with no deadline. A viewer's own connection (Ink, Desktop, ACP
 # send /cron there) answers its reads, prompts and interrupts one request at a time with a deadline, and a
 # /cron run lasts as long as its job, so it keeps main's refusal whichever surface created the session.
+# ``pause all`` / ``resume all`` only flip stored fields and return at once, so a viewer may send them:
+# ``/cron pause all`` is the brake a user reaches for from whatever window is open.
 _OWNER_COMMANDS = frozenset({'cron'})
 # Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
 _AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
@@ -445,7 +447,8 @@ def _session_workspace(runner, source):
 def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
     """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
     if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
-                                and ref.session_id in connection.subscriptions):
+                                and ref.session_id in connection.subscriptions
+                                and not cron_bulk_pause(_split(arg))):
         raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 

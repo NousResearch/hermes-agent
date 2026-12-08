@@ -40,7 +40,7 @@ NOT_A_LOCAL_READ = {
 READ_FORMS = {"usage": "bare only (`reset` refused)", "memory": "bare / `pending`",
               "skills": "bare/`pending`/`diff`; `approve`/`reject`/`approval` control; hub refused",
               "suggestions": "bare only", "kanban": "list/show/stats/assignees/context/runs/log/diagnostics",
-              "cron": "bare / `list`; add/edit/pause/resume/run/remove control, from the classic CLI's own command socket only"}
+              "cron": "bare / `list`; add/edit/pause/resume/run/remove control, from the classic CLI's own command socket only, except `pause all` / `resume all`, which any connection may send"}
 
 
 def _served_methods():

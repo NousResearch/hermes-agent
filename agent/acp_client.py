@@ -47,6 +47,11 @@ from agent.file_safety import (
 from agent.memory_provider import spawn_context_thread
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
+from hermes_cli.process_identity import (
+    release_process_group_once_empty,
+    spawn_owned,
+    stop_owned_group_survivors,
+)
 
 logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 900.0
@@ -399,21 +404,34 @@ class ACPClient:
         session drains — marking it while siblings still run would tell lifecycle code
         to rebuild a client that is mid-request."""
         with self._active_process_lock:
-            if proc in self._stream_groups:
-                self._kill_stream_group(proc)
-                del self._stream_groups[proc]
+            grouped = self._stream_groups.pop(proc, None) is not None
             self._active_processes.discard(proc)
             if not self._active_processes:
                 self.is_closed = True
-        self._terminate_process(proc)
+        if grouped:
+            self._finish_owned_process(proc)
+        else:
+            self._terminate_process(proc)
+
+    @staticmethod
+    def _finish_owned_process(proc: subprocess.Popen[str]) -> None:
+        # Teardown alone owns this process now; Stop cannot signal a reaped leader's PID.
+        # A normal ACP peer can flush state on input EOF, without receiving any signal.
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        if not release_process_group_once_empty(proc.pid, proc=proc, timeout=0.25):
+            # The registered group's remaining children get TERM before KILL. Survivors
+            # stay registered if even the bounded escalation couldn't make it empty.
+            stop_owned_group_survivors(proc.pid, proc=proc, grace=0.25)
 
     def _kill_stream_group(self, proc: subprocess.Popen[str]) -> None:
         # The owner has not reaped the leader, so its PID still reserves this
         # group ID, even if the leader exited before its pipe-holding children.
-        if self._stream_groups[proc]:
+        if os.name != "posix" or self._stream_groups[proc]:
             return
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — guarded POSIX owned group
         except ProcessLookupError:
             pass
         except PermissionError:
@@ -421,7 +439,7 @@ class ACPClient:
             # never skip the owner's wait() because a signal could not be sent.
             logger.debug("ACP process group did not accept a signal", exc_info=True)
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(proc.pid, signal.SIGKILL)  # No poll()/wait() from the monitor.
+                os.kill(proc.pid, signal.SIGKILL)  # windows-footgun: ok — guarded POSIX; don't reap here
             return
         self._stream_groups[proc] = True
 
@@ -504,16 +522,20 @@ class ACPClient:
 
             # Hide the console the CLI child would otherwise flash on Windows (#56747). Hide-only — stdio
             # pipes stay intact for the ACP wire.
-            proc = subprocess.Popen(
+            spawn = partial(spawn_owned, purpose="acp-stream") if private_group else subprocess.Popen
+            proc = cast(subprocess.Popen[str], spawn(
                 [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
-                creationflags=windows_hide_flags(), start_new_session=private_group,
-            )
+                creationflags=windows_hide_flags(),
+            ))
         except FileNotFoundError as exc:
             raise RuntimeError(
                 f"Could not start {self.label} command '{self._acp_command}'. {self._missing_command_hint()}") from exc
         if proc.stdin is None or proc.stdout is None:
-            proc.kill()
+            if private_group:
+                self._finish_owned_process(proc)
+            else:
+                self._terminate_process(proc)
             raise RuntimeError(f"{self.label} process did not expose stdin/stdout pipes.")
         with self._active_process_lock:
             self._active_processes.add(proc)

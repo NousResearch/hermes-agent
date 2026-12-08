@@ -273,9 +273,9 @@ def test_attempt_interrupt_reaps_only_its_child_and_leaves_two_siblings(tmp_path
         client.close()
 
 
-def test_acp_streaming_requires_client_and_provider_opt_in(monkeypatch):
+def test_shared_acp_streaming_requires_client_and_provider_opt_in(monkeypatch, tmp_path):
     monkeypatch.setattr("providers.get_provider_profile", lambda _: SimpleNamespace(supports_streaming=True))
-    agent = SimpleNamespace(provider="vendor", base_url="acp://vendor", client=SimpleNamespace(supports_streaming=True),
+    agent = SimpleNamespace(provider="vendor", base_url="acp://vendor", client=_client(tmp_path, []),
                             _has_stream_consumers=lambda: True)
     assert _should_stream(agent)
     agent.client.supports_streaming = False

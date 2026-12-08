@@ -47,7 +47,7 @@ class ApiCallVerdict:
 
 def _should_stream(agent: Any) -> bool:
     """Prefer streaming for liveness even without display consumers. Process providers
-    must opt in; ACP also requires an explicitly capable client."""
+    must opt in; shared stdio ACP also requires an explicitly capable client."""
     if getattr(agent, "_disable_streaming", False):
         return False
     _base = str(agent.base_url or "").lower()
@@ -56,11 +56,8 @@ def _should_stream(agent: Any) -> bool:
 
     profile = get_provider_profile(agent.provider)
     streaming = getattr(profile, "supports_streaming", None)
-    if _base.startswith(("acp://", "acp+tcp://")) and (
-        os.name != "posix" or streaming is not True
-        or getattr(getattr(agent, "client", None), "supports_streaming", False) is not True
-    ):
-        return False  # Keep buffered ACP on Windows until process-tree teardown is supported.
+    if _base.startswith(("acp://", "acp+tcp://")) and not _enabled_acp_stream(agent, streaming):
+        return False
     if streaming is False:
         return False
     if _is_external_process_provider(agent.provider) and streaming is not True:
@@ -72,6 +69,22 @@ def _should_stream(agent: Any) -> bool:
         if isinstance(getattr(agent, "client", None), Mock):
             return False
     return True
+
+
+def _enabled_acp_stream(agent: Any, streaming: bool | None) -> bool:
+    """A profile may opt its own ACP transport in; the shared stdio client has its own gate."""
+    if streaming is not True:
+        return False
+    from agent.acp_client import ACPClient
+
+    client = getattr(agent, "client", None)
+    capability = getattr(client, "supports_streaming", None)
+    if isinstance(client, ACPClient):
+        return os.name == "posix" and capability is True
+    # An adapter implementing a complete chat client can rely on its profile's opt-in
+    # without inheriting the shared ACP process lifetime or its private marker.
+    create = getattr(getattr(getattr(client, "chat", None), "completions", None), "create", None)
+    return callable(create) and (capability is None or capability is True)
 
 
 def perform_api_call(

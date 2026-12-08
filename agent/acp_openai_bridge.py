@@ -14,6 +14,7 @@ import json
 import queue
 import re
 import threading
+import time
 from contextvars import ContextVar, copy_context
 from types import SimpleNamespace
 from typing import Any, Iterable
@@ -37,10 +38,10 @@ TOOL_CALL_CONTRACT = (
 
 __all__ = [
     "ACTIVE_ACP_STREAM",
-    "ACPCompletionStream",
     "TOOL_CALL_BLOCK_RE",
     "TOOL_CALL_CONTRACT",
     "TOOL_CALL_JSON_RE",
+    "ACPCompletionStream",
     "StreamChunks",
     "build_openai_tool_call",
     "completion_to_stream_chunks",
@@ -279,7 +280,7 @@ class ACPCompletionStream:
         self._lock = threading.Lock()
         self._process = None
         self._text, self._reasoning = _StreamPrefix(), _StreamPrefix()
-        self._activity_sent = False
+        self._next_activity_at = 0.0
         scope = copy_context()
         self._worker = threading.Thread(target=scope.run, args=(self._produce, complete), name="acp-stream", daemon=True)
         self._worker.start()
@@ -300,12 +301,10 @@ class ACPCompletionStream:
             self._events.put(_CLOSED)
 
     def forward_update(self, text: str, reasoning: str) -> None:
-        if self.live:
-            self.emit(text=text, reasoning=reasoning)
-        elif text or reasoning:
-            self.note_activity()
+        if (text or reasoning) and not (self.live and self.emit(text=text, reasoning=reasoning)):
+            self._note_activity()
 
-    def emit(self, *, text: str, reasoning: str) -> None:
+    def emit(self, *, text: str, reasoning: str) -> bool:
         visible = self._text.feed(text) if text else None
         thought = self._reasoning.feed(reasoning) if reasoning else None
         if visible or thought:
@@ -313,12 +312,15 @@ class ACPCompletionStream:
                                     reasoning_content=thought, tool_calls=None)
             self._events.put(SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
                                              model=self.model, usage=None))
+            return True
+        return False
 
-    def note_activity(self) -> None:
-        """At most one status edge, including across the vendor's malformed-call retry."""
+    def _note_activity(self) -> None:
+        """Coalesce real but withheld ACP updates before the managed stream consumes them."""
         with self._lock:
-            if not self._closed.is_set() and not self._activity_sent:
-                self._activity_sent = True
+            now = time.monotonic()
+            if not self._closed.is_set() and now >= self._next_activity_at:
+                self._next_activity_at = now + 0.1  # No per-token status flood; reset liveness well inside the stale floor.
                 self._events.put(SimpleNamespace(choices=[], model=self.model, usage=None, hermes_acp_activity=True))
 
     def check_open(self) -> None:

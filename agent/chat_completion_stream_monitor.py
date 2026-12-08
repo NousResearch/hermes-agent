@@ -39,13 +39,19 @@ class StreamingWaitMonitor:
 
     _attempt_acp_stream: ACPCompletionStream | None = None
     _acp_activity_shown = False
+    agent: Any
+    last_chunk_time: dict[str, float]
 
     def _is_acp_activity(self, chunk: Any) -> bool:
         return self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True
 
     def _consume_progress(self, chunk: Any, is_progress: bool) -> bool:
-        if self._is_acp_activity(chunk):
-            if not self._acp_activity_shown:
+        stream = self._attempt_acp_stream
+        if stream is not None and self._is_acp_activity(chunk):
+            # Received through the managed stream, after the current-attempt fence. This is
+            # liveness, not a provider delta; don't update diagnostics' first token or usage.
+            self.last_chunk_time["t"] = time.time()
+            if not stream.live and not self._acp_activity_shown:
                 self._acp_activity_shown = True
                 self.agent._emit_wait_notice("⚙ Model is processing")
             return True  # Not content, reasoning, usage, or first-token delivery.

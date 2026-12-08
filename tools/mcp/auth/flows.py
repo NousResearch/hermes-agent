@@ -864,10 +864,12 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
     client_id = cfg.get("client_id")
     if not client_id:
         return
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     info_cls = _sdk_class("OAuthClientInformationFull")
     bound = storage.configured_client_issuer(client_id)
     existing = _cached_client_info(storage)
-    if bound and existing and existing.get("client_id") != client_id and existing.get("issuer") not in (None, bound):
+    other_issuer = existing.get("issuer") if existing and existing.get("client_id") != client_id else None
+    if other_issuer and configured_client_owner_elsewhere(storage, client_id, other_issuer):
         return
     if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
         storage.record_configured_client_evidence()
@@ -1038,7 +1040,7 @@ def _payload(response, label):
 async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import settle_configured_client_evidence  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
@@ -1046,9 +1048,8 @@ async def _register(client, provider, cfg):
     client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
     if client_id:
         storage.record_configured_client_evidence()
-    bound = (storage.configured_client_issuer(client_id)
-             or settle_configured_client_evidence(storage, client_id, advertised)) if client_id else None
-    if client_id and bound in (None, advertised):
+    bound = configured_client_owner_elsewhere(storage, client_id, advertised) if client_id else None
+    if client_id and not bound:
         data = {**metadata, "client_id": cfg["client_id"]}
         if cfg.get("client_secret"):
             data["client_secret"] = cfg["client_secret"]

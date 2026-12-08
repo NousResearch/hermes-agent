@@ -464,9 +464,26 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
         srv.current, srv.issuer_path = moved_to, ""
         srv.device_login()
         assert srv.secret_posts_outside(first_at or origin) == [], name
+        signed_in = len(srv.token_posts)
+        srv.connect()  # the probe after `hermes mcp login`: the device sign-in it just made is kept
+        assert len(srv.token_posts) == signed_in, name
         srv.current, srv.issuer_path = first_at, issuer_path
         srv.device_login()
         assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
+
+    # Evidence that names another server stays evidence after a browser sign-in there registers a new
+    # client: back on its own host without PRM, the configured client signs in again.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="device_before_the_fix_browser_elsewhere")
+    srv.current, srv.issuer_path = None, "/oauth"
+    srv.device_login()
+    srv.forget_binding_as_before_the_fix()
+    srv.current, srv.issuer_path = as2, ""
+    srv.login_wipe()
+    srv.connect()
+    assert srv.token_posts[-1] == (as2, "dcr-as2.example.com", False)
+    srv.current, srv.issuer_path = None, "/oauth"
+    srv.device_login()
+    assert srv.token_posts[-1] == (origin, "configured", True)
 
     # Evidence on the tokens needs no discovery cache: an unreadable one must not block the sign-in.
     srv = _MovingAuthServer(hermes_home, monkeypatch, name="unreadable_cache")

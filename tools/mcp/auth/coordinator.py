@@ -322,7 +322,7 @@ def bind_configured_client(context: Any, client_id: str | None, issuer: str | No
 
 
 def settle_configured_client_evidence(storage: Any, client_id: str | None, advertised: str | None) -> str | None:
-    """The binding for a configured client signed in before bindings existed, from the issuer its tokens
+    """Where a configured client signed in before bindings existed belongs, from the issuer its tokens
     recorded (``HermesTokenStorage.record_configured_client_evidence``): *advertised* when the recorded
     issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template) or
     *advertised* is the bare origin of the host the evidence lives on (a device sign-in on a server without
@@ -337,6 +337,16 @@ def settle_configured_client_evidence(storage: Any, client_id: str | None, adver
     host_root = target.path in ("", "/") and urlsplit(recorded)[:2] == target[:2]
     names = advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised)
     return advertised if advertised and (host_root or names) else recorded
+
+
+def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: str, issuer: str) -> str | None:
+    """The authorization server the configured client belongs to when that is not *issuer*: its binding,
+    else its pre-binding evidence settled against *issuer*. None when it may be used at *issuer*, or when
+    nothing ties it to a server yet. Evidence that names another server stays evidence: it is not
+    persisted as a binding, since only the server it names can settle it (a path-scoped issuer recorded
+    on a server without PRM is that host's origin when the server returns there)."""
+    owner = storage.configured_client_issuer(client_id) or settle_configured_client_evidence(storage, client_id, issuer)
+    return owner if owner and owner != issuer else None
 
 
 def enforce_refresh_token_issuer(context: Any) -> None:
@@ -485,10 +495,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     def _expected_issuer(self) -> str:
         """Settle a pending configured-client binding (a sign-in from before bindings existed) against
-        the issuer the SDK is about to check stored credentials against, on the PRM and legacy paths alike."""
+        the issuer the SDK is about to check stored credentials against, on the PRM and legacy paths alike:
+        evidence naming it binds the client there; evidence naming another server stamps only the live
+        record, so the SDK registers a new client instead (``configured_client_owner_elsewhere``)."""
         expected = super()._expected_issuer()
         storage, client_id = self._hermes_storage(), self._hermes_configured_client_id
-        bind_configured_client(self.context, client_id, settle_configured_client_evidence(storage, client_id, expected))
+        settled, info = settle_configured_client_evidence(storage, client_id, expected), self.context.client_info
+        if settled == expected:
+            bind_configured_client(self.context, client_id, settled)
+        elif settled and info is not None and info.client_id == client_id and info.issuer is None:
+            self.context.client_info = info.model_copy(update={"issuer": settled})
         return expected
 
     def _hermes_pin_configured_scope(self) -> None:

@@ -173,6 +173,13 @@ export function resetDiscoveredMessagingSourcesForTests(): void {
   }
 }
 
+/** Static messaging sources plus any dynamically discovered plugin platform adapters. */
+export function allMessagingSessionSourceIds(): string[] {
+  return discoveredMessagingSources.size > 0
+    ? [...MESSAGING_SESSION_SOURCE_IDS, ...discoveredMessagingSources]
+    : [...MESSAGING_SESSION_SOURCE_IDS]
+}
+
 /** True when a source id is an external messaging platform (gets its own
  *  sidebar section) rather than a local/CLI/desktop session. */
 export function isMessagingSource(source: null | string | undefined): boolean {

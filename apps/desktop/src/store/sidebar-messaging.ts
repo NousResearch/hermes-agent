@@ -20,7 +20,7 @@ import {
 } from './desktop-metrics'
 import { recordIaAction } from './ia-metrics'
 import { $sidebarHideMessaging } from './layout'
-import { $messagingPlatformTotals, $messagingSessions, $sessions } from './session'
+import { $messagingSessions, $sessions } from './session'
 import { $removedSessionIds } from './session-removal'
 import { $archivedSessions } from './sidebar-archive'
 
@@ -138,28 +138,16 @@ function hasUnremovedMessagingRow(rows: readonly SessionInfo[], removed: Readonl
   return rows.some(row => !row.hidden && !removed.has(row.id) && isMessagingSource(row.source))
 }
 
-/** True when ANY unfiltered session pool or backend total reports messaging chat history
- *  (including after a platform has been disconnected, and while "Hide messaging chats" is on). */
+/** True when ANY live, unremoved session pool contains messaging chat history
+ *  (including after a platform has been disconnected, and while "Hide messaging chats" is on).
+ *  Deliberately ignores cached `$messagingPlatformTotals`, which are only written on Load More
+ *  and are not decremented when the last chat for a disconnected platform is deleted. */
 export const $sidebarHasMessagingHistory = computed(
-  [
-    $messagingSessions,
-    $messagingPlatformTotals,
-    $sessions,
-    $archivedSessions,
-    $removedSessionIds,
-    $discoveredMessagingSourcesVersion
-  ],
-  (messaging, totals, sessions, archived, removed) => {
-    if (Object.values(totals).some(total => total > 0)) {
-      return true
-    }
-
-    return (
-      hasUnremovedMessagingRow(messaging, removed) ||
-      hasUnremovedMessagingRow(sessions, removed) ||
-      hasUnremovedMessagingRow(archived, removed)
-    )
-  }
+  [$messagingSessions, $sessions, $archivedSessions, $removedSessionIds, $discoveredMessagingSourcesVersion],
+  (messaging, sessions, archived, removed) =>
+    hasUnremovedMessagingRow(messaging, removed) ||
+    hasUnremovedMessagingRow(sessions, removed) ||
+    hasUnremovedMessagingRow(archived, removed)
 )
 
 /** True when the Chats sidebar has messaging enabled OR messaging history (HADESK-611).

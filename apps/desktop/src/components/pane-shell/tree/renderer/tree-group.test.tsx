@@ -210,6 +210,21 @@ describe('TreeGroup', () => {
       expect(fixed.length).toBeGreaterThan(0)
     })
 
+    // #136275: the reservations are physical but the header row follows the text direction, so each
+    // end spacer must take the reservation of the edge it lands on under dir=rtl (jsdom has no layout:
+    // this pins the classes; the mirrored layout itself was checked in the Electron app).
+    it('swaps each spacer to the physical reservation of its edge under rtl', () => {
+      mountCrowdedStrip(800)
+      const header = container!.querySelector<HTMLElement>('[data-panel-header]')!
+      const start = header.firstElementChild!
+      const end = header.lastElementChild!
+
+      expect(start.classList.contains('w-[var(--panel-titlebar-left,100%)]')).toBe(true)
+      expect(start.classList.contains('rtl:w-[var(--panel-titlebar-right,100%)]')).toBe(true)
+      expect(end.classList.contains('w-[var(--panel-titlebar-right,0px)]')).toBe(true)
+      expect(end.classList.contains('rtl:w-[var(--panel-titlebar-left,0px)]')).toBe(true)
+    })
+
     // The strip is the drag container (data-window-drag); styles.css carves the
     // controls inside it. The pane body below must contain no drag chrome at all,
     // so no scrolled content can ever annotate a no-drag region over the header.

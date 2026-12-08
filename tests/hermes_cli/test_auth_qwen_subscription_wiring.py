@@ -327,7 +327,8 @@ def test_kanban_preflight_base_url_env():
 def test_picker_catalog_row():
     from hermes_cli.models_catalog_static import CANONICAL_PROVIDERS
     row = next(p for p in CANONICAL_PROVIDERS if p.slug == "qwen-subscription")
-    assert "Qwen Plus" in row.label
+    # exact pair, not a substring: "Qwen Plus" alone must not pass this pin
+    assert "Qwen Plus/Pro" in row.label
 
 
 def test_providers_overlay():
@@ -728,7 +729,7 @@ def test_refresh_notice_names_the_login():
     from providers import get_provider_profile
     prof = get_provider_profile("qwen-subscription")
     notice = prof.credential_refresh_notice(reason="unauthorized")
-    assert notice and "Qwen Plus" in notice
+    assert notice and "Qwen Plus/Pro" in notice
 
 
 def test_route_profiles_selects_the_subscription_refresh_override():

@@ -1,4 +1,4 @@
-"""hermes doctor must show a Qwen Plus login row, read-only (refresh=False),
+"""hermes doctor must show a Qwen Plus/Pro login row, read-only (refresh=False),
 under its own warn_on_error boundary like the xAI row. Doctor must never trigger a refresh.
 """
 
@@ -33,7 +33,7 @@ def _run_auth_check(monkeypatch, qwen_fn):
 
 
 def _qwen_line(out):
-    return next(line for line in out.splitlines() if "Qwen Plus" in line)
+    return next(line for line in out.splitlines() if "Qwen Plus/Pro" in line)
 
 
 def test_doctor_qwen_plus_row_logged_in_refresh_free(monkeypatch):

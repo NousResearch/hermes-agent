@@ -674,6 +674,20 @@ plugins:
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.
 
+### Editor (ACP client) servers
+
+MCP servers an editor passes in an ACP session are frozen into the session. Each one gets
+`mcp.editor_connect_timeout` seconds (default 15) to connect when a turn borrows it. A server that
+fails discovery is left out: at session creation it is dropped from the session's selection, and on
+a later turn that turn runs without its tools (a warning names the server); a later turn tries it
+again once its connect cooldown has passed. A changed tool schema still refuses a turn (`acp_mcp_schema_changed`) until the drain
+re-freezes the manifest.
+
+```yaml
+mcp:
+  editor_connect_timeout: 15   # seconds per editor server handshake
+```
+
 ### Lazy start
 
 A server with `lazy: true` is registered from the on-disk schema cache instead: its tools appear in the registry immediately, and the process is spawned (or the HTTP endpoint connected) on the first tool call. The cache is written on every live connect, so the first run of a new or changed server is always eager. The banner and the TUI session panel show such a server as **lazy** with its cached tool count (`3 tool(s) (lazy, starts on first use)`) — it is a working server, not a failed one — and the startup discovery summary counts it as `N lazy, not spawned yet`.

@@ -335,6 +335,9 @@ _MUX = "gateway:\n  multiplex_profiles: true\n"
     # A shell-only triple never reaches a named profile's routed scope.
     (_MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
      ["Vercel auth refused by the multi-profile gateway", "missing VERCEL_TOKEN, VERCEL_PROJECT_ID"], []),
+    # The default profile's gateway scope includes that gateway's own launch env, so an exported triple counts.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
     # A quoted-blank token is stripped by the routed create, which refuses it (access-token branch too).
     (_MUX, "{}\n", 'VERCEL_TOKEN="  "\nVERCEL_PROJECT_ID=prj_x\nVERCEL_TEAM_ID=team_x\n',
      {**_VERCEL_TRIPLE, "VERCEL_TOKEN": "  "}, ["Vercel auth refused by the multi-profile gateway (",
@@ -345,7 +348,8 @@ _MUX = "gateway:\n  multiplex_profiles: true\n"
     # An unparseable default config.yaml is reported, not a traceback.
     ("gateway: [multiplex_profiles: true\n", "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
      ["Vercel auth under the multi-profile gateway unknown", "ParserError"], []),
-], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-blank-token", "standalone",
+], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-default-launch-env",
+        "mux-blank-token", "standalone",
         "bad-default-config"])
 def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
         monkeypatch, default_cfg, profile_cfg, dotenv, env, expect, absent):

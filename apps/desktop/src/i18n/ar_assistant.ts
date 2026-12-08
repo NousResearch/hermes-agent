@@ -454,6 +454,24 @@ export const arAssistant = {
         runningPrefixedTool: (prefix, action) => `جار تشغيل ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `جار تشغيل ${action.toLowerCase()}`
       },
+      cronRow: {
+        running: 'جارٍ جدولة مهمة',
+        leftOut: 'مستبعدة',
+        done: {
+          create: name => `تمت جدولة "${name}"`,
+          update: name => `تم تحديث "${name}"`,
+          remove: name => `تمت إزالة "${name}"`,
+          pause: name => `تم إيقاف "${name}" مؤقتًا`,
+          resume: name => `تم استئناف "${name}"`
+        },
+        unnamed: {
+          create: 'تمت جدولة مهمة',
+          update: 'تم تحديث مهمة',
+          remove: 'تمت إزالة مهمة',
+          pause: 'تم إيقاف مهمة مؤقتًا',
+          resume: 'تم استئناف مهمة'
+        }
+      },
       titles: {
         browser_click: {
           done: 'تم النقر على عنصر الصفحة',

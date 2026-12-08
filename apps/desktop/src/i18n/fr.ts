@@ -5531,6 +5531,24 @@ export const frOverrides = {
         runningPrefixedTool: (prefix, action) => `${prefix.toLowerCase()} ${action.toLowerCase()} en cours`,
         runningTool: action => `${action.toLowerCase()} en cours`
       },
+      cronRow: {
+        running: 'Planification d’une tâche',
+        leftOut: 'Écartée',
+        done: {
+          create: name => `« ${name} » planifiée`,
+          update: name => `« ${name} » modifiée`,
+          remove: name => `« ${name} » supprimée`,
+          pause: name => `« ${name} » en pause`,
+          resume: name => `« ${name} » reprise`
+        },
+        unnamed: {
+          create: 'Tâche planifiée',
+          update: 'Tâche modifiée',
+          remove: 'Tâche supprimée',
+          pause: 'Tâche mise en pause',
+          resume: 'Tâche reprise'
+        }
+      },
       titles: {
         browser_click: {
           done: 'Élément de la page cliqué',

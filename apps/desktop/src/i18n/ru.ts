@@ -3975,6 +3975,24 @@ export const ruOverrides = {
         runningPrefixedTool: (prefix, action) => `Выполняется: ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Выполняется: ${action.toLowerCase()}`
       },
+      cronRow: {
+        running: 'Планирую задачу',
+        leftOut: 'Не выбрано',
+        done: {
+          create: name => `Запланировано: «${name}»`,
+          update: name => `Обновлено: «${name}»`,
+          remove: name => `Удалено: «${name}»`,
+          pause: name => `Приостановлено: «${name}»`,
+          resume: name => `Возобновлено: «${name}»`
+        },
+        unnamed: {
+          create: 'Задача запланирована',
+          update: 'Задача обновлена',
+          remove: 'Задача удалена',
+          pause: 'Задача приостановлена',
+          resume: 'Задача возобновлена'
+        }
+      },
       titles: {
         browser_click: {
           done: 'Нажат элемент страницы',

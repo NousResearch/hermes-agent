@@ -4808,6 +4808,24 @@ export const zhOverrides = {
         runningPrefixedTool: (prefix, action) => `正在运行${prefix}${action}`,
         runningTool: action => `正在运行 ${action}`
       },
+      cronRow: {
+        running: '正在安排任务',
+        leftOut: '未选择',
+        done: {
+          create: name => `已安排“${name}”`,
+          update: name => `已更新“${name}”`,
+          remove: name => `已移除“${name}”`,
+          pause: name => `已暂停“${name}”`,
+          resume: name => `已恢复“${name}”`
+        },
+        unnamed: {
+          create: '已安排任务',
+          update: '已更新任务',
+          remove: '已移除任务',
+          pause: '已暂停任务',
+          resume: '已恢复任务'
+        }
+      },
       titles: {
         browser_click: { done: '已点击页面元素', pending: '正在点击页面元素', pendingAction: '正在点击' },
         browser_fill: { done: '已填写表单字段', pending: '正在填写表单字段', pendingAction: '正在填写' },

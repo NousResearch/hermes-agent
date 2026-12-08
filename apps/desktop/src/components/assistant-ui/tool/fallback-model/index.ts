@@ -17,6 +17,7 @@ import {
   compactPreview,
   contextValue,
   formatDurationSeconds,
+  isLeftOut,
   isNeutralFailure,
   isRecord,
   numberValue,
@@ -747,7 +748,7 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'notice'
   }
 
-  if (isNeutralFailure(part.toolName, part.result)) {
+  if (isNeutralFailure(part.toolName, part.result) || isLeftOut(part.result)) {
     return 'notice'
   }
 
@@ -1391,17 +1392,42 @@ function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitlePa
     return { title: skillTitle }
   }
 
-  if (part.toolName !== 'cronjob_manage') {
+  return canonicalTool(rowToolName(part)) === 'cronjob' ? cronRowTitle(part, args) : undefined
+}
+
+const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
+
+/** The one label a cron row gets, direct or through the tool_call bridge (whose gateway label would
+ *  otherwise read "Scheduling  create"): never the raw action verb. Other actions (list, run, ...)
+ *  keep the tool's own title. */
+function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const action = firstStringField(args, ['action'])
+
+  if (!CRON_ROW_ACTIONS.has(action)) {
     return undefined
   }
 
-  // The title the bridged row gets from the gateway ("Scheduling create"), so both paths read alike.
-  const scheduling = translateNow('assistant.tool.titles.cronjob.pendingAction')
+  if (part.result === undefined) {
+    return { title: translateNow('assistant.tool.cronRow.running') }
+  }
 
-  return titlePartsFromAction(
-    `${scheduling} ${firstStringField(args, ['action']) || 'manage'}`,
-    part.result === undefined ? scheduling : undefined
-  )
+  if (isLeftOut(part.result)) {
+    return { title: translateNow('assistant.tool.cronRow.leftOut') }
+  }
+
+  const result = toolResultRecord(part)
+
+  const name =
+    firstStringField(result, ['name']) ||
+    firstStringField(parseMaybeObject(result.job), ['name']) ||
+    firstStringField(parseMaybeObject(result.removed_job), ['name']) ||
+    firstStringField(args, ['name'])
+
+  return {
+    title: name
+      ? translateNow(`assistant.tool.cronRow.done.${action}`, name)
+      : translateNow(`assistant.tool.cronRow.unnamed.${action}`)
+  }
 }
 
 function dynamicTitle(

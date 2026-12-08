@@ -5523,6 +5523,24 @@ export const deOverrides = {
         runningPrefixedTool: (prefix, action) => `${prefix} ${action.toLowerCase()} wird ausgeführt`,
         runningTool: action => `${action} wird ausgeführt`
       },
+      cronRow: {
+        running: 'Aufgabe wird geplant',
+        leftOut: 'Ausgelassen',
+        done: {
+          create: name => `„${name}“ geplant`,
+          update: name => `„${name}“ aktualisiert`,
+          remove: name => `„${name}“ entfernt`,
+          pause: name => `„${name}“ pausiert`,
+          resume: name => `„${name}“ fortgesetzt`
+        },
+        unnamed: {
+          create: 'Aufgabe geplant',
+          update: 'Aufgabe aktualisiert',
+          remove: 'Aufgabe entfernt',
+          pause: 'Aufgabe pausiert',
+          resume: 'Aufgabe fortgesetzt'
+        }
+      },
       titles: {
         browser_click: {
           done: 'Seitenelement geklickt',

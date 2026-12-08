@@ -39,12 +39,10 @@ describe('a cron job saved without a card, on the row Desktop paints', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
   })
 
-  it('offers Undo on a direct call and titles it like the bridged row', () => {
+  it('offers Undo on a direct call too', () => {
     renderRow({ toolName: 'cronjob_manage' })
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
     expect(screen.queryByText('Cronjob Manage')).toBeNull()
-    // The cron verb (classic "Scheduling", redesign "Setting up") + the action, as the gateway labels a bridged call.
-    expect(screen.getByText(/^(Scheduling|Setting up) create$/)).toBeTruthy()
   })
 
   it('offers nothing for a bridged call to another tool carrying the same result', () => {

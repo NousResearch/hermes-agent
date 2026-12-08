@@ -583,3 +583,25 @@ it('opens the Routines page from the Overview and from an old routines link, wit
   mount('/settings?agentProfile=default&panel=settings&tab=agent:schedules')
   await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
 })
+
+it('redirects legacy ?plugin=<key> agent plugin links to ?agent=<key> and renders the form with a Plugins breadcrumb (HADESK-622)', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  const route = mountWithRoute('/settings?agentProfile=default&tab=plugins&plugin=image_gen%2Ffal')
+
+  const input = await screen.findByLabelText('Region')
+  expect((input as HTMLInputElement).value).toBe('us')
+
+  const params = new URLSearchParams(route().split('?')[1])
+  expect(params.get('agent')).toBe('image_gen/fal')
+  expect(params.get('plugin')).toBeNull()
+  expect(screen.getByRole('heading', { level: 1, name: 'Fal' })).toBeTruthy()
+
+  const nav = screen.getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(nav).getByRole('button', { name: 'Plugins' }))
+  await waitFor(() => {
+    const next = new URLSearchParams(route().split('?')[1])
+    expect(next.get('panel')).toBe('capabilities')
+    expect(next.get('tab')).toBe('plugins')
+    expect(next.get('agent')).toBeNull()
+  })
+})

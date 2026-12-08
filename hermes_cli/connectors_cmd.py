@@ -71,7 +71,7 @@ def _list(args) -> int:
     for row in sorted(rows, key=lambda r: str(r.get("connector", ""))):
         app = str(row.get("connector", ""))
         state = "connected" if row.get("connected") else "not connected"
-        watching = sorted(k for k in watched if k == app or k.startswith(f"{app}/"))
+        watching = sorted({k for k in watched if k == app or k.startswith(f"{app}/")})
         print(f"{app.ljust(width)}  {state.ljust(13)}  {'watching ' + ', '.join(watching) if watching else ''}".rstrip())
     for key in sorted(k for k in watched if k.startswith("mcp:")):
         print(f"{key.ljust(width)}  {'mcp server'.ljust(13)}  watching")
@@ -79,9 +79,10 @@ def _list(args) -> int:
 
 
 def _watched_keys() -> list[str]:
+    """Labels (``gmail/work``, ``mcp:mail``) and connection-id keys of the watched accounts."""
     from awareness.consent import watched_accounts
 
-    return [account.key for account in watched_accounts()]
+    return [name for account in watched_accounts() for name in dict.fromkeys((account.label, account.key))]
 
 
 def _accounts(args) -> int:
@@ -112,11 +113,14 @@ def _accounts(args) -> int:
 
 def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
     app = str(row.get("connector", "")).lower()
+    if row.get("connectionId") and f"{app}@{row['connectionId']}" in watched:
+        return True
     return app in watched or (bool(row.get("alias")) and f"{app}/{row['alias']}" in watched)
 
 
-def _hosted_watch_check(app: str, name: str | None) -> None:
-    """A signed-in profile may only watch an account it has, addressed the way reads address it."""
+def _hosted_watch_check(app: str, name: str | None) -> dict[str, Any] | None:
+    """A signed-in profile may only watch an account it has, addressed the way reads address it.
+    Returns its Portal row (None when not signed in), whose connection id keys the watch."""
     from tools.connectors import connectors_available
     from tools.connectors.gateway.errors import GatewayAuthError
 
@@ -128,32 +132,42 @@ def _hosted_watch_check(app: str, name: str | None) -> None:
         # Consent is the user's to give before signing in; the watcher reports itself broken until then.
         print("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "
               "(hermes auth upgrade) and connect the account.", file=sys.stderr)
-        return
+        return None
     if name:
         row = _match_named(app, rows, name)
         if not row.get("alias"):
             _fail(f"Name this account first, so its watcher can address it: "
                   f"hermes connectors rename {app} {name} --to <new-name>")
-        return
+        return row
     if not rows:
         _fail(f"You have no {app} account. Connect one: hermes connectors connect {app}")
     if len(rows) > 1:
         _fail(f"You have more than one {app} account. Watch one by name, for example "
               f"{app}/{_account_name(rows[0])}. {_names_hint(app, rows)}")
+    return rows[0]
+
+
+def _with_connection(account, row: dict[str, Any] | None):
+    """``account`` keyed by the Portal row's stable connection id, when there is one."""
+    if row is None or not row.get("connectionId"):
+        return account
+    return account.with_connection(str(row["connectionId"]), str(row.get("alias") or "") or None)
 
 
 def _set_watch(account, on: bool) -> None:
     from awareness.consent import set_watching
     from awareness.watch_jobs import WATCH_SCHEDULE, ensure_watcher_job, remove_watcher_job
 
-    changed = set_watching(account, on)
     if on:
+        set_watching(account, True)
         job = ensure_watcher_job(account)
-        print(f"Watching {account.key}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
-              f"wakes the agent only for what needs you (hermes awareness status). Stop: hermes connectors watch {account.key} off")
+        print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
+              f"wakes the agent only for what needs you (hermes awareness status). "
+              f"Stop: hermes connectors watch {account.label} off")
         return
     removed = remove_watcher_job(account)
-    print(f"Stopped watching {account.key}." if changed or removed else f"{account.key} was not watched.")
+    changed = set_watching(account, False)
+    print(f"Stopped watching {account.label}." if changed or removed else f"{account.label} was not watched.")
 
 
 def _watch(args) -> int:
@@ -173,7 +187,7 @@ def _watch(args) -> int:
                 print(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
                       f"{', '.join(sorted(DEFINITIONS))}.", file=sys.stderr)
                 return 2
-            _hosted_watch_check(account.app, account.account)
+            account = _with_connection(account, _hosted_watch_check(account.app, account.account))
         _set_watch(account, on)
     except (_CommandError, ToolGatewayError) as exc:
         print(str(exc), file=sys.stderr)
@@ -196,7 +210,12 @@ def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
         if answer not in ("y", "yes"):
             print(f"Not watching. Turn it on anytime: hermes connectors watch {app}{'/' + alias if alias else ''} on")
             return
-    _set_watch(WatchAccount.parse(f"{app}/{alias}" if alias else app), True)
+    account = WatchAccount.parse(f"{app}/{alias}" if alias else app)
+    try:
+        row = _hosted_watch_check(app, alias)
+    except _CommandError:
+        row = None  # the watcher resolves its connection id on its first tick
+    _set_watch(_with_connection(account, row), True)
 
 
 def _wait_for_link(start, app: str) -> dict[str, Any]:

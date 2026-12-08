@@ -18,6 +18,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
 
+from awareness.consent import account_label
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -104,6 +105,11 @@ class QueuedChange:
     @property
     def sender(self) -> str:
         return self.summary.get("from") or self.summary.get("organizer") or self.summary.get("user") or ""
+
+    @property
+    def account_label(self) -> str:
+        """The user's name for the account (``gmail/work``), never its connection id key."""
+        return account_label(self.account)
 
     @property
     def sender_ids(self) -> frozenset[str]:
@@ -374,6 +380,17 @@ def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:
             found.update(row["item_id"] for row in conn.execute(
                 f"SELECT item_id FROM awareness_changes WHERE account=? AND item_id IN ({marks})", (account, *chunk)))
     return found
+
+
+def rekey_account(old: str, new: str) -> None:
+    """Move an account's rows, cursor and events from key ``old`` to ``new`` (its connection id).
+    Rows already under ``new`` win, so a re-key that ran before is never doubled."""
+    with _transaction() as conn:
+        conn.execute("UPDATE OR IGNORE awareness_changes SET account=? WHERE account=?", (new, old))
+        conn.execute("DELETE FROM awareness_changes WHERE account=?", (old,))
+        conn.execute("UPDATE OR IGNORE awareness_cursors SET account=? WHERE account=?", (new, old))
+        conn.execute("DELETE FROM awareness_cursors WHERE account=?", (old,))
+        conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
 
 
 def retire_account(account: str) -> int:

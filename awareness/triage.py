@@ -48,7 +48,7 @@ class TriageResult:
 
 
 def _payload(items: Sequence[QueuedChange]) -> str:
-    rows = [{"id": index, "account": item.account, "app": item.app, "kind": item.kind,
+    rows = [{"id": index, "account": item.account_label, "app": item.app, "kind": item.kind,
              **{key: str(value)[:200] for key, value in item.summary.items()}}
             for index, item in enumerate(items)]
     return json.dumps(rows, ensure_ascii=False)

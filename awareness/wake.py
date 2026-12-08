@@ -50,7 +50,7 @@ class WakeResult:
 
 
 def _items_json(items: Sequence[QueuedChange]) -> str:
-    return json.dumps([{"account": i.account, "kind": i.kind, "why": i.reason, **dict(i.summary)} for i in items],
+    return json.dumps([{"account": i.account_label, "kind": i.kind, "why": i.reason, **dict(i.summary)} for i in items],
                       ensure_ascii=False, indent=1)
 
 

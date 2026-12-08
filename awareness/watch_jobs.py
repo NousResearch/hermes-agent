@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
 from cron.builtin_jobs import builtin_script
 
@@ -41,6 +42,13 @@ def watcher_job(account: WatchAccount) -> Optional[dict[str, Any]]:
     return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
 
 
+def _stored(account: WatchAccount) -> WatchAccount:
+    """The watched entry ``account`` names: itself, or the id-keyed entry carrying its label."""
+    watched = watched_accounts()
+    return next((a for a in watched if a.key == account.key), None) or next(
+        (a for a in watched if account.app is not None and a.label == account.label), account)
+
+
 def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
     """The account's watcher job, created when missing (an existing one keeps its pause state)."""
     from cron.jobs import create_job
@@ -51,17 +59,19 @@ def ensure_watcher_job(account: WatchAccount) -> dict[str, Any]:
     existing = watcher_job(account)
     if existing is not None:
         return existing
-    return create_job(prompt=None, schedule=WATCH_SCHEDULE, name=f"Watch {account.key}",
+    return create_job(prompt=None, schedule=WATCH_SCHEDULE, name=f"Watch {account.label}",
                       script=builtin_script(WATCH_RUNNER, account.key), no_agent=True, deliver="local")
 
 
 def remove_watcher_job(account: WatchAccount) -> bool:
+    """Call BEFORE :func:`set_watching` turns it off, so the stored id-keyed entry is still found."""
     from cron.jobs import remove_job
 
     from awareness.pipeline import remove_pipeline_jobs
 
     from awareness.queue import retire_account
 
+    account = _stored(account)
     retire_account(account.key)
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
@@ -83,7 +93,27 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         logger.info("Watcher %s: account is no longer watched, skipping", account.key)
         return True, ""
     try:
+        account = _resolved(job, account)
         run_watch_tick(account)
-    except WatcherBroken as exc:
-        return False, _BROKEN[exc.failure.value].format(key=account.key, detail=str(exc)).strip()
+    except (WatcherBroken, AccountGone) as exc:
+        return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
     return True, ""
+
+
+def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:
+    """The account keyed by its connection id and named as it is now. A legacy name-keyed entry is
+    re-keyed on this read: its consent entry, queue rows, cursor and this job move to the id."""
+    from cron.jobs import update_job
+
+    from awareness.consent import rekey
+    from awareness.queue import rekey_account
+
+    resolved, store = resolve_for_tick(account)
+    if store is None:
+        return resolved
+    rekey(account, store)
+    if store.key != account.key:
+        rekey_account(account.key, store.key)
+        update_job(job["id"], {"script": builtin_script(WATCH_RUNNER, store.key), "name": f"Watch {store.label}"})
+        logger.info("Watcher %s: keyed by its connection id as %s", account.key, store.key)
+    return resolved

@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
+from awareness.consent import account_label
 from awareness.notices import WatcherIncident
 from awareness.queue import Held, QueuedChange
 
@@ -68,7 +69,7 @@ def _lines(items: Sequence[QueuedChange]) -> str:
 def _line(item: QueuedChange) -> str:
     who = f"{item.sender}: " if item.sender else ""
     why = f" ({item.reason})" if item.reason else ""
-    return f"- [{item.account}] {who}{item.title or item.kind}{why}"
+    return f"- [{item.account_label}] {who}{item.title or item.kind}{why}"
 
 
 def render_plain(data: DigestInput) -> str:
@@ -81,7 +82,7 @@ def render_plain(data: DigestInput) -> str:
         parts.append(f"Needs you ({len(needs)} held back by the daily wake limit):\n" + _lines(needs))
     if rest:
         parts.append("Can wait:\n" + _lines(rest))
-    cannot = [f"- {b.error}" for b in data.broken] + [f"- [{i.account}] {i.sender + ': ' if i.sender else ''}"
+    cannot = [f"- {b.error}" for b in data.broken] + [f"- [{i.account_label}] {i.sender + ': ' if i.sender else ''}"
                                                         f"{i.title or i.kind} (not sorted: {_unsorted_label(i.held)})"
                                                         for i in unsorted[:_MAX_LINES]]
     if len(unsorted) > _MAX_LINES:
@@ -104,10 +105,10 @@ def _facts(data: DigestInput) -> str:
     ordered = sorted(data.items, key=_urgency)
     return json.dumps({
         "held_by_cap": data.held_by_cap,
-        "items": [{"account": i.account, "kind": i.kind, "from": i.sender, "title": i.title, "why": i.reason,
+        "items": [{"account": i.account_label, "kind": i.kind, "from": i.sender, "title": i.title, "why": i.reason,
                    "held": i.held.value if i.held else None} for i in ordered[:_MAX_FACTS]],
         "items_not_listed": max(0, len(data.items) - _MAX_FACTS),
-        "broken_watchers": [{"account": b.account, "error": b.error} for b in data.broken],
+        "broken_watchers": [{"account": account_label(b.account), "error": b.error} for b in data.broken],
         "proposed_jobs": list(data.proposals),
     }, ensure_ascii=False)
 

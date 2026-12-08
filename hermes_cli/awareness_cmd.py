@@ -25,7 +25,7 @@ def _queue(args) -> int:
     for row in rows:
         title = row.summary.get("subject") or row.summary.get("title") or row.summary.get("text") or ""
         who = row.summary.get("from") or row.summary.get("organizer") or ""
-        print(f"{row.received_at}  {row.account}  {row.kind}  {row.state.value}  {who}  {title}".rstrip())
+        print(f"{row.received_at}  {row.account_label}  {row.kind}  {row.state.value}  {who}  {title}".rstrip())
     accounts = sorted({row.account for row in rows})
     for account in accounts:
         print(f"cursor {account}: {read_cursor(account) or '-'}")
@@ -33,6 +33,7 @@ def _queue(args) -> int:
 
 
 def _status(args) -> int:
+    from awareness.consent import account_label
     from awareness.settings import awareness_settings
     from awareness.status import status_report
 
@@ -52,7 +53,7 @@ def _status(args) -> int:
         return 0
     header = ("account", "seen", "filtered", "queued", "triage calls", "unsorted", "wakes", "cap holds", "dropped",
               "notices", "cost")
-    table = [header] + [(r.account, str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
+    table = [header] + [(account_label(r.account), str(r.seen), str(r.filtered), str(r.queued), str(len(r.triage_calls)),
                          str(r.over_triage_limit), str(len(r.wakes)), str(r.cap_holds), str(r.dropped),
                          str(r.notices), f"${r.cost_usd:.4f}")
                         for r in report.accounts]

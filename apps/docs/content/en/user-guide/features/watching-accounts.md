@@ -32,13 +32,20 @@ default):
 tools:
   connectors:
     watch:
-      - gmail/work
+      - gmail/work@conn_8f2c1
       - mcp:mail
 ```
 
 Watching a hosted account needs it to be addressable by name: an unnamed account among several has
 to be named first (`hermes connectors rename`). You can turn watching on before signing in to Nous
 Portal; the watcher then reports itself broken until you sign in and connect the account.
+
+A hosted account is watched by its Portal connection id (the part after `@`), so renaming it with
+`hermes connectors rename` keeps it watched, with its place in the change feed; the name before
+`@` is only a label, which the watcher refreshes. An entry without an id (written by hand, or saved
+before signing in) gets one on the watcher's next check, which moves its queued changes, cursor and
+job along. If the connection is removed, the watcher reports itself broken instead of reading
+another account.
 
 ## What runs
 

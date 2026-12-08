@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
@@ -31,15 +33,8 @@ import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-p
 import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
-import { AgentHistory } from './history'
 import { LeaveInstructionsDialog } from './instructions-dialog'
-import {
-  clearPendingInstructionsNavigation,
-  discardInstructionsNavigation,
-  pendingInstructionsNavigation,
-  setInstructionsDirtyUrl,
-  subscribeInstructionsGuard
-} from './instructions-guard'
+import { armInstructionsGuard, type InstructionsGuard } from './instructions-guard'
 import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
@@ -48,9 +43,7 @@ import {
   AskBeforeActingSheet,
   ConversationStyleSheet,
   ModelSheet,
-  NameColorSheet,
-  RoutinesSheet,
-  VoiceSheet
+  NameColorSheet
 } from './overview-sheets'
 import type { EditorCopy } from './settings-copy'
 import { useAgentSettingsEditorCopy } from './settings-copy'
@@ -107,7 +100,8 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
       return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.errors.genericFailure)
+      // A refused Nous login reads as the sign-in prompt's own words, and offers that prompt.
+      setError(offerCloudSignInRefusal(err)?.message ?? (err instanceof Error ? err.message : t.errors.genericFailure))
 
       return false
     } finally {
@@ -121,10 +115,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
         <PageBreadcrumb
-          items={[
-            { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
-            { label }
-          ]}
+          items={[{ label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) }, { label }]}
           label={t.simplifiedAgents.agents}
         />
         <EmptyState
@@ -213,45 +204,32 @@ function AgentSettingsContent({
   }, [pageKey])
 
   const instructions = useContext(AgentInstructionsDraftContext)
-  const dirty = Boolean(instructions?.[0].text !== null)
+  // The editor stores `null` whenever its text matches the saved SOUL.md (settings-general.tsx).
+  const dirty = Boolean(instructions && instructions[0].text !== null)
   const [leaveTarget, setLeaveTarget] = useState<null | string>(null)
   const [blockedNavigation, setBlockedNavigation] = useState(0)
-  const instructionsUrl = useRef<null | string>(null)
+  const guard = useRef<InstructionsGuard | null>(null)
   const here = location.pathname + search
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the last Instructions URL is a navigation checkpoint, not an atom mirror
-  useEffect(() => {
-    if (route.kind === 'instructions') {
-      instructionsUrl.current = here
-    }
-  }, [here, route.kind])
-
   // The router's own navigation runs through window.history; the guard module stops it before
-  // React Router renders the next route and tells this page to ask. The draft never unmounts.
+  // React Router renders the next route and asks THIS page, through the callback it armed with.
+  // The draft never unmounts. Another mounted agent page arms and releases only its own entry.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the ref holds this page's guard release handle, not an atom mirror
   useEffect(() => {
     if (!dirty) {
-      setInstructionsDirtyUrl(null)
-
       return
     }
 
-    setInstructionsDirtyUrl(window.location.href)
+    const armed = armInstructionsGuard(window.location.href, () => setBlockedNavigation(value => value + 1))
+    guard.current = armed
 
-    return () => setInstructionsDirtyUrl(null)
+    return armed.release
   }, [dirty, here])
 
-  useEffect(
-    () =>
-      subscribeInstructionsGuard(() => {
-        if (pendingInstructionsNavigation()) {
-          setBlockedNavigation(value => value + 1)
-        }
-      }),
-    []
-  )
-
+  // Electron shows no dialog for a refused unload: a guarded reload or window close would just do
+  // nothing, so only a browser tab (which asks natively) keeps the unload prompt.
   useEffect(() => {
-    if (!dirty) {
+    if (!dirty || !isBrowserHostedDesktop()) {
       return
     }
 
@@ -280,18 +258,18 @@ function AgentSettingsContent({
 
     // Replay the blocked navigation first: it owns its own native history call and must run before
     // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
-    if (pendingInstructionsNavigation()) {
+    if (guard.current?.hasPending()) {
       setLeaveTarget(null)
       setBlockedNavigation(0)
-      discardInstructionsNavigation()
+      guard.current.discard()
 
       return
     }
 
     const target = leaveTarget
     setLeaveTarget(null)
-    setInstructionsDirtyUrl(null)
-    void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+    guard.current?.release()
+    void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null }))
   }
 
   const { connectionId } = owner
@@ -319,7 +297,10 @@ function AgentSettingsContent({
   const subpage = subpageLabel(route, copy, sectionLabels, editorCopy)
   const breadcrumbItems = [
     { label: t.simplifiedAgents.agents, onClick: () => go(PROFILES_ROUTE) },
-    { label: agentName, onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false })) : undefined },
+    {
+      label: agentName,
+      onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null })) : undefined
+    },
     ...(subpage ? [{ label: subpage.label }] : [])
   ]
 
@@ -328,29 +309,27 @@ function AgentSettingsContent({
     return <Navigate replace to={agentConnectorsHref(owner)} />
   }
 
-  const closeSheet = () => navigate(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+  // An agent's routines and connected apps have their own pages; an old section link goes there.
+  if (route.kind === 'routines' || route.kind === 'connections') {
+    return <Navigate replace to={agentPageHref(owner, route)} />
+  }
+
+  const closeSheet = () => navigate(agentPageHref(owner, { kind: 'overview', choice: null }))
 
   return (
     <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
       <div className="agent-page-scroll" data-slot="page-scroll" ref={pageScroll}>
         {route.kind === 'overview' ? (
           <>
-            <AgentOverview
-              onClose={props.onClose}
-              onOpenChat={openChat}
-              owner={owner}
-              profile={profile}
-            />
+            <AgentOverview onClose={props.onClose} onOpenChat={openChat} owner={owner} profile={profile} />
             {route.choice === 'name' && (
               <NameColorSheet onClose={closeSheet} onRenamed={props.onProfileRenamed} owner={owner} profile={profile} />
             )}
             {route.choice === 'style' && <ConversationStyleSheet onClose={closeSheet} owner={owner} />}
-            {route.choice === 'voice' && <VoiceSheet onClose={closeSheet} owner={owner} />}
             {route.choice === 'model' && (
               <ModelSheet onClose={closeSheet} onMainModelChanged={props.onMainModelChanged} owner={owner} />
             )}
             {route.choice === 'approvals' && <AskBeforeActingSheet onClose={closeSheet} owner={owner} />}
-            {route.routineSheet && <RoutinesSheet onClose={closeSheet} owner={owner} />}
           </>
         ) : (
           <>
@@ -360,15 +339,12 @@ function AgentSettingsContent({
               description={subpage?.description}
               title={subpage?.label ?? agentName}
             />
-            {route.kind === 'chats' && <AgentHistory key={JSON.stringify(owner)} onClose={props.onClose} owner={owner} />}
             {route.kind === 'instructions' && (
               <section className="agent-instructions-page">
                 <AgentInstructionsSettings owner={owner} />
               </section>
             )}
-            {route.kind === 'collection' && (
-              <AgentCollectionPage collection={route.collection} owner={owner} />
-            )}
+            {route.kind === 'collection' && <AgentCollectionPage collection={route.collection} owner={owner} />}
             {route.kind === 'legacy' && (
               <div className="agent-management-editor">
                 <AgentSettingsEditor {...props} chrome={false} owner={owner} />
@@ -380,7 +356,7 @@ function AgentSettingsContent({
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
         onKeepEditing={() => {
-          clearPendingInstructionsNavigation()
+          guard.current?.keepEditing()
           setLeaveTarget(null)
           setBlockedNavigation(0)
         }}
@@ -396,12 +372,8 @@ function subpageLabel(
   sectionLabels: AgentSettingsLabels,
   editorCopy: EditorCopy
 ): { label: string; description?: string } | null {
-  if (route.kind === 'overview') {
+  if (route.kind === 'overview' || route.kind === 'routines' || route.kind === 'connections') {
     return null
-  }
-
-  if (route.kind === 'chats') {
-    return { description: copy.chatsPageDescription, label: copy.chats }
   }
 
   if (route.kind === 'instructions') {
@@ -411,8 +383,7 @@ function subpageLabel(
   if (route.kind === 'collection') {
     return {
       actions: { description: copy.actionsDescription, label: copy.actions },
-      addons: { description: copy.addonsDescription, label: copy.addons },
-      apps: { description: copy.appsPageDescription, label: copy.connectedApps },
+      plugins: { description: copy.pluginsDescription, label: copy.plugins },
       browser: { description: copy.browserPageDescription, label: copy.websiteLogins },
       memory: { description: copy.memoryPageDescription, label: copy.memory },
       skills: { description: copy.skillsDescription, label: copy.skills }
@@ -471,4 +442,3 @@ function useAgentMachine(owner: AgentRouteOwner) {
     machine: agent?.gateway ?? gateway
   }
 }
-

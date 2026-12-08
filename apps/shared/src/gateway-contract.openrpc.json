@@ -3841,6 +3841,24 @@
       }
     },
     {
+      "name": "shared_metrics.desktop_connections",
+      "summary": "Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SharedMetricsDesktopDailyResult"
+        }
+      }
+    },
+    {
       "name": "shared_metrics.desktop_daily",
       "summary": "Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry.",
       "params": [
@@ -4611,6 +4629,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/VaultUnlockResult"
+        }
+      }
+    },
+    {
+      "name": "vault.update",
+      "summary": "Edit a local vault item in place (fields left out keep their stored values).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VaultUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VaultUpdateResult"
         }
       }
     },
@@ -12859,6 +12895,21 @@
               }
             ],
             "default": null
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDeviceDescriptor"
+              },
+              {
+                "$ref": "#/components/schemas/UserDeviceOff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Device"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -12893,12 +12944,72 @@
             "default": false,
             "title": "Project Sessions Paging",
             "type": "boolean"
+          },
+          "device_bridge": {
+            "default": false,
+            "title": "Device Bridge",
+            "type": "boolean"
           }
         },
         "required": [
           "server_requests"
         ],
         "title": "ClientCapabilitiesResult",
+        "type": "object"
+      },
+      "ClientHelloParams": {
+        "additionalProperties": false,
+        "description": "What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or\n``gateway.capabilities``) advertised ``resumed_handshake``.",
+        "properties": {
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientCapabilitiesParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "replay_epoch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replay Epoch"
+          },
+          "watermarks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "title": "Watermarks",
+            "type": "object"
+          },
+          "session_epochs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 256,
+            "title": "Session Epochs",
+            "type": "object"
+          },
+          "session_profiles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 256,
+            "title": "Session Profiles",
+            "type": "object"
+          }
+        },
+        "title": "ClientHelloParams",
         "type": "object"
       },
       "ClipboardPasteParams": {
@@ -17690,6 +17801,314 @@
         "title": "DelegationStatusResult",
         "type": "object"
       },
+      "DeviceAuthorizeRequestParams": {
+        "additionalProperties": false,
+        "description": "Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a\n``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "tool": {
+            "maxLength": 64,
+            "title": "Tool",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "title": "Summary",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 1000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "tool",
+          "summary"
+        ],
+        "title": "DeviceAuthorizeRequestParams",
+        "type": "object"
+      },
+      "DeviceAuthorizeResult": {
+        "additionalProperties": false,
+        "description": "``grant`` to carry on each ``device.exec`` of this tool call, or ``denied``. A ``session`` grant\ncovers later calls in the same chat until it expires, the app restarts or the setting changes.",
+        "properties": {
+          "grant": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grant"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "once",
+                  "session"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
+          },
+          "expires_in_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires In S"
+          },
+          "denied": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Denied"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          }
+        },
+        "title": "DeviceAuthorizeResult",
+        "type": "object"
+      },
+      "DeviceCancelRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "exec_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Exec Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "exec_id"
+        ],
+        "title": "DeviceCancelRequestParams",
+        "type": "object"
+      },
+      "DeviceCancelResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "DeviceCancelResult",
+        "type": "object"
+      },
+      "DeviceExecRequestParams": {
+        "additionalProperties": false,
+        "description": "Run one shell script on the user's computer with the device's POSIX shell (``bash -c``; ``-l``\nwhen ``login``), stdin from ``stdin``, combined stdout+stderr captured.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "exec_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Exec Id",
+            "type": "string"
+          },
+          "grant": {
+            "maxLength": 200,
+            "title": "Grant",
+            "type": "string"
+          },
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "login": {
+            "default": false,
+            "title": "Login",
+            "type": "boolean"
+          },
+          "timeout_s": {
+            "default": 180,
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "stdin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stdin"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "exec_id",
+          "grant",
+          "command"
+        ],
+        "title": "DeviceExecRequestParams",
+        "type": "object"
+      },
+      "DeviceExecResult": {
+        "additionalProperties": false,
+        "properties": {
+          "output": {
+            "title": "Output",
+            "type": "string"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "output",
+          "exit_code"
+        ],
+        "title": "DeviceExecResult",
+        "type": "object"
+      },
+      "DeviceReleaseRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "grant": {
+            "maxLength": 200,
+            "title": "Grant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "device_id",
+          "grant"
+        ],
+        "title": "DeviceReleaseRequestParams",
+        "type": "object"
+      },
+      "DeviceReleaseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "released": {
+            "default": true,
+            "title": "Released",
+            "type": "boolean"
+          }
+        },
+        "title": "DeviceReleaseResult",
+        "type": "object"
+      },
       "DiagnosticsShareNousParams": {
         "additionalProperties": false,
         "properties": {
@@ -19844,6 +20263,11 @@
           "per_session_exclusive_submit": {
             "title": "Per Session Exclusive Submit",
             "type": "boolean"
+          },
+          "resumed_handshake": {
+            "default": false,
+            "title": "Resumed Handshake",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19890,6 +20314,23 @@
             ],
             "default": null,
             "title": "Session Authority"
+          },
+          "skin_etag": {
+            "default": "",
+            "title": "Skin Etag",
+            "type": "string"
+          },
+          "resumed_handshake": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resumed Handshake"
           }
         },
         "required": [
@@ -26005,6 +26446,21 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "reasoning_efforts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Efforts"
           }
         },
         "required": [
@@ -40856,6 +41312,18 @@
             },
             "title": "Messages",
             "type": "array"
+          },
+          "fork_after_row_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fork After Row Id"
           }
         },
         "required": [
@@ -41674,6 +42142,91 @@
         "title": "SessionReclaimedPayload",
         "type": "object"
       },
+      "SessionReplaySnapshot": {
+        "additionalProperties": false,
+        "description": "One session's replay window: the ``session.events.since`` answer batched, plus the session it\nbelongs to. ``open_requests`` stays None here \u2014 the answer carries the deduped union at the top\nlevel, so a reconnecting client's questions are re-delivered once.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalReplayEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "latest_seq": {
+            "title": "Latest Seq",
+            "type": "integer"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          },
+          "replay_epoch": {
+            "title": "Replay Epoch",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "snapshot_required": {
+            "title": "Snapshot Required",
+            "type": "boolean"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "open_requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OpenRequestEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Open Requests"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "events",
+          "latest_seq",
+          "last_sequence",
+          "epoch",
+          "replay_epoch",
+          "truncated",
+          "snapshot_required",
+          "count",
+          "session_id"
+        ],
+        "title": "SessionReplaySnapshot",
+        "type": "object"
+      },
       "SessionResumeParams": {
         "additionalProperties": false,
         "description": "``session_id`` is the STORED id (or an exact title); the reply's ``session_id`` is the runtime id.",
@@ -42016,6 +42569,39 @@
           "info"
         ],
         "title": "SessionResumeResult",
+        "type": "object"
+      },
+      "SessionResumedResult": {
+        "additionalProperties": false,
+        "description": "The ``client.hello`` answer \u2014 capabilities, skin identity, every session's replay and the open\nserver\u2192client requests, in ONE response.",
+        "properties": {
+          "capabilities_result": {
+            "$ref": "#/components/schemas/ClientCapabilitiesResult"
+          },
+          "skin_etag": {
+            "default": "",
+            "title": "Skin Etag",
+            "type": "string"
+          },
+          "per_session_replay": {
+            "items": {
+              "$ref": "#/components/schemas/SessionReplaySnapshot"
+            },
+            "title": "Per Session Replay",
+            "type": "array"
+          },
+          "open_requests": {
+            "items": {
+              "$ref": "#/components/schemas/OpenRequestEntry"
+            },
+            "title": "Open Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "capabilities_result"
+        ],
+        "title": "SessionResumedResult",
         "type": "object"
       },
       "SessionSaveParams": {
@@ -44186,6 +44772,182 @@
           "count"
         ],
         "title": "SharedMetricsDesktopActionDay",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionInventory": {
+        "additionalProperties": false,
+        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "properties": {
+          "saved_ssh": {
+            "default": 0,
+            "title": "Saved Ssh",
+            "type": "integer"
+          },
+          "saved_remote": {
+            "default": 0,
+            "title": "Saved Remote",
+            "type": "integer"
+          },
+          "saved_cloud": {
+            "default": 0,
+            "title": "Saved Cloud",
+            "type": "integer"
+          },
+          "distinct_backends": {
+            "default": 0,
+            "title": "Distinct Backends",
+            "type": "integer"
+          },
+          "primary_kind": {
+            "default": "unknown",
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh",
+              "unknown"
+            ],
+            "title": "Primary Kind",
+            "type": "string"
+          },
+          "launch_mode": {
+            "default": "unknown",
+            "enum": [
+              "last_used",
+              "primary",
+              "unknown"
+            ],
+            "title": "Launch Mode",
+            "type": "string"
+          },
+          "token_auth": {
+            "default": 0,
+            "title": "Token Auth",
+            "type": "integer"
+          },
+          "oauth_auth": {
+            "default": 0,
+            "title": "Oauth Auth",
+            "type": "integer"
+          },
+          "cloud_synced": {
+            "default": 0,
+            "title": "Cloud Synced",
+            "type": "integer"
+          },
+          "cloud_manual": {
+            "default": 0,
+            "title": "Cloud Manual",
+            "type": "integer"
+          },
+          "access_headers": {
+            "default": 0,
+            "title": "Access Headers",
+            "type": "integer"
+          }
+        },
+        "title": "SharedMetricsDesktopConnectionInventory",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionSwitch": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "cloud",
+              "local",
+              "remote",
+              "ssh"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "launch",
+              "switch"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "failed_activate",
+              "failed_dial",
+              "failed_sign_in",
+              "ok",
+              "timed_out"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "trigger",
+          "outcome",
+          "count"
+        ],
+        "title": "SharedMetricsDesktopConnectionSwitch",
+        "type": "object"
+      },
+      "SharedMetricsDesktopConnectionsParams": {
+        "additionalProperties": false,
+        "description": "One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD)\nonly latches a resend and is never recorded; the backend buckets every count.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/SharedMetricsDesktopConnectionInventory"
+          },
+          "used_kinds": {
+            "items": {
+              "enum": [
+                "cloud",
+                "local",
+                "remote",
+                "ssh"
+              ],
+              "type": "string"
+            },
+            "title": "Used Kinds",
+            "type": "array"
+          },
+          "used_count": {
+            "default": 0,
+            "title": "Used Count",
+            "type": "integer"
+          },
+          "switches": {
+            "items": {
+              "$ref": "#/components/schemas/SharedMetricsDesktopConnectionSwitch"
+            },
+            "title": "Switches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "title": "SharedMetricsDesktopConnectionsParams",
         "type": "object"
       },
       "SharedMetricsDesktopDailyParams": {
@@ -49835,6 +50597,131 @@
         "title": "UsageModel",
         "type": "object"
       },
+      "UserDeviceDescriptor": {
+        "additionalProperties": false,
+        "description": "The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when\nits \"Execution on this computer\" setting is on and the connection reaches a backend on ANOTHER\nmachine. The backend offers ``device=\"user\"`` on its device-capable tools and describes this computer\nin the system prompt; every action then crosses the ``device.*`` server requests to this connection\nonly. Electron is the authority: it refuses ``device.exec`` without a grant it minted itself.",
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "ask",
+              "always"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "os": {
+            "enum": [
+              "windows",
+              "macos",
+              "linux"
+            ],
+            "title": "Os",
+            "type": "string"
+          },
+          "os_version": {
+            "maxLength": 512,
+            "title": "Os Version",
+            "type": "string"
+          },
+          "arch": {
+            "maxLength": 32,
+            "title": "Arch",
+            "type": "string"
+          },
+          "hostname": {
+            "maxLength": 512,
+            "title": "Hostname",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 512,
+            "title": "Username",
+            "type": "string"
+          },
+          "home": {
+            "maxLength": 512,
+            "title": "Home",
+            "type": "string"
+          },
+          "shell": {
+            "maxLength": 512,
+            "title": "Shell",
+            "type": "string"
+          },
+          "shell_available": {
+            "title": "Shell Available",
+            "type": "boolean"
+          },
+          "cwd": {
+            "maxLength": 512,
+            "title": "Cwd",
+            "type": "string"
+          },
+          "temp_dir": {
+            "maxLength": 512,
+            "title": "Temp Dir",
+            "type": "string"
+          },
+          "computer_use": {
+            "default": false,
+            "title": "Computer Use",
+            "type": "boolean"
+          },
+          "app_version": {
+            "default": "",
+            "maxLength": 64,
+            "title": "App Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "mode",
+          "os",
+          "os_version",
+          "arch",
+          "hostname",
+          "username",
+          "home",
+          "shell",
+          "shell_available",
+          "cwd",
+          "temp_dir"
+        ],
+        "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceOff": {
+        "additionalProperties": false,
+        "description": "The Desktop's \"Execution on this computer\" setting is Off: only the install id, never the machine's\nfacts (hostname, user, home, OS), so a backend learns \"turned off\" and nothing about the computer. It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before.",
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "mode": {
+            "const": "off",
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "mode"
+        ],
+        "title": "UserDeviceOff",
+        "type": "object"
+      },
       "ValueResult": {
         "additionalProperties": false,
         "description": "The answer to any one-string prompt (sudo, secret, vault prompts, desktop bridges):\n``''`` means skipped / declined.",
@@ -50498,6 +51385,89 @@
           "name"
         ],
         "title": "VaultUnlockResult",
+        "type": "object"
+      },
+      "VaultUpdateParams": {
+        "additionalProperties": false,
+        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secret"
+          }
+        },
+        "title": "VaultUpdateParams",
+        "type": "object"
+      },
+      "VaultUpdateResult": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VaultUpdateResult",
         "type": "object"
       },
       "VerificationEvidenceRow": {
@@ -52223,6 +53193,24 @@
       }
     },
     {
+      "name": "client.hello",
+      "summary": "The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response \u2014 ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClientHelloParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionResumedResult"
+        }
+      }
+    },
+    {
       "name": "command.observe",
       "summary": "Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired).",
       "params": [
@@ -53195,6 +54183,78 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ClarifyResult"
+        }
+      }
+    },
+    {
+      "name": "device.authorize",
+      "summary": "Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceAuthorizeRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceAuthorizeResult"
+        }
+      }
+    },
+    {
+      "name": "device.cancel",
+      "summary": "Kill a running device.exec (its whole process tree).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceCancelRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceCancelResult"
+        }
+      }
+    },
+    {
+      "name": "device.exec",
+      "summary": "Run one shell script on the user's computer under a grant device.authorize minted.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceExecRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceExecResult"
+        }
+      }
+    },
+    {
+      "name": "device.release",
+      "summary": "Drop a once-grant when its tool call ends.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceReleaseRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DeviceReleaseResult"
         }
       }
     },

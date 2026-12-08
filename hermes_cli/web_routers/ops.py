@@ -623,8 +623,8 @@ async def run_backup(body: BackupRequest, profile: Optional[str] = None):
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not create backup directory: {exc}")
         output = str(archive)
-    response = _spawn_action(["backup", "-o", output], "backup", log_msg="Failed to spawn backup",
-                             prefix="Failed to run backup", profile=profile)
+    response = _spawn_action(["backup", "-o", output, *(["--routines-paused"] if body.routines_paused else [])],
+                             "backup", log_msg="Failed to spawn backup", prefix="Failed to run backup", profile=profile)
     if archive is not None:
         response["archive"] = str(archive)
     return response

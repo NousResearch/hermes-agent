@@ -212,6 +212,14 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs) -> tuple[str
 
 
 class GatewayTurnPrepareMixin:
+    def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
+        """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
+        def _run_still_current() -> bool:
+            if run_generation is None or not session_key:
+                return True
+            return self._is_session_run_current(session_key, run_generation)
+        return _run_still_current
+
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
         user_config: Optional[dict] = None, fallback: bool = True, record_notice: bool = True,

@@ -1,12 +1,16 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
+import { decideLivenessForceClose, JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.
 const PAIRED_WAKE_COALESCE_MS = 250
 
 export type ReconnectAttemptSource = 'backoff' | 'manual' | 'request' | 'wake'
+
+/** A manual reconnect is the user's own open: it may re-ask a refused Cloud sign-in (main parks
+ *  every other dial behind the Sign in again prompt). */
+export function userWakeOpts(source: ReconnectAttemptSource): { wake: true } | undefined {
+  return source === 'manual' ? { wake: true } : undefined
+}
 
 export type WakeSignalSource = 'focus' | 'manual' | 'online' | 'power-resume' | 'visibility'
 

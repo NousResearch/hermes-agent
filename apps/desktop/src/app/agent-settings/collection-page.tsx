@@ -1,15 +1,22 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { $pluginRecords } from '@/contrib/plugins-store'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { getServers, serverEnabled } from '@/lib/mcp-servers'
+import { MoreHorizontal, Trash2 } from '@/lib/icons'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
@@ -23,24 +30,27 @@ import {
   toggleAgentPlugin
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
+import { defaultAgentDisplayName } from '@/store/profile'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
-import { joinLocalServers } from '../capabilities/connectors/data/join'
-import { useConnectorsListQuery, usePluginServers } from '../capabilities/connectors/data/queries'
-import { deriveCards } from '../capabilities/connectors/derive'
-import { isConnectedCard } from '../capabilities/connectors/redesign/taxonomy'
-import type { HostedConnectorInput, LocalServerInput } from '../capabilities/connectors/types'
+import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
+import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
+import {
+  removableAgentPlugin,
+  rescanAll,
+  runAgentPluginUninstall,
+  runDesktopPluginUninstall
+} from '../capabilities/plugins/plugin-uninstall'
+import { runPluginUpdate, updateTargetLabel } from '../capabilities/plugins/plugin-update'
+import { PluginUpdateAllActions } from '../capabilities/plugins/plugin-update-all'
 import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
-import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { PageCard, PageSection } from '../redesign/page-section'
-import { StatusLabel } from '../redesign/status-label'
-import { CONNECTIONS_ROUTE } from '../routes'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
 import { toolsetDisplayLabel } from '../settings/helpers'
-import { SettingsDisclosure } from '../settings/settings-card'
+import { SettingsCard, SettingsDisclosure } from '../settings/settings-card'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 import { VaultSettings } from '../settings/vault-settings'
 
@@ -68,14 +78,12 @@ export function AgentCollectionPage({ collection, owner }: CollectionPageProps) 
       return <SkillsCollection owner={owner} />
     case 'actions':
       return <ActionsCollection owner={owner} />
-    case 'addons':
-      return <AddonsCollection owner={owner} />
+    case 'plugins':
+      return <PluginsCollection owner={owner} />
     case 'memory':
       return <MemoryCollection owner={owner} />
     case 'browser':
       return <BrowserCollection owner={owner} />
-    case 'apps':
-      return <AppsCollection owner={owner} />
   }
 }
 
@@ -85,64 +93,90 @@ export interface CollectionItem {
   description?: string
   enabled: boolean
   needsSetup?: string
+  /** A standalone desktop plugin can be removed from this app; bundled ones never can. */
+  removable?: boolean
   /** False when the row has no settings page, hiding the gear its collection would otherwise show. */
   settings?: boolean
+  /** The Update button's label, present only when an update is available. */
+  update?: string
+}
+
+/** Desktop plugins are app-wide: the Plugins page lists them in their own section, outside the
+ *  per-agent On/Off buckets, with the switch and app-wide removal they have on Capabilities. */
+export interface CollectionAppWideSection {
+  description: string
+  items: readonly CollectionItem[]
+  onRemove?: (item: CollectionItem) => Promise<unknown> | void
+  onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
+  title: string
 }
 
 export interface SwitchCollectionProps {
+  appWide?: CollectionAppWideSection
   bulkNoun: string
   failed: boolean
   findMore?: () => void
   items: readonly CollectionItem[]
   loading: boolean
   onConfigure?: (item: CollectionItem) => void
+  /** Uninstall a `removable` row (it confirms first). */
+  onRemove?: (item: CollectionItem) => Promise<unknown> | void
   onRetry: () => void
   onSetup?: (item: CollectionItem) => void
   onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
   onToggleAll: (enabled: boolean) => Promise<void>
+  /** Apply the update a row's `update` label offers; the row is disabled until it settles. */
+  onUpdate?: (item: CollectionItem) => Promise<void>
   searchPlaceholder: string
+  /** Extra toolbar controls beside the bulk switch (Plugins: update check, Update all). */
+  toolbarActions?: ReactNode
 }
 
 /** The shared switch list: search when the list is long, On then Off, and a bulk action whose
  *  result carries Undo. */
 export function SwitchCollection({
+  appWide,
   bulkNoun,
   failed,
   findMore,
   items,
   loading,
   onConfigure,
+  onRemove,
   onRetry,
   onSetup,
   onToggle,
   onToggleAll,
-  searchPlaceholder
+  onUpdate,
+  searchPlaceholder,
+  toolbarActions
 }: SwitchCollectionProps) {
   const copy = useAgentOverviewCopy()
+  const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [pending, setPending] = useState<Set<string>>(new Set())
   const [banner, setBanner] = useState<null | { retry: () => void }>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
-  const long = items.length > 8
+  const appItems = appWide?.items ?? []
+  const long = items.length + appItems.length > 8
   const needle = search.trim().toLocaleLowerCase()
-  const visible = needle
-    ? items.filter(item => `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle))
-    : items
+  const matches = (item: CollectionItem) =>
+    `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
+  const visible = needle ? items.filter(matches) : items
+  const appVisible = needle ? appItems.filter(matches) : appItems
   const on = visible.filter(item => item.enabled && !item.needsSetup)
   const off = visible.filter(item => !item.enabled || item.needsSetup)
 
-  async function flip(item: CollectionItem, enabled: boolean) {
+  /** One in-flight write per row: the row's controls are disabled until it settles. */
+  async function withPending(item: CollectionItem, run: () => Promise<void>) {
     if (pending.has(item.id)) {
       return
     }
 
     setPending(previous => new Set(previous).add(item.id))
-    setBanner(null)
 
     try {
-      await onToggle(item, enabled)
-    } catch {
-      setBanner({ retry: () => void flip(item, enabled) })
+      await run()
     } finally {
       setPending(previous => {
         const next = new Set(previous)
@@ -152,6 +186,18 @@ export function SwitchCollection({
         return next
       })
     }
+  }
+
+  function flip(
+    item: CollectionItem,
+    enabled: boolean,
+    toggle: (item: CollectionItem, enabled: boolean) => Promise<void> = onToggle
+  ) {
+    setBanner(null)
+
+    return withPending(item, () =>
+      toggle(item, enabled).catch(() => setBanner({ retry: () => void flip(item, enabled, toggle) }))
+    )
   }
 
   async function bulk(enabled: boolean) {
@@ -171,19 +217,34 @@ export function SwitchCollection({
     }
   }
 
-  const row = (item: CollectionItem) => (
+  const row = (
+    item: CollectionItem,
+    toggle: (item: CollectionItem, enabled: boolean) => Promise<void> = onToggle,
+    remove?: (item: CollectionItem) => void
+  ) => (
     <div className="agent-collection-row" data-disabled={pending.has(item.id) ? '' : undefined} key={item.id}>
       <span className="agent-collection-row-text">
         <span className="agent-collection-row-title">{item.name}</span>
-        {item.description && <span className="agent-collection-row-description">{item.description}</span>}
+        {/* HADESK-305 §4: a row that needs setup says why under its name, no badge and no link. */}
+        {item.needsSetup ? (
+          <span className="agent-collection-row-reason" id={reasonId(item)}>
+            {item.needsSetup}
+          </span>
+        ) : (
+          item.description && <span className="agent-collection-row-description">{item.description}</span>
+        )}
       </span>
       {item.needsSetup ? (
-        <>
-          <StatusLabel tone="warn">{item.needsSetup}</StatusLabel>
-          <Button onClick={() => onSetup?.(item)} size="sm" variant="secondary">
-            {copy.setUp}
-          </Button>
-        </>
+        // Set up stands where the switch goes; the switch returns once the row is set up.
+        <Button
+          aria-describedby={reasonId(item)}
+          className="agent-collection-setup"
+          onClick={() => onSetup?.(item)}
+          size="sm"
+          variant="secondary"
+        >
+          {copy.setUp}
+        </Button>
       ) : (
         <>
           {onConfigure && item.settings !== false && (
@@ -196,13 +257,52 @@ export function SwitchCollection({
               <Codicon aria-hidden name="settings" />
             </Button>
           )}
+          {onUpdate && item.update && (
+            <Button
+              disabled={pending.has(item.id) || bulkBusy}
+              onClick={() => void withPending(item, () => onUpdate(item))}
+              size="xs"
+              variant="text"
+            >
+              {item.update}
+            </Button>
+          )}
           <Switch
             aria-disabled={pending.has(item.id) || bulkBusy}
             aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
             checked={item.enabled}
             disabled={pending.has(item.id) || bulkBusy}
-            onCheckedChange={checked => void flip(item, checked)}
+            onCheckedChange={checked => void flip(item, checked, toggle)}
           />
+          {remove && item.removable && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  aria-label={`${t.catalog.more}: ${item.name}`}
+                  disabled={pending.has(item.id) || bulkBusy}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={pending.has(item.id) || bulkBusy}
+                  onSelect={() =>
+                    void withPending(item, async () => {
+                      await remove(item)
+                    })
+                  }
+                  variant="destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{t.skills.plugins.uninstall}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </>
       )}
     </div>
@@ -271,6 +371,7 @@ export function SwitchCollection({
         >
           {items.filter(item => !item.needsSetup).every(item => item.enabled) ? copy.turnAllOff : copy.turnAllOn}
         </Button>
+        {toolbarActions}
         {findMore && (
           <Button onClick={findMore} size="sm" variant="textStrong">
             {copy.findMore}
@@ -280,18 +381,30 @@ export function SwitchCollection({
       </div>
       {on.length > 0 && (
         <PageSection heading="h3" title={copy.on}>
-          <PageCard className="agent-overview-card">{on.map(row)}</PageCard>
+          <PageCard className="agent-overview-card">{on.map(item => row(item, onToggle, onRemove))}</PageCard>
+        </PageSection>
+      )}
+      {appWide && appVisible.length > 0 && (
+        <PageSection description={appWide.description} heading="h3" title={appWide.title}>
+          <PageCard className="agent-overview-card">
+            {appVisible.map(item => row(item, appWide.onToggle, appWide.onRemove))}
+          </PageCard>
         </PageSection>
       )}
       {off.length > 0 && (
         <PageSection heading="h3" title={copy.off}>
-          <PageCard className="agent-overview-card">{off.map(row)}</PageCard>
+          <PageCard className="agent-overview-card">{off.map(item => row(item, onToggle, onRemove))}</PageCard>
         </PageSection>
       )}
-      {!visible.length && <p className="agent-collection-empty">{copy.noItems}</p>}
+      {!visible.length && !appVisible.length && <p className="agent-collection-empty">{copy.noItems}</p>}
       <span className="sr-only">{bulkNoun}</span>
     </div>
   )
+}
+
+/** The id the Set up button points its description at. */
+function reasonId(item: CollectionItem): string {
+  return `agent-collection-reason-${item.id.replace(/[^\w-]/g, '_')}`
 }
 
 export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): CollectionItem[] {
@@ -525,16 +638,20 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   )
 }
 
-function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
+export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const request = useSettingsGatewayRequest()
   const rows = useStore($agentPlugins)
+  const desktopRecords = useStore($pluginRecords)
+  const toggleDesktop = useDesktopPluginToggle()
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const status = useStore($agentPluginsStatus)
   const owned = status === 'ready' && ownerKey === request.ownerKey && loadedProfile === owner.profile
   const [busy, setBusy] = useState(false)
+  const p = t.skills.plugins
 
   useEffect(() => {
     if (!owned) {
@@ -543,16 +660,30 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
   }, [owned, request, owner.profile])
 
   const installed = rows.filter(row => isDesktopRelevantPlugin(row))
+  const rowFor = (item: CollectionItem) => installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
   const items: CollectionItem[] = installed.map(row => ({
     description: row.description,
     enabled: row.status === 'enabled',
     id: row.key ?? row.name,
     name: row.name,
-    settings: Boolean(row.settings_schema?.length)
+    removable: removableAgentPlugin(row),
+    settings: Boolean(row.settings_schema?.length),
+    // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
+    // `update_available` is the real signal that the catalog pin moved past the installed SHA.
+    update: row.update_available ? p.updateToPin(updateTargetLabel(row)) : undefined
+  }))
+  const desktopPlugins = new Map(Object.values(desktopRecords).map(record => [`desktop:${record.id}`, record]))
+  const appWideItems: CollectionItem[] = [...desktopPlugins].map(([id, record]) => ({
+    description: record.description,
+    enabled: record.status !== 'disabled',
+    id,
+    name: record.name,
+    removable: record.kind === 'disk' && !record.packageName,
+    settings: false
   }))
 
   function openSettings(item: CollectionItem) {
-    const row = installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
+    const row = rowFor(item)
 
     if (row) {
       void navigate(agentPluginSettingsHref(owner, row.key ?? row.name))
@@ -576,14 +707,63 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
     }
   }
 
+  async function setDesktop(item: CollectionItem, enabled: boolean) {
+    const record = desktopPlugins.get(item.id)
+
+    if (record) {
+      await toggleDesktop(record, enabled, owner, owner.profile)
+    }
+  }
+
+  async function update(item: CollectionItem) {
+    const row = rowFor(item)
+
+    if (row && (await runPluginUpdate(request, row, owner.profile, p)).kind === 'applied') {
+      await rescanAll(request, owner.profile, owner)
+    }
+  }
+
+  function remove(item: CollectionItem) {
+    const row = rowFor(item)
+
+    if (!row) {
+      return
+    }
+
+    // A unified package's desktop half goes with its agent half; its folder grants follow.
+    const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
+
+    return runAgentPluginUninstall(
+      request,
+      row,
+      desktop,
+      { owner, scope: owner.profile, scopeLabel: defaultAgentDisplayName(owner.profile) },
+      p
+    )
+  }
+
+  function removeDesktop(item: CollectionItem) {
+    const record = desktopPlugins.get(item.id)
+
+    return record ? runDesktopPluginUninstall(request, record, owner.profile, p) : undefined
+  }
+
   return (
     <SwitchCollection
-      bulkNoun={copy.addons}
+      appWide={{
+        description: copy.runsInAppHint,
+        items: appWideItems,
+        onRemove: removeDesktop,
+        onToggle: setDesktop,
+        title: copy.runsInApp
+      }}
+      bulkNoun={copy.plugins}
       failed={status === 'error'}
       findMore={() => navigate(agentCapabilityHref('plugins', owner))}
       items={items}
       loading={!owned && status !== 'error'}
       onConfigure={openSettings}
+      onRemove={remove}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
       onToggle={(item, enabled) => setMany([item], enabled)}
       onToggleAll={async enabled => {
@@ -608,13 +788,15 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
             },
             kind: 'success',
             message: copy.bulkDone(changed.length, enabled),
-            title: copy.addons
+            title: copy.plugins
           })
         } finally {
           setBusy(false)
         }
       }}
-      searchPlaceholder={copy.searchPlaceholder(items.length, copy.addons.toLocaleLowerCase())}
+      onUpdate={update}
+      searchPlaceholder={copy.searchPlaceholder(items.length + appWideItems.length, copy.plugins.toLocaleLowerCase())}
+      toolbarActions={<PluginUpdateAllActions checkForUpdates scope={owner.profile} />}
     />
   )
 }
@@ -693,103 +875,15 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
 }
 
 export function BrowserCollection({ owner }: { owner: AgentRouteOwner }) {
-  const { t } = useI18n()
-  const layout = useAgentSettingsLayoutCopy()
-  const importInputRef = useRef<HTMLInputElement | null>(null)
-
   return (
     <div className="agent-collection agent-collection-config">
       <VaultSettings
         after={
-          <SettingsDisclosure description={layout.summaries.browser} title={t.settings.sections.advanced}>
+          <SettingsCard>
             <BrowserRealProfilePanel profile={owner} />
-            <ConfigSettings activeSectionId="browser" importInputRef={importInputRef} subpage="network" />
-          </SettingsDisclosure>
+          </SettingsCard>
         }
       />
-    </div>
-  )
-}
-
-function AppsCollection({ owner }: { owner: AgentRouteOwner }) {
-  const copy = useAgentOverviewCopy()
-  const navigate = useNavigate()
-  const list = useConnectorsListQuery(owner)
-  const config = useHermesConfigRecord(owner)
-  const pluginServers = usePluginServers(owner)
-
-  const hosted: HostedConnectorInput[] =
-    !list.data || list.data.available === false
-      ? []
-      : list.data.connectors.map((row, index) => ({
-          connected: row.connected,
-          enabled: row.enabled !== false,
-          slug: row.connector || `hosted-${index}`
-        }))
-  const raw = getServers(config.data ?? {})
-  const localStatus: Record<string, 'ok' | 'off'> = {}
-
-  for (const [name, entry] of Object.entries(raw)) {
-    localStatus[name] = serverEnabled(entry) ? 'ok' : 'off'
-  }
-
-  const local: LocalServerInput[] = joinLocalServers({ servers: raw, status: localStatus })
-  const cards = deriveCards({ hosted, local: [...local, ...pluginServers] })
-  const connected = cards.filter(isConnectedCard)
-  const failed = list.isError || config.isError
-  const findMore = () =>
-    navigate(
-      `${CONNECTIONS_ROUTE}?agentProfile=${encodeURIComponent(owner.profile)}&connection=${encodeURIComponent(owner.connectionId)}`
-    )
-
-  return (
-    <div className="agent-collection">
-      {failed ? (
-        <div className="agent-collection-failed">
-          <p className="agent-collection-empty" role="alert">
-            {copy.loadFailed}
-          </p>
-          <Button
-            onClick={() => {
-              void list.refetch()
-              void config.refetch()
-            }}
-            variant="secondary"
-          >
-            {copy.retry}
-          </Button>
-        </div>
-      ) : list.isPending || config.isPending ? (
-        <PageCard className="agent-overview-card">
-          {Array.from({ length: 3 }, (_, index) => (
-            <div aria-hidden className="agent-collection-row" key={index}>
-              <span className="agent-collection-row-text">
-                <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
-              </span>
-            </div>
-          ))}
-        </PageCard>
-      ) : connected.length ? (
-        <PageSection heading="h3" title={copy.connectedApps}>
-          <PageCard className="agent-overview-card">
-            {connected.map(card => (
-              <button className="agent-collection-row portal-row-bleed-hover agent-app-row" key={card.slug} onClick={findMore} type="button">
-                <span className="agent-collection-row-text">
-                  <span className="agent-collection-row-title">{card.name}</span>
-                  {card.description && <span className="agent-collection-row-description">{card.description}</span>}
-                </span>
-                <Codicon aria-hidden name="chevron-right" />
-              </button>
-            ))}
-          </PageCard>
-        </PageSection>
-      ) : (
-        <p className="agent-collection-empty">{copy.appsEmpty}</p>
-      )}
-      <Button onClick={findMore} size="sm" variant="textStrong">
-        {copy.findMore}
-        <Codicon aria-hidden name="chevron-right" />
-      </Button>
     </div>
   )
 }

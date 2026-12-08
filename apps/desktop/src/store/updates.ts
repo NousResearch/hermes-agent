@@ -83,6 +83,8 @@ const IDLE: UpdateApplyState = {
 }
 
 export const $desktopVersion = atom<DesktopVersionInfo | null>(null)
+export const $desktopVersionScope = atom<string | null>(null)
+$desktopVersion.listen(info => $desktopVersionScope.set(info ? versionScopeKey() : null))
 export const $updateApply = atom<UpdateApplyState>(IDLE)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
@@ -136,12 +138,12 @@ export function ingestUpdateStatusPatch(patch: DesktopUpdateStatusPatch): void {
 
 // Client and backend are independently updatable; each keeps its own state.
 export const $backendUpdateStatus = atom<DesktopUpdateStatus | null>(null)
-const backendStatusScopeKey = (conn: HermesConnection | null = $connection.get()): string =>
-  `${connectionKey(conn)}|${conn?.connectionId ?? ''}`
-let backendStatusOwnerKey: string | null = null
-$backendUpdateStatus.listen((status) => {
-  backendStatusOwnerKey = status ? backendStatusScopeKey() : null
-})
+export const backendStatusScopeKey = (
+  conn: HermesConnection | null = $connection.get(),
+  scope: { connectionId: null | string; profile: null | string } = $apiRequestScope.get()
+): string => `${connectionKey(conn)}|${conn?.connectionId ?? scope.connectionId ?? ''}`
+export const $backendUpdateStatusScope = atom<string | null>(null)
+$backendUpdateStatus.listen(status => $backendUpdateStatusScope.set(status ? backendStatusScopeKey() : null))
 
 export const $backendUpdateApply = atom<UpdateApplyState>(IDLE)
 export const $backendUpdateChecking = atom<boolean>(false)
@@ -560,7 +562,7 @@ export function retryBackendUpdatePreflight(): void {
 
 const backendKnownCurrent = (): boolean => {
   const status = $backendUpdateStatus.get()
-  return status !== null && !$backendUpdateChecking.get() && backendStatusOwnerKey === backendStatusScopeKey() && !status.error && !status.updateAvailable && status.behind === 0
+  return status !== null && !$backendUpdateChecking.get() && $backendUpdateStatusScope.get() === backendStatusScopeKey() && !status.error && !status.updateAvailable && status.behind === 0
 }
 
 export function startActiveUpdate(target?: UpdateTarget): void {
@@ -658,10 +660,11 @@ export function requestActiveUpdate(): void {
 // without replacing $connection, so the connection identity alone is not enough.
 let versionRequestSeq = 0
 
-function versionScopeKey(): string {
-  const { connectionId, profile } = $apiRequestScope.get()
-
-  return `${connectionKey($connection.get())}|${connectionId ?? ''}|${profile ?? ''}`
+export function versionScopeKey(
+  conn: HermesConnection | null = $connection.get(),
+  scope: { connectionId: null | string; profile: null | string } = $apiRequestScope.get()
+): string {
+  return `${connectionKey(conn)}|${scope.connectionId ?? ''}|${scope.profile ?? ''}`
 }
 
 /** Refresh the active gateway version and the desktop's build metadata. */

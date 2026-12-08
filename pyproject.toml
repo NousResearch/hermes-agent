@@ -85,6 +85,9 @@ dependencies = [
   # Requirement and version checks must work in lean installs without
   # relying on another package to bring packaging in transitively.
   "packaging==26.3; python_version >= '3.14'",
+  # Hardened XML parsing for untrusted input (read_file's DOCX/XLSX parts, Task Scheduler
+  # XML): blocks entity expansion and external references. Pure Python, zero deps.
+  "defusedxml==0.7.1; python_version >= '3.14'",
   # Markdown -> HTML conversion for rich message delivery (Matrix
   # `formatted_body`, and the `send_message` tool's HTML path). Now on the
   # DEFAULT delivery path, not matrix-specific: without it both

@@ -1,7 +1,5 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-import { LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 
 import { deferred } from '../../../test/deferred'
 

@@ -106,6 +106,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders: () => void
   onPickImages: () => void
   onRemoveAttachment: (id: string) => void
@@ -473,9 +474,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onBranchInNewChat,
   maxVoiceRecordingSeconds,
   onPasteClipboardImage,
-  onPickFiles,
-  onPickFolders,
-  onPickImages,
+  onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
@@ -751,7 +750,7 @@ const ChatViewContent = memo(function ChatViewContent({
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}
             onDismissError={onDismissError}
-            onRestoreToMessage={onRestoreToMessage}
+            onRestoreToMessage={onRestoreToMessage} onRetryFailedTurn={onReload}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
@@ -790,6 +789,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 onChangeCwd={onChangeCwd}
                 onPasteClipboardImage={onPasteClipboardImage}
                 onPickFiles={onPickFiles}
+                onPickFilesOrPhotos={onPickFilesOrPhotos}
                 onPickFolders={onPickFolders}
                 onPickImages={onPickImages}
                 onRemoveAttachment={onRemoveAttachment}

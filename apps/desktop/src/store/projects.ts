@@ -14,7 +14,7 @@ import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
-import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -41,7 +41,7 @@ import {
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
-import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
   $selectedStoredSessionId,
@@ -162,18 +162,18 @@ export function goToProject(id: string, options?: { newSession?: boolean }): voi
 
 // The cwd a NEW chat should start in.
 //
-// Priority (first hit wins):
-//   1. Explicit sidebar project scope (drilled into a project / Home bucket)
-//   2. Configured default project dir (detached otherwise — in BOTH local and
-//      remote mode; a bare new chat never inherits the sticky remembered cwd,
-//      #57911 / #84220)
+// A new chat starts in Home (no folder) however the sidebar is scoped; the
+// composer's folder pill (or a project's own "+") is how you pick a project.
+// Only an explicit default-project-dir setting pre-attaches (detached
+// otherwise — in BOTH local and remote mode; a bare new chat never inherits
+// the sticky remembered cwd, #57911 / #84220).
 //
-// The "active project" is just an atom ($projectScope) — so inside a project a
-// new session (cmd-n, the trunk "+") starts at that project's root (its primary
-// repo = the default-branch checkout). Outside one it does NOT inherit the chat
-// you were looking at: after a restart that's the just-resumed session, whose
-// stored cwd is often a home-dir fallback, so every new chat landed there
-// instead of the configured default (#71873, #80213, #77496).
+// Being scoped into a project (the $projectScope atom) used to root cmd-n and
+// the trunk "+" at that project's root, and the scope is persisted, so after a
+// restart every new chat landed in whichever project was entered last. It no
+// longer does: the focused session's stored cwd is not inherited either — after
+// a restart that's the just-resumed session, whose stored cwd is often a
+// home-dir fallback (#71873, #80213, #77496).
 export function resolveNewSessionCwd(profile?: string): string {
   const scope = $projectScope.get()
 
@@ -181,14 +181,6 @@ export function resolveNewSessionCwd(profile?: string): string {
   // than silently attaching to the configured default dir and leaving Home.
   if (scope === NO_PROJECT_ID) {
     return ''
-  }
-
-  if (scope !== ALL_PROJECTS) {
-    const cwd = projectRootCwd($projectTree.get().find(node => node.id === scope))
-
-    if (cwd) {
-      return cwd
-    }
   }
 
   // A tile names its profile before $newChatProfile catches up. The folder
@@ -1026,63 +1018,163 @@ export function repoDiscoveryPolicySignature(policy: RepoDiscoveryPolicy): strin
 interface RepoScanState {
   completedSignature?: string
   generation: number
+  // Generation of the scan showing progress. Profiles sharing one gateway count
+  // generations independently, so progress lives per profile, not per gateway.
+  progressGeneration?: number
   runningSignature?: string
 }
 
-const repoScanStates = new WeakMap<HermesGateway, RepoScanState>()
-const scanningGatewayGenerations = new WeakMap<HermesGateway, number>()
+const repoScanStates = new WeakMap<HermesGateway, Map<string, RepoScanState>>()
+
+function repoScanStateFor(gateway: HermesGateway, profile: string): RepoScanState {
+  let byProfile = repoScanStates.get(gateway)
+
+  if (!byProfile) {
+    byProfile = new Map()
+    repoScanStates.set(gateway, byProfile)
+  }
+
+  let state = byProfile.get(profile)
+
+  if (!state) {
+    state = { generation: 0 }
+    byProfile.set(profile, state)
+  }
+
+  return state
+}
 
 function syncReposScanning(): void {
   const gateway = activeGateway()
-  $reposScanning.set(Boolean(gateway && scanningGatewayGenerations.has(gateway)))
+  const states = gateway ? repoScanStates.get(gateway)?.values() : undefined
+  $reposScanning.set([...(states ?? [])].some(state => state.progressGeneration !== undefined))
+}
+
+function showRepoScanProgress(state: RepoScanState, generation: number): void {
+  state.progressGeneration = generation
+  syncReposScanning()
+}
+
+function endRepoScanProgress(state: RepoScanState, generation: number | undefined): void {
+  if (state.progressGeneration === generation) {
+    state.progressGeneration = undefined
+  }
+
+  syncReposScanning()
 }
 
 $gateway.subscribe(syncReposScanning)
 
-export async function scanAndRecordRepos(force = false): Promise<void> {
-  if (isDesktopFsRemoteMode()) {
-    // On a remote backend the desktop can't crawl the host filesystem.
-    // Ask the host to scan its own discovery roots (`projects.discover_repos`
-    // with `scan: true` — added in #81723) so repos with zero Hermes
-    // sessions still surface, then refresh the tree so the sidebar picks up
-    // the merged session-derived + scanned list.
-    try {
-      const context = await activeProjectsContext()
+async function scanRemoteReposOnHost(context: ActiveProjectsContext): Promise<boolean> {
+  try {
+    await scanRemoteWorkspaceRepos({ connectionId: context.connectionId, profile: context.profile })
 
-      const discovered = await gatewayRequestOn<{
-        repos?: unknown
-        discovery_policy?: unknown
-      }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
-
-      // A resolved response must be the discovery shape. Anything else (an
-      // error/`accepted:false` body, or a backend that ignored `scan` and
-      // returned no repo list) means the scan didn't happen — bail out without
-      // touching the tree so the sidebar keeps its last known list instead of
-      // being blanked back to the silent, unpopulated state of #81723.
-      if (discovered?.repos === undefined) {
-        markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
-
-        return
-      }
-
-      // Remote scan succeeded: refresh the tree so the merged session-derived +
-      // scanned list surfaces. Skip if the user moved on — a stale scan must
-      // not publish into the newly focused profile.
-      if (stillOnProjectsContext(context)) {
-        await refreshProjectTreeOn(context)
-      }
-    } catch (err) {
-      // Surface the failure (stale backend, RPC error, gateway drop) instead
-      // of swallowing it: a silent return is exactly the "sidebar goes quiet"
-      // symptom `scan:true` was meant to fix (#81723). Keep the old list and
-      // let the sidebar show the error/absent state.
-      markProjectsRpcFailure(err)
+    return true
+  } catch (err) {
+    if (!isMissingRestEndpoint(err)) {
+      throw err
     }
+  }
+
+  const discovered = await gatewayRequestOn<{
+    repos?: unknown
+    discovery_policy?: unknown
+  }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
+
+  // A resolved response must be the discovery shape. Anything else (an
+  // error/`accepted:false` body, or a backend that ignored `scan` and
+  // returned no repo list) means the scan didn't happen — bail out without
+  // touching the tree so the sidebar keeps its last known list instead of
+  // being blanked back to the silent, unpopulated state of #81723.
+  if (discovered?.repos === undefined) {
+    markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
+
+    return false
+  }
+
+  return true
+}
+
+interface RepoScanJob {
+  // Dedupe key: a non-forced call skips a scan already completed or running with it.
+  signature: string
+  showsProgress: boolean
+  // Scan and record. False means nothing was recorded, so the tree keeps its list.
+  scan: (isCurrent: () => boolean) => Promise<boolean>
+  refresh: () => Promise<void>
+  onError?: (err: unknown) => void
+}
+
+// The one scan lifecycle for local and host-side discovery: dedupe, supersede by
+// generation, progress, and a refresh only while the scan's profile is still
+// focused (a stale scan must not publish into a newly focused profile).
+async function runRepoScan(context: ActiveProjectsContext, force: boolean, job: RepoScanJob): Promise<void> {
+  const state = repoScanStateFor(context.gateway, context.profile)
+
+  if (!force && (state.completedSignature === job.signature || state.runningSignature === job.signature)) {
+    return
+  }
+
+  const generation = ++state.generation
+  const isCurrent = () => state.generation === generation
+  state.runningSignature = job.signature
+
+  if (job.showsProgress) {
+    showRepoScanProgress(state, generation)
+  }
+
+  try {
+    if (!(await job.scan(isCurrent)) || !isCurrent()) {
+      return
+    }
+
+    state.completedSignature = job.signature
+
+    if (stillOnProjectsContext(context)) {
+      await job.refresh()
+    }
+  } catch (err) {
+    if (isCurrent()) {
+      state.completedSignature = undefined
+    }
+
+    job.onError?.(err)
+  } finally {
+    if (isCurrent()) {
+      state.runningSignature = undefined
+    }
+
+    endRepoScanProgress(state, generation)
+  }
+}
+
+async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
+  // On a remote/browser backend the client can't crawl the host filesystem.
+  // Ask the host to scan `desktop.repo_scan_roots` via `GET /api/chat/workspaces?scan=1`
+  // (falling back to `projects.discover_repos` `{ scan: true }` on older gateways),
+  // then refresh the tree so scanned + session-derived + explicit repos all surface.
+  let context: ActiveProjectsContext
+
+  try {
+    context = await activeProjectsContext()
+  } catch (err) {
+    markProjectsRpcFailure(err)
 
     return
   }
 
+  await runRepoScan(context, force, {
+    signature: 'remote',
+    showsProgress: true,
+    scan: () => scanRemoteReposOnHost(context),
+    refresh: () => refreshProjectTreeOn(context),
+    onError: markProjectsRpcFailure
+  })
+}
+
+async function scanAndRecordLocalRepos(force: boolean): Promise<void> {
   let context: ActiveProjectsContext
+  let policy: RepoDiscoveryPolicy
 
   try {
     context = await activeProjectsContext()
@@ -1096,38 +1188,22 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
     return
   }
 
-  const state = repoScanStates.get(context.gateway) ?? { generation: 0 }
-  repoScanStates.set(context.gateway, state)
-  let generation: number | undefined
-
   try {
-    const policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
-    const signature = repoDiscoveryPolicySignature(policy)
+    policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
+  } catch {
+    return
+  }
 
-    if (!force && (state.completedSignature === signature || state.runningSignature === signature)) {
-      return
-    }
+  await runRepoScan(context, force, {
+    signature: repoDiscoveryPolicySignature(policy),
+    showsProgress: policy.enabled,
+    scan: async isCurrent => {
+      const repos = policy.enabled
+        ? await scan(policy.roots, { enabled: true, excludePaths: policy.exclude_paths })
+        : []
 
-    generation = ++state.generation
-    state.runningSignature = signature
-
-    if (!policy.enabled) {
-      await gatewayRequestOn(
-        context.gateway,
-        'projects.record_repos',
-        projectParams({ discovery_policy: policy, repos: [] }, context.profile)
-      )
-    } else {
-      scanningGatewayGenerations.set(context.gateway, generation)
-      syncReposScanning()
-
-      const repos = await scan(policy.roots, {
-        enabled: true,
-        excludePaths: policy.exclude_paths
-      })
-
-      if (state.generation !== generation) {
-        return
+      if (!isCurrent()) {
+        return false
       }
 
       await gatewayRequestOn(
@@ -1135,32 +1211,16 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
         'projects.record_repos',
         projectParams({ discovery_policy: policy, repos }, context.profile)
       )
-    }
 
-    if (state.generation !== generation) {
-      return
-    }
+      return true
+    },
+    // Re-derives the focused context, which runRepoScan has just matched to this scan's.
+    refresh: refreshProjectTree
+  })
+}
 
-    state.completedSignature = signature
-
-    // Completion refresh only when the focused profile still matches the one
-    // the scan was captured under. refreshProjectTree() re-derives the current
-    // context, so skipping on mismatch keeps a stale scan from publishing into
-    // the newly focused profile.
-    if (stillOnProjectsContext(context)) {
-      await refreshProjectTree()
-    }
-  } catch {
-    state.completedSignature = undefined
-  } finally {
-    state.runningSignature = undefined
-
-    if (scanningGatewayGenerations.get(context.gateway) === generation) {
-      scanningGatewayGenerations.delete(context.gateway)
-    }
-
-    syncReposScanning()
-  }
+export async function scanAndRecordRepos(force = false): Promise<void> {
+  await (isDesktopFsRemoteMode() ? scanAndRecordRemoteRepos(force) : scanAndRecordLocalRepos(force))
 }
 
 export interface CreateProjectInput {
@@ -1720,7 +1780,8 @@ export interface StartWorkSessionRequest {
   openTab?: boolean
   /** The gateway the worktree was made on, when it is not the window's: the session starts there. */
   owner?: GitOwnerRoute
-  path: string
+  /** `null` = Home: a session with no folder. */
+  path: null | string
   token: number
 }
 
@@ -1793,6 +1854,12 @@ export function requestStartWorkSession(
     path: target,
     token: startWorkToken
   })
+}
+
+/** Start a fresh session in Home (no folder / cwd), the same path as the sidebar Home row's "+". */
+export function requestStartHomeSession(options?: { openTab?: boolean }): void {
+  startWorkToken += 1
+  $startWorkSessionRequest.set({ openTab: options?.openTab || undefined, path: null, token: startWorkToken })
 }
 
 export async function removeWorktreePath(

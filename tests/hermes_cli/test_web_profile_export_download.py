@@ -412,7 +412,7 @@ def test_export_download_streams_through_webapp_relay_proxy(env, monkeypatch):
 
     _seed_named_profile(env["hermes_home"], "work")
 
-    async def fake_resolve(_state, connection_id, rejected=None):
+    async def fake_resolve(_state, connection_id, rejected=None, background=False):
         if connection_id != "remote-1":
             return None
         return reach.Target(

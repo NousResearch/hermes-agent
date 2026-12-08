@@ -3,7 +3,7 @@
 ## Phase seam
 
 The command process owns admission, the update lock and output lifetime, pre-update
-inventory, all-profile snapshots, gateway pause, Git selection/stash/restore and
+inventory, all-agent snapshots, gateway pause, Git selection/stash/restore and
 syntax/HEAD guards, and the ZIP download/stage/dirty recheck/release graft/swap.
 It imports the completion transport before swapping code. Once the final tree is
 selected (including upstream merge), Git, already-current retry and ZIP all send
@@ -32,7 +32,7 @@ then the runtime owner leases and activates its selected generation before any
 application imports. Only that interpreter imports application completion code. The same
 receipt/correlation identity crosses this preparation boundary (including PM
 results). Selected-Python completion owns launcher publication, builders, cache
-invalidation, all-profile configuration/state/skills maintenance, process scans,
+invalidation, all-agent configuration/state/skills maintenance, process scans,
 fleet restart, Windows resume, dashboard deduplication and verification.
 
 The existing per-kind restart and abort-recovery algorithms remain; transient
@@ -64,7 +64,7 @@ stamped "restarted" for this commit whose fleet is still off the checkout restar
 instead of dead-ending. Exit 2 (refused / concurrent) and exit 1 (nothing committed, or
 rolled back) keep their meaning.
 
-Profile sync is best-effort: `_sync_profiles_after_update` prints a per-profile error and
+Agent sync is best-effort: `_sync_profiles_after_update` prints a per-agent error and
 carries on, so that error is not owed. Only a sync that escapes the step (for example with
 `SystemExit`) becomes a `profile_sync` follow-up and keeps `source-completion-pending` armed.
 
@@ -75,11 +75,11 @@ command's own exit path and its atexit net do not run it again, and a resume the
 completion (`update_finish`) also records the failure as a follow-up and keeps its exit status.
 
 The receipt is durable while the run is open: `begin_update_receipt` writes it as
-`outcome: "running"` to the run's own archive file and `latest.json`, and each stage
+`outcome: "running"` to the run's own archive file, `latest-update.json` and `latest.json`, and each stage
 boundary refreshes it, so a killed update leaves its own record. The next update marks a
 `running` record whose processes are gone `interrupted` (naming its last stage) and reports
 it. Receipts and the `update.log` tee resolve to the root home
-(`hermes_constants.get_default_hermes_root()`), never a sticky profile's; so do their readers
+(`hermes_constants.get_default_hermes_root()`), never a sticky agent's; so do their readers
 (`hermes logs update`, the debug bundle, the dashboard's update status, pm's sync receipts).
 
 The completion bootstrap's dependency preparation (`ensure_tools_for_sync`, `pm.sync_venv`) also

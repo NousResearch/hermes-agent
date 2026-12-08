@@ -19,7 +19,7 @@ description: "消息 gateway 如何启动、授权用户、路由会话以及投
 | `gateway/channel_directory.py` | 将聊天 ID 映射为可读名称，用于 cron 投递 |
 | `gateway/hooks.py` | Hook（钩子）发现、加载与生命周期事件分发 |
 | `gateway/mirror.py` | 为 `send_message` 提供跨会话消息镜像 |
-| `gateway/status.py` | 面向 profile 范围的 gateway 实例的 token 锁管理 |
+| `gateway/status.py` | 面向智能体范围的 gateway 实例的 token 锁管理 |
 | `gateway/platform_registry.py` | 适配器注册表、工厂，以及对捆绑平台插件的延迟（惰性）加载 |
 | `plugins/platforms/<name>/` | 捆绑的消息适配器（多数平台：`adapter.py` + `plugin.yaml`） |
 | `gateway/platforms/` | 共享的 `base.py` 与遗留/直接适配器（Signal、API server、webhooks 等） |
@@ -179,7 +179,7 @@ gateway/platforms/                  # 核心 base 与 HTTP 入站适配器
 
 ### Token 锁
 
-使用唯一凭据连接的适配器在 `connect()` 中调用 `acquire_scoped_lock()`，在 `disconnect()` 中调用 `release_scoped_lock()`。这可防止两个 profile 同时使用同一 bot token。
+使用唯一凭据连接的适配器在 `connect()` 中调用 `acquire_scoped_lock()`，在 `disconnect()` 中调用 `release_scoped_lock()`。这可防止两个智能体同时使用同一 bot token。
 
 ## 投递路径
 
@@ -248,9 +248,9 @@ Gateway 作为长期运行进程运行，管理方式如下：
 
 - `hermes gateway start` / `hermes gateway stop` — 手动控制
 - `systemctl`（Linux）或 `launchctl`（macOS）— 服务管理
-- PID 文件位于 `~/.hermes/gateway.pid` — 面向 profile 的进程追踪
+- PID 文件位于 `~/.hermes/gateway.pid` — 面向智能体的进程追踪
 
-**Profile 范围 vs 全局**：`start_gateway()` 使用 profile 范围的 PID 文件。`hermes gateway stop` 仅停止当前 profile 的 gateway。`hermes gateway stop --all` 使用全局 `ps aux` 扫描来终止所有 gateway 进程（用于更新时）。
+**智能体范围 vs 全局**：`start_gateway()` 使用智能体范围的 PID 文件。`hermes gateway stop` 仅停止当前智能体的 gateway。`hermes gateway stop --all` 使用全局 `ps aux` 扫描来终止所有 gateway 进程（用于更新时）。
 
 ## 相关文档
 

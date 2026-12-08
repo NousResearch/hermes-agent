@@ -64,7 +64,21 @@ def test_native_gemini_unset_max_tokens_reserves_adapter_default():
     assert cc.threshold_tokens <= cc.context_length - GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
 
 
-def test_gemini_provider_name_also_reserves_default():
+def test_gemini_provider_name_also_reserves_default(monkeypatch):
+    import providers
+    from providers.base import ProviderProfile
+
+    class _GeminiStubProfile(ProviderProfile):
+        def implicit_max_output_tokens(self, *, model=None, base_url=""):
+            return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+
+    stub = _GeminiStubProfile(name="google")
+    real_get = providers.get_provider_profile
+    monkeypatch.setattr(
+        providers,
+        "get_provider_profile",
+        lambda name: stub if name == "google" else real_get(name),
+    )
     agent = _build_agent(
         "gemini-3.7-flash", "https://example-proxy.invalid/v1", provider="google",
     )

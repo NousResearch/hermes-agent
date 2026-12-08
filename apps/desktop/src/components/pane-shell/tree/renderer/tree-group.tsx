@@ -522,10 +522,12 @@ function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolea
 
 function ClassicTitlebarTrailing({
   headerVisible,
+  rightEdge,
   tabsInTitlebar,
   titlebarHeight
 }: {
   headerVisible: boolean
+  rightEdge: boolean
   tabsInTitlebar: boolean
   titlebarHeight: number
 }) {
@@ -543,7 +545,15 @@ function ClassicTitlebarTrailing({
           width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
         }}
       />
-      <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
+      <div
+        aria-hidden="true"
+        className="shrink-0"
+        style={{
+          width: rightEdge
+            ? 'max(var(--panel-titlebar-right, 0px), var(--window-controls-right, 0px))'
+            : 'var(--panel-titlebar-right, 0px)'
+        }}
+      />
     </>
   )
 }
@@ -952,11 +962,9 @@ export function TreeGroup({
           bounds, strip refs, focus ownership and split geometry as the body. */}
       {shouldRenderPanelHeader({ headerVisible, portal, topEdge, verticalCollapse }) && (
         <div
-          className={cn(
-            'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
-            portal && '[-webkit-app-region:drag]'
-          )}
-          data-panel-header="" {...portalDragRegion(portal)}
+          className="relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)"
+          data-panel-header=""
+          {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
           style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >
@@ -1162,6 +1170,7 @@ export function TreeGroup({
           {topEdge && !portal && (
             <ClassicTitlebarTrailing
               headerVisible={headerVisible}
+              rightEdge={rightEdge}
               tabsInTitlebar={tabsInTitlebar}
               titlebarHeight={titlebarHeight}
             />

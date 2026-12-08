@@ -118,7 +118,7 @@ describe('portal desktop caption symmetry', () => {
     expect(rule).toContain('right: calc(var(--portal-workspace-inset-end) + 1px);')
     expect(rule).toContain('height: var(--portal-chat-bar-height);')
     // 6px inset + 1px frame stroke + 48 / 2 = 31px, the header row's own centreline.
-    expect(rule).toContain('border-start-end-radius: calc(var(--portal-radius-frame) - 1px);')
+    expect(rule).toContain('border-top-right-radius: calc(var(--portal-radius-frame) - 1px);')
   })
 
   it('stops both desktop and compact top drag bands before the trailing window controls', () => {
@@ -129,6 +129,23 @@ describe('portal desktop caption symmetry', () => {
     for (const match of matches) {
       expect(match[1]).toContain('right: var(--window-controls-right, 0px);')
     }
+  })
+
+  it('carves trailing window controls out of panel-header, simple-toggle, overview, and RTL nav drag bands', () => {
+    const overview = stripComments(read('app/redesign/overview-pane.css'))
+
+    expect(shell).toMatch(
+      /\[data-tree-group\]\[data-window-top\]\[data-window-end\]\s*>\s*\[data-panel-header\]::before\s*\{[^}]*right:\s*var\(--window-controls-right,\s*0px\);/
+    )
+    expect(shell).toMatch(
+      /\[data-tree-group\]\[data-window-top\]\[data-window-end\]\s*>\s*\.portal-simple-panel-toggle-wrap::before\s*\{[^}]*right:\s*var\(--window-controls-right,\s*0px\);/
+    )
+    expect(shell).toMatch(
+      /:root\[dir='rtl'\]\[data-shell='portal'\]\[data-window-controls-end\]\s+\[data-slot='global-nav'\]::before\s*\{[^}]*right:\s*var\(--window-controls-right,\s*0px\);/
+    )
+    expect(overview).toMatch(
+      /\[data-tree-group\]\[data-window-top\]\[data-window-end\]:not\(\[data-zone-header\]\)\s+\.portal-overview\[data-top-drag\]::before\s*\{[^}]*right:\s*var\(--window-controls-right,\s*0px\);/
+    )
   })
 })
 

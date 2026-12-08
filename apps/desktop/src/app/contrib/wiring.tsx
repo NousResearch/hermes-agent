@@ -1493,10 +1493,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
 
         {!isHudWindow() && customWindowControls && (
-          <WindowControls
-            isFullscreen={Boolean(connection?.isFullscreen)}
-            isMaximized={Boolean(connection?.isMaximized)}
-          />
+          <WindowControls isFullscreen={Boolean(connection?.isFullscreen)} isMaximized={Boolean(connection?.isMaximized)} />
         )}
       </ContribWiringContext.Provider>
     </StableNavigateContext>

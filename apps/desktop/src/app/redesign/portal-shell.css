@@ -42,9 +42,21 @@
 
 /* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  isolation: isolate;
   gap: 0.25rem;
   padding-inline: 0.5rem;
   background-color: transparent;
+}
+
+/* Paint the header's window-drag band on a background layer below every interactive child (z-index: 1)
+   so top-right desktop headers can physically carve out the self-drawn window controls' footprint. */
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  -webkit-app-region: drag;
 }
 
 /* 1px tab-bar bottom divider (Figma 2366:20737). */
@@ -90,8 +102,8 @@
     top: calc(var(--portal-workspace-inset-top) + 1px);
     right: calc(var(--portal-workspace-inset-end) + 1px);
     height: var(--portal-chat-bar-height);
-    /* token-exempt: clip the red close hover inside the frame's 1px stroke. */
-    border-start-end-radius: calc(var(--portal-radius-frame) - 1px);
+    /* token-exempt: clip the red close hover inside the frame's 1px stroke (physical top-right even in RTL). */
+    border-top-right-radius: calc(var(--portal-radius-frame) - 1px);
     overflow: hidden;
   }
 
@@ -99,7 +111,7 @@
      keep the window controls flush with the window instead of floating over the rail. */
   :root[data-shell='portal'][data-window-controls-end][data-developer-rail] [data-window-controls] {
     right: 0;
-    border-start-end-radius: 0;
+    border-top-right-radius: 0;
   }
 
   /* The 6px of canvas above the frame is the window's drag strip (the frame itself starts below
@@ -125,6 +137,11 @@
 
   :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false']::before {
     block-size: 3.25rem;
+  }
+
+  /* In RTL the global nav sits on the physical right edge beneath the self-drawn caption cluster. */
+  :root[dir='rtl'][data-shell='portal'][data-window-controls-end] [data-slot='global-nav']::before {
+    right: var(--window-controls-right, 0px);
   }
 
   /* Browser host has no native window drag strip; hiding ::before keeps header controls clickable. */
@@ -1263,6 +1280,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    is window-drag chrome; only the controls it carries carve themselves out (the chip host and the
    32px toggles), so the whole empty band above the transcript moves the window. */
 :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -1273,11 +1292,21 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   user-select: none;
 }
 
-/* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
-   it must not move the window through the band. */
+:root[data-shell='portal'] .portal-simple-panel-toggle-wrap > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Only the Simple chat zone sitting on the window's top edge drags; paint the drag band on a
+   background layer so the top-right desktop zone can physically carve out the caption cluster. */
 :root[data-shell='portal']:not([data-portal-sheet])
   [data-tree-group][data-window-top]
-  > .portal-simple-panel-toggle-wrap {
+  > .portal-simple-panel-toggle-wrap::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
   -webkit-app-region: drag;
 }
 
@@ -1300,6 +1329,18 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  }
+
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-window-top][data-window-end]
+    > .portal-simple-panel-toggle-wrap::before {
+    right: var(--window-controls-right, 0px);
+  }
+
+  :root[dir='rtl'][data-shell='portal']:not([data-portal-sheet])[data-window-controls-end]
+    [data-tree-group][data-window-top]
+    > .portal-simple-panel-toggle-wrap::before {
+    right: max(0px, calc(var(--window-controls-right, 0px) - var(--global-nav-width, 0px)));
   }
 }
 
@@ -1793,6 +1834,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 @media (min-width: 640px) {
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header]::before {
+    right: var(--window-controls-right, 0px);
+  }
+
+  :root[dir='rtl'][data-shell='portal'][data-window-controls-end]
+    [data-tree-group][data-window-top]
+    > [data-panel-header]::before {
+    right: max(0px, calc(var(--window-controls-right, 0px) - var(--global-nav-width, 0px)));
   }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

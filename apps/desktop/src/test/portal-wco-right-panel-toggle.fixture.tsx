@@ -112,7 +112,11 @@ function registerFixturePanes() {
     area: 'panes',
     data: { collapsible: true, minWidth: '18rem', placement: 'right', uncloseable: true, width: '23.75rem' },
     id: OVERVIEW_PANE_ID,
-    render: () => <div className="p-4 text-(--ui-text-secondary)">Overview panel</div>,
+    render: () => (
+      <div className="portal-overview" data-top-drag="">
+        <div className="p-4 text-(--ui-text-secondary)">Overview panel</div>
+      </div>
+    ),
     title: 'Overview'
   })
 

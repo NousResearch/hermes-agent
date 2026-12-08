@@ -523,3 +523,262 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
     await page.close()
   }
 })
+
+test('zero -webkit-app-region: drag elements or pseudo-elements intersect WindowControls across Portal, Classic, Compact, RTL, and modals', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  const scenarios: {
+    dir: 'ltr' | 'rtl'
+    name: string
+    state: FixtureState
+    viewport: { height: number; width: number }
+  }[] = [
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Advanced (panel closed)',
+      state: { customWindowControls: true, mode: 'advanced', panelOpen: false, shell: 'portal', wcoWidth: 144 },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Advanced (panel open)',
+      state: { customWindowControls: true, mode: 'advanced', panelOpen: true, shell: 'portal', wcoWidth: 144 },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Simple (panel closed)',
+      state: { customWindowControls: true, mode: 'simple', panelOpen: false, shell: 'portal', wcoWidth: 144 },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Simple (panel open with overview top-drag)',
+      state: { customWindowControls: true, mode: 'simple', panelOpen: true, shell: 'portal', wcoWidth: 144 },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Advanced 20px root font',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 20,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Compact 500px Advanced',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        nativeTop: 34,
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 500 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Compact 500px Simple',
+      state: {
+        customWindowControls: true,
+        mode: 'simple',
+        nativeTop: 34,
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 500 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Classic Desktop 1280px',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'classic',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'rtl',
+      name: 'Portal Desktop RTL Advanced',
+      state: {
+        customWindowControls: true,
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'rtl',
+      name: 'Portal Desktop RTL Simple',
+      state: {
+        customWindowControls: true,
+        mode: 'simple',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Advanced + Sheet',
+      state: {
+        customWindowControls: true,
+        modal: 'sheet',
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    },
+    {
+      dir: 'ltr',
+      name: 'Portal Desktop Advanced + Dialog',
+      state: {
+        customWindowControls: true,
+        modal: 'dialog',
+        mode: 'advanced',
+        panelOpen: false,
+        rootFontSize: 16,
+        shell: 'portal',
+        wcoWidth: 144
+      },
+      viewport: { height: 800, width: 1280 }
+    }
+  ]
+
+  try {
+    await page.goto(url)
+
+    for (const scenario of scenarios) {
+      await page.setViewportSize(scenario.viewport)
+      await page.evaluate(dir => {
+        document.documentElement.dir = dir
+      }, scenario.dir)
+      await setState(page, scenario.state)
+
+      const audit = await page.evaluate(() => {
+        type BoxLike = { bottom: number; left: number; right: number; top: number }
+        const intersects = (a: BoxLike, b: BoxLike) =>
+          !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)
+        const appRegionOf = (cs: CSSStyleDeclaration) =>
+          (cs.getPropertyValue('-webkit-app-region') || cs.getPropertyValue('app-region')).trim()
+
+        const pseudoOverlap = (el: Element, rect: DOMRect, clusterRect: DOMRect): string[] => {
+          const hits: string[] = []
+          for (const pseudo of ['::before', '::after'] as const) {
+            const pcs = getComputedStyle(el, pseudo)
+            if (appRegionOf(pcs) !== 'drag' || pcs.content === 'none' || pcs.display === 'none') {
+              continue
+            }
+            const width = Number.parseFloat(pcs.width) || 0
+            const height = Number.parseFloat(pcs.height) || 0
+            if (width <= 0 || height <= 0) {
+              continue
+            }
+            const top = Number.parseFloat(pcs.top) || 0
+            const left = Number.parseFloat(pcs.left) || 0
+            const originX = pcs.position === 'fixed' ? 0 : rect.left
+            const originY = pcs.position === 'fixed' ? 0 : rect.top
+            const pr = {
+              bottom: originY + top + height,
+              left: originX + left,
+              right: originX + left + width,
+              top: originY + top
+            }
+            if (intersects(pr, clusterRect)) {
+              hits.push(`${el.tagName.toLowerCase()}${pseudo}.${String(el.className).slice(0, 48)}`)
+            }
+          }
+          return hits
+        }
+
+        const collectDragOverlaps = (clusterRect: DOMRect): string[] => {
+          const overlaps: string[] = []
+          for (const el of [document.documentElement, ...Array.from(document.querySelectorAll('*'))]) {
+            if (el.closest('[data-window-controls]')) {
+              continue
+            }
+            const rect = el.getBoundingClientRect()
+            if (
+              appRegionOf(getComputedStyle(el)) === 'drag' &&
+              rect.width > 0 &&
+              rect.height > 0 &&
+              intersects(rect, clusterRect)
+            ) {
+              overlaps.push(`${el.tagName.toLowerCase()}.${String(el.className).slice(0, 48)}`)
+            }
+            overlaps.push(...pseudoOverlap(el, rect, clusterRect))
+          }
+          return overlaps
+        }
+
+        const collectMissedHits = (buttons: HTMLButtonElement[]): string[] => {
+          const missed: string[] = []
+          for (const button of buttons) {
+            const rect = button.getBoundingClientRect()
+            const isClose = button.getAttribute('aria-label') === 'Close window'
+            const points: [string, number, number][] = [
+              ['center', rect.left + rect.width / 2, rect.top + rect.height / 2],
+              ['tl', rect.left + 2, rect.top + 2],
+              ['tr', isClose ? rect.right - 14 : rect.right - 2, rect.top + 2],
+              ['bl', rect.left + 2, rect.bottom - 2],
+              ['br', rect.right - 2, rect.bottom - 2]
+            ]
+            for (const [name, x, y] of points) {
+              const hit = document.elementFromPoint(x, y)
+              if (!hit || (hit !== button && !button.contains(hit))) {
+                missed.push(`${button.getAttribute('aria-label')}:${name}`)
+              }
+            }
+          }
+          return missed
+        }
+
+        const cluster = document.querySelector<HTMLElement>('[data-window-controls]')
+        if (!cluster) {
+          return {
+            buttonOrder: [] as number[],
+            dragOverlaps: ['missing [data-window-controls]'],
+            missedHits: [] as string[]
+          }
+        }
+
+        const buttons = Array.from(cluster.querySelectorAll<HTMLButtonElement>('button'))
+        return {
+          buttonOrder: buttons.map(button => Math.round(button.getBoundingClientRect().left)),
+          dragOverlaps: collectDragOverlaps(cluster.getBoundingClientRect()),
+          missedHits: collectMissedHits(buttons)
+        }
+      })
+
+      expect(audit.dragOverlaps, `${scenario.name}: no drag region may intersect WindowControls`).toEqual([])
+      expect(audit.missedHits, `${scenario.name}: every button hit point must reach the button`).toEqual([])
+      expect(audit.buttonOrder.length, `${scenario.name}: 3 caption buttons`).toBe(3)
+      expect(audit.buttonOrder[0], `${scenario.name}: Minimize left of Maximize`).toBeLessThan(audit.buttonOrder[1])
+      expect(audit.buttonOrder[1], `${scenario.name}: Maximize left of Close`).toBeLessThan(audit.buttonOrder[2])
+    }
+  } finally {
+    await page.close()
+  }
+})

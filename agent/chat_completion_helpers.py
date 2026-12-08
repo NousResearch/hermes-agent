@@ -2641,6 +2641,8 @@ class _StreamingCall(StreamingWaitMonitor):
         self.managed_stream_holder = {"stream": None}
         # Per-attempt: single-writer token, request-local client, raw HTTP response (chat wire).
         self._writer_token = self._attempt_request_client = self._attempt_stream_response = None
+        self._attempt_acp_stream = None
+        self._acp_activity_shown = False
         # The route ``api_kwargs`` was assembled for; a retry must not replay it on another one.
         self._request_route = self._live_route()
 
@@ -2678,12 +2680,20 @@ class _StreamingCall(StreamingWaitMonitor):
         return stream
 
     def _close_managed_stream(self) -> None:
+        with self.stream_attempt_lock:
+            self._attempt_acp_stream = None
+        self._clear_acp_activity()
         close = getattr(self.managed_stream_holder.pop("stream", None), "close", None)
         if callable(close):
             try:
                 close()
             except Exception:
                 logger.debug("Managed provider stream cleanup failed", exc_info=True)
+
+    def _clear_acp_activity(self) -> None:
+        if self._acp_activity_shown:
+            self._acp_activity_shown = False
+            self.agent._call_callback("thinking_callback", "", origin="acp_activity")
 
     def _start_stream_attempt(self) -> int:
         with self.stream_attempt_lock:
@@ -2700,6 +2710,9 @@ class _StreamingCall(StreamingWaitMonitor):
             current = int(self.stream_attempt_state["current"])
             if current:
                 self.stream_attempt_state["cancelled"].add(current)
+            stream = self._attempt_acp_stream
+        if stream is not None:
+            stream.abort()
         if current:
             logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
@@ -2862,7 +2875,20 @@ class _StreamingCall(StreamingWaitMonitor):
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
-    def _chat_stream_created(self, raw_stream: Any) -> None:
+    def _chat_stream_created(self, raw_stream: Any, attempt_id: int) -> None:
+        from agent.acp_openai_bridge import ACPCompletionStream
+
+        if isinstance(raw_stream, ACPCompletionStream):
+            # Stop can win during create(). Only publish the exact wire's
+            # signal-only handle, never close Relay or the cached ACP client here.
+            with self.stream_attempt_lock:
+                state = self.stream_attempt_state
+                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
+                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
+                if active:
+                    self._attempt_acp_stream = raw_stream
+            if not active:
+                raw_stream.abort()
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
@@ -2978,7 +3004,7 @@ class _StreamingCall(StreamingWaitMonitor):
         from agent import relay_llm
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_stream,
             **_relay_stream_identity(self.agent, "provider"), finalizer=relay_response.finalize,
-            on_stream_created=self._chat_stream_created, on_chunk=relay_response.observe,
+            on_stream_created=lambda raw: self._chat_stream_created(raw, stream_attempt_id), on_chunk=relay_response.observe,
             accept_chunk=lambda chunk: self._accept_chat_chunk(stream_attempt_id, chunk),
             completed_response_predicate=lambda value: hasattr(value, "choices"),
             metadata=_relay_stream_metadata(self.agent, "chat_completions"), defer_logical_completion=True))
@@ -2997,13 +3023,20 @@ class _StreamingCall(StreamingWaitMonitor):
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
-            is_progress = self._take_chunk(_diag, chunk, llamacpp)
+            acp_activity = self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True
+            is_progress = not acp_activity and self._take_chunk(_diag, chunk, llamacpp)
             if self.agent._interrupt_requested:
                 _close_half_read_stream("interrupt_stream_close_failed")
                 break
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
+            if acp_activity:
+                if not self._acp_activity_shown:
+                    self._acp_activity_shown = True
+                    self.agent._emit_wait_notice("⚙ Model is processing")
+                continue  # Not content, reasoning, usage, or first-token delivery.
+            self._clear_acp_activity()
             if is_progress:
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(

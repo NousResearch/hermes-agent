@@ -1333,7 +1333,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           const value = String(text)
           scheduleThinkingStatus(value || statusFromBusy())
 
-          if (value) {
+          // ACP stages provisional content on tool turns. This exact status
+          // edge belongs only in the wait line, never in a thought block.
+          if (value && value !== '⚙ Model is processing') {
             turnController.recordReasoningDelta(value)
           }
         }

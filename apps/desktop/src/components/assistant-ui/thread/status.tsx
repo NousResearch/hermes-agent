@@ -27,7 +27,7 @@ import { sessionBackgroundResume } from '@/store/background-delegation'
 import { sessionCompacting } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput } from '@/store/prompts'
-import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
+import { ACP_ACTIVITY_NOTICE, parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -159,7 +159,7 @@ const WaitHint: FC<{ hint: string }> = ({ hint }) => {
   const load = parseModelLoadWait(hint)
 
   if (!load) {
-    return <HintText>{hint}</HintText>
+    return <HintText>{hint === ACP_ACTIVITY_NOTICE ? t.assistant.thread.processingPrompt : hint}</HintText>
   }
 
   const label =

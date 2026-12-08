@@ -610,6 +610,24 @@ describe('createGatewayEventHandler', () => {
     }
   })
 
+  it('shows staged ACP activity as wait status, not reasoning', () => {
+    vi.useFakeTimers()
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    const text = '⚙ Model is processing'
+
+    try {
+      onEvent({ payload: {}, type: 'message.start' } as any)
+      onEvent({ payload: { text }, type: 'thinking.delta' } as any)
+      vi.runOnlyPendingTimers()
+
+      expect(getUiState().status).toBe(text)
+      expect(getTurnState().reasoning).toBe('')
+      expect(getTurnState().reasoningActive).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ignores late thinking.delta after the turn has already completed', () => {
     vi.useFakeTimers()
     const appended: Msg[] = []

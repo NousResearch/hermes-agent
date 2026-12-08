@@ -7,6 +7,14 @@ import { parseModelLoadWait, providerWaitText } from './provider-wait'
 // here — these tests pin the desktop side of that cross-language contract
 // (the backend pins its side in tests/hermes_cli/test_load_progress.py).
 describe('providerWaitText', () => {
+  it('shows the content-free ACP wait label without treating it as determinate prefill', () => {
+    const frame = '⚙ Model is processing'
+
+    expect(providerWaitText(frame)).toBe(frame)
+    expect(providerWaitText(`${frame}: private vendor data`)).toBe('')
+    expect(parseModelLoadWait(frame)).toBeNull()
+  })
+
   it('accepts the managed-local load frame', () => {
     const frame = '⏳ loading Qwen3.6-35B-A3B-UD-Q4_K_M into memory — 42% (responses start once the model is loaded)'
 

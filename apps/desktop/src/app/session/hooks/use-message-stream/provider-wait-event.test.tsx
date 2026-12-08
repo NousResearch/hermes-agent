@@ -36,7 +36,7 @@ describe('provider wait visibility', () => {
     expect($providerWaitSessions.get()).toEqual({})
   })
 
-  it.each(['message.delta', 'reasoning.delta', 'tool.start', 'message.complete', 'error'] as const)(
+  it.each(['message.delta', 'reasoning.delta', 'tool.start', 'message.complete', 'message.start', 'error'] as const)(
     'clears the wait when %s proves the turn progressed or ended',
     type => {
       emit('thinking.delta', { text: '⚠ no output from provider for 900s — reconnecting...' })
@@ -45,6 +45,13 @@ describe('provider wait visibility', () => {
       expect($providerWaitSessions.get()).toEqual({})
     }
   )
+
+  it('clears an ACP status when the provider closes or retries the attempt', () => {
+    emit('thinking.delta', { text: '⚙ Model is processing' })
+    expect($providerWaitSessions.get()[SID]).toBe('⚙ Model is processing')
+    emit('thinking.delta', { text: '' })
+    expect($providerWaitSessions.get()).toEqual({})
+  })
 
   it('clears the wait when its runtime session is dropped', () => {
     emit('thinking.delta', { text: '⏳ waiting on local-model — 30s with no output yet' })

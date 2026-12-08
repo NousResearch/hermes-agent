@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 const keyFor = (sessionId: string | null | undefined): string => sessionId ?? ''
+export const ACP_ACTIVITY_NOTICE = '⚙ Model is processing'
 
 export const $providerWaitSessions = atom<Record<string, string>>({})
 
@@ -44,6 +45,10 @@ export function clearAllProviderWaits(): void {
  * row. Generic kawaii spinner rewrites remain presentation noise. */
 export function providerWaitText(text: string): string {
   const value = text.trim()
+
+  if (value === ACP_ACTIVITY_NOTICE) {
+    return value
+  }
 
   return /^(?:⏳|⚠|↻|⚙)\s*(?:(?:still\s+)?waiting on|loading|processing prompt|no (?:output|response)|model returned|rate limited|provider (?:overloaded|temporarily unavailable))/i.test(
     value

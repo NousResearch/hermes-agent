@@ -139,6 +139,61 @@ def test_the_same_owner_rearming_keeps_one_listener(mic, tmp_path):
     assert server._fd_owner["session"] is a.record
 
 
+def test_a_streaming_voice_turn_start_claims_the_mic_once(mic, tmp_path, monkeypatch):
+    """A second claim per start lets an older turn take the mic back from a newer turn that started between them."""
+    monkeypatch.setenv("HERMES_VOICE_TTS", "1")
+    monkeypatch.setitem(sys.modules, "tools.tts_tool", types.SimpleNamespace(check_tts_requirements=lambda: True))
+    monkeypatch.setitem(sys.modules, "speech.synthesis.speaker", types.SimpleNamespace(
+        stream_tts_to_speaker=lambda _q, stop, done, **_kw: (stop.wait(10), done.set())))
+    claims, real_arm = [], server._arm_full_duplex_listener
+
+    def counted_arm(*args, **kwargs):
+        claims.append(args)
+        real_arm(*args, **kwargs)
+    monkeypatch.setattr(server, "_arm_full_duplex_listener", counted_arm)
+    a = _session(tmp_path, "sid-a", "a")
+    token = server._current_runtime_session_record.set(a.record)
+    try:
+        tts_queue, _thinking = server._start_turn_voice()
+    finally:
+        server._current_runtime_session_record.reset(token)
+        server._tts_stream_stop(user_barge=False)
+    assert tts_queue is not None, "the streaming pipeline did not start"
+    assert len(claims) == 1
+
+
+def test_a_listener_thread_that_cannot_start_frees_the_mic(mic, tmp_path, monkeypatch):
+    a = _session(tmp_path, "sid-a", "a")
+    real_thread = server.threading.Thread
+
+    class _NoThreads(real_thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(server.threading, "Thread", _NoThreads)
+    _arm_as(a)
+    assert not server._fd_listener_active and server._fd_owner is None
+    monkeypatch.setattr(server.threading, "Thread", real_thread)
+    _arm_as(a)  # the next voice turn arms again
+    wait_until(lambda: len(mic.listens) == 1)
+
+
+def test_a_claim_landing_while_a_listener_fails_to_start_still_gets_the_mic(mic, tmp_path, monkeypatch):
+    a, b = _session(tmp_path, "sid-a", "a"), _session(tmp_path, "sid-b", "b")
+    real_thread, failed = server.threading.Thread, []
+
+    class _FailOnce(real_thread):
+        def start(self):
+            if not failed:
+                failed.append(True)
+                _arm_as(b)  # B claims between A's publish and A's failed start
+                raise RuntimeError("can't start new thread")
+            super().start()
+    monkeypatch.setattr(server.threading, "Thread", _FailOnce)
+    _arm_as(a)
+    wait_until(lambda: len(mic.listens) == 1, what="B's listener to start after A's failed")
+    assert mic.listens[0]["home"] == b.home and server._fd_owner["session"] is b.record
+
+
 def test_the_owner_is_dropped_when_its_turn_ends_while_another_runs(mic, tmp_path):
     a, other = _session(tmp_path, "sid-a", "a"), _session(tmp_path, "sid-c", "c")
     _arm_as(a)

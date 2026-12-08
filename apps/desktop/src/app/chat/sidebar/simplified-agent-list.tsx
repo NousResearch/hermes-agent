@@ -35,6 +35,7 @@ const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'
 interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
+  hideMessaging?: boolean
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]

@@ -7,9 +7,14 @@ const SOURCE_LABELS: Record<string, string> = {
   cli: 'CLI',
   codex: 'Codex',
   desktop: 'Desktop',
+  dingtalk: 'DingTalk',
   discord: 'Discord',
   email: 'Email',
+  feishu: 'Feishu',
   gateway: 'Gateway',
+  google_chat: 'Google Chat',
+  googlechat: 'Google Chat',
+  homeassistant: 'Home Assistant',
   kanban: 'Kanban',
   local: 'Local',
   matrix: 'Matrix',
@@ -23,8 +28,10 @@ const SOURCE_LABELS: Record<string, string> = {
   telegram: 'Telegram',
   tui: 'TUI',
   webhook: 'Webhook',
+  wecom: 'WeCom',
   weixin: 'WeChat',
   whatsapp: 'WhatsApp',
+  whatsapp_cloud: 'WhatsApp',
   yuanbao: 'Yuanbao'
 }
 
@@ -70,6 +77,7 @@ export const MESSAGING_SESSION_SOURCE_IDS = [
   'matrix',
   'signal',
   'whatsapp',
+  'whatsapp_cloud',
   'bluebubbles',
   'photon',
   'homeassistant',
@@ -77,6 +85,8 @@ export const MESSAGING_SESSION_SOURCE_IDS = [
   'sms',
   'webhook',
   'api_server',
+  'googlechat',
+  'google_chat',
   'weixin',
   'wecom',
   'qqbot',
@@ -92,6 +102,13 @@ export function isMessagingSource(source: null | string | undefined): boolean {
   const id = normalizeSessionSource(source)
 
   return id != null && MESSAGING_SOURCE_IDS.has(id)
+}
+
+/** Normalized messaging platform source id, or null for local/non-messaging chats. */
+export function messagingSessionSource(source: null | string | undefined): string | null {
+  const id = normalizeSessionSource(source)
+
+  return id != null && MESSAGING_SOURCE_IDS.has(id) ? id : null
 }
 
 export function normalizeSessionSource(source: null | string | undefined): string | null {

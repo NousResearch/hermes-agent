@@ -137,6 +137,7 @@ import { $workingSessionIds } from '@/store/session-states'
 import { ackAllSessionsRead } from '@/store/session-unread'
 import { markSessionUnread } from '@/store/session-unread-remote'
 import { $archivedSessions, loadArchivedSessions } from '@/store/sidebar-archive'
+import { $sidebarEffectiveHideMessaging } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
@@ -323,6 +324,15 @@ function mergeWithProjectShelf(sessions: SessionInfo[], projectTree: readonly Si
   const shelf = projectTree.flatMap(node => node.shelfSessions ?? [])
 
   return shelf.length ? [...sessions, ...shelf] : sessions
+}
+
+function useVisibleMessagingSessions(messagingSessions: SessionInfo[], displayScope: string): SessionInfo[] {
+  const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+
+  return useMemo(
+    () => (hideMessaging ? [] : filterSessionsByProfileScope(messagingSessions, displayScope)),
+    [messagingSessions, displayScope, hideMessaging]
+  )
 }
 
 export function ChatSidebar({
@@ -600,10 +610,7 @@ export function ChatSidebar({
     [cronSessions, displayScope]
   )
 
-  const visibleMessagingSessions = useMemo(
-    () => filterSessionsByProfileScope(messagingSessions, displayScope),
-    [messagingSessions, displayScope]
-  )
+  const visibleMessagingSessions = useVisibleMessagingSessions(messagingSessions, displayScope)
 
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).

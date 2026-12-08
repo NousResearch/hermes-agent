@@ -43,6 +43,7 @@ import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from
 import { notify, notifyError } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
+import { setMessagingConfiguredPlatformsEnabled } from '@/store/sidebar-messaging'
 import { $gatewayRestarting, runGatewayRestart, watchGatewayRestartOutcome } from '@/store/system-actions'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
@@ -345,6 +346,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         if (scopeRef.current === scopeProfile) {
           setPlatforms(result.platforms)
           setAvailable(result.available ?? [])
+          setMessagingConfiguredPlatformsEnabled(result.platforms.some(platform => platform.enabled))
         }
       } catch (err) {
         if (!silent) {

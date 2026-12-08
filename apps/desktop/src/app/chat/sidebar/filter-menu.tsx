@@ -68,6 +68,11 @@ import type { PullRequestBucket } from '@/store/pull-requests'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
+import {
+  $sidebarEffectiveHideMessaging,
+  $sidebarMessagingEligible,
+  applySidebarHideMessagingChange
+} from '@/store/sidebar-messaging'
 
 interface Option<T extends string = string> {
   /** A status dot's full className, from the row's own vocabulary. */
@@ -110,6 +115,40 @@ function OptionRadio({ option }: { option: Option }) {
       <OptionGlyph option={option} />
       {option.label}
     </DropdownMenuRadioItem>
+  )
+}
+
+function useSidebarHideMessagingState(filtersActive: boolean, viewCustomized: boolean) {
+  const messagingEligible = useStore($sidebarMessagingEligible)
+  const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+
+  return {
+    hasActiveFilter: filtersActive || hideMessaging,
+    hideMessaging,
+    isCustomized: viewCustomized || hideMessaging,
+    messagingEligible
+  }
+}
+
+function HideMessagingFilterOption({
+  hideMessaging,
+  label,
+  visible
+}: {
+  hideMessaging: boolean
+  label: string
+  visible: boolean
+}) {
+  if (!visible) {
+    return null
+  }
+
+  return (
+    <OptionCheckbox
+      checked={hideMessaging}
+      onCheck={() => applySidebarHideMessagingChange(!hideMessaging, 'menu')}
+      option={{ id: 'hide-messaging', label }}
+    />
   )
 }
 
@@ -176,6 +215,10 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   const showArchived = useStore($sidebarShowArchived)
   const filtersActive = useStore($sidebarFiltersActive)
   const viewCustomized = useStore($sidebarViewCustomized)
+  const { hasActiveFilter, hideMessaging, isCustomized, messagingEligible } = useSidebarHideMessagingState(
+    filtersActive,
+    viewCustomized
+  )
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const listGroupIds = useStore($sidebarListGroupIds)
   const projects = useStore($projectTree)
@@ -242,7 +285,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             // Active filters read as "this control is engaged", the same way the
             // open menu does — never as an accent, which the sidebar reserves
             // for a session that is actually doing something.
-            filtersActive && 'bg-(--ui-control-active-background) text-foreground opacity-100'
+            hasActiveFilter && 'bg-(--ui-control-active-background) text-foreground opacity-100'
           )}
           size="icon-xs"
           type="button"
@@ -435,9 +478,15 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             option={{ id: 'archived', label: f.archived }}
           />
 
+          <HideMessagingFilterOption
+            hideMessaging={hideMessaging}
+            label={f.hideMessagingChats}
+            visible={messagingEligible}
+          />
+
           {/* One way back rather than two near-identical ones: this drops the
               grouping and sort too, which "clear filters" left behind. */}
-          {viewCustomized && <DropdownMenuItem onSelect={resetSidebarView}>{f.resetToDefaults}</DropdownMenuItem>}
+          {isCustomized && <DropdownMenuItem onSelect={resetSidebarView}>{f.resetToDefaults}</DropdownMenuItem>}
         </DropdownMenuGroup>
 
         <DropdownMenuSeparator />

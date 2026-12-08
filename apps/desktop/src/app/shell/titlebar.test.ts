@@ -79,6 +79,13 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
+
+  it('reserves the drawn cluster plus the 1px frame-stroke seat', () => {
+    // The cluster sits on the workspace frame stroke's inner edge (portal-shell.css), so its
+    // footprint measured from the window end is the 138px stage + the 6px trailing inset + 1px.
+    expect(WINDOW_CONTROLS_RESERVE_CSS).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
+    expect(titlebarToolsRightCss(144, {}, true)).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+  })
   it('matches the left edge inset on macOS fullscreen', () => {
     expect(titlebarToolsRightCss(0, { darwinMajor: 25, isFullscreen: true })).toBe(`${TITLEBAR_EDGE_INSET}px`)
   })

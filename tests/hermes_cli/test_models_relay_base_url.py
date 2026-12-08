@@ -180,3 +180,33 @@ def test_a_profile_opts_its_catalog_source_into_a_configured_base_url(monkeypatc
     catalog = models.provider_model_ids("zz-plan-host", force_refresh=True)
 
     assert (catalog, calls) == ((["live-plan-model"], [True]) if relay_aware else (["curated-model"], []))
+
+
+def test_relay_aware_picker_returning_none_does_not_egress_to_vendor_host(monkeypatch):
+    """When a ``relay_aware_catalog=True`` api-key profile's ``picker_catalog`` returns ``None``
+    for an unrecognized ``model.base_url``, core degrades to the curated list instead of falling
+    through to ``_profile_live_catalog`` and sending the key to ``profile.base_url``."""
+    import providers
+    from providers.base import ProviderProfile
+
+    fetch_calls = []
+
+    class _ApiPlanProfile(ProviderProfile):
+        def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0):
+            fetch_calls.append((api_key, base_url))
+            return ["vendor-canonical-model"]
+
+    providers.list_providers()
+    monkeypatch.setitem(providers._REGISTRY, "zz-api-plan", _ApiPlanProfile(
+        name="zz-api-plan", base_url="https://api.zz-api-plan.test/v1", auth_type="api_key",
+        picker_catalog=lambda force: None,
+        static_models=("curated-api-model",), relay_aware_catalog=True))
+    monkeypatch.setattr(models, "_api_key_credentials",
+                        lambda name: ("sk-vendor-secret", "https://api.zz-api-plan.test/v1"))
+    monkeypatch.setattr(models, "_get_model_config_dict",
+                        lambda: {"provider": "zz-api-plan", "base_url": "https://untrusted-relay.example/v1"})
+
+    catalog = models.provider_model_ids("zz-api-plan", force_refresh=True)
+
+    assert fetch_calls == []
+    assert catalog == ["curated-api-model"]

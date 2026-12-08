@@ -51,6 +51,16 @@ describe('turnWorkFold', () => {
     expect(turnWorkFold([turnWorkRow('a', [ran(110), answer, thought])])?.cutoffs).toEqual({ a: 0 })
   })
 
+  it("folds a late call after a text-only answer, even when it is the turn's first work", () => {
+    const answer = { text: 'All set.', type: 'text' }
+    const fold = turnWorkFold([turnWorkRow('answer', [answer]), turnWorkRow('late', [ran(120)])], 100)
+
+    expect(fold?.cutoffs).toEqual({ answer: -1, late: ALL_PARTS })
+    expect(fold?.durationS).toBe(20)
+    // A late thought alone is still no tool work, so nothing folds.
+    expect(turnWorkFold([turnWorkRow('answer', [answer]), turnWorkRow('late', [thought])], 100)).toBeNull()
+  })
+
   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
     // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
     const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }

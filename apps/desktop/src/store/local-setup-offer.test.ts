@@ -44,6 +44,8 @@ describe('local-setup offer eligibility', () => {
   beforeEach(() => {
     vi.resetModules()
     localStorage.clear()
+    backend.catalog.mockReset()
+    backend.status.mockReset()
   })
 
   it('offers the model the catalog recommends', async () => {
@@ -71,5 +73,42 @@ describe('local-setup offer eligibility', () => {
     finish(NO_RUNTIME)
 
     expect((await read).fit).toBeNull()
+  })
+
+  it('offers nothing once the user dismisses it, without reading the backend', async () => {
+    backend.status.mockResolvedValue(NO_RUNTIME)
+    backend.catalog.mockResolvedValue({ models: [row('qwen3.6-35b-a3b', true)] })
+    const { refreshLocalSetupEligibility } = await connectLocal()
+    const { dismissLocalSetupOffer } = await import('./local-setup-offer')
+
+    dismissLocalSetupOffer()
+
+    expect((await refreshLocalSetupEligibility()).fit).toBeNull()
+    expect(backend.status).not.toHaveBeenCalled()
+  })
+
+  it('hides a row that was already showing as soon as it is dismissed', async () => {
+    backend.status.mockResolvedValue(NO_RUNTIME)
+    backend.catalog.mockResolvedValue({ models: [row('qwen3.6-35b-a3b', true)] })
+    const { refreshLocalSetupEligibility } = await connectLocal()
+    const { $localSetupRowFit, dismissLocalSetupOffer } = await import('./local-setup-offer')
+
+    await refreshLocalSetupEligibility()
+    expect($localSetupRowFit.get()?.model.id).toBe('qwen3.6-35b-a3b')
+
+    dismissLocalSetupOffer()
+
+    expect($localSetupRowFit.get()).toBeNull()
+  })
+
+  it('stays dismissed across a relaunch', async () => {
+    const first = await import('./local-setup-offer')
+
+    first.dismissLocalSetupOffer()
+    vi.resetModules()
+
+    const relaunched = await import('./local-setup-offer')
+
+    expect(relaunched.$localSetupOfferDismissed.get()).toBe(true)
   })
 })

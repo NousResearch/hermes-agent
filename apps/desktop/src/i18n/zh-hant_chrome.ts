@@ -295,7 +295,8 @@ export const zhHantChrome = {
       localSetup: {
         title: '本機執行 · 免費、私密',
         text: (model: string, size: string) => `${model} 適合這台電腦 · 下載 ${size}`,
-        action: '設定'
+        action: '設定',
+        dismiss: '忽略'
       },
       limited: '已限額',
       limitedUntil: (time: string) => `限額至 ${time}`,

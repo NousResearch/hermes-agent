@@ -280,6 +280,23 @@ web:
 
 With this config, Hermes uses SearXNG for all search queries and Firecrawl for URL extraction — combining free search with high-quality extraction.
 
+#### Tell the agent your instance's syntax
+
+The model only sees a generic `web_search` description, so it won't use syntax your backend supports unless told. `web.search_hint` is appended to the tool's description and `web.search_query_hint` to its `query` argument, a good place for one or two example queries. Both are empty by default, which leaves the tool unchanged:
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  search_backend: "searxng"
+  search_hint: >-
+    A plain query uses the general web engines. Prefix the query to pick sources:
+    !it (code, packages, docs), !science (papers), !news, !map (places);
+    single engines by shortcut, e.g. !wp Wikipedia, !gh GitHub.
+  search_query_hint: "Start with a prefix when one fits, e.g. '!it podman quadlet', '!science RAG evaluation'."
+```
+
+List only categories and engines your instance actually has: with a prefix it doesn't know, the query goes to the default engines instead. The text is sent with every request that offers `web_search`, so keep it short.
+
 ---
 
 ### Tavily

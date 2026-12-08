@@ -3076,6 +3076,13 @@ web:
   search_backend: "searxng"
   extract_backend: "firecrawl"
 
+  # Operator text appended to web_search's description / its `query`
+  # argument (default: empty, stock tool). For syntax only your backend
+  # knows, e.g. a SearXNG instance's !it / !science prefixes. See
+  # Web Search -> "Tell the agent your instance's syntax".
+  search_hint: ""
+  search_query_hint: ""
+
   # Keyless free-tier fallback (default: true). With no backend configured
   # and no API keys present, web tools rotate across the Exa/Parallel/
   # Firecrawl/Keenable free tiers. Set false to disable.

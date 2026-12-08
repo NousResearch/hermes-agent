@@ -58,3 +58,18 @@ def test_omitted_context_length_leaves_the_pin_and_a_positive_one_replaces_it():
     entry = cfg["providers"]["nasty"]
     assert entry["context_length"] == 65536
     assert entry["models"][_MODEL]["context_length"] == 65536
+
+
+def test_a_per_model_only_pin_is_shown_and_survives_an_unrelated_save():
+    from hermes_cli.web_routers.config_env import _custom_endpoint_response
+
+    cfg = _cfg_with_pin()
+    del cfg["providers"]["nasty"]["context_length"]
+    cfg["providers"]["nasty"]["models"][_MODEL]["context_length"] = 65536
+
+    row = _custom_endpoint_response(cfg)["endpoints"][0]
+    assert row["context_length"] == 65536
+
+    # The panel sends back what the Context field shows; a rename must keep the limit.
+    _write_custom_endpoint(cfg, _body(name="Renamed", context_length=row["context_length"]))
+    assert cfg["providers"]["nasty"]["models"][_MODEL]["context_length"] == 65536

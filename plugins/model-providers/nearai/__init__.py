@@ -1,8 +1,10 @@
 """NEAR AI Cloud provider profile.
 
-NEAR AI Cloud is an OpenAI-compatible inference gateway that runs models
-inside TEEs for verifiable private inference, fronting both frontier
-(Anthropic, OpenAI, Gemini) and open (Qwen, GLM, DeepSeek, Kimi) models.
+NEAR AI Cloud is an OpenAI-compatible gateway. The models NEAR AI serves
+itself (``owned_by: nearai``) and the ones it lists as attested third-party
+deployments run inside TEEs; frontier models from Anthropic, OpenAI, Google
+and others are relayed to their own vendors. Hermes does not verify any
+attestation — it talks to the gateway like any OpenAI-compatible endpoint.
 The live catalog at ``https://cloud-api.near.ai/v1/models`` is public (no
 key required) and follows the standard ``{"data": [{"id": ...}]}`` shape,
 but it is a *product* catalog rather than a chat catalog: alongside the chat
@@ -21,8 +23,6 @@ from providers import register_provider
 from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
-
-_MODELS_URL = "https://cloud-api.near.ai/v1/models"
 
 # Below this, an entry is a utility rather than something you can hold a
 # conversation with (whisper-large-v3 is 448). The smallest real chat model in
@@ -62,27 +62,15 @@ def _is_chat_model(m: dict) -> bool:
     return "reranker" not in m.get("id", "").lower()
 
 
-def _fetch_chat_models(timeout: float = 8.0) -> list[str] | None:
-    """Fetch the public catalog and keep only the chat models."""
-    try:
-        from hermes_cli.urllib_security import open_credentialed_url
-        from hermes_cli.version_info import hermes_user_agent
-
-        req = urllib.request.Request(_MODELS_URL)
-        req.add_header("Accept", "application/json")
-        req.add_header("User-Agent", hermes_user_agent())
-        with open_credentialed_url(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode())
-        items = data.get("data", []) if isinstance(data, dict) else data
-        return [
-            m["id"]
-            for m in items
-            if isinstance(m, dict) and "id" in m and _is_chat_model(m)
-        ]
-    except Exception as exc:
-        # Fail soft: None sends the picker to the curated list.
-        logger.debug("fetch_models(nearai): %s", exc, exc_info=True)
-        return None
+def _chat_ids(items) -> list[str]:
+    """Ids of the chat models in a ``/models`` payload."""
+    if not isinstance(items, list):
+        return []
+    return [
+        m["id"]
+        for m in items
+        if isinstance(m, dict) and "id" in m and _is_chat_model(m)
+    ]
 
 
 class NearAIProfile(ProviderProfile):
@@ -95,14 +83,53 @@ class NearAIProfile(ProviderProfile):
         base_url: str | None = None,
         timeout: float = 8.0,
     ) -> list[str] | None:
-        return _fetch_chat_models(timeout=timeout)
+        """Same endpoint and auth rules as ``ProviderProfile.fetch_models``
+        (#47009), then keep only the chat models.
+
+        A caller ``base_url`` that differs from this profile's default (a
+        proxy or a ``NEAR_AI_BASE_URL`` override) is used as
+        ``base_url + "/models"``; otherwise the profile's own catalog URL.
+        Bearer auth is sent when ``api_key`` is given.
+        """
+        if not self.supports_model_listing:
+            return None
+        caller_base = (base_url or "").strip()
+        custom_base = bool(caller_base) and (
+            caller_base.rstrip("/") != (self.base_url or "").rstrip("/")
+        )
+        if custom_base:
+            url = caller_base.rstrip("/") + "/models"
+        else:
+            url = (self.models_url or "").strip() or (
+                (self.base_url or "").rstrip("/") + "/models"
+            )
+
+        try:
+            from hermes_cli.urllib_security import open_credentialed_url
+            from hermes_cli.version_info import hermes_user_agent
+
+            req = urllib.request.Request(url)
+            if api_key:
+                req.add_header("Authorization", f"Bearer {api_key}")
+            req.add_header("Accept", "application/json")
+            req.add_header("User-Agent", hermes_user_agent())
+            for k, v in self.default_headers.items():
+                req.add_header(k, v)
+            with open_credentialed_url(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode())
+            items = data if isinstance(data, list) else data.get("data", [])
+            return _chat_ids(items)
+        except Exception as exc:
+            # Fail soft: None sends the picker to the curated list.
+            logger.debug("fetch_models(%s): %s", self.name, exc, exc_info=True)
+            return None
 
 
 nearai = NearAIProfile(
     name="nearai",
     aliases=("near-ai", "near"),
     display_name="NEAR AI",
-    description="NEAR AI Cloud — verifiable private inference (TEE), frontier + open models",
+    description="NEAR AI Cloud — OpenAI-compatible gateway, NEAR-hosted and attested models in TEEs, others relayed",
     signup_url="https://cloud.near.ai",
     env_vars=("NEAR_AI_API_KEY", "NEAR_AI_BASE_URL"),
     base_url="https://cloud-api.near.ai/v1",
@@ -120,25 +147,23 @@ nearai = NearAIProfile(
     # auxiliary_client._get_aux_model_for_provider) — the id is sent to
     # cloud-api.near.ai, so no separate OpenAI key is involved.
     #
-    # Hard constraints, both from how the field is actually consumed:
+    # Hard constraints, all from how the field is actually consumed:
     #   - multimodal: resolve_provider_client() fills an unset model from this
     #     field on the vision path too (is_vision=True), so a text-only pick
     #     ships the image to a model that cannot see it. Rules out the cheaper
-    #     openai/gpt-5-mini ($0.25/M), which reports input_modalities=["text"].
+    #     openai/gpt-5-mini, which reports input_modalities=["text"].
     #   - 1M context: context compaction feeds a whole conversation through
     #     this model, and a mid-tier ceiling turns compaction into truncation.
+    #   - served by NEAR AI itself (owned_by "nearai"): compaction and image
+    #     analysis send conversation content, and a relayed model (Anthropic,
+    #     OpenAI, Google ...) would forward it to another vendor that the user
+    #     did not pick as their main model.
     #
-    # Several catalog ids clear both bars, and this is NOT the cheapest —
-    # z-ai/glm-5.3-flash and anthropic/claude-haiku-5-5 cost less per token.
-    # The pick is a deliberate quality-over-cost call on faithfulness when
-    # compacting a long conversation, the one axis the catalog does not expose:
-    # a bad compaction silently drops session state instead of merely looking
-    # sloppy, and it runs a handful of times per session rather than per turn.
-    # ai-gateway, the other multi-upstream gateway here, defaults to a Gemini
-    # flash for the same reason. Re-check against the live catalog when it
-    # rotates: NEAR AI retires model ids (google/gemini-2.5-flash was
-    # dropped in December 2026).
-    default_aux_model="google/gemini-3.8-flash",
+    # z-ai/glm-5.3-flash is the cheapest catalog entry that clears all three
+    # (as of the 2026-12-08 catalog). Re-check when the catalog rotates: NEAR
+    # AI retires model ids (google/gemini-2.5-flash was dropped in December
+    # 2026).
+    default_aux_model="z-ai/glm-5.3-flash",
     # Not fallback-only despite the field name: nearai is absent from
     # models.py::_LIVE_FIRST_PICKER_PROVIDERS, so these are merged *ahead* of
     # the live catalog and lead the `hermes model` picker even on a successful
@@ -147,12 +172,12 @@ nearai = NearAIProfile(
     # best-first, not a grab bag.
     fallback_models=(
         "anthropic/claude-sonnet-5",
-        "openai/gpt-5.4",
+        "openai/gpt-6-sol",
         "google/gemini-3.8-flash",
         "moonshotai/kimi-k2.6",
         "z-ai/glm-5.3",
         "Qwen/Qwen3.8-27B",
-        "deepseek/deepseek-v4.1-flash",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     ),
 )
 

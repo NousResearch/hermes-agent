@@ -1,5 +1,5 @@
 name: nearai-provider
 kind: model-provider
 version: 1.0.0
-description: NEAR AI Cloud — verifiable private inference (TEE), frontier + open models
+description: NEAR AI Cloud — OpenAI-compatible gateway, NEAR-hosted and attested models in TEEs, others relayed
 author: Matias Benary

@@ -92,7 +92,7 @@ Hermes reads environment variables from the process environment and, for user-ma
 | `DEEPINFRA_BASE_URL` | DeepInfra base URL override |
 | `NOVITA_API_KEY` | NovitaAI API key — AI-native cloud for Model API, Agent Sandbox, and GPU Cloud ([novita.ai/settings/key-management](https://novita.ai/settings/key-management)) |
 | `NOVITA_BASE_URL` | Override NovitaAI base URL (default: `https://api.novita.ai/openai/v1`) |
-| `NEAR_AI_API_KEY` | NEAR AI Cloud API key — verifiable private inference in TEEs ([cloud.near.ai](https://cloud.near.ai)) |
+| `NEAR_AI_API_KEY` | NEAR AI Cloud API key — OpenAI-compatible gateway; NEAR-hosted and attested models run in TEEs, others are relayed ([cloud.near.ai](https://cloud.near.ai)) |
 | `NEAR_AI_BASE_URL` | Override NEAR AI base URL (default: `https://cloud-api.near.ai/v1`) |
 | `RAMP_ROUTER_API_KEY` | Ramp Router API key ([app.router.com/keys](https://app.router.com/keys)); alias `ROUTER_API_KEY` also accepted |
 | `RAMP_ROUTER_BASE_URL` | Override Ramp Router base URL (default: `https://api.router.com/v1`) |

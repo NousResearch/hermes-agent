@@ -216,7 +216,7 @@ export const PROVIDER_GROUPS: ProviderPrefix[] = [
   {
     prefix: 'NEAR_AI_',
     name: 'NEAR AI',
-    description: 'Verifiable private inference (TEE), frontier + open models',
+    description: 'OpenAI-compatible gateway, NEAR-hosted and attested models in TEEs, others relayed',
     docsUrl: 'https://cloud.near.ai',
     priority: 21
   },

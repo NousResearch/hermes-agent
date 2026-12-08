@@ -392,7 +392,7 @@ Get your API key at [novita.ai/settings/key-management](https://novita.ai/settin
 
 ### NEAR AI
 
-[NEAR AI Cloud](https://cloud.near.ai) is an OpenAI-compatible gateway that runs inference inside TEEs, so each response comes with a hardware attestation. One key reaches both frontier models (Anthropic, OpenAI, Gemini) and open ones (Qwen, GLM, DeepSeek, Kimi).
+[NEAR AI Cloud](https://cloud.near.ai) is an OpenAI-compatible gateway. One key reaches both open models (Qwen, GLM, DeepSeek, Kimi) and frontier ones (Anthropic, OpenAI, Google). The models NEAR AI serves itself and the ones it lists as attested run inside TEEs; requests for Anthropic, OpenAI, Google and other vendors' models are relayed to those vendors. Hermes does not verify NEAR AI's attestation: the `nearai` provider talks to the gateway like any OpenAI-compatible endpoint. To lock a profile to attested models with verification, see the community `confidential-mode` plugin.
 
 ```bash
 # Use any available model

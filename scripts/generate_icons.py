@@ -103,7 +103,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from defusedxml import ElementTree as SafeET
-from PIL import Image
+from PIL import IcnsImagePlugin, IcoImagePlugin, Image
 
 try:
     import resvg_py
@@ -871,6 +871,40 @@ def build_art(source: Path) -> tuple[IconArt, IconArt]:
     return art, art
 
 
+TEXT_KINDS = frozenset({"svg", "svg_dark", "svg_copy", "icon_manifest"})
+
+
+def decoded_frames(data: bytes) -> list[tuple]:
+    """Every frame of a PNG/ICO/ICNS as (format, size, mode, palette, transparency, pixels)."""
+    im = Image.open(io.BytesIO(data))
+    if isinstance(im, IcoImagePlugin.IcoImageFile):
+        frames = [im.ico.getimage(size) for size in sorted(im.ico.sizes())]
+    elif isinstance(im, IcnsImagePlugin.IcnsImageFile):
+        frames = [im.icns.getimage(size) for size in sorted(im.icns.itersizes())]
+    else:
+        frames = [im]
+    return [(im.format, f.size, f.mode, f.getpalette(), f.info.get("transparency"), f.tobytes()) for f in frames]
+
+
+def write_target(path: Path, kind: str, data: bytes) -> None:
+    """Write `data`, unless the file already holds the same decoded image.
+
+    The PNG streams Pillow's bundled zlib-ng emits are not reproducible on CI
+    runners: one Repository guards run re-encoded the committed
+    128x128@2x.png (11953 -> 11969 bytes) while its byte-identical twin
+    nous-girl.png, rendered from the same SVG at the same size in the same
+    process, came out unchanged. The decoded image is the contract.
+    """
+    if kind not in TEXT_KINDS and path.is_file():
+        old = path.read_bytes()
+        try:
+            if old == data or decoded_frames(old) == decoded_frames(data):
+                return
+        except (OSError, ValueError):
+            pass  # an unreadable file on disk is replaced; a bad `data` fails verify
+    path.write_bytes(data)
+
+
 def cmd_write(source: Path, out: Path) -> int:
     """Return failure when any target cannot be generated or verified."""
     art, desktop_art = build_art(source)
@@ -881,7 +915,7 @@ def cmd_write(source: Path, out: Path) -> int:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             selected = desktop_art if rel.startswith("apps/desktop/") else art
-            path.write_bytes(target_bytes(selected, kind, arg))
+            write_target(path, kind, target_bytes(selected, kind, arg))
             written += 1
         except Exception as exc:
             failures += 1

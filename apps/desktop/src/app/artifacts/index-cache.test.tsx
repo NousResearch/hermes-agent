@@ -6,14 +6,18 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { ArtifactsView } from './index'
 
-const listAllProfileSessions = vi.fn(async () => ({
+const defaultSessions = async () => ({
   sessions: [{ id: 'library-cache', title: 'Research', profile: 'default' }]
-}))
+})
 
-const getSessionMessages = vi.fn(async () => ({
+const defaultSessionMessages = async () => ({
   session_id: 'library-cache',
   messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/cached.md' }]
-}))
+})
+
+const listAllProfileSessions = vi.fn(defaultSessions)
+
+const getSessionMessages = vi.fn(defaultSessionMessages)
 
 const INDEXING = { name: 'Indexing recent session artifacts' }
 
@@ -26,7 +30,8 @@ vi.mock('@/hermes', async () => ({
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
-  listAllProfileSessions.mockClear()
+  listAllProfileSessions.mockReset().mockImplementation(defaultSessions)
+  getSessionMessages.mockReset().mockImplementation(defaultSessionMessages)
 })
 
 const mount = () =>
@@ -128,4 +133,43 @@ it('classic keeps an empty tab, not the loader, during a manual refresh', async 
 
   expect(screen.getByRole('button', { name: 'Refreshing artifacts' })).toBeTruthy()
   expect(screen.getByText('No artifacts found')).toBeTruthy()
+})
+
+it('classic keeps the selected page while later sessions finish indexing', async () => {
+  $shellChoice.set(false)
+  listAllProfileSessions.mockResolvedValueOnce({
+    sessions: [
+      { id: 'first', title: 'First', profile: 'default' },
+      { id: 'second', title: 'Second', profile: 'default' },
+      { id: 'third', title: 'Third', profile: 'default' }
+    ]
+  })
+  const firstFiles = Array.from({ length: 101 }, (_, i) => `MEDIA:/workspace/file-${i}.md`).join('\n')
+  const second = Promise.withResolvers<Awaited<ReturnType<typeof getSessionMessages>>>()
+  const third = Promise.withResolvers<Awaited<ReturnType<typeof getSessionMessages>>>()
+  getSessionMessages
+    .mockResolvedValueOnce({
+      session_id: 'first',
+      messages: [{ role: 'assistant', timestamp: 1000, content: firstFiles }]
+    })
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise)
+
+  await act(async () => {
+    mount()
+  })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to items page 2' }))
+  expect(screen.getByRole('button', { name: 'Go to items page 2' }).getAttribute('aria-current')).toBe('page')
+  expect(screen.getByText('101-101 of 101 items')).toBeTruthy()
+
+  second.resolve(transcript('second', 2000))
+  await screen.findByRole('button', { name: /^Files\s*102$/ })
+  expect(screen.getByRole('button', { name: 'Go to items page 2' }).getAttribute('aria-current')).toBe('page')
+  expect(screen.getByText('101-102 of 102 items')).toBeTruthy()
+
+  third.resolve(transcript('third', 3000))
+  await screen.findByRole('button', { name: /^Files\s*103$/ })
+  expect(screen.getByRole('button', { name: 'Go to items page 2' }).getAttribute('aria-current')).toBe('page')
+  expect(screen.getByText('101-103 of 103 items')).toBeTruthy()
 })

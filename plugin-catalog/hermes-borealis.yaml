@@ -9,7 +9,7 @@ category: desktop
 requires_hermes: ">=0.22.2"
 docs_url: https://github.com/Adolanium/hermes-borealis#readme
 version: "0.4.0"
-image: https://raw.githubusercontent.com/Adolanium/hermes-borealis/354c2964cca2b3019a4cbfd0135d1d9887fa23dc/assets/catalog-banner.png
+image: https://raw.githubusercontent.com/Adolanium/hermes-borealis/49fc046cbab4167fbb658f018a6d24ff0ee762a6/assets/catalog-banner.png
 screenshots:
   - https://raw.githubusercontent.com/Adolanium/hermes-borealis/354c2964cca2b3019a4cbfd0135d1d9887fa23dc/media/shots/night.png
   - https://raw.githubusercontent.com/Adolanium/hermes-borealis/354c2964cca2b3019a4cbfd0135d1d9887fa23dc/media/shots/day.png

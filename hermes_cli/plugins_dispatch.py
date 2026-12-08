@@ -18,7 +18,7 @@ import threading
 import time
 import types
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 
@@ -275,6 +275,8 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 class PluginDispatchMixin:
     _hook_owners: dict[tuple[str, int], str]
+    if TYPE_CHECKING:
+        _hook_timeout_suppressed_until: dict[tuple[Any, ...], float]
 
     @staticmethod
     def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any]) -> dict[str, Any]:
@@ -464,6 +466,11 @@ class PluginDispatchMixin:
                         abandoned.discard(gate_key)
                         if not abandoned:
                             self._hook_abandoned.pop(suppression_key, None)
+                            # The callback that timed out has now returned: the back-off exists
+                            # to stop a HUNG callback piling up threads, so end it here. Left in
+                            # place, a guard that merely ran slow once fails every later tool
+                            # call closed (or skips fail-open hooks) for the rest of the window.
+                            self._hook_timeout_suppressed_until.pop(suppression_key, None)
 
         def _runner() -> None:
             try:
@@ -485,13 +492,13 @@ class PluginDispatchMixin:
             return _HOOK_SKIPPED
         if not done.wait(timeout=timeout):  # do not join — that would reintroduce the hang
             with self._hook_timeout_lock:
-                # See #6622.
-                self._hook_timeout_suppressed_until[suppression_key] = (
-                    time.monotonic() + self._hook_timeout_suppression_seconds)
                 # The worker may have finished (and released its token) between the wait
-                # expiring and this lock; recording it as abandoned then would block the
-                # callback for that call id until reload with no thread behind it.
+                # expiring and this lock; recording it as abandoned or arming suppression
+                # then would leave stale state with no running worker left to clear it.
                 if self._hook_running_callbacks.get(gate_key) is token:
+                    # See #6622.
+                    self._hook_timeout_suppressed_until[suppression_key] = (
+                        time.monotonic() + self._hook_timeout_suppression_seconds)
                     self._hook_abandoned.setdefault(suppression_key, set()).add(gate_key)
             logger.warning(
                 "Hook '%s' callback %s (plugin '%s') timed out after %gs — skipping",

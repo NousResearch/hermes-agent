@@ -4,6 +4,7 @@ from __future__ import annotations
 from pm import install_hint
 from hermes_cli.cli_output import line_input
 
+import json
 import math
 import sys
 import time
@@ -25,7 +26,8 @@ import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
-    canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
+    canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider,
+    plugin_auth_handler, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.secret_prompt import masked_secret_prompt
 
@@ -800,10 +802,36 @@ def _moved_auth_hint(action: str, provider: str) -> str:
     return moved_command_hint("hermes auth", provider, action)
 
 
+def _status_json_payload(provider: str, status: dict[str, Any]) -> dict[str, Any]:
+    """Machine-readable ``hermes auth status --json`` view.
+
+    ``logged_in`` answers the readiness question a caller actually asks — "can this provider serve
+    requests?" — so the nous free tier (a guest identity with working inference, no account login)
+    reports ``true`` and flags itself with ``free_tier``.
+    """
+    payload: dict[str, Any] = {
+        "provider": provider,
+        "logged_in": bool(status.get("logged_in") or status.get("free_tier")),
+        "auth_type": status.get("auth_type"),
+        "free_tier": bool(status.get("free_tier")),
+    }
+    if status.get("error"):
+        payload["error"] = status["error"]
+    return payload
+
+
 def auth_status_command(args) -> None:
     provider = _typed_provider(getattr(args, "provider", "") or "")
     if not provider:
         raise SystemExit("Provider is required. Example: `hermes auth status nous`.")
+    json_mode = bool(getattr(args, "json", False))
+    # A plugin's auth_handler owns both the rendering and the exit code, so core cannot promise a
+    # JSON-only stdout there. Say so instead of printing human text for a caller parsing JSON.
+    if json_mode and plugin_auth_handler(provider) is not None:
+        raise SystemExit(
+            f"`auth status --json` is not available for plugin provider '{provider}': its status is "
+            f"printed by the plugin's auth_handler. Run `hermes auth status {provider}` without --json."
+        )
     if dispatch_plugin_auth("status", args, provider):
         return
     if moved := _moved_auth_hint("status", provider):
@@ -811,6 +839,14 @@ def auth_status_command(args) -> None:
     if auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
+    if json_mode:
+        # Drain the heal notices rather than printing them: stdout is the JSON object alone.
+        auth_mod.consume_oauth_heal_notices()
+        payload = _status_json_payload(provider, status)
+        print(json.dumps(payload))
+        if not payload["logged_in"]:
+            raise SystemExit(1)
+        return
     _print_oauth_heal_notices()
     if status.get("free_tier"):
         # Free tier: not an account login, so no account fields; point at the upgrade path.
@@ -823,7 +859,7 @@ def auth_status_command(args) -> None:
         print(f"{provider}: logged out" + (f" ({reason})" if reason else ""))
         if provider in EXTERNAL_LOGIN_PROVIDERS:
             _print_external_login_notice()
-        return
+        raise SystemExit(1)
     print(f"{provider}: logged in")
     for key in ("auth_type", "client_id", "redirect_uri", "scope", "expires_at", "api_base_url"):
         value = status.get(key)

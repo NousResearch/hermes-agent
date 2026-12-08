@@ -729,10 +729,24 @@ hermes auth reset openrouter                             # Clear cooldowns
 hermes auth reset openrouter 2                           # Clear the cooldown on one credential
 hermes auth refresh openai-codex work                    # Refresh one OAuth credential and clear its cooldown
 hermes auth status anthropic                             # Show auth status for a provider
+hermes auth status anthropic --json                      # Machine-readable status; exit 1 when logged out
 hermes auth logout anthropic                             # Log out and clear stored auth state
 ```
 
 Subcommands: `add`, `list`, `remove`, `reset`, `priority`, `refresh`, `status`, `logout`. Spotify login moved to the `spotify` catalog plugin's `hermes spotify login`. When called with no subcommand, launches the interactive management wizard.
+
+`hermes auth status <provider>` exits `1` when the provider cannot serve requests (not logged in, or
+no credential) and `0` when it can — the `nous` free tier counts as signed in, since it is a guest
+identity with working inference. `--json` prints one object and follows the same exit-code rule,
+with stdout carrying the object alone:
+
+```json
+{"provider": "anthropic", "logged_in": false, "auth_type": null, "free_tier": false}
+```
+
+An `error` key appears when there is a reason to report. Providers whose `status` is implemented by a
+plugin `auth_handler` keep that plugin's own output and exit code; they reject `--json` rather than
+print non-JSON for a caller that is parsing stdout.
 
 ## `hermes usage`
 

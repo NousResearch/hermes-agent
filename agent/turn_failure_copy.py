@@ -294,6 +294,28 @@ _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
 )
+# A credential gateway in front of the provider holds no credential for the call. Names no
+# vendor and repeats nothing the gateway said: its body may carry its own links and hosts.
+CREDENTIAL_GATEWAY_COPY = (
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect "
+    "the provider in your gateway or credential vault, then try again."
+)
+
+
+def credential_gateway_missing(api_error: Any) -> bool:
+    """True when a credential gateway in front of the provider said it holds no credential for
+    the call. Such a gateway (Hermes holds a placeholder, the gateway adds the real credential)
+    answers with the top-level label ``{"error": "credential_not_found"}``; a model provider puts
+    an object there, never a bare string. The key Hermes holds was never judged, so neither a new
+    key nor a re-login can fix it."""
+    if api_error is None:
+        return False
+    from agent.error_classifier import _extract_error_body
+
+    body = _extract_error_body(api_error)
+    return isinstance(body, dict) and body.get("error") == "credential_not_found"
+
+
 _AUTH_COPY: dict[str, str] = {
     "oauth": "{label} rejected your sign-in, so the model can't be reached. Sign in again: `{relogin}`.",
     "api_key": (
@@ -595,12 +617,15 @@ def relogin_command_hint(provider: Any, agent: Any = None) -> str:
 
 def nonretryable_copy(
     classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
-    agent: Any = None,
+    agent: Any = None, api_error: Any = None,
 ) -> str:
     """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx).
 
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
-    re-login copy even when the provider sits on the API-keys tab (#158828)."""
+    re-login copy even when the provider sits on the API-keys tab (#158828). ``api_error`` is the
+    raw exception: an auth refusal that a credential gateway produced gets the gateway copy."""
+    if getattr(classified, "is_auth", False) and credential_gateway_missing(api_error):
+        return CREDENTIAL_GATEWAY_COPY
     label = provider_label_for(provider)
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind

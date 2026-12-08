@@ -146,6 +146,23 @@ class TestFalRouting:
         assert capture["endpoint"] == "fal-ai/nano-banana-pro"
         assert "image_urls" not in capture["arguments"]
 
+    def test_nano_banana_3_edit_routes_with_the_pinned_tier(self, cfg_home, monkeypatch):
+        import tools.image_generation_tool as image_tool
+
+        _write_cfg(cfg_home, {"image_gen": {"model": "google/nano-banana-3"}})
+        capture: dict = {}
+        self._patch_submit(monkeypatch, image_tool, capture)
+
+        out = json.loads(image_tool.image_generate_tool(
+            prompt="swap the sky", image_url="https://in/a.png",
+            reference_image_urls=["https://in/b.png"], num_images=2, upscale=False,
+        ))
+        assert out["success"] is True and out["modality"] == "image"
+        assert capture["endpoint"] == "google/nano-banana-3/edit"
+        args = capture["arguments"]
+        assert args["image_urls"] == ["https://in/a.png", "https://in/b.png"]
+        assert (args["num_images"], args["resolution"], args["thinking_level"]) == (2, "1K", "medium")
+
 
     def test_edit_skips_upscaler(self, cfg_home, monkeypatch):
         import tools.image_generation_tool as image_tool

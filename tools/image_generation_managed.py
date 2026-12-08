@@ -29,6 +29,7 @@ _PORTAL_DUPLICATE_OF = {
     "google/gemini-3-pro-image": "fal-ai/nano-banana-pro",
     "google/gemini-3.1-flash-image": "fal-ai/nano-banana-2",
     "google/gemini-3.1-flash-lite-image": "google/nano-banana-2-lite",
+    "google/gemini-nano-banana-3": "google/nano-banana-3",
     "krea/krea-2-medium": "krea-2-medium",
     "krea/krea-2-medium-turbo": "krea-2-medium-turbo",
     "krea/krea-2-large": "krea-2-large",

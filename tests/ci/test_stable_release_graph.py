@@ -775,3 +775,37 @@ def test_every_release_gate_step_has_the_yaml_reader_a_waiver_needs():
     gates = [run for run in steps if "-m scripts.releases.stable gate" in run]
     assert len(gates) >= 3
     assert all("scripts.ci.python_packages ruamel.yaml==" in run for run in gates), gates
+
+
+def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
+    """purge-cdn waits for all publication, runs for stable and canary only once something was
+    published, and cannot fail the run the sequencer reads the conclusion of."""
+    jobs = workflow("stable-release.yml")["jobs"]
+    purge = jobs["purge-cdn"]
+    assert {"publish-bundles", "publish-canary", "publish-linux-updater", "stage-linux-evidence",
+            "complete"} <= set(direct_needs(jobs, "purge-cdn"))
+    assert {"publication", "publish-docker", "candidate-manifest"} <= ancestors(jobs, "purge-cdn")
+    assert str(purge.get("continue-on-error")).lower() == "true"
+    for gated in ("acceptance", "publication", "complete", "track-canary-red"):
+        assert "purge-cdn" not in ancestors(jobs, gated), gated
+
+    def needs(policy, bundles="skipped", canary="skipped", admit="success"):
+        return {"admit": {"result": admit, "outputs": {"policy": policy}},
+                "publish-bundles": {"result": bundles}, "publish-canary": {"result": canary},
+                "publish-linux-updater": {"result": "skipped"},
+                "stage-linux-evidence": {"result": "skipped"}, "complete": {"result": "failure"}}
+
+    assert gate(purge["if"], {}, needs("stable", bundles="success"))
+    assert gate(purge["if"], {}, needs("canary", canary="success"))
+    # A publication that half-ran may have overwritten objects, so a red one still purges.
+    assert gate(purge["if"], {}, needs("canary", canary="failure"))
+    # Nothing published (tests red, or the other policy's job), a commit build, a failed admit.
+    assert not gate(purge["if"], {}, needs("stable"))
+    assert not gate(purge["if"], {}, needs("commit", bundles="success"))
+    assert not gate(purge["if"], {}, needs("stable", bundles="success", admit="failure"))
+    assert not gate(purge["if"], {}, needs("stable", bundles="success"), cancelled=True)
+    env = purge["env"]
+    assert {"CDN77_API_TOKEN", "CDN77_CDN_ID", "CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID",
+            "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "CLOUDFLARE_R2_BUCKET", "CLOUDFLARE_R2_PUBLIC_URL",
+            "GH_TOKEN"} <= set(env)
+    assert any("-m scripts.releases.cdn77 purge" in step.get("run", "") for step in purge["steps"])

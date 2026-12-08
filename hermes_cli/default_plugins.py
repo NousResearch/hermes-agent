@@ -463,6 +463,11 @@ def install_defaults_all_homes(*, say: Callable[[str], None] = print, wait: floa
     return _install_defaults_for_homes(list(dependency_homes()), say=say, wait=wait)
 
 
+_LOCAL_LOCK_GUARD = threading.Lock()
+_LOCAL_LOCK_DEPTH: dict[Path, int] = {}
+
+
+@contextmanager
 def installer_lock(wait: float):
     """The OS-held lock every unattended plugin installer holds: this default set, the left-core migrator
     and the gateway-start catalog platform install (the kernel frees it when its holder dies). Raises
@@ -470,8 +475,19 @@ def installer_lock(wait: float):
     pass, never around a call that takes it again."""
     from hermes_cli.auth import _file_lock
     from pm.environments import dependency_home_root
-    return _file_lock(_state(Path(dependency_home_root()), "lock"), threading.local(), wait,
-                      "another default plugin install is running")
+    lock_path = _state(Path(dependency_home_root()), "lock").resolve()
+    with _file_lock(lock_path, threading.local(), wait, "another default plugin install is running"):
+        with _LOCAL_LOCK_GUARD:
+            _LOCAL_LOCK_DEPTH[lock_path] = _LOCAL_LOCK_DEPTH.get(lock_path, 0) + 1
+        try:
+            yield
+        finally:
+            with _LOCAL_LOCK_GUARD:
+                remaining = _LOCAL_LOCK_DEPTH.get(lock_path, 1) - 1
+                if remaining <= 0:
+                    _LOCAL_LOCK_DEPTH.pop(lock_path, None)
+                else:
+                    _LOCAL_LOCK_DEPTH[lock_path] = remaining
 
 
 def wait_out_other_pass(wait: float, *, on_wait: Callable[[], object] = lambda: None) -> bool:
@@ -536,9 +552,17 @@ def _pass_in_flight(root: Path) -> bool:
     """Another live process holds :func:`installer_lock` (a holder stamps its pid into the lock file
     while it holds it). Read, never acquired: a boot must not wait on it."""
     from hermes_cli._subprocess_compat import pid_exists_stdlib
+    lock_path = _state(root, "lock")
+    with _LOCAL_LOCK_GUARD:
+        if _LOCAL_LOCK_DEPTH.get(lock_path.resolve(), 0) > 0:
+            return False
     try:
-        pid = int(_state(root, "lock").read_text(encoding="utf-8-sig").split()[0])
-    except (OSError, ValueError, IndexError):
+        pid = int(lock_path.read_text(encoding="utf-8-sig").split()[0])
+    except OSError as exc:
+        # Windows msvcrt byte-0 locks are mandatory for other readers (ERROR_LOCK_VIOLATION = 33);
+        # since this process does not hold the lock, that error proves another live process does.
+        return getattr(exc, "winerror", None) == 33
+    except (ValueError, IndexError):
         return False
     return pid > 0 and pid != os.getpid() and pid_exists_stdlib(pid)
 

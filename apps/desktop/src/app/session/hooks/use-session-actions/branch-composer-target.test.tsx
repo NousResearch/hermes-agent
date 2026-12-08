@@ -191,6 +191,26 @@ describe('/branch from a split pane', () => {
     expect(branchCalls()).toEqual([{ connectionId: 'local', profile: 'default', session_id: 'rt-A' }])
   })
 
+  // The same stored id exists on this machine AND a remote one; the tile shows
+  // the remote copy. The fork must go to the tile's machine, not to whichever
+  // gateway the cached local row names.
+  it("sends the fork to the tile's own machine when another machine shares the chat id", async () => {
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'remote-box', mode: 'remote', profile: 'default' },
+        runtimeId: 'rt-A',
+        storedSessionId: 'stored-A'
+      }
+    ])
+    const execute = await mount()()
+
+    await act(async () => {
+      await execute('/branch', { sessionId: 'rt-A' })
+    })
+
+    expect(branchCalls()).toEqual([{ connectionId: 'remote-box', profile: 'default', session_id: 'rt-A' }])
+  })
+
   it('still forks the route primary when its own composer sends /branch', async () => {
     const execute = await mount()()
 

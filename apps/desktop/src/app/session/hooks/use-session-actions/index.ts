@@ -107,6 +107,7 @@ import {
   untombstoneSessions
 } from '@/store/session-removal'
 import {
+  isSessionOwnerRoute,
   requestForSessionProfile,
   type SessionOwnerRoute,
   sessionOwnerRouteFromRow,
@@ -2755,6 +2756,7 @@ export function useSessionActions({
       cwd,
       messageId,
       messages,
+      owner,
       runtimeId,
       storedSessionId
     }: BranchLoadedSessionOptions) => {
@@ -2775,13 +2777,25 @@ export function useSessionActions({
       // backend reads the durable display projection without materializing it in
       // the renderer.
       let authoritativeMessages: ChatMessage[] | null = null
-      const profile = await resolveSessionProfile(storedSessionId)
 
-      // The open chat's exact owner, when its row carries a connection tag.
-      // Same contract as branchStoredSession: the transcript read and the
-      // branch RPC must both land on the backend that owns the parent, not on
-      // whichever socket is active.
-      const ownerRoute = storedSessionId ? sessionOwnerRouteFromRow(cachedSessionRow(storedSessionId)) : undefined
+      // The parent's exact owner. Same contract as branchStoredSession: the
+      // transcript read and the branch RPC must both land on the backend that
+      // owns the parent, not on whichever socket is active. The initiating
+      // pane's captured owner wins: the same stored id can live on two
+      // machines, and the cached row names only one of them.
+      const ownerRoute = isSessionOwnerRoute(owner)
+        ? owner
+        : storedSessionId
+          ? sessionOwnerRouteFromRow(cachedSessionRow(storedSessionId))
+          : undefined
+
+      // A captured owner also names the profile; the row lookup by a stored id
+      // shared across machines could answer with the other machine's profile.
+      const profile = isSessionOwnerRoute(owner)
+        ? (owner.targetProfile ?? owner.profile)
+        : typeof owner === 'string' && owner
+          ? owner
+          : await resolveSessionProfile(storedSessionId)
 
       if (messageId && storedSessionId) {
         try {
@@ -2844,6 +2858,7 @@ export function useSessionActions({
           cwd: state?.cwd,
           messageId,
           messages: state?.messages ?? [],
+          owner: target.owner,
           runtimeId: target.runtimeId,
           storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null
         })

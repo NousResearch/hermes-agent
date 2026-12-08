@@ -30,7 +30,7 @@ def defer(key: str, job: dict, content: str, home: Path, *, for_failure: bool) -
     path = root / f"{key}.json"
     if not path.exists():  # an existing record (queued or already transferred) keeps its status
         atomic_json_write(path, dict(
-            id=key, status="queued", job={k: job[k] for k in ("id", "name") if k in job}, content=content,
+            id=key, status="queued", job={k: job[k] for k in ("id", "name", "execution_id") if k in job}, content=content,
             home=str(home), for_failure=for_failure, sequence=time.time_ns()), fsync_dir=True, mode=0o600)
 
 
@@ -49,6 +49,14 @@ def _queued(root: Path) -> list[tuple[Path, dict]]:
         if record.get("status") == "queued":
             found.append((path, record))
     return sorted(found, key=lambda item: (item[1].get("sequence", 0), item[0].name))
+
+
+def parked_execution(execution_id: str) -> bool:
+    """True while a run's Bot Chat output still waits here: its delivery reached nobody yet, so the
+    run must not settle as delivered (``cron.delivery_outcome``)."""
+    root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
+    return root.is_dir() and any(
+        (record.get("job") or {}).get("execution_id") == execution_id for _, record in _queued(root))
 
 
 def deferrable_failure(exc: Exception) -> str | None:
@@ -147,3 +155,8 @@ def drain_legacy_pending() -> None:
             _warned.add(path)
             continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
+        job = record.get("job") or {}
+        if record["status"] in ("transferred", "suppressed") and job.get("execution_id"):
+            # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
+            from cron.delivery_outcome import settle_quietly
+            settle_quietly(job.get("id"), job["execution_id"])

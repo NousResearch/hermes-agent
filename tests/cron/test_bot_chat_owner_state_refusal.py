@@ -80,6 +80,29 @@ async def test_a_report_refused_for_owner_state_is_parked_then_admitted_once(wir
 
 
 @pytest.mark.asyncio
+async def test_a_parked_report_sent_through_the_delivery_queue_settles_only_after_its_hand_off(wired, monkeypatch):
+    """The gateway's delivery queue finishes the row once the send returns, but a parked page
+    reached nobody: the run must not read as delivered until the parked hand-off happens."""
+    from cron import delivery_queue
+    from cron.bot_chat_legacy import drain_legacy_pending
+    from cron.delivery_outcome import settled_outcome
+    from cron.scheduler_delivery import _deliver_result
+
+    job = dict(id='tea', name='Tea', execution_id='run-q', deliver='bot-chat')
+    refusing = _refuse(monkeypatch, 'session_busy')
+    delivery_queue.enqueue('run-q', job, 'Reminder: the tea is ready')
+    send = lambda job, content, for_failure: _deliver_result(job, content, for_failure=for_failure)
+    assert await asyncio.to_thread(delivery_queue.drain, send, execution_id='run-q') == 1
+    queued = delivery_queue.get_status('run-q')
+    assert queued is not None and queued['status'] == 'delivered'
+    assert settled_outcome('run-q') is None  # parked: still in flight, not delivered
+    refusing.clear()
+    await asyncio.to_thread(drain_legacy_pending)
+    assert [r['status'] for r in _pending(wired)] == ['transferred']
+    assert settled_outcome('run-q') == 'delivered'
+
+
+@pytest.mark.asyncio
 async def test_a_final_refusal_is_still_a_failed_delivery(wired, monkeypatch):
     """A refusal about the delivery itself is final: booked failed, nothing parked or resent."""
     from cron.scheduler_delivery import _deliver_result

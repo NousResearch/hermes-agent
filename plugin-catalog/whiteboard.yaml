@@ -57,7 +57,7 @@ category: desktop
 requires_hermes: ">=0.22.6"
 docs_url: https://github.com/Adolanium/hermes-whiteboard#readme
 version: "0.1.11"
-image: https://raw.githubusercontent.com/Adolanium/hermes-whiteboard/f979e24ce460d9d0891647840ab1e675b7c2553b/docs/assets/catalog.png
+image: https://raw.githubusercontent.com/Adolanium/hermes-whiteboard/c170d017d72bfedc3ff3ea64e19288c9b604e6f8/docs/assets/catalog.png
 screenshots:
   - https://raw.githubusercontent.com/Adolanium/hermes-whiteboard/f979e24ce460d9d0891647840ab1e675b7c2553b/docs/assets/route.jpg
   - https://raw.githubusercontent.com/Adolanium/hermes-whiteboard/f979e24ce460d9d0891647840ab1e675b7c2553b/docs/assets/delivered.jpg

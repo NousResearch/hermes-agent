@@ -34,13 +34,15 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
+  $sessionsLimit,
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   requestSessionSearchFocus,
-  setSidebarOpen
+  setSidebarOpen,
+  SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import {
   $portalCarriedSessions,
@@ -601,6 +603,30 @@ describe('Portal sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
     expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  // HADESK-489: only the window's own machine reports truncation, so an agent on another saved
+  // gateway stopped at its first page and its older chats were unreachable from the sidebar.
+  it('pages older chats inside an agent on another machine once its window comes back full', async () => {
+    const chat = (connection_id: string, n: number) =>
+      makeSessionInfo({ id: `${connection_id}-${n}`, connection_id, profile: 'default', title: `${connection_id} chat ${n}` })
+    $sessions.set([chat('lan', 1), chat('lan', 2), chat('lan', 3), chat('studio', 1)])
+    $sessionsLimit.set(3)
+    const loadMore = vi.fn()
+
+    try {
+      mount({ onLoadMoreSessions: loadMore })
+      const lan = await screen.findByRole('group', { name: /· lan$/ })
+
+      fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
+      expect(loadMore).toHaveBeenCalledTimes(1)
+      // A machine whose chats all fit in the window has nothing older to page.
+      expect(
+        within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })
+      ).toBeNull()
+    } finally {
+      $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
+    }
   })
 
   it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {

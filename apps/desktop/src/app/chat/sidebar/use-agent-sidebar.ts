@@ -11,6 +11,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
+  $sessionsLimit,
   $sidebarOrdering,
   $sidebarShowArchived,
   $sidebarStatusFilter
@@ -46,7 +47,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 
-import { messagingPageOwners } from './portal/agent-paging'
+import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
@@ -77,6 +78,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const ambientOwner = useAmbientOwnerConnectionId()
   const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
   const sessions = useStore($sessions)
+  const sessionsLimit = useStore($sessionsLimit)
   const messaging = useStore($messagingSessions)
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)
@@ -393,6 +395,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [messaging, messagingProfile, messagingTotals, pageableMessaging, props.onLoadMoreMessaging]
   )
 
+  const fullConnections = useMemo(
+    () => fullWindowConnections(sessions, sessionsLimit, agents.owner),
+    [agents.owner, sessions, sessionsLimit]
+  )
+
   const agentHasMore = useCallback(
     (agent: SimplifiedAgent) => {
       const profile = agent.targetProfile || agent.profile
@@ -411,13 +418,19 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
               open(other)
           ))
 
-      return (
-        !showArchived &&
-        agent.connectionId === agents.owner &&
-        (Boolean(truncated[profile]) || messagingPages.owners.has(profile) || unowned)
-      )
+      if (showArchived) {
+        return false
+      }
+
+      // Another machine's agent pages by its connection's window: the per-profile flags and messaging
+      // totals describe only the window's own connection.
+      if (agent.connectionId !== agents.owner) {
+        return fullConnections.has(agent.connectionId ?? '')
+      }
+
+      return Boolean(truncated[profile]) || messagingPages.owners.has(profile) || unowned
     },
-    [agents, expanded, hiddenAgents, messagingPages, showArchived, truncated]
+    [agents, expanded, fullConnections, hiddenAgents, messagingPages, showArchived, truncated]
   )
 
   // Which gateway each connection reaches, by its install id: the roster's live answer, else the one

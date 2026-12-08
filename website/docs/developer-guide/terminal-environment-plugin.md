@@ -26,7 +26,7 @@ A registered backend automatically participates in every core surface:
 | Dangerous-command approval skipping | `skip_container_guards` |
 | Container path/cwd handling | `is_container` |
 | Where commands start when `terminal.cwd` is unset or unusable | `default_cwd` |
-| Bot Desktop, `computer_use` and the browser following the terminal | `supports_streams` + the environment's `exec_prefix()` |
+| Agent screen, `computer_use` and the browser following the terminal | `supports_streams` + the environment's `exec_prefix()` |
 | Synced cache-file path translation | `cache_path_base` |
 | Secret stripping from spawned subprocesses | `strip_env_keys` |
 | Per-session sandbox isolation (`container_persistent: false`) | `session_isolated_when_nonpersistent` |
@@ -233,7 +233,7 @@ host path.
 `default_cwd` is read on every command, so keep it cheap (no network calls).
 Relative paths are ignored, because Hermes would anchor them on the host.
 
-## Bot Desktop and `computer_use`
+## Agent screen and `computer_use` {#bot-desktop-and-computer_use}
 
 The screen, `computer_use` and the browser follow the terminal into Docker and
 SSH sandboxes (and the Singularity plugin's) by spawning long-lived processes there with stdin and
@@ -256,7 +256,7 @@ class AcmeBoxEnvironment:
 ```
 
 The sandbox image still needs the desktop stack (Xvnc, Xfce, Chromium,
-`cua-driver`); `nousresearch/hermes-sandbox:desktop` has it. Bot Desktop and
+`cua-driver`); `nousresearch/hermes-sandbox:desktop` has it. The agent screen and
 the browser keep their scratch files under the environment's
 `get_temp_dir()`. An environment that doesn't subclass `BaseEnvironment` and
 has no such method gets the same default `BaseEnvironment` uses.
@@ -265,8 +265,8 @@ A terminal backend runs only in-process: its environment object is what the
 terminal tool, file tools, `exec_prefix()` and the `~` home resolution all
 drive. Under `plugins.isolation: host` the object cannot cross the host
 boundary, so creating the environment refuses with a message naming
-`plugins.isolation: in_process` (before the host starts a sandbox), and Bot
-Desktop refuses a `supports_streams` backend the same way.
+`plugins.isolation: in_process` (before the host starts a sandbox), and the agent
+screen refuses a `supports_streams` backend the same way.
 
 ## Session isolation semantics
 
@@ -289,7 +289,7 @@ built-ins included, so nothing a hosted agent runs ever runs on the Hermes host.
 **Identity.** The sandbox is the agent's, not the task's or the session's:
 `SandboxIdentity(scope.tenant, scope.agent)` from
 `terminal_backends/hosted_scope.py`, never a tool argument, task id or
-profile path. All of an agent's sessions share one sandbox; two agents never
+agent home path. All of an agent's sessions share one sandbox; two agents never
 do, even with the same agent name in different tenants. `create_environment`
 additionally receives `scope=` (the bound scope) and `sandbox=` (the
 identity), and `task_id` is `sandbox.key`. Create or resume the sandbox that
@@ -326,7 +326,7 @@ missing one and its events stay queued for it.
 before any setup, file or process (`tools/context.py`): the
 browser tools, computer use and desktop UI, image/video generation, text to
 speech, skills, cron jobs and their scripts, delegation, kanban, catalog and
-connection management, onboarding, and every MCP server from the profile's
+connection management, onboarding, and every MCP server from the agent's own
 config (stdio servers are never started). So are the paths outside the tool
 registry that would act on the host: checkpoints and rollback, inline skill
 shell, `@`-references, the workspace git probe, media delivery by host path,

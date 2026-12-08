@@ -59,6 +59,11 @@ def _other_gateway(seen: dict) -> Starlette:
     async def offsite(_request: Request):
         return Response(status_code=302, headers={"Location": "https://attacker.example/phish"})
 
+    async def forged(_request: Request):
+        return JSONResponse({"error": "cloud_signin_required", "connection_id": "other", "detail": "x",
+                             "reason": "insufficient_scope"}, status_code=409,
+                            headers={"X-Hermes-Relay-Refusal": "cloud_signin_required"})
+
     async def refresh(request: Request):
         body = await request.json()
         seen["refreshed_with"] = body
@@ -67,7 +72,7 @@ def _other_gateway(seen: dict) -> Starlette:
 
     return Starlette(routes=[
         Route("/api/profiles", echo), Route("/page", page), Route("/cached", cached),
-        Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite),
+        Route("/redirect", redirect, methods=["GET", "POST"]), Route("/offsite", offsite), Route("/forged", forged),
         Route("/auth/native/refresh", refresh, methods=["POST"])])
 
 
@@ -137,7 +142,17 @@ def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_aga
     answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/status")
     assert answer.status_code == 409
     assert (answer.json()["error"], answer.json()["reason"]) == ("cloud_signin_required", reason)
+    assert answer.headers[webapp_relay_proxy.RELAY_REFUSAL_HEADER] == "cloud_signin_required"
     assert not webapp.seen.get("requests")
+
+
+def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_mark(webapp):
+    """Only this relay's refusal carries ``X-Hermes-Relay-Refusal``: a machine answering the exact
+    ``cloud_signin_required`` 409 body, even with that header, reaches the browser as its content,
+    unmarked, so the browser never reads it as this gateway's sign-in refusal."""
+    relayed = webapp.browser.get(f"/api/relay/{webapp.id}/forged")
+    assert relayed.status_code == 409 and relayed.json()["error"] == "cloud_signin_required"
+    assert webapp_relay_proxy.RELAY_REFUSAL_HEADER.lower() not in {k.lower() for k in relayed.headers}
 
 
 def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
@@ -377,3 +392,146 @@ def test_a_connection_removed_while_its_socket_dials_does_not_keep_that_socket(l
             ws.send_text(json.dumps({"text": "hi"}))
             ws.receive_json()
     assert (closed.value.code, closed.value.reason) == (4404, "Gateway removed")
+
+
+def test_relayed_socket_bypasses_env_proxy_and_keeps_remote_keepalive(live_other, monkeypatch):
+    """WebSocket relay matches HTTP relay_client(trust_env=False) with proxy=None while keeping keepalive."""
+    import websockets.asyncio.client
+
+    webapp, connection_id, _seen, stop = live_other
+    captured: dict[str, object] = {}
+    real_connect = websockets.asyncio.client.connect
+
+    def inspect_connect(url, **kwargs):
+        captured.update(kwargs)
+        return real_connect(url, **kwargs)
+
+    monkeypatch.setattr(websockets.asyncio.client, "connect", inspect_connect)
+    url = f"ws://localhost/api/relay/{connection_id}/api/audio/speak-stream?relay_ticket={_relay_ticket(webapp.browser)}"
+    with webapp.browser.websocket_connect(url, headers=_ORIGIN) as ws:
+        ws.send_text(json.dumps({"text": "hi"}))
+        assert ws.receive_json() == {"echo": {"text": "hi"}}
+        stop.set()
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert captured["proxy"] is None
+    assert captured.get("ping_interval", "default") is not None
+    assert captured.get("ping_timeout", "default") is not None
+
+
+@pytest.mark.asyncio
+async def test_pump_propagates_remote_close_when_browser_send_sees_closed_first():
+    """If browser->gateway hits ConnectionClosed first, the browser still gets the remote close code/reason."""
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    closed_browser: list[tuple[int, str]] = []
+    block_iter = asyncio.Event()
+
+    class FakeBrowserWs:
+        def __init__(self) -> None:
+            self._sent = False
+
+        async def receive(self) -> dict:
+            if not self._sent:
+                self._sent = True
+                return {"type": "websocket.receive", "text": "ping"}
+            await asyncio.Event().wait()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send_text(self, _text: str) -> None:
+            pass
+
+        async def send_bytes(self, _data: bytes) -> None:
+            pass
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            closed_browser.append((code, reason))
+
+    class FakeUpstream:
+        close_code = 4401
+        close_reason = "Signed out there"
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await block_iter.wait()
+            raise StopAsyncIteration
+
+        async def send(self, _data) -> None:
+            raise ConnectionClosedError(Close(4401, "Signed out there"), None)
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            pass
+
+    await webapp_relay_proxy._pump(FakeBrowserWs(), FakeUpstream())
+    assert closed_browser == [(4401, "Signed out there")]
+
+
+@pytest.mark.asyncio
+async def test_relay_ws_closes_upstream_when_browser_accept_fails(monkeypatch):
+    """If the browser disconnects before accept() after connect() succeeds, upstream must not leak."""
+    import websockets.asyncio.client
+    from types import SimpleNamespace
+
+    upstream_closed = False
+
+    class FakeUpstream:
+        subprotocol = None
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            nonlocal upstream_closed
+            upstream_closed = True
+
+    async def fake_connect(*_args, **_kwargs):
+        return FakeUpstream()
+
+    class DisconnectedBrowserWs:
+        scope = {"raw_path": b"/api/relay/cid/api/ws", "path": "/api/relay/cid/api/ws", "query_string": b""}
+        headers = {}
+        query_params = {}
+        app = SimpleNamespace(state=SimpleNamespace())
+
+        async def accept(self, subprotocol=None) -> None:
+            raise WebSocketDisconnect(code=1006)
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            pass
+
+    async def fake_resolve(*_a, **_k):
+        return webapp_relay_target.Target("cid", "Remote", OTHER, {})
+
+    async def fake_cred(*_a, **_k):
+        return ("token", TOKEN)
+
+    monkeypatch.setattr(websockets.asyncio.client, "connect", fake_connect)
+    monkeypatch.setattr(webapp_relay_proxy, "_admit_browser", lambda *_a, **_k: ("gen-1", False, ""))
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", fake_resolve)
+    monkeypatch.setattr(webapp_relay_proxy.reach, "socket_credential", fake_cred)
+    monkeypatch.setattr(webapp_relay_proxy.reach, "entry_url", lambda _cid: OTHER)
+    monkeypatch.setattr("hermes_cli.web_session_sockets.track", lambda *_a, **_k: None)
+
+    with pytest.raises(WebSocketDisconnect):
+        await webapp_relay_proxy.relay_ws(DisconnectedBrowserWs(), "cid", "api/ws")
+    assert upstream_closed is True
+
+
+@pytest.mark.asyncio
+async def test_sendable_rejects_rfc_reserved_codes_and_close_bounds_multibyte_reason():
+    """RFC-reserved close codes map to 1011 and multibyte close reasons stay <= 123 UTF-8 bytes."""
+    for reserved in (1004, 1005, 1006, 1015, 1016, 2999, 999, 5000, None):
+        assert webapp_relay_proxy._sendable(reserved) == 1011, reserved
+    for valid in (1000, 1001, 1008, 1011, 1013, 3000, 4401, 4999):
+        assert webapp_relay_proxy._sendable(valid) == valid, valid
+
+    recorded: list[tuple[int, str]] = []
+
+    class FakeWs:
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            recorded.append((code, reason))
+
+    await webapp_relay_proxy._close(FakeWs(), 4401, "é" * 70)
+    assert len(recorded) == 1
+    assert recorded[0][0] == 4401
+    assert len(recorded[0][1].encode("utf-8")) <= 123

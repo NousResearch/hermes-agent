@@ -750,7 +750,7 @@ const ChatViewContent = memo(function ChatViewContent({
             onBranchInNewChat={onBranchInNewChat}
             onCancel={haltRun}
             onDismissError={onDismissError}
-            onRestoreToMessage={onRestoreToMessage}
+            onRestoreToMessage={onRestoreToMessage} onRetryFailedTurn={onReload}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}

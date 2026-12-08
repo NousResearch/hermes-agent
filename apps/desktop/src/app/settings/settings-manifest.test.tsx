@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
 import { normalize } from '@/lib/text'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -18,6 +19,7 @@ import {
   type SettingSearchTarget,
   settingSearchTargets
 } from './settings-manifest'
+import { settingsSubpageForTarget } from './subpages'
 
 /** The palette's own AND ranking: every word must appear in the label, description or keywords. */
 const paletteMatches = (target: SettingSearchTarget, query: string): boolean => {
@@ -60,6 +62,33 @@ describe('the redesign’s settings in search', () => {
       expect(matchedIds(query), query).toContain(id)
       expect(target(id).label, query).toBe(label)
     }
+  })
+
+  it('finds Interface mode by either mode name, whichever mode is active', () => {
+    for (const query of ['advanced', 'advanced mode', 'simple', 'simple mode', 'switch to simple mode']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.interfaceMode)
+    }
+  })
+
+  it('finds Interface mode by a locale’s own mode names', () => {
+    const t = TRANSLATIONS.zh
+    const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!
+
+    for (const query of [
+      t.interfaceMode.title,
+      t.interfaceMode.simple.label,
+      t.interfaceMode.advanced.label,
+      t.interfaceMode.actions.switchToSimple,
+      t.interfaceMode.actions.switchToAdvanced
+    ]) {
+      expect(paletteMatches(row, query), query).toBe(true)
+    }
+  })
+
+  it('routes Interface mode to window-layout for Classic deep links', () => {
+    expect(settingsSubpageForTarget('config:appearance', undefined, SETTING_IDS.appearance.interfaceMode)).toBe(
+      'window-layout'
+    )
   })
 
   it('still finds renamed rows by their classic names', () => {
@@ -242,5 +271,35 @@ describe('classic compatibility and live shell switching', () => {
     expect(classicIds).toContain(SETTING_IDS.appearance.appActions)
     expect(classicIds).toContain(SETTING_IDS.appearance.tabStrip)
     expect(classicIds).toContain(SETTING_IDS.appearance.vibeHearts)
+  })
+})
+
+describe('gateway autostart search availability', () => {
+  const originalDesktop = window.hermesDesktop
+  const searchIds = (portal: boolean) => settingSearchTargets(TRANSLATIONS.en, portal, 'en').map(target => target.id)
+
+  afterEach(() => {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+  })
+
+  it('offers the startup hit only to a native window on the local gateway', () => {
+    window.hermesDesktop = {
+      ...originalDesktop,
+      gatewayService: { get: vi.fn(), set: vi.fn(), onChanged: vi.fn(() => () => undefined) }
+    }
+
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    expect(searchIds(false)).toContain(SETTING_IDS.gateway.gatewayAutostart)
+    expect(searchIds(true)).toContain(SETTING_IDS.system.gatewayAutostart)
+
+    for (const mode of ['remote', 'ssh', 'cloud']) {
+      $connection.set({ connectionId: mode, mode } as never)
+      expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
+      expect(searchIds(true)).not.toContain(SETTING_IDS.system.gatewayAutostart)
+    }
+
+    $connection.set(null)
+    expect(searchIds(false)).not.toContain(SETTING_IDS.gateway.gatewayAutostart)
   })
 })

@@ -30,7 +30,7 @@ integration and explicitly configured Relay subscribers or exporters.
 
 Signals carry `service.name`, version, supervision mode, and a stable one-way
 hash of the install id so an operator can distinguish instances without
-exporting account/profile identity or the raw install identifier.
+exporting account/agent identity or the raw install identifier.
 
 `hermes.gateway.active_agents`, `hermes.gateway.background_work`, and
 `hermes.gateway.background_delegations` are complementary. `active_agents`
@@ -198,7 +198,7 @@ Recommended operator views:
    failed/unknown, delivery failure, and overdue/catch-up activity.
 
 Keep alert thresholds and routing in deployment-owned configuration. Do not add
-job names, prompts, outputs, schedules, destinations, raw errors, profile names,
+job names, prompts, outputs, schedules, destinations, raw errors, agent names,
 or account identity merely to make a dashboard easier to read.
 
 ## Release-validation scenarios
@@ -256,7 +256,7 @@ signal just never arrives.**
 Before adding anything, confirm it cannot carry content. Numbers, booleans,
 ages, durations, monotonic counts, and one-way hashes are safe. **Never** add an
 attribute that can hold a job name, prompt, output, schedule, destination, raw
-exception text, file path, profile name, account id, or free-form string. When
+exception text, file path, agent name, account id, or free-form string. When
 you must key a record to a job/entity, hash it (`sha256(...)[:24]`, see
 `_job_key` in `agent/monitoring/cron_health.py`) — never emit the raw id. All
 string attributes that could touch user input must pass through
@@ -351,22 +351,22 @@ that sees its wall clock jump as it does when its machine resumes, sends its
 next beat without waiting out the minute.
 
 - **Only the deployment can turn it on.** There is no default URL and no
-  `config.yaml` key. The variable is launch-only: a value in a profile `.env` or
+  `config.yaml` key. The variable is launch-only: a value in an agent's `.env` or
   from a secret source is ignored, and the `.env` writers refuse it.
 - **URL shape.** An absolute `https` URL whose `t` query parameter holds the
   credential, the shape of `GATEWAY_RELAY_SLEEP_URL`. The gateway moves the
   credential into `Authorization: Bearer` and sends to the URL without it. The
   URL and the credential are never logged.
-- **One sender per machine and report URL.** Only the default profile's gateway
+- **One sender per machine and report URL.** Only the default agent's gateway
   reports, and it holds a machine-local lock for the URL while it does, so a host
-  that runs one gateway per profile sends one stream of reports.
+  that runs one gateway per agent sends one stream of reports.
 - **Not passed on.** The URL, like `GATEWAY_RELAY_SLEEP_URL`, is removed from
   the environment of the processes the gateway starts for the agent (the
   terminal tool, agent and delivery workers). A gateway it starts or restarts
   inherits the ones it was launched with, and so does `hermes update`, which
-  restarts gateways. A profile's own `GATEWAY_RELAY_SLEEP_URL` still wins for that
-  profile's gateway. A gateway started by hand from the terminal tool does not
-  inherit either; it still loads a sleep URL set in its profile's `.env`.
+  restarts gateways. An agent's own `GATEWAY_RELAY_SLEEP_URL` still wins for that
+  agent's gateway. A gateway started by hand from the terminal tool does not
+  inherit either; it still loads a sleep URL set in its agent's `.env`.
 - **Interval.** Two minutes with 10% jitter, unless the receiver sets another.
   A stored reply may carry `Report-Interval: <seconds>`, a positive whole
   number; the gateway then reports at that interval, kept within 60 and 600
@@ -400,12 +400,17 @@ What a report carries, and nothing else:
 | `status.gateway_exit_reason` | Bounded code or `null`, never free text |
 | `status.gateway_platforms` | Per platform key: `state` and, when one is set, `error_code` |
 | `status.nous_session_valid` | `valid`, `terminal` or `unknown`; absent when the gateway could not read it |
+| `status.version` | The release version, as `/api/status` shows it; absent when it could not be read |
+| `status.memory` | `pressure` (`ok`, `elevated`, `critical` or `unknown`), `system_total_mb`, `system_available_mb`, `last_boot_suspected_oom` and `boot_id` (when this gateway life started); absent when it could not be read |
+| `status.disk` | `pressure` for the volume that holds the Hermes home, the same four levels; absent when it could not be read |
 
-`status` is the form an unverified `/api/status` caller already gets, cut down to
-these fields. Platform keys are the ones that endpoint shows: `<platform>`, or
-`<profile>:<platform>` for a platform the gateway serves for another profile.
-No install id, profile list, session counts, messages, prompts, config, error
-text, paths or version are sent.
+`status` is the form the dashboard's public `/api/status` body already has, cut
+down to these fields. Platform keys are the ones that endpoint shows:
+`<platform>`, or `<profile>:<platform>` for a platform the gateway serves for
+another agent. `memory` and `disk` are the advisory readouts of that body
+without their other numbers: no process size, swap, disk size or free space is
+sent. No install id, agent list, session counts, messages, prompts, config,
+error text, paths or commit are sent.
 
 The contract and its test vectors are in `tests/fixtures/status_report/v1/`; the
 code is `gateway/status_report/`.

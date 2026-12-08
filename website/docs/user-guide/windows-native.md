@@ -227,7 +227,8 @@ hermes gateway install
 
 What happens under the hood:
 
-1. `schtasks /Create /TN Hermes_Gateway /XML <file>` — registers a logon-triggered task whose XML principal (`InteractiveToken`, `LeastPrivilege`) runs it at your login with standard (non-elevated) permissions. Registering it asks for UAC once; the task itself never runs elevated.
+1. `schtasks /Create /TN Hermes_Gateway /XML <file>` — registers a logon-triggered task whose XML principal (`InteractiveToken`, `LeastPrivilege`) runs it at your login with standard (non-elevated) permissions. Registering it asks for UAC once.
+   On the built-in Administrator account with Admin Approval Mode on, Task Scheduler still hands the task the full administrator token, and a gateway started by an install or `hermes gateway start` you approved through UAC (or ran from an administrator prompt) inherits it too. A gateway that finds itself elevated while your desktop runs with the normal token restarts itself under the desktop's token, so the Desktop app and every normal window can reach it. With Admin Approval Mode off on that account every window is elevated, so they attach as is. `logs/gateway-exit-diag.log` records each elevated start (`gateway.elevated_start`) and what the gateway did.
 2. If schtasks is blocked by group policy, falls back to writing a small `Hermes_Gateway.vbs` launcher (run hidden via `wscript.exe`) into `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`. Same effect, slightly cruder. A VBScript is used rather than a `cmd.exe` shortcut because a console allocated at logon can receive a close event that kills the gateway before it finishes starting.
    Only one of the two is ever kept: a successful task install removes any Startup-folder entry (including a legacy `Hermes_Gateway.cmd`), the fallback is skipped while a task is still registered, and `hermes update` / `hermes doctor --fix` clean up older installs that have both, since both would launch the gateway at logon.
 3. Spawns the gateway **detached via `pythonw.exe`** — not `python.exe`. `pythonw.exe` has no console attached, which immunizes it against `CTRL_C_EVENT` broadcasts from sibling processes (a real issue that used to kill the gateway when you Ctrl+C'd anything in the same process group).
@@ -260,7 +261,7 @@ Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so
 hermes gateway migrate --backends --apply
 ```
 
-Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `hermes` command names the profile (`hermes -p default ...` for the default one), so a profile chosen with `hermes profile use` does not redirect it. Under a Hermes root other than the standard one, every `hermes` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `hermes dashboard --no-open --host 0.0.0.0 --port 9119` in the default profile, they are:
+Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `hermes` command names the agent (`hermes -p default ...` for the default one), so an agent chosen with `hermes profile use` does not redirect it. Under a Hermes root other than the standard one, every `hermes` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `hermes dashboard --no-open --host 0.0.0.0 --port 9119` in the default agent, they are:
 
 ```powershell
 hermes -p default webapp --build-only
@@ -374,7 +375,7 @@ Apps → Installed apps. The CLI refuses to delete package-owned code.
 :::caution User-data deletion
 Before deleting data, stop every Hermes process that uses the selected `HERMES_HOME` and make a backup.
 Review `hermes uninstall --dry-run` before choosing a data-removal mode.
-Do not recursively delete the default data root to repair one application or profile.
+Do not recursively delete the default data root to repair one application or agent.
 A custom `HERMES_HOME` can be elsewhere, and package removal does not remove that data.
 :::
 
@@ -402,7 +403,7 @@ You hit a shebang-script invocation that bypassed the `.cmd` shim. Hermes resolv
 Your download of `install.ps1` picked up a UTF-8 BOM. The `irm | iex` form strips BOMs automatically; `[scriptblock]::Create((irm ...))` does not. Re-run with the simple `irm | iex` form, or download the script manually and save it without a BOM via `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
 
 **Gateway won't stay running after restart.**
-Check `hermes gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN Hermes_Gateway /V /FO LIST` (`Hermes_Gateway_<profile>` for a named profile) to see the task's failure reason. The Startup-folder fallback engages automatically only when `schtasks` itself fails to register the task; there is no environment variable or flag to force it.
+Check `hermes gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN Hermes_Gateway /V /FO LIST` (`Hermes_Gateway_<profile>` for a named agent) to see the task's failure reason. The Startup-folder fallback engages automatically only when `schtasks` itself fails to register the task; there is no environment variable or flag to force it.
 
 **`/edit` still does nothing after setting `$env:EDITOR`.**
 You set it in the current process only; close and reopen the shell, or set it at User scope in System Properties → Environment Variables. Verify with `echo $env:EDITOR` in a new PowerShell window.

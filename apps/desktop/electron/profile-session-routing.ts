@@ -109,6 +109,20 @@ export function tagPrimarySessionRows(
     }
   }
 
+  const rawErrors = data && typeof data === 'object' ? (data as { errors?: unknown }).errors : null
+
+  if (Array.isArray(rawErrors)) {
+    for (const entry of rawErrors) {
+      if (entry && typeof entry === 'object') {
+        const error = entry as Record<string, unknown>
+
+        if (typeof error.connection_id !== 'string' || !error.connection_id.trim()) {
+          error.connection_id = owner
+        }
+      }
+    }
+  }
+
   return data
 }
 
@@ -182,6 +196,21 @@ function profileSessionId(row: unknown): string | null {
   return `${profile}\0${id}`
 }
 
+function connectionProfileSessionId(row: unknown): string | null {
+  const base = profileSessionId(row)
+
+  if (!base) {
+    return null
+  }
+
+  const conn =
+    row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
+      ? row.connection_id.trim()
+      : ''
+
+  return `${conn}\0${base}`
+}
+
 export function mergeProfileSessionWindow(rows: unknown[], offset: number, limit: number): unknown[] {
   const window = rows.slice(offset, offset + limit)
   const seenRows = new Set(window)
@@ -208,6 +237,48 @@ export function mergeProfileSessionWindow(rows: unknown[], offset: number, limit
   }
 
   return window
+}
+
+/** Keep up to `limit` recency rows per gateway connection (plus pinned backfill)
+ *  so an active local gateway never evicts a secondary remote gateway's unpinned
+ *  profiles out of the resting sidebar. Single-connection inputs match
+ *  `mergeProfileSessionWindow(rows, 0, limit)` verbatim. */
+export function mergePerConnectionSessionWindow(rows: unknown[], limit: number): unknown[] {
+  const cap = Math.max(1, limit)
+  const kept: unknown[] = []
+  const pinnedBackfill: unknown[] = []
+  const countByConn = new Map<string, number>()
+  const seenIds = new Set<string>()
+  const seenRows = new Set<unknown>()
+
+  for (const row of rows) {
+    const id = connectionProfileSessionId(row)
+
+    if ((id && seenIds.has(id)) || (!id && seenRows.has(row))) {
+      continue
+    }
+
+    if (id) {
+      seenIds.add(id)
+    } else {
+      seenRows.add(row)
+    }
+
+    const conn =
+      row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
+        ? row.connection_id.trim()
+        : ''
+    const used = countByConn.get(conn) ?? 0
+
+    if (used < cap) {
+      countByConn.set(conn, used + 1)
+      kept.push(row)
+    } else if (isPinned(row)) {
+      pinnedBackfill.push(row)
+    }
+  }
+
+  return [...kept, ...pinnedBackfill]
 }
 
 export interface SidebarSessionSliceParams {
@@ -1266,7 +1337,7 @@ export function composeUnifiedSessionResponse(
   total: number,
   profileTotals: Record<string, number>,
   extraErrors: Array<{ profile: string; error: string }>,
-  options: { archivedOnly?: boolean } = {}
+  options: { archivedOnly?: boolean; perConnectionWindow?: boolean } = {}
 ) {
   const baseErrors = Array.isArray((base as { errors?: unknown })?.errors)
     ? (base as { errors: Array<{ profile: string; error: string }> }).errors
@@ -1276,7 +1347,11 @@ export function composeUnifiedSessionResponse(
 
   return {
     ...(base as Record<string, unknown>),
-    sessions: options.archivedOnly ? archivedOnlyWindow(merged, offset, limit) : mergeProfileSessionWindow(merged, offset, limit),
+    sessions: options.archivedOnly
+      ? archivedOnlyWindow(merged, offset, limit)
+      : options.perConnectionWindow && offset === 0
+        ? mergePerConnectionSessionWindow(merged, limit)
+        : mergeProfileSessionWindow(merged, offset, limit),
     total,
     profile_totals: profileTotals,
     limit,

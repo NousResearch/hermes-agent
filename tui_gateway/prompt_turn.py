@@ -11,9 +11,31 @@ from __future__ import annotations
 
 import dataclasses
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
+
+
+def _rebuild_for_user_device(sid: str, session: dict) -> None:
+    """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
+    # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    # The new agent runs this turn's model as the old one did: a /model --once pick is not a saved
+    # override, so the rebuild alone would fall back to the pinned or configured model.
+    old = session.get("agent")
+    running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
+    tokens = _set_session_context(sid, cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]
+    try:
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+    if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+        _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+    elif running and new is not None:
+        new.reasoning_config = running["reasoning_config"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
@@ -705,6 +727,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
     _sync_agent_daybreak(agent)
@@ -826,11 +849,15 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
-        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
-            st.result = agent.run_conversation(run_message, **st.run_kwargs)
-            # A held last line that never became a marker is part of the reply: deliver it.
-            if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
-                _emit_delta(rest)
+        device_token = user_device_sidecar.bind(sid, str(session.get("session_key") or ""), session.get("transport"))
+        try:
+            with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
+                st.result = agent.run_conversation(run_message, **st.run_kwargs)
+                # A held last line that never became a marker is part of the reply: deliver it.
+                if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
+                    _emit_delta(rest)
+        finally:
+            user_device_sidecar.release(device_token)
     finally:
         # Stop AND join before anything emits: a tick surviving past message.complete would
         # roll the client's usage back to a stale snapshot (unbounded join: same worst case).

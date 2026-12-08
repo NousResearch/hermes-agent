@@ -544,6 +544,9 @@ class ModelCapabilities(Result):
     context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
+    # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
+    reasoning_efforts: list[str] | None = None
 
 
 class ProviderLimit(Result):

@@ -162,6 +162,7 @@
         "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
+        "approval.slash_confirm:resolve",
         "gateway.approval_actor:clarify_refusal",
         "gateway.approval_actor:picker_refusal",
         "gateway.approval_actor:update_prompt_refusal",

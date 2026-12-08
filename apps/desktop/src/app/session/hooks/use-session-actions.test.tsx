@@ -4256,8 +4256,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
 
     const sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>> = {
       current: new Map([
-        ['runtime-warm', clientState('stored-warm')],
-        ['runtime-legacy', clientState('stored-legacy')]
+        ['runtime-warm', { ...clientState('stored-warm'), owner: ownerRoute }],
+        ['runtime-legacy', { ...clientState('stored-legacy'), owner: ownerRoute }]
       ])
     }
 

@@ -202,6 +202,7 @@ export const zhHantChrome = {
       copyId: '複製 ID',
       export: '匯出',
       branchFrom: '分支',
+      branchTag: branch => `分支 ${branch}`,
       rename: '重新命名…',
       archive: '封存',
       unarchive: '取消封存',

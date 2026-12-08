@@ -96,7 +96,7 @@ def _manifest(args: argparse.Namespace) -> int:
 
 def _comment(args: argparse.Namespace) -> int:
     action = publish.comment(args.tag, pr=args.pr, head_sha=args.head_sha, github=_github(),
-                             repository=os.environ["GITHUB_REPOSITORY"])
+                             repository=os.environ["GITHUB_REPOSITORY"], approved_by=args.approved_by)
     print(f"{action} the preview comment on PR #{args.pr}")
     return 0
 
@@ -153,6 +153,7 @@ def _publish_commands(commands: argparse._SubParsersAction) -> None:
     sticky.add_argument("--tag", required=True, help="the slim preview tag decide rendered")
     sticky.add_argument("--pr", required=True, type=int, help="pull request number")
     sticky.add_argument("--head-sha", required=True, help="the PR head commit the images were built from")
+    sticky.add_argument("--approved-by", default="", help="who approved this publish, as the approval step output it")
     sticky.set_defaults(run=_comment)
 
 

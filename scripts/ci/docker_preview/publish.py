@@ -388,7 +388,7 @@ def _digest_of(digests: Path, variant: str, arch: str, tag: str) -> str:
     return digest
 
 
-def comment(tag: str, *, pr: int, head_sha: str, github: Fetch, repository: str) -> str:
+def comment(tag: str, *, pr: int, head_sha: str, github: Fetch, repository: str, approved_by: str = "") -> str:
     """Add the published ``tag`` (built from ``head_sha``) to the PR's one preview comment and
     return ``created`` or ``updated``.
 

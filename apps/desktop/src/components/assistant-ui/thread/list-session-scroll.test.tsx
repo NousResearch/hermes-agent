@@ -340,10 +340,16 @@ describe('list session-scroll restore', () => {
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
 
     rerender(surface('b'))
+    const switchedViewport = viewportEl(container)
+    // The restore layout effect runs in the switch's own commit: the transcript
+    // is already parked at the bottom before the frame can paint, under the
+    // masking marker. No intermediate top-of-thread frame exists to see.
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe('true')
 
     await settleScroll(10)
     expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
+    expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
   })
 
   it('keeps a bottom-pinned reader pinned while a running turn grows the content (#118482)', async () => {

@@ -69,33 +69,13 @@ describe('routedSessionIsLoading', () => {
 })
 
 describe('composerStaysMounted', () => {
-  it('keeps the composer mounted through a transient loader on the settled route', () => {
-    expect(
-      composerStaysMounted({
-        hideComposer: false,
-        loadingSession: true,
-        routedSessionId: 'stored-1',
-        settledRoutedSessionId: 'stored-1'
-      })
-    ).toBe(true)
+  it('keeps the composer mounted while a chat switch loads the next transcript', () => {
+    // The switch names a different route whose transcript is still loading;
+    // hiding the docked composer here is what caused the pop-out/pop-in.
+    expect(composerStaysMounted({ hideComposer: false })).toBe(true)
   })
 
-  it('hides the composer while a different route is still loading', () => {
-    expect(
-      composerStaysMounted({
-        hideComposer: false,
-        loadingSession: true,
-        routedSessionId: 'stored-2',
-        settledRoutedSessionId: 'stored-1'
-      })
-    ).toBe(false)
-    expect(
-      composerStaysMounted({
-        hideComposer: true,
-        loadingSession: false,
-        routedSessionId: 'stored-1',
-        settledRoutedSessionId: 'stored-1'
-      })
-    ).toBe(false)
+  it('hides the composer only when the surface has no live runtime to send to', () => {
+    expect(composerStaysMounted({ hideComposer: true })).toBe(false)
   })
 })

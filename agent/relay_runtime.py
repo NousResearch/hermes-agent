@@ -522,6 +522,17 @@ class RelayRuntime:
         """Push a fresh SESSION_SCOPE for ``session`` (bounded by ``SCOPE_OP_TIMEOUT``); record handle + context.
         Subagents parent under their spawning turn/session handle (``resolve_parent`` creates the parent when
         unknown). ``exit_fallback``: at interpreter shutdown the executor refuses futures; push synchronously."""
+        scope_metadata = dict(scope_metadata)
+        if session.session_id and "session_id" not in scope_metadata:
+            scope_metadata["session_id"] = session.session_id
+        if "user_id" not in scope_metadata:
+            try:
+                from agent import relay_otlp_config
+                instance_id = relay_otlp_config._resolved_instance_id()
+            except Exception:
+                instance_id = None
+            if instance_id:
+                scope_metadata["user_id"] = instance_id
         parent_handle = None
         if session.parent_session_id:
             with self._sessions_lock:

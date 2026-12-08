@@ -535,6 +535,7 @@ _SAFE_SCOPE_OUTCOMES = frozenset({"success", "error", "cancelled", "aborted", "t
 # Each kept metadata key -> the only string values it may carry: a closed enum, or an identifier shape
 # (never free text). ints and bools pass as they are.
 _IDENTIFIER_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SURFACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _API_MODES = frozenset({"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse",
                         "codex_app_server"})  # hermes_cli.runtime_provider._VALID_API_MODES
@@ -546,6 +547,8 @@ _SAFE_SCOPE_META_VALUES: dict[str, Any] = {
     "hermes.scope_role": _SURFACE_RE,
     "hermes.call_role": _SURFACE_RE,
     "hermes.relay.schema_version": re.compile(r"^hermes\.relay\.[a-z0-9_.]{1,48}$"),
+    "session_id": _SESSION_ID_RE,
+    "user_id": _SAFE_RESOURCE_ID_RE,
 }
 _SAFE_SCOPE_META_KEYS = frozenset(_SAFE_SCOPE_META_VALUES)
 

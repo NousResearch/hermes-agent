@@ -46,16 +46,6 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
-def _acp_launch(runner, source) -> bool:
-    """An editor session: ACP shows no reasoning event yet, so its reply keeps the projected block."""
-    from gateway.session_setting_commands import local_policy
-    from persistence.core.errors import AuthorityRefusal
-    try:
-        return getattr(local_policy(runner, source), "source", None) == "acp"
-    except AuthorityRefusal:  # a local route with no restored policy is not an editor launch
-        return False
-
-
 class GatewayTurnPersistenceMixin:
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
@@ -222,10 +212,11 @@ class GatewayTurnPersistenceMixin:
     def _show_reasoning_for_source(self, source) -> bool:
         """Whether ``show_reasoning`` is effectively on for this source's platform.
 
-        LOCAL viewers (Desktop/TUI) read reasoning from their event stream, never the projected
-        block, so they are always False here. The single resolver for the block renderer AND the
-        stream gate that keeps reasoning above a streamed answer (one combined message)."""
-        if source.platform == Platform.LOCAL and not _acp_launch(self, source):
+        LOCAL viewers (Desktop/TUI/ACP) read reasoning from their event stream — an ACP editor gets
+        it as ``agent_thought_chunk``s — and never from the projected block, so they are always
+        False here. The single resolver for the block renderer AND the stream gate that keeps
+        reasoning above a streamed answer (one combined message)."""
+        if source.platform == Platform.LOCAL:
             return False
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:

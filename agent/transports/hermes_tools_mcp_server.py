@@ -75,7 +75,26 @@ EXPOSED_TOOLS: tuple[str, ...] = (
 )
 
 
-def _build_server() -> Any:
+_UNSET: Any = object()
+
+
+def _load_disabled_toolsets() -> Optional[list[str]]:
+    """Read ``agent.disabled_toolsets`` from the active profile config without write side effects."""
+    try:
+        from agent.skill_utils import parse_config_string_list
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+        agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+        if not isinstance(agent_cfg, dict):
+            return None
+        return parse_config_string_list(agent_cfg.get("disabled_toolsets")) or None
+    except Exception:
+        logger.debug("could not load agent.disabled_toolsets for hermes-tools MCP server", exc_info=True)
+        return None
+
+
+def _build_server(disabled_toolsets: Any = _UNSET) -> Any:
     """Create the MCP server with Hermes tools attached (lazy imports: importable without ``mcp``)."""
     try:
         # mcp 2.0 renamed `mcp.server.fastmcp` to `mcp.server.MCPServer` (same surface).
@@ -85,6 +104,8 @@ def _build_server() -> Any:
 
     from tools.schemas import get_tool_definitions
     from tools.calls import handle_function_call
+
+    effective_disabled = _load_disabled_toolsets() if disabled_toolsets is _UNSET else disabled_toolsets
 
     mcp = MCPServer(
         HERMES_TOOLS_MCP_SERVER_NAME,
@@ -100,7 +121,9 @@ def _build_server() -> Any:
     # Authoritative Hermes schemas so MCP clients see the same parameter docs the model does.
     all_defs = {
         td["function"]["name"]: td["function"]
-        for td in (get_tool_definitions(quiet_mode=True) or [])
+        for td in (get_tool_definitions(
+            disabled_toolsets=effective_disabled, quiet_mode=True, skip_tool_search_assembly=True,
+        ) or [])
         if isinstance(td, dict) and td.get("type") == "function"
     }
 

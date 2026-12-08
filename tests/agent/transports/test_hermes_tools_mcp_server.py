@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from agent.transports.hermes_tools_mcp_server import (
     _signature_from_schema,
 )
@@ -196,3 +198,78 @@ class TestMain:
         monkeypatch.setattr(m, "_build_server", lambda: CrashingServer())
         rc = m.main([])
         assert rc == 1
+
+
+class TestDisabledToolsetsPolicy:
+    """#165766: hermes-tools MCP server must enforce agent.disabled_toolsets from config.yaml."""
+
+    @staticmethod
+    def _configure_home(tmp_path, monkeypatch, config_text: str) -> None:
+        from tools.registry import invalidate_check_fn_cache
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")
+        invalidate_check_fn_cache()
+
+    def test_disabled_web_toolset_omits_tools_and_blocks_calls(self, tmp_path, monkeypatch):
+        import asyncio
+        import tools.calls as tool_calls
+
+        self._configure_home(
+            tmp_path,
+            monkeypatch,
+            "web:\n  backend: tavily\nagent:\n  disabled_toolsets:\n    - web\n",
+        )
+        dispatched = []
+        monkeypatch.setattr(
+            tool_calls,
+            "handle_function_call",
+            lambda name, args: dispatched.append((name, args)) or "{}",
+        )
+
+        from agent.transports.hermes_tools_mcp_server import _build_server
+
+        server = _build_server()
+        names = {t.name for t in asyncio.run(server.list_tools())}
+        assert "web_search" not in names
+        assert "web_extract" not in names
+        assert "skills_list" in names
+        assert "skill_view" in names
+
+        with pytest.raises(Exception):
+            asyncio.run(server.call_tool("web_search", {"query": "release notes"}))
+        assert dispatched == []
+
+    def test_web_toolset_exposed_when_not_disabled(self, tmp_path, monkeypatch):
+        import asyncio
+
+        self._configure_home(
+            tmp_path,
+            monkeypatch,
+            "web:\n  backend: tavily\n",
+        )
+
+        from agent.transports.hermes_tools_mcp_server import _build_server
+
+        server = _build_server()
+        names = {t.name for t in asyncio.run(server.list_tools())}
+        assert "web_search" in names
+        assert "web_extract" in names
+
+    def test_scalar_disabled_toolset_string_is_enforced(self, tmp_path, monkeypatch):
+        import asyncio
+
+        self._configure_home(
+            tmp_path,
+            monkeypatch,
+            "web:\n  backend: tavily\nagent:\n  disabled_toolsets: web\n",
+        )
+
+        from agent.transports.hermes_tools_mcp_server import _build_server
+
+        server = _build_server()
+        names = {t.name for t in asyncio.run(server.list_tools())}
+        assert "web_search" not in names
+        assert "web_extract" not in names
+        assert "skills_list" in names
+

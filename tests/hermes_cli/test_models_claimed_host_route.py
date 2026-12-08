@@ -103,3 +103,19 @@ def test_a_host_the_provider_does_not_claim_stays_a_relay(base_url, catalog_call
 def test_the_profiles_own_endpoint_is_still_not_a_relay(catalog_calls):
     assert _discover("https://api.claimed-host.test/v1") == ["native-model"]
     assert catalog_calls == [("native", None)]
+
+
+@pytest.mark.parametrize("listed", [["native-model"], None])
+def test_a_profile_that_opts_in_decides_for_its_claimed_root(listed, catalog_calls, monkeypatch):
+    """Its catalog source runs; where it declines, core does not fetch the root with the credential."""
+    def opted_in_catalog(force_refresh):
+        catalog_calls.append(("native", None))
+        return listed
+
+    providers.register_provider(_ClaimingProfile(
+        catalog_calls, name=CLAIMING, base_url="https://api.claimed-host.test/v1", hostnames=("claimed-host.test",),
+        picker_catalog=opted_in_catalog, static_models=("curated-model",), relay_aware_catalog=True,
+    ))
+    monkeypatch.setattr(models, "_api_key_credentials", lambda name: ("test-key", "https://api.claimed-host.test/v1"))
+    assert _discover("https://api.enterprise.claimed-host.test") == (listed or ["curated-model"])
+    assert catalog_calls == [("native", None)]

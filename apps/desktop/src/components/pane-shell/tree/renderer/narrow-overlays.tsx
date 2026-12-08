@@ -410,7 +410,7 @@ export function NarrowOverlays() {
             <div
               aria-hidden="true"
               className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
-              style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
+              style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
             />
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip

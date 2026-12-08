@@ -187,13 +187,13 @@ def test_scoped_implicit_route_profile_and_empty_inspection_do_not_create_a_data
 async def test_mcp_creation_and_readback_use_the_same_target(operator, monkeypatch, target):
     import hermes_cli.webhook as wh
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.client.streamable_http import streamable_http_client
     from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer
     from tools.mcp import events
     monkeypatch.setattr(events, '_callback_base', lambda: 'https://fixture.example')
     with RunningFakeHttpMcpServer() as server:
         server.faults.handle_events_rpc = True
-        async with streamablehttp_client(server.url) as (read, write, _):
+        async with streamable_http_client(server.url) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 args = {'name': 'issue.opened', 'deliver': target}

@@ -35,6 +35,7 @@ import { $removedSessionIds } from '@/store/session-removal'
 import { $shellChoice } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import {
+  $sidebarHasMessagingHistory,
   $sidebarMessagingEligible,
   applySidebarHideMessagingChange,
   hasMessagingGatewayPlatform,
@@ -670,5 +671,24 @@ describe('HADESK-611: consent-gated product analytics', () => {
     expect(raftBadge.getAttribute('aria-label')).toBe('Raft')
 
     expect(filterPortalSessions([pluginRow, raftRow, localRow], [], {}, true).map(r => r.id)).toEqual(['loc-keep'])
+  })
+
+  it('drops messaging history eligibility once a disconnected platform has its last chat deleted even if cached platform totals remain stale', () => {
+    const tg = makeSessionInfo({ id: 'tg-last', source: 'telegram', title: 'Last telegram chat' })
+    $messagingSessions.set([tg])
+    $messagingPlatformTotals.set({ 'default:telegram': 1 })
+    expect($sidebarHasMessagingHistory.get()).toBe(true)
+    expect($sidebarMessagingEligible.get()).toBe(true)
+
+    // Deleting the last chat removes it from live rows without decrementing cached Load More totals.
+    $removedSessionIds.set(new Set(['tg-last']))
+    expect($sidebarHasMessagingHistory.get()).toBe(false)
+    expect($sidebarMessagingEligible.get()).toBe(false)
+
+    // A fresh empty refresh still must not treat the stale cached total as active history.
+    $removedSessionIds.set(new Set())
+    $messagingSessions.set([])
+    expect($sidebarHasMessagingHistory.get()).toBe(false)
+    expect($sidebarMessagingEligible.get()).toBe(false)
   })
 })

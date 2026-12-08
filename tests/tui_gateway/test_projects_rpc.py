@@ -1031,18 +1031,35 @@ def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatc
         assert storage_user_copy.get_last_init_error() is None
 
 
-def test_messaging_session_sources_match_desktop_contract():
-    """Keep backend projects.tree messaging exclusions 1:1 with desktop MESSAGING_SESSION_SOURCE_IDS."""
-    import re
-    from pathlib import Path
-    from tui_gateway import methods_projects
+def test_projects_tree_excludes_added_messaging_sources(tmp_path):
+    """projects.tree excludes every added messaging source while keeping local desktop sessions."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    ts_path = Path(__file__).resolve().parents[2] / "apps/desktop/src/lib/session-source.ts"
-    ts_text = ts_path.read_text(encoding="utf-8")
-    match = re.search(r"export const MESSAGING_SESSION_SOURCE_IDS\s*=\s*\[(.*?)\]", ts_text, re.DOTALL)
-    assert match is not None, "MESSAGING_SESSION_SOURCE_IDS not found in session-source.ts"
-    desktop_sources = set(re.findall(r"'([^']+)'", match.group(1)))
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    _call("projects.create", {"name": "Workspace", "folders": [str(repo)], "use": True})
 
-    backend_sources = set(methods_projects._MESSAGING_SESSION_SOURCES)
-    assert backend_sources == desktop_sources
-    assert desktop_sources <= set(methods_projects._PROJECT_TREE_EXCLUDED_SOURCES)
+    db = server._get_db()
+    seed_session(db, "local-desktop", "desktop", cwd=str(repo))
+    seed_messages(db, "local-desktop", {"role": "user", "content": "hello desktop"})
+    messaging_sources = (
+        "teams",
+        "whatsapp_cloud",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "googlechat",
+        "google_chat",
+    )
+    for src in messaging_sources:
+        sid = f"msg-{src}"
+        seed_session(db, sid, src, cwd=str(repo))
+        seed_messages(db, sid, {"role": "user", "content": f"hello {src}"})
+
+    tree = _call("projects.tree")
+    workspace = next(p for p in tree["projects"] if p["label"] == "Workspace")
+    assert tree["scoped_session_ids"] == ["local-desktop"]
+    assert [s["id"] for s in workspace["previewSessions"]] == ["local-desktop"]

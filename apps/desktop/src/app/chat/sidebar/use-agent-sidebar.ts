@@ -5,7 +5,7 @@ import { mutateSessionHttp } from '@/api/sessions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
-import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
+import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -119,7 +119,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }, [showArchived])
   const pageableMessaging = useMemo(
     () =>
-      MESSAGING_SESSION_SOURCE_IDS.filter(platform => {
+      allMessagingSessionSourceIds().filter(platform => {
         const loaded = messaging.filter(
           row =>
             normalizeSessionSource(row.source) === platform &&

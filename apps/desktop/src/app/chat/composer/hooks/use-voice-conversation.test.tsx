@@ -427,10 +427,10 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
   })
 
   /** Kick off a turn, then let its reply start speaking (status `speaking`). */
-  const speakReply = async (transcript: string) => {
+  const speakReply = async (transcript: string, replyText = spokenReply) => {
     $autoSpeakReplies.set(true)
     const convo = renderConversation({
-      pendingResponse: () => (replyReady ? { id: 'reply-1', pending: false, text: spokenReply } : null),
+      pendingResponse: () => (replyReady ? { id: 'reply-1', pending: false, text: replyText } : null),
       transcript
     })
 
@@ -444,17 +444,31 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     return convo
   }
 
+  /** The playback store's view of one sentence: audio flowed, then stopped. */
+  const playOneSentence = () => {
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'speaking' })
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
+  }
+
   // HADESK-565: the barge recorder's pre-roll holds the sentences that already
   // played, so a trip between two sentences (nothing playing that instant)
-  // still transcribes the reply's own words.
-  it('drops reply echo from a trip between spoken sentences', async () => {
-    // The first sentence is still "in flight" but the playback store reads idle: a sentence gap.
+  // still transcribes the reply's own words. Before any audio played (slow TTS
+  // setup) there is nothing to echo, and the same words are a real turn.
+  it.each<[string, boolean]>([
+    ['after a sentence played', true],
+    ['while TTS setup is still pending', false]
+  ])('a trip between sentences %s drops reply echo: %s', async (_label, audioPlayed) => {
+    // The next sentence never resolves, so the loop stays in `speaking`.
     playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
 
     const echo = "I've already gone ahead and regenerated it and the test are passing again"
     const { hook, onSubmit, onTranscribeAudio } = await speakReply(echo)
 
     await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+
+    if (audioPlayed) {
+      act(playOneSentence)
+    }
 
     const monitor = monitorCalls.at(-1)
 
@@ -465,18 +479,30 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
       monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
     })
     await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
 
-    expect(onSubmit).not.toHaveBeenCalledWith(echo)
+    if (audioPlayed) {
+      await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+      expect(onSubmit).not.toHaveBeenCalledWith(echo)
+    } else {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(echo))
+    }
   })
 
   // HADESK-565: a take that opens right after playback ends still hears the
-  // reply's tail over speakers; a genuine short answer in the same spot is kept.
-  it.each<[string, boolean]>([
-    ["and the test are passing again locally. I've already gone ahead", false],
-    ['yes', true]
-  ])('post-playback take %j is submitted: %s', async (transcript, submitted) => {
-    const { hook, onSubmit, onTranscribeAudio } = await speakReply(transcript)
+  // reply's tail over speakers; genuine short answers in the same spot are kept,
+  // even when the reply itself was that word.
+  it.each<[string, string, boolean]>([
+    ["and the test are passing again locally. I've already gone ahead", spokenReply, false],
+    ['yes', spokenReply, true],
+    ['yes', 'Yes.', true]
+  ])('post-playback take %j after reply %j is submitted: %s', async (transcript, replyText, submitted) => {
+    playSpeechTextMock.mockImplementationOnce(async () => {
+      playOneSentence()
+
+      return true
+    })
+
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(transcript, replyText)
 
     // The reply finishes playing and the loop re-opens the mic.
     await waitFor(() => expect(hook.result.current.status).toBe('listening'))

@@ -1492,6 +1492,10 @@ export const host = {
 
 // -- react bridge -------------------------------------------------------------
 
+/** Read/consume a plugin page's own query string (`/kanban?board=…`), scoped to
+ *  that page's route path so a side-tile copy never touches another page's
+ *  params. Pair with `host.navigate('/your-page?key=value')` for deep links. */
+export { useRouteSearchParams } from './route-search'
 export type { DesktopSettingKey, DesktopSettingValues } from './settings'
 
 // -- ui: the design language --------------------------------------------------

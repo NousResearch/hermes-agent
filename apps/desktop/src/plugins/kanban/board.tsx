@@ -49,6 +49,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  useRouteSearchParams,
   useValue,
   WorkspacePageHeaderControl
 } from '@hermes/plugin-sdk'
@@ -1099,6 +1100,16 @@ function SelectionBar({
 
 // ── page ─────────────────────────────────────────────────────────────────────
 
+// Deep-link param shapes — mirror the backend's board slug rule and task ids.
+const BOARD_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const TASK_ID_RE = /^t_[0-9a-f]{8,64}$/
+
+const linkParam = (params: URLSearchParams, key: string, shape: RegExp): string => {
+  const value = params.get(key) ?? ''
+
+  return shape.test(value) ? value : ''
+}
+
 export function KanbanBoardPage() {
   const k = useKanban()
   const qc = useQueryClient()
@@ -1116,6 +1127,41 @@ export function KanbanBoardPage() {
 
   const [openId, setOpenId] = useState<null | string>(null)
   const [addStatus, setAddStatus] = useState<null | string>(null)
+
+  // Deep link: `/kanban?board=<slug>&task=<id>` (either optional) picks the
+  // board, then opens the card once THAT board's data has loaded. Params are
+  // consumed once applied (replace, no history entry), so following the same
+  // link again — after closing the drawer — reopens it. An unknown board or a
+  // malformed value is dropped and the page carries on as usual.
+  const [linkParams, updateLinkParams] = useRouteSearchParams('/kanban')
+  const { data: boards } = useQuery({ queryKey: boardsKey(scope), queryFn: fetchBoards, staleTime: 30_000 })
+  const linkBoard = linkParam(linkParams, 'board', BOARD_SLUG_RE)
+  const linkTask = linkParam(linkParams, 'task', TASK_ID_RE)
+  const linkBoardKnown = !!linkBoard && !!boards?.boards.some(b => b.slug === linkBoard)
+  const currentSlug = slug || boards?.current || ''
+  const linkPending = linkParams.has('board') || linkParams.has('task')
+  const linkBoardSettled = !linkBoard || (!!boards && (!linkBoardKnown || currentSlug === linkBoard))
+
+  useEffect(() => {
+    if (linkBoardKnown && currentSlug !== linkBoard) {
+      $boardSlug.set(linkBoard)
+    }
+  }, [currentSlug, linkBoard, linkBoardKnown])
+
+  useEffect(() => {
+    if (!linkPending || !linkBoardSettled || (linkTask && !board)) {
+      return
+    }
+
+    if (linkTask) {
+      setOpenId(linkTask)
+    }
+
+    updateLinkParams(params => {
+      params.delete('board')
+      params.delete('task')
+    })
+  }, [board, linkBoardSettled, linkPending, linkTask, updateLinkParams])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [tenant, setTenant] = useState('')

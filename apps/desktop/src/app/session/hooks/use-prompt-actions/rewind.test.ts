@@ -1067,8 +1067,7 @@ describe('failed-turn notice retry payload', () => {
       'a1'
     )!
 
-  const submitCall = (request: Mock) =>
-    request.mock.calls.find(([method]) => method === 'prompt.submit')
+  const submitCall = (request: Mock) => request.mock.calls.find(([method]) => method === 'prompt.submit')
 
   it('stages a legacy image in the pending queue and keeps it out of attachments', async () => {
     const plan = failedTurnPlan()

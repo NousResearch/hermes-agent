@@ -35,7 +35,11 @@ const ownerOnThisMachine = (owner: SettingsOwner | undefined) =>
  *  rescan the root (a concurrent scan would read the pre-copy state), then reload the list. The
  *  halves are refreshed even when the user has since opened another agent's page, because the change
  *  already happened; only the list reload is skipped then, so it cannot paint over the newer page. */
-export async function rescanAll(requestGateway: GatewayRequest, scope: null | string, owner: SettingsOwner | undefined) {
+export async function rescanAll(
+  requestGateway: GatewayRequest,
+  scope: null | string,
+  owner: SettingsOwner | undefined
+) {
   if (ownerOnThisMachine(owner)) {
     await window.hermesDesktop?.reconcileDesktopPlugins?.().catch(() => undefined)
     await discoverRuntimePlugins()

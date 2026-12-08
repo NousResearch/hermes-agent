@@ -412,6 +412,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let started = false
   let settled = false
   let finished = false
+  let sentText = ''
   const pendingSends: string[] = []
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
@@ -455,9 +456,19 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
   liveStops.add(stop)
 
-  const finishWhenDrained = () => {
+  // PCM frames carry no text, so which sentence is audible mid-stream is
+  // unknown. Only a reply the server ended (`end`) and that drained played all
+  // of it: then, and only then, its text was audible (the voice echo guard).
+  const finishWhenDrained = (complete = false) => {
     const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
-    window.setTimeout(() => settle('done'), remainingMs + 100)
+
+    window.setTimeout(() => {
+      if (complete && started && !settled) {
+        markSpeechAudible(sanitizeTextForSpeech(sentText))()
+      }
+
+      settle('done')
+    }, remainingMs + 100)
   }
 
   const schedule = (data: ArrayBuffer) => {
@@ -542,7 +553,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       nextStartAt = 0
     } else if (frame.type === 'end') {
-      finishWhenDrained()
+      finishWhenDrained(true)
     } else if (frame.type === 'fallback') {
       settle(started ? 'done' : 'fallback')
     }
@@ -559,6 +570,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     // the only safe granularity when constructs span delta boundaries.
     append: text => {
       if (text && !finished && !settled) {
+        sentText += text
         send({ text })
       }
     },

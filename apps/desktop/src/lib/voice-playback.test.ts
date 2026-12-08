@@ -330,4 +330,32 @@ describe('voice-playback teardown (#91991)', () => {
     expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(plays)
     stopVoicePlayback()
   })
+
+  // HADESK-565: relay PCM carries no text, so a streamed reply's text becomes
+  // audible (echo-guard evidence) only when the server ended it and it
+  // drained. A barge mid-stream leaves which sentences played unknown.
+  it.each<[string, boolean]>([
+    ['ends and drains', true],
+    ['is cut mid-stream', false]
+  ])('a relay reply that %s marks its text audible: %s', async (_label, completes) => {
+    const text = `Should I use the staging server ${completes}?`
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    session.append(text)
+    session.finish()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+
+    if (completes) {
+      ws.serverFrame({ type: 'end' })
+      await vi.advanceTimersByTimeAsync(1_000)
+    } else {
+      stopVoicePlayback()
+    }
+
+    await expect(session.done).resolves.toBe('done')
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(completes)
+  })
 })

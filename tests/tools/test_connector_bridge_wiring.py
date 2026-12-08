@@ -165,12 +165,36 @@ def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
         ({"calls": [{"name": "x", "arguments": 42}]}, "must be an object"),
         ({"calls": "nope"}, "not valid JSON"),
         ({"calls": json.dumps({"query": "x"})}, "requires a 'name'"),
+        # #165836: parameters written next to 'name' instead of inside
+        # 'arguments' must not be silently dropped.
+        ({"calls": [{"name": "session_search", "query": "x"}]}, "outside 'arguments'"),
+        ({"name": "session_search", "query": "x"}, "outside 'arguments'"),
+        (
+            {"calls": [{"name": "x", "arguments": {"a": 1}, "query": "y"}]},
+            "outside 'arguments'",
+        ),
     ],
 )
 def test_normalize_rejects_malformed_batches(bad, expected_fragment):
     entries, err = normalize_tool_call_entries(bad)
     assert entries == []
     assert expected_fragment in (err or "")
+
+
+def test_normalize_flat_arguments_error_shows_corrected_shape():
+    """#165836: the refusal names the dropped keys and shows the corrected
+    shape, so the model can re-send the same parameters inside 'arguments'."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "session_search", "query": "x"}]}
+    )
+    assert entries == []
+    assert err is not None
+    assert "has keys ['query'] outside 'arguments'" in err
+    corrected = err.split('inside "arguments": ', 1)[1]
+    assert json.loads(corrected) == {
+        "name": "session_search",
+        "arguments": {"query": "x"},
+    }
 
 
 # ---------------------------------------------------------------------------

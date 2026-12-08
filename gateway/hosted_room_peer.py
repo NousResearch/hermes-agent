@@ -34,7 +34,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$")
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _LINK_MODES = frozenset({"direct", "overlay", "relay", "pull", "desktop"})
 LinkMode = Literal["direct", "overlay", "relay", "pull", "desktop"]
-TransportSecurity = Literal["tls", "loopback"]
+TransportSecurity = Literal["tls", "loopback", "lan-plaintext"]
 
 
 class HostedRoomPeerError(ValueError): """Base error for malformed or unauthorized peer-room input."""
@@ -288,7 +288,7 @@ def catalog_mapping(
     value = {
         "installation_id": _identifier(installation_id, field="installation_id"),
         "protocol_versions": _protocol_versions(protocol_versions),
-        # Direct HTTPS/loopback is the only implemented RoomLink transport; never advertise pull/relay.
+        # Direct HTTPS/loopback (or opted-in private-LAN HTTP) is the only RoomLink transport; never pull/relay.
         "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode == "direct"],
         "persistent_process": persistent_process, "text": bool(text), "attachments": bool(attachments),
         "execution_policy": checked_policy.as_mapping(),
@@ -354,6 +354,40 @@ def _room_link_url_from_config(home: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+@lru_cache(maxsize=16)
+def _plaintext_lan_from_config(home: str) -> bool:
+    """Restart-scoped ``gateway.room_link_allow_plaintext_lan`` for *home* (default False)."""
+    from agent.runtime_scope import bind_profile_scope
+    from gateway.config import load_gateway_config
+    from hermes_constants import get_hermes_home
+    if str(get_hermes_home()) == home:
+        return bool(load_gateway_config().room_link_allow_plaintext_lan)
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return bool(load_gateway_config().room_link_allow_plaintext_lan)
+
+
+def _plaintext_lan_allowed() -> bool:
+    """Whether this process opted in to plaintext RoomLink toward private-network IPs: the profile's
+    own setting, else the root gateway's, as for ``room_link_url``."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    home = get_hermes_home()
+    if _plaintext_lan_from_config(str(home)):
+        return True
+    root = get_default_hermes_root()
+    return root != home and _plaintext_lan_from_config(str(root))
+
+
+def _is_private_lan_ip(hostname: str) -> bool:
+    """True for a private-network IP literal (RFC 1918, IPv6 ULA, link-local). Hostnames never
+    qualify: their resolution is not pinned, so a name could later point off the LAN."""
+    try:
+        address = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        return False
+    return (address.is_private and not address.is_loopback and not address.is_unspecified
+            and not address.is_multicast and not address.is_reserved)
+
+
 def _configured_room_link_url() -> str | None:
     """Resolve the explicit endpoint: env override > profile config > root config."""
     if (override := os.getenv("HERMES_ROOM_LINK_URL")) is not None:
@@ -369,7 +403,8 @@ def _configured_room_link_url() -> str | None:
 
 
 def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
-    """Validate a RoomLink endpoint and classify its transport: plaintext HTTP only toward loopback."""
+    """Validate a RoomLink endpoint and classify its transport: plaintext HTTP toward loopback, or toward
+    a private-network IP when ``gateway.room_link_allow_plaintext_lan`` opts in (``lan-plaintext``)."""
     raw = str(value or "").strip().rstrip("/")
     try:
         parsed = urllib.parse.urlsplit(raw)
@@ -391,7 +426,11 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
             return raw, "loopback"
     except ValueError:
         pass
-    raise HostedRoomPeerError("target_url must use https outside the local machine")
+    if _is_private_lan_ip(hostname) and _plaintext_lan_allowed():
+        return raw, "lan-plaintext"
+    raise HostedRoomPeerError(
+        "target_url must use https outside the local machine (set gateway.room_link_allow_plaintext_lan: true "
+        "on both gateways to allow plain http to a private-network IP address)")
 
 
 # Validator per dispatch field, in validation order (prompt/prompt_digest are cross-checked in from_mapping).

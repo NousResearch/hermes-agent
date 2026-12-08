@@ -2805,6 +2805,18 @@ button[data-slot='aui_msg-reactions'] svg {
   }
 }
 
+/* The composer republishes its height on the surface each time a draft wraps to a new line, and
+   every element under the surface inherits these vars: Blink restyled the whole transcript per
+   write, 260-360 ms under a long live turn. No transcript row reads them (the clearance spacer,
+   the viewport and the jump button sit outside the rows), so each row pins them and the restyle
+   stops at the row. A row that needs one must read it from outside this rule. */
+[data-slot='aui_message-group'] {
+  --composer-measured-height: initial;
+  --composer-surface-measured-height: initial;
+  --thread-last-message-clearance: initial;
+  --thread-viewport-height: initial;
+}
+
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows
    into a reel and offsets it by the newest row's index, so each new action
    slides the one before it up and out of a single-line window — the run reads

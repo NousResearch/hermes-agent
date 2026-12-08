@@ -1,15 +1,15 @@
 name: advanced-skill-review
 title: Advanced Skill Review by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "a0fa1b73bdf57b5af706f6626013cc1c33ccbfd9"
+sha: "7aee306d80f8ae43e1be66e8c790a7c2d15e190f"
 subdir: advanced-skill-review
-description: "Advanced plugins by catduckgnaf. Explains staged skill proposals and offers Telegram and Kanban review with the stock approve or reject path. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure: reads pending proposals, writes bookkeeping under plugin-data/advanced-skill-review, sends with the public hermes -p <profile> send CLI or Advanced Clarify buttons and creates its own Kanban cards. An explicitly configured apply script can run commands; optional publishing uses git and gh and can sync managed skills. /skill-review from a chat requires the owner_ids setting. Imports private Hermes modules hermes_cli.kanban_db, hermes_cli.write_approval_commands and hermes_cli.plugin_choices. See the README for settings and migration details."
+description: "Advanced plugins by catduckgnaf. Collects staged skill proposals into one daily digest on Telegram and Kanban and applies the owner's decision with the stock approve or reject path. A decision is final and never re-asked, routine scanning makes no model calls, and its tools live in their own toolset. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure: reads pending proposals, writes bookkeeping under plugin-data/advanced-skill-review, sends with the public hermes -p <profile> send CLI or Advanced Clarify buttons and creates its own Kanban cards. An explicitly configured apply script can run commands; optional publishing uses git and gh and can sync managed skills. /skill-review from a chat requires the owner_ids setting. Imports private Hermes modules hermes_cli.kanban_db, hermes_cli.write_approval_commands and hermes_cli.plugin_choices. See the README for settings and migration details."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review#readme
-version: "1.5.1"
+version: "1.5.2"
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/da8e866f9d779b2bb0fdd914e934a30c08766f97/assets/advanced-skill-review.jpg
 readme: true
 platforms: [linux, macos]

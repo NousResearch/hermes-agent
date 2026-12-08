@@ -6,7 +6,12 @@ import { openNewWindow } from '@/store/windows'
 import { browserOpensWebappWindows, stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { announceWebappWindow, createBrowserWindowOpener, sessionWindowKey, sessionWindowTarget } from './browser-window'
+import {
+  announceWebappWindow,
+  createBrowserWindowOpener,
+  sessionWindowKey,
+  sessionWindowTarget
+} from './browser-window'
 
 const POPUP_BLOCKED = 'Webapp window did not open. Allow popups for this site and try again.'
 const bootstrap = window as Window & { __HERMES_AUTH_REQUIRED__?: boolean }
@@ -33,7 +38,14 @@ function target(): URL {
 /** 'opened' or the rejection message once the pop-out settles, so a test can look while it is pending. */
 function outcome(pending: Promise<unknown>): () => string | undefined {
   let result: string | undefined
-  pending.then(() => { result = 'opened' }, (error: Error) => { result = error.message })
+  pending.then(
+    () => {
+      result = 'opened'
+    },
+    (error: Error) => {
+      result = error.message
+    }
+  )
 
   return () => result
 }

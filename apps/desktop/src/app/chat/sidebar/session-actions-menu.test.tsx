@@ -717,7 +717,11 @@ it('exports a remote search result using the exact owner from its row', async ()
 it.each([false, true])('offers Move to project on another owner’s row (redesign=%s)', async redesign => {
   $shellChoice.set(redesign)
   render(
-    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+    <SessionActionsMenu
+      ownerRoute={{ connectionId: 'remote-b', profile: 'research' }}
+      sessionId="remote"
+      title="Remote"
+    >
       <button>Actions</button>
     </SessionActionsMenu>
   )
@@ -738,7 +742,13 @@ it('reads an older project chat’s filing from its hydrated project rows, so Un
     { id: 'p_alpha', name: 'Alpha' },
     { id: 'p_beta', name: 'Beta' }
   ])
-  const oldChat = { connection_id: 'remote-b', id: 'old-chat', profile: 'research', project_id: 'p_alpha', started_at: 1 }
+  const oldChat = {
+    connection_id: 'remote-b',
+    id: 'old-chat',
+    profile: 'research',
+    project_id: 'p_alpha',
+    started_at: 1
+  }
   $portalProjectSessions.set({
     [portalProjectCacheKey(owner, 'p_alpha')]: {
       failed: false,

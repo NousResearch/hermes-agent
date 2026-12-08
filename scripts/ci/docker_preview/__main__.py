@@ -5,6 +5,11 @@ install-stamp version and base release of a PR head, as ``key=value`` lines for
 ``python -m scripts.ci.docker_preview cleanup-report --summary <file>``: the preview tags whose
 pull request closed 14 or more days ago, printed and appended to ``<file>`` as markdown; exit 1
 while any are due.
+
+``python -m scripts.ci.docker_preview approval --run-id <id> --github-output <file>``: fails unless
+the approval environment has required reviewers and publish run ``<id>`` was approved in it;
+outputs ``approvers``. The other publish steps are ``decide``, ``verify-archive``, ``push``,
+``manifest`` and ``comment``.
 """
 from __future__ import annotations
 

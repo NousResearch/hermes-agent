@@ -5,7 +5,8 @@ push guard), ``base`` (the base release from the merge-base with main and the
 install-stamp version at the head), ``cleanup`` (the preview tags whose pull request closed
 14 or more days ago, reported for deletion by hand), ``github`` (GitHub API and Docker Hub reads
 behind one ``Fetch`` seam), ``publish`` (the trusted publish: decide, verify an archive, push,
-manifest lists, the PR comment), ``__main__`` (the CLI the workflows call).
+manifest lists, the PR comment), ``approval`` (the employee approval a publish waits for),
+``__main__`` (the CLI the workflows call).
 """
 from scripts.ci.docker_preview.base import base_release, dev_version_at
 from scripts.ci.docker_preview.tags import (

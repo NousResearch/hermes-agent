@@ -100,7 +100,7 @@ for _env_path in _loaded_env_paths:
 if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
-# The legacy module imports tools below, so its coordinator config gate belongs
+# The legacy module imports tools below, so its dispatch-only profile config gate belongs
 # here rather than in AIAgent construction.  Invalid YAML must never reach tool
 # discovery, even for callers that import AIAgent directly.
 from hermes_cli.config import InvalidUserConfigError, require_parseable_coordinator_config

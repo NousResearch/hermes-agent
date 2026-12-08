@@ -64,6 +64,21 @@ def _launch_legacy(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _launch_direct_agent(home: Path, toolsets: list[str]) -> subprocess.CompletedProcess[str]:
+    script = f"""
+from run_agent import AIAgent
+agent = AIAgent(api_key='test-key', base_url='http://127.0.0.1:9/v1', provider='custom',
+                enabled_toolsets={toolsets!r}, quiet_mode=True, skip_memory=True)
+print(','.join(sorted(agent.valid_tool_names)))
+"""
+    env = os.environ.copy()
+    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    return subprocess.run(
+        [sys.executable, "-c", script], cwd=_ROOT, env=env, text=True,
+        capture_output=True, timeout=30, check=False,
+    )
+
+
 def _write_config(home: Path, toolsets: list[str]) -> None:
     home.mkdir(parents=True)
     (home / "config.yaml").write_text(
@@ -79,24 +94,29 @@ def _write_config(home: Path, toolsets: list[str]) -> None:
     )
 
 
+def _mark_dispatch_profile(home: Path) -> None:
+    from hermes_constants import enable_coordinator_dispatch_profile
+
+    assert enable_coordinator_dispatch_profile(home) is True
+
+
 def test_real_cli_coordinator_profile_excludes_shell_mcp_and_execution_bypasses(
     tmp_path,
 ):
-    home = tmp_path / "profiles" / "coordinator"
+    home = tmp_path / "profiles" / "orchestrator"
     _write_config(home, ["coordinator_dispatch"])
+    _mark_dispatch_profile(home)
 
     default = _launch(home)
-    bypass = _launch(
-        home, "--toolsets", "terminal,code_execution,cronjob,generic_shell"
+    bypass = _launch_direct_agent(
+        home, ["terminal", "code_execution", "cronjob", "file", "generic_shell"]
     )
 
-    assert default.returncode == bypass.returncode == 0
+    assert default.returncode == 0
+    assert bypass.returncode == 0, bypass.stderr
     assert "* coordinator_dispatch" in default.stdout
-    for output in (default.stdout, bypass.stdout):
-        assert "* generic_shell" not in output
-        assert "execute_code" not in output
-        assert "cronjob_manage" not in output
-        assert "* terminal" not in output
+    tool_names = set(bypass.stdout.splitlines()[-1].split(","))
+    assert tool_names == {"coordinator_dispatch"}
 
 
 def test_real_cli_normal_profile_retains_terminal_compatibility(tmp_path):
@@ -110,8 +130,9 @@ def test_real_cli_normal_profile_retains_terminal_compatibility(tmp_path):
 
 
 def test_legacy_launcher_cannot_override_coordinator_isolation(tmp_path):
-    home = tmp_path / "profiles" / "coordinator"
+    home = tmp_path / "profiles" / "orchestrator"
     _write_config(home, ["coordinator_dispatch"])
+    _mark_dispatch_profile(home)
 
     result = _launch_legacy(
         home, "--enabled-toolsets", "terminal,code_execution,cronjob,file,generic_shell"
@@ -135,46 +156,76 @@ def test_legacy_launcher_cannot_override_coordinator_isolation(tmp_path):
 def test_direct_agent_keeps_normal_profile_tool_selection(tmp_path):
     home = tmp_path / "profiles" / "normal"
     _write_config(home, ["terminal"])
-    script = """
-from run_agent import AIAgent
-agent = AIAgent(api_key='test-key', base_url='http://127.0.0.1:9/v1', provider='custom',
-                enabled_toolsets=['terminal'], quiet_mode=True, skip_memory=True)
-print(','.join(sorted(agent.valid_tool_names)))
-"""
-    env = os.environ.copy()
-    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
-    result = subprocess.run(
-        [sys.executable, "-c", script], cwd=_ROOT, env=env, text=True,
-        capture_output=True, timeout=30, check=False,
-    )
+    result = _launch_direct_agent(home, ["terminal"])
 
     assert result.returncode == 0, result.stderr
     assert "terminal" in result.stdout.splitlines()[-1].split(",")
 
 
 def _write_corrupt_config(home: Path) -> None:
-    home.mkdir(parents=True)
+    home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("platform_toolsets: [unterminated\n", encoding="utf-8")
 
 
-def _assert_failed_without_tool_surface(result: subprocess.CompletedProcess[str]) -> None:
+def _assert_failed_without_tool_surface(
+    result: subprocess.CompletedProcess[str], *, reason: str = "formatting error"
+) -> None:
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "formatting error" in output
+    assert reason in output
     assert "coordinator_dispatch" not in output
     assert "terminal" not in output
     assert "generic_shell" not in output
 
 
 def test_modern_launcher_rejects_corrupt_coordinator_config_before_discovery(tmp_path):
-    home = tmp_path / "profiles" / "coordinator"
+    home = tmp_path / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+    _mark_dispatch_profile(home)
     _write_corrupt_config(home)
 
     _assert_failed_without_tool_surface(_launch_modern(home))
 
 
 def test_legacy_launcher_rejects_corrupt_coordinator_config_before_discovery(tmp_path):
-    home = tmp_path / "profiles" / "coordinator"
+    home = tmp_path / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+    _mark_dispatch_profile(home)
     _write_corrupt_config(home)
 
     _assert_failed_without_tool_surface(_launch_legacy(home))
+
+
+def test_orchestrator_name_without_explicit_marker_is_not_special(tmp_path):
+    home = tmp_path / "profiles" / "orchestrator"
+    _write_config(home, ["terminal"])
+
+    result = _launch(home, "--toolsets", "terminal")
+
+    assert result.returncode == 0, result.stderr
+    assert "* terminal" in result.stdout
+
+
+def test_marked_orchestrator_with_legacy_cli_config_is_still_dispatch_only(tmp_path):
+    home = tmp_path / "profiles" / "orchestrator"
+    _write_config(home, ["terminal"])
+    _mark_dispatch_profile(home)
+
+    result = _launch_direct_agent(
+        home, ["terminal", "code_execution", "cronjob", "file", "generic_shell"]
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert set(result.stdout.splitlines()[-1].split(",")) == {"coordinator_dispatch"}
+
+
+def test_corrupt_dispatch_marker_refuses_before_tool_discovery(tmp_path):
+    home = tmp_path / "profiles" / "orchestrator"
+    _write_config(home, ["terminal"])
+    marker = home / ".hermes-coordinator-dispatch"
+    marker.write_text("not a valid identity\n", encoding="utf-8")
+    marker.chmod(0o600)
+
+    _assert_failed_without_tool_surface(
+        _launch_modern(home), reason="invalid coordinator dispatch identity"
+    )

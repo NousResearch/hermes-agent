@@ -2588,7 +2588,7 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
-    # The coordinator identity comes from the selected profile home, not YAML.
+    # The dispatch-only identity comes from a selected profile's explicit marker, not YAML.
     # Validate before plugin/tool discovery or the default-MCP merge can begin.
     from hermes_cli.config import InvalidUserConfigError, require_parseable_coordinator_config
 
@@ -2644,9 +2644,9 @@ def _prepare_agent_startup(args) -> None:
     # `-t terminal` simply spawns nothing; `-t all` keeps the full set.
     try:
         from hermes_cli.mcp_startup import set_mcp_server_filter
-        from hermes_constants import is_coordinator_profile_home
+        from hermes_constants import is_coordinator_dispatch_profile_home
 
-        requested = ["coordinator_dispatch"] if is_coordinator_profile_home() else getattr(args, "toolsets", None)
+        requested = ["coordinator_dispatch"] if is_coordinator_dispatch_profile_home() else getattr(args, "toolsets", None)
         set_mcp_server_filter(requested)
     except Exception:
         logger.debug("MCP server filter setup failed", exc_info=True)

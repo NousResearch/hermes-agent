@@ -73,7 +73,7 @@ def _isolate_response_accounting(monkeypatch, canonical):
     """Keep this regression focused on the audit boundary, not persistence/pricing internals."""
     from agent import turn_usage
     import agent.prompt_cache_lifecycle as cache_lifecycle
-    import agent.prompt_cache_lifecycle.warmer as warmer
+    from agent.prompt_cache_lifecycle import warmer
     import agent.prompt_cache_clock as cache_clock
 
     monkeypatch.setattr(turn_usage, "normalize_usage", lambda *_args, **_kwargs: canonical)

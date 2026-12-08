@@ -470,6 +470,23 @@ def _profile_migrate_identity(args):
     print(f"✓ Session/routing identity migrated: {args.old_name} → {args.new_name}")
 
 
+def _profile_enable_coordinator_dispatch(args):
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name
+    from hermes_constants import enable_coordinator_dispatch_profile
+
+    try:
+        name = normalize_profile_name(args.profile_name)
+        if name == "default":
+            raise ValueError("the default profile cannot be marked dispatch-only")
+        created = enable_coordinator_dispatch_profile(get_profile_dir(name))
+    except (ValueError, FileNotFoundError) as exc:
+        _die(f"Error: {exc}")
+    if created:
+        print(f"✓ Coordinator dispatch identity enabled: {name}")
+    else:
+        print(f"Coordinator dispatch identity already enabled: {name}")
+
+
 def _profile_purge_identity(args):
     """Retry the identity purge of a delete that already completed. Exits non-zero when a live
     gateway would not purge (it still owns the routing index in memory), or when a database rejected
@@ -626,6 +643,7 @@ PROFILE_ACTIONS = {
     'rename': _profile_rename,
     'purge-identity': _profile_purge_identity,
     'migrate-identity': _profile_migrate_identity,
+    'enable-coordinator-dispatch': _profile_enable_coordinator_dispatch,
     'export': _profile_export,
     'import': _profile_import,
     'install': _profile_install,

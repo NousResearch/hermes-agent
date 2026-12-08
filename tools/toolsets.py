@@ -989,9 +989,9 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
     toolset_names = [str(ts) for ts in toolset_names]
-    from hermes_constants import is_coordinator_profile_home
+    from hermes_constants import is_coordinator_dispatch_profile_home
     configured_coordinator = platform == "cli" and toolset_names == ["coordinator_dispatch"]
-    coordinator_only = platform == "cli" and (is_coordinator_profile_home() or configured_coordinator)
+    coordinator_only = platform == "cli" and (is_coordinator_dispatch_profile_home() or configured_coordinator)
     if coordinator_only:
         toolset_names = list(_COORDINATOR_ONLY_TOOLSETS)
 
@@ -1072,15 +1072,15 @@ _COORDINATOR_ONLY_TOOLSETS = ["coordinator_dispatch"]
 
 
 def coordinator_profile_denials(config: dict, platform: str = "cli") -> tuple[str, ...]:
-    """Denials for the path-identified, deliberately single-tool coordinator profile."""
-    from hermes_constants import is_coordinator_profile_home
+    """Denials for the explicitly marked, deliberately single-tool coordinator profile."""
+    from hermes_constants import is_coordinator_dispatch_profile_home
 
     rows = config.get("platform_toolsets")
     configured = (
         parse_platform_toolsets_value(rows.get(platform)) == ["coordinator_dispatch"]
         if isinstance(rows, dict) else False
     )
-    return _COORDINATOR_PROFILE_DENIALS if platform == "cli" and (is_coordinator_profile_home() or configured) else ()
+    return _COORDINATOR_PROFILE_DENIALS if platform == "cli" and (is_coordinator_dispatch_profile_home() or configured) else ()
 
 
 def enforce_coordinator_isolation(

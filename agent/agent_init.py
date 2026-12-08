@@ -969,8 +969,11 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     from hermes_cli.config import load_config_readonly
+    from hermes_constants import coordinator_dispatch_identity_error
     from tools.toolsets import coordinator_profile_denials, enforce_coordinator_isolation
 
+    if identity_error := coordinator_dispatch_identity_error():
+        raise RuntimeError(f"invalid coordinator dispatch identity: {identity_error}")
     coordinator_config = load_config_readonly()
     enabled_toolsets, disabled_toolsets = enforce_coordinator_isolation(
         coordinator_config, enabled_toolsets, disabled_toolsets

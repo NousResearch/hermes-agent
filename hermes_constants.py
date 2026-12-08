@@ -400,15 +400,98 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
     return None
 
 
-def is_coordinator_profile_home(path: str | Path | None = None) -> bool:
-    """Whether *path* is the selected, path-authenticated coordinator profile.
+COORDINATOR_DISPATCH_IDENTITY_FILE = ".hermes-coordinator-dispatch"
+_COORDINATOR_DISPATCH_IDENTITY = b"hermes-coordinator-dispatch-v1\n"
 
-    Coordinator isolation must not depend on ``config.yaml``: a malformed file is
-    precisely when that identity is needed.  ``profile_name_for_home`` accepts only
-    the canonical ``profiles/<name>`` layout (or the default root), so an unrelated
-    directory whose basename happens to be ``coordinator`` is not trusted.
+
+def _is_named_dispatch_profile_home(home: Path) -> bool:
+    """True for the direct home of a non-default named profile.
+
+    The marker only ever removes capability, so accepting the canonical direct
+    ``profiles/<name>`` shape while a profile root is being provisioned is safe.
     """
-    return profile_name_for_home(path if path is not None else get_hermes_home()) == "coordinator"
+    return home.parent.name == "profiles" and bool(home.name) and not home.name.startswith(".")
+
+
+def coordinator_dispatch_identity_error(path: str | Path | None = None) -> str | None:
+    """Return an invalid coordinator-dispatch marker's reason, else ``None``.
+
+    A dispatch-only profile is an explicit, profile-local operator decision.  The
+    marker deliberately lives outside ``config.yaml`` so a malformed configuration
+    cannot restore the platform default tool surface.  It is bound to a real named
+    profile directory and must be an owner-only regular file with exact contents;
+    a symlink or a damaged marker is an error rather than an opt-out.
+    """
+    home = Path(path if path is not None else get_hermes_home())
+    marker = home / COORDINATOR_DISPATCH_IDENTITY_FILE
+    try:
+        metadata = marker.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot inspect {COORDINATOR_DISPATCH_IDENTITY_FILE}: {exc}"
+    if not _is_named_dispatch_profile_home(home):
+        return f"{COORDINATOR_DISPATCH_IDENTITY_FILE} is only valid in a named profile home"
+    if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+        return f"{COORDINATOR_DISPATCH_IDENTITY_FILE} must be a regular file, not a symlink"
+    try:
+        home_metadata = home.stat()
+        contents = marker.read_bytes()
+    except OSError as exc:
+        return f"cannot read {COORDINATOR_DISPATCH_IDENTITY_FILE}: {exc}"
+    if metadata.st_uid != home_metadata.st_uid:
+        return f"{COORDINATOR_DISPATCH_IDENTITY_FILE} owner must match its profile home"
+    if metadata.st_mode & 0o077:
+        return f"{COORDINATOR_DISPATCH_IDENTITY_FILE} must not be group/world accessible"
+    if contents != _COORDINATOR_DISPATCH_IDENTITY:
+        return f"{COORDINATOR_DISPATCH_IDENTITY_FILE} has unrecognised contents"
+    return None
+
+
+def is_coordinator_dispatch_profile_home(path: str | Path | None = None) -> bool:
+    """Whether *path* carries the valid, explicit dispatch-only profile identity."""
+    home = Path(path if path is not None else get_hermes_home())
+    return (
+        _is_named_dispatch_profile_home(home)
+        and ((home / COORDINATOR_DISPATCH_IDENTITY_FILE).exists()
+             or (home / COORDINATOR_DISPATCH_IDENTITY_FILE).is_symlink())
+        and coordinator_dispatch_identity_error(home) is None
+    )
+
+
+def enable_coordinator_dispatch_profile(path: str | Path) -> bool:
+    """Create the explicit dispatch-only identity for one named profile.
+
+    Returns ``True`` only when this call created the marker; a valid existing
+    marker is an idempotent ``False``.  A damaged existing marker is never
+    overwritten because silently repairing it would turn a failed-closed state
+    into a live dispatcher without an explicit operator inspection.
+    """
+    home = Path(path)
+    if not _is_named_dispatch_profile_home(home) or not home.is_dir() or named_profile_is_deleted(home):
+        raise ValueError("coordinator dispatch can only be enabled for a live named profile")
+    marker = home / COORDINATOR_DISPATCH_IDENTITY_FILE
+    existing_error = coordinator_dispatch_identity_error(home)
+    if marker.exists() or marker.is_symlink():
+        if existing_error is not None:
+            raise ValueError(f"refusing to overwrite invalid {COORDINATOR_DISPATCH_IDENTITY_FILE}: {existing_error}")
+        return False
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(marker, flags, 0o600)
+        try:
+            os.write(descriptor, _COORDINATOR_DISPATCH_IDENTITY)
+            os.fchmod(descriptor, 0o600)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as exc:
+        raise ValueError(f"could not create {COORDINATOR_DISPATCH_IDENTITY_FILE}: {exc}") from exc
+    error = coordinator_dispatch_identity_error(home)
+    if error is not None:
+        raise ValueError(f"created an invalid {COORDINATOR_DISPATCH_IDENTITY_FILE}: {error}")
+    return True
 
 
 def profile_tombstone_path(profile_home: Path) -> Path:

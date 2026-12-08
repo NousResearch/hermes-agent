@@ -72,8 +72,8 @@ beforeEach(() => {
       { connectionId: 'lab', profile: 'ops' }
     ],
     sources: [
-      { connectionId: 'studio', reachable: true },
-      { connectionId: 'lab', reachable: true }
+      { connectionId: 'studio', label: 'Studio', reachable: true },
+      { connectionId: 'lab', label: 'Lab box', reachable: true }
     ]
   } as never)
 })
@@ -119,6 +119,10 @@ it('keeps New agent in the Agents header when every agent is hidden', () => {
 })
 
 it('with one machine that cannot take an agent, waits in place and says why', async () => {
+  $fleetRoster.set({
+    agents: [{ connectionId: 'studio', profile: 'default' }],
+    sources: [{ connectionId: 'studio', label: 'Studio', reachable: true }]
+  } as never)
   $gatewayState.set('closed')
   $portalAgentsSectionOpen.set(false)
   mount([STUDIO])
@@ -134,6 +138,10 @@ it('with one machine that cannot take an agent, waits in place and says why', as
 })
 
 it('with one machine, starts the agent on it directly', async () => {
+  $fleetRoster.set({
+    agents: [{ connectionId: 'studio', profile: 'default' }],
+    sources: [{ connectionId: 'studio', label: 'Studio', reachable: true }]
+  } as never)
   $portalAgentsSectionOpen.set(false)
   mount([STUDIO])
 
@@ -161,8 +169,8 @@ it('lists a machine that cannot take an agent, disabled, with the reason its row
       { connectionId: 'lab', profile: 'ops' }
     ],
     sources: [
-      { connectionId: 'studio', reachable: true },
-      { connectionId: 'lab', reachable: false }
+      { connectionId: 'studio', label: 'Studio', reachable: true },
+      { connectionId: 'lab', label: 'Lab box', reachable: false }
     ]
   } as never)
   $portalAgentsSectionOpen.set(false)

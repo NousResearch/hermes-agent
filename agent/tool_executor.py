@@ -43,7 +43,7 @@ from agent.inline_tool_executors import (
     INLINE_TOOL_EXECUTORS,
     InlineToolContext,
     apply_transform_tool_result,
-    emit_terminal_post_tool_call,
+    emit_on_tool_start, emit_terminal_post_tool_call,
     is_context_engine_tool,
     is_memory_provider_tool,
     tool_hook_ids,
@@ -757,6 +757,7 @@ def _dispatch_authorized_once(
     from agent.terminal_approval_batch import prepare_current_terminal
     prepare_current_terminal(ref)
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
+    emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation import bound_form_asker

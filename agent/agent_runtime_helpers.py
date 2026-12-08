@@ -2001,8 +2001,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids
+        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
@@ -2012,8 +2012,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
-            function_args = _tool_request_mw.payload
-            _tool_middleware_trace = _tool_request_mw.trace
+            function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
@@ -2026,16 +2025,17 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,
             effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message,
-            middleware_trace=_tool_middleware_trace,
+            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
         )
         return result
+    if not pre_tool_block_checked:
+        emit_on_tool_start(agent, function_name=function_name, function_args=function_args,
+                           effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                           middleware_trace=_tool_middleware_trace)
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
-        inline_ctx = InlineToolContext(
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages
-        )
+        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
 
         def _execute(next_args: dict) -> Any:
             result = inline_executor(agent, next_args, inline_ctx)

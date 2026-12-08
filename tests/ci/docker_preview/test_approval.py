@@ -99,3 +99,10 @@ def test_a_required_reviewers_rule_naming_nobody_stops_the_publish():
 
     with pytest.raises(PublishRefused, match="required reviewers"):
         approve(api(env=environment(rule)))
+
+
+def test_each_approver_is_named_once():
+    # A re-run of the publish asks again; the history keeps every attempt's review.
+    reviews = [review("octocat"), review("someone", state="rejected"), review("hubot"), review("octocat")]
+
+    assert approve(api(reviews=reviews)) == ["octocat", "hubot"]

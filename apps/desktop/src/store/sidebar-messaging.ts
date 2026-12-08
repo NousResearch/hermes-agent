@@ -48,8 +48,9 @@ export function resolveSidebarMessagingScopeKey(scope?: ProfileScope): string {
 }
 
 /** True when `gateway_platforms` reports at least one external messaging platform
- *  (stripping any `<profile>:` multiplexer prefix, registering newly discovered plugin platform
- *  adapters, and ignoring non-messaging entries like `push` or `a2a`). */
+ *  owned by the active sidebar profile (stripping `<profile>:` only when it matches
+ *  the active scope or unified `'__all__'`/`'all'` view, registering newly discovered
+ *  plugin platform adapters, and ignoring non-messaging entries like `push` or `a2a`). */
 export function hasMessagingGatewayPlatform(
   gatewayPlatforms: Record<string, unknown> | null | undefined
 ): boolean {
@@ -57,6 +58,8 @@ export function hasMessagingGatewayPlatform(
     return false
   }
 
+  const activeProfile = ($apiRequestScope.get().profile || 'default').trim().toLowerCase()
+  const unifiedScope = activeProfile === '__all__' || activeProfile === 'all'
   const discovered: string[] = []
 
   for (const key of Object.keys(gatewayPlatforms)) {
@@ -66,9 +69,13 @@ export function hasMessagingGatewayPlatform(
       continue
     }
 
-    const platform = normalizedKey.includes(':')
-      ? normalizedKey.slice(normalizedKey.lastIndexOf(':') + 1)
-      : normalizedKey
+    const parts = normalizedKey.split(':')
+
+    if (parts.length > 1 && (parts.length !== 2 || (!unifiedScope && parts[0] !== activeProfile))) {
+      continue
+    }
+
+    const platform = parts[parts.length - 1]
 
     if (!isNonMessagingSourceId(platform)) {
       discovered.push(platform)

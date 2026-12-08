@@ -84,7 +84,11 @@ export interface BackendOwnershipInput {
  * backend all outlive it; but any server the app itself manages (another
  * window's SSH connection) might be where the turn is running, so it counts.
  */
-export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached = false }: BackendOwnershipInput): boolean {
+export function backendOwnedByApp({
+  ownedBackendCount,
+  primaryRouteKind,
+  primarySshAttached = false
+}: BackendOwnershipInput): boolean {
   return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 

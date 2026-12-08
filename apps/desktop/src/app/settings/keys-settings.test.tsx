@@ -338,7 +338,7 @@ describe('KeysSettings', () => {
     expect(setEnvVar).not.toHaveBeenCalled()
   })
 
-  it("ignores a reveal reply that lands after Applies to moved to another profile", async () => {
+  it('ignores a reveal reply that lands after Applies to moved to another profile', async () => {
     // Both profiles hold the same name: the old profile's secret must not paint onto the new card.
     let answer: (value: { key: string; value: string }) => void = () => undefined
 
@@ -384,7 +384,9 @@ describe('KeysSettings', () => {
       await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
       fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
       fireEvent.focus(screen.getByDisplayValue('abc•••'))
-      fireEvent.change(await screen.findByPlaceholderText('Paste SHARED_TOKEN key'), { target: { value: 'new-secret' } })
+      fireEvent.change(await screen.findByPlaceholderText('Paste SHARED_TOKEN key'), {
+        target: { value: 'new-secret' }
+      })
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })

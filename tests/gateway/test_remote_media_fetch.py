@@ -239,3 +239,51 @@ async def test_per_session_docker_sandbox_is_found_through_the_session_id(
         SESSION_KEY, is_ephemeral_response=False)
 
     assert [Path(p).read_bytes() for p, _ in extracted.media_files] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox_registered", [True, False])
+async def test_apple_container_plugin_media_uses_the_delivering_session(
+    monkeypatch, registered_sandbox, sandbox_registered,
+):
+    from agent import terminal_env_registry
+    from agent.terminal_env_provider import TerminalEnvironmentProvider
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+    from tools import terminal_tool
+
+    env, register = registered_sandbox
+
+    class AppleContainerProvider(TerminalEnvironmentProvider):
+        name = "apple_container"
+        is_remote = True
+        is_container = True
+
+        def is_available(self):
+            return True
+
+        def create_environment(self, **kwargs):
+            return env
+
+    monkeypatch.setenv("TERMINAL_ENV", "apple_container")
+    provider = AppleContainerProvider()
+    previous = terminal_env_registry.snapshot_registration(provider.name)
+    terminal_env_registry.register_provider(provider)
+    try:
+        if sandbox_registered:
+            register(SESSION_ID)
+        unrelated = _FakeRemoteEnv(b"unrelated synthetic artifact")
+        monkeypatch.setitem(terminal_tool._active_environments, "default", unrelated)
+        source = SessionSource(platform=Platform.SLACK, chat_id="D0BQR84JBLY", chat_type="dm", user_id="U1")
+        extracted = await _DeliveryAdapter({SESSION_KEY: SESSION_ID})._extract_response_content(
+            "Here is the file. MEDIA:/home/agent/out/report.txt",
+            MessageEvent(text="send the report", source=source),
+            SESSION_KEY,
+            is_ephemeral_response=False,
+        )
+
+        expected = [b"hello from sandbox"] if sandbox_registered else []
+        assert [Path(path).read_bytes() for path, _ in extracted.media_files] == expected
+        assert unrelated.fetched == []
+    finally:
+        terminal_env_registry.restore_registration(provider.name, provider, previous)

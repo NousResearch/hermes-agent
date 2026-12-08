@@ -1,7 +1,7 @@
 name: expect
 title: Expect
 repo: https://github.com/percyhendrux123-prog/hermes-expect
-sha: "1aacdf90d990ba059c728dbb095e723575bf928f"
+sha: "14714136dfff11f558ac33afd53b77cfcb797126"
 description: >-
   Check whether an agent action reached its expected end state, and roll back skill edits that
   break an existing check. Disclosure — the opt-in observer stores probe data and results locally;
@@ -13,8 +13,8 @@ maintainer: Deploy Axiom
 tier: community
 category: automation
 requires_hermes: ">=0.22.5"
-version: "0.3.1"
-docs_url: https://github.com/percyhendrux123-prog/hermes-expect/blob/1aacdf90d990ba059c728dbb095e723575bf928f/README.md#disclosures
+version: "0.3.2"
+docs_url: https://github.com/percyhendrux123-prog/hermes-expect/blob/14714136dfff11f558ac33afd53b77cfcb797126/README.md#disclosures
 readme: true
 platforms: [macos, linux]
 capabilities:

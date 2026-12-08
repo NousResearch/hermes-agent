@@ -13,7 +13,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -113,6 +113,12 @@ REFERENCE_PATTERN = re.compile(
 _PLUGIN_REFERENCE_PATTERN = re.compile(
     rf"(?<![\w/])@(?P<kind>[a-zA-Z][a-zA-Z0-9_-]*):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+)"
 )
+# Where any of the above could start, whichever plugins are loaded: the ``@`` of ``@diff``/``@staged`` or of an
+# ``@kind:value``, also with the value still to come (``@file:`` ending a fragment). Zero-width past the ``@``,
+# so a reference inside another's value (``@file:@diff``) is found as well; ``rest`` spans the whole reference.
+_REFERENCE_START = re.compile(
+    rf"(?<![\w/])@(?=(?P<rest>(?:diff|staged)\b|[A-Za-z][\w-]*:(?:{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+|$)))"
+)
 # ``@file:`` value: quoted path or bare path, each with an optional ``:start[-end]`` range.
 _FILE_VALUE_PATTERN = re.compile(
     r'^(?:(?P<quote>`|"|\')(?P<qpath>.+?)(?P=quote)|(?P<path>.+?))(?::(?P<start>\d+)(?:-(?P<end>\d+))?)?$'
@@ -177,6 +183,20 @@ def format_reference_value(value: str) -> str:
         if quote not in value:
             return f"{quote}{value}{quote}"
     return value
+
+
+def inert_references(text: str, within: Sequence[tuple[int, int]] | None = None) -> str:
+    """``text`` with the ``@`` of every context reference made fullwidth (U+FF20): the agent still reads
+    the words, nothing expands. For text an adapter adds to the sender's message that the sender did
+    not write (a link preview, a contact card, a member's display name). ``within`` limits it to the
+    references touching those ``(start, end)`` spans: text spliced into the sender's own words, where
+    a reference can start before the splice or end after it."""
+    chars = list(text)
+    for match in _REFERENCE_START.finditer(text):
+        start, end = match.start(), match.end("rest")
+        if within is None or any(start < span_end and span_start < end for span_start, span_end in within):
+            chars[start] = "\uff20"
+    return "".join(chars)
 
 
 def parse_context_references(message: str, *, plugins: bool = True) -> list[ContextReference]:

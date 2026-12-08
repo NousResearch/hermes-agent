@@ -107,6 +107,30 @@ async def test_display_name_never_renders_as_a_context_reference(name):
     assert name.replace("@", "") in out.replace("@", "").replace("\uff20", "")
 
 
+@pytest.mark.parametrize("names, text", [
+    ({"U1": "file:", "U2": "/../notes.txt"}, "hey <@U1><@U2>"),
+    ({"U1": "file"}, "hey <@U1>:notes.txt"),
+    ({"U2": "/../notes.txt"}, "hey @file:<@U2>"),
+])
+@pytest.mark.asyncio
+async def test_display_names_never_complete_a_context_reference(names, text):
+    """A name can end or start a reference that the next mention or the sender's text completes."""
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names(names)._humanize_user_mentions(text, chat_id="C1")
+    assert parse_context_references(out) == []
+
+
+@pytest.mark.asyncio
+async def test_senders_own_reference_next_to_a_mention_stays_live():
+    from agent.context_references import parse_context_references
+
+    out = await _adapter_with_names({"U1": "Bob"})._humanize_user_mentions(
+        "<@U1> see @file:notes.txt", chat_id="C1")
+    assert out == "@Bob see @file:notes.txt"
+    assert [r.raw for r in parse_context_references(out)] == ["@file:notes.txt"]
+
+
 @pytest.mark.asyncio
 async def test_backslash_in_display_name_does_not_raise():
     """A display name is arbitrary user-set text. Fed to ``re.sub`` as a

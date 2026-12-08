@@ -259,18 +259,6 @@ def inline_document_text(caption: str, injection: Optional[str], inlined: list) 
     return (f"{injection}\n\n{caption}" if caption else injection), inlined
 
 
-# Where a context reference could start: the ``@`` of ``@diff``/``@staged`` or of any ``@kind:value``
-# (built-in or plugin kind), with the parser's own lookbehind, so ``ada@example.com`` is untouched.
-_REFERENCE_AT = re.compile(r"(?<![\w/])@(?=(?:diff|staged)\b|[A-Za-z][\w-]*:\S)")
-
-
-def inert_references(text: str) -> str:
-    """``text`` with the ``@`` that would open a context reference made fullwidth (U+FF20). For text an
-    adapter puts into the sender's message that the sender did not write (a link preview, a contact
-    card, a member's display name): the agent still reads it, the gateway does not expand it."""
-    return _REFERENCE_AT.sub("\uff20", text)
-
-
 def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, kind: str = "") -> str:
     """The line an attachment notice gives the agent for a file the size gate skipped, so a
     "see attached" turn does not arrive with nothing attached and nothing said. Sizes keep their

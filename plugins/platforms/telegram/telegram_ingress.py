@@ -14,7 +14,7 @@ had just cancelled.
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import inert_references
+from agent.context_references import inert_references
 
 
 def contact_text(contact) -> str:

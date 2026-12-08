@@ -38,6 +38,7 @@ if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
 from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide
+from agent.context_references import inert_references
 from agent.i18n import t
 from agent.retry_utils import parse_retry_after_seconds
 from agent.secret_scope import get_secret
@@ -50,7 +51,7 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, clarify_text_with_choices, inert_references, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -3306,16 +3307,26 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         its own). The bot's own mention is stripped before this runs."""
         if not text or "<@" not in text:
             return text
-        # Keep only the ID; tokens may carry a label like <@U123|alice>.
-        for uid in set(re.findall(r"<@([A-Z0-9]+)(?:\|[^>]*)?>", text)):
+        token = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")  # tokens may carry a label like <@U123|alice>
+        names: dict[str, str] = {}
+        for uid in set(token.findall(text)):
             name = await self._resolve_user_name(uid, chat_id=chat_id, team_id=team_id)
-            display = (name or uid).strip() or uid
-            # Function replacement inserts the user-set name verbatim; as a template ``re`` would
-            # parse backslashes/group refs (``dev\ops`` raises; ``\g<0>`` re-injects the mention).
-            # The member picks the name: ``@file:notes.txt`` or ``@diff`` must not become a reference.
-            mention = inert_references(f"@{display}")
-            text = re.sub(rf"<@{uid}(?:\|[^>]*)?>", lambda _m, _name=mention: _name, text)
-        return text
+            names[uid] = (name or uid).strip() or uid
+        # The member picks the name: ``file:notes.txt``, ``diff``, or ``file:`` next to the sender's
+        # ``notes.txt`` must not become a reference, so every one touching an inserted name goes inert.
+        # Pieces are joined literally (as a ``re`` template ``dev\ops`` raises, ``\g<0>`` re-injects).
+        pieces: list[str] = []
+        spans: list[tuple[int, int]] = []
+        pos = length = 0
+        for match in token.finditer(text):
+            mention = f"@{names[match.group(1)]}"
+            pieces += [text[pos:match.start()], mention]
+            length += match.start() - pos
+            spans.append((length, length + len(mention)))
+            length += len(mention)
+            pos = match.end()
+        pieces.append(text[pos:])
+        return inert_references("".join(pieces), within=spans)
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
         """Ephemeral system-prompt line naming the bot's handle, injected via the per-turn

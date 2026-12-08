@@ -1,7 +1,7 @@
 name: advanced-clarify
 title: Advanced Clarify by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "7aee306d80f8ae43e1be66e8c790a7c2d15e190f"
+sha: "c1bbf7ad094bd1a7325bae370d2f5fa2308ef3ba"
 subdir: advanced-clarify
 description: "Advanced plugins by catduckgnaf. Lets workers, cron jobs and scripts ask questions through Telegram buttons or typed Revise replies. Inboxes are profile-local by default; shared inboxes require explicit opt-in, and only configured owner_ids can answer, by button or with /clarify-review from a chat. Disclosure: writes its spool and database under plugin-data/advanced-clarify; sends and edits Telegram messages using the gateway bot, invokes the public Hermes CLI for card follow-through (unblocking a card only while it is still blocked) and fallback sends, and runs owner-configured runbook checks with a 30 second timeout. Its one hook, on_kanban_dispatch_tick, only restarts its own Telegram delivery loop after a plugin reload cancelled it. No model calls or telemetry."
 maintainer: catduckgnaf

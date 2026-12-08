@@ -180,8 +180,10 @@ def outside_env_reads(assignments: list[tuple[str, str | None]]) -> dict[str, se
 
     outside: dict[str, set[str]] = {}
     for name, value in assignments:
+        if value is None:  # bare key (no '='): skipped by resolve_dotenv_assignments, never shadows env
+            continue
         reads: set[str] = set()
-        for atom in parse_variables(value or ""):
+        for atom in parse_variables(value):
             if isinstance(atom, Variable):
                 reads |= outside.get(atom.name, {atom.name})
         outside[name] = reads

@@ -168,12 +168,17 @@ async def _off_loop(target: Target, fn: Callable[[], Any]) -> Any:
 
 
 def _secret_values(home: Path) -> list[str]:
-    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first)."""
+    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first).
+
+    Collects BOTH the home's own ``.env`` values and the managed-overlaid values so a home
+    password overridden by admin-managed ``.env`` still gets scrubbed from migration logs.
+    """
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
     from hermes_cli.env_loader import resolve_profile_dotenv
     try:
-        resolved = resolve_profile_dotenv(home, include_managed=True)
-        values |= {v for k, v in resolved.items() if k.startswith(_SECRET_PREFIX) and v}
+        for include_managed in (False, True):
+            resolved = resolve_profile_dotenv(home, include_managed=include_managed)
+            values |= {v for k, v in resolved.items() if k.startswith(_SECRET_PREFIX) and v}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)

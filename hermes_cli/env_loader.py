@@ -564,9 +564,7 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
     return out
 
 
-def resolve_profile_dotenv(
-    home: Path, *, include_managed: bool = True, env_path: Path | None = None,
-) -> dict[str, str]:
+def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[str, str]:
     """Read-only resolved dotenv dict for *home* with launch-vs-satellite ``${VAR}`` isolation.
 
     * Respects ``profiles_run_elsewhere`` (returns ``{}`` for a home run elsewhere).
@@ -589,18 +587,9 @@ def resolve_profile_dotenv(
         lookup = {k: v for k, v in os.environ.items() if _is_global_env(k)}
         lookup["HERMES_HOME"] = str(home_path)
 
-    target = env_path if env_path is not None else (home_path / ".env")
-    if include_managed and target == home_path / ".env":
-        return resolve_home_dotenv(home_path, lookup_env=lookup)
-    out = load_dotenv_dict(target, lookup_env=lookup, override=True)
     if include_managed:
-        from hermes_cli import managed_scope
-
-        managed_dir = managed_scope.get_managed_dir()
-        if managed_dir is not None:
-            managed_lookup = {**lookup, **out}
-            out.update(load_dotenv_dict(managed_dir / ".env", lookup_env=managed_lookup, override=True))
-    return out
+        return resolve_home_dotenv(home_path, lookup_env=lookup)
+    return load_dotenv_dict(home_path / ".env", lookup_env=lookup, override=True)
 
 
 def _release_bridge_claim(name: str) -> None:

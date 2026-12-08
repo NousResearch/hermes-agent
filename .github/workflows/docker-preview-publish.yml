@@ -3,6 +3,10 @@
 # from main, never from the PR, so the Docker Hub secrets meet only main's code. The build run's
 # archives are PR code's output: they are only data, checked against the PR number and head
 # commit from the API and the base release from main's git before anything is pushed.
+#
+# Nothing is pushed until someone at Nous approves the run: the approve job waits in the
+# preview-publish-approval environment, whose required reviewers are the all-of-nous team, and
+# push and manifest (the only jobs holding the Docker Hub token) need it. The label only asks.
 name: Docker preview publish
 
 on:
@@ -66,11 +70,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci.docker_preview decide --event "$GITHUB_EVENT_PATH" --github-output "$GITHUB_OUTPUT"
 
+  # GitHub holds this job until one of the environment's required reviewers (the all-of-nous
+  # team) approves it under "Review deployments". GitHub creates an environment a workflow names
+  # with no protection, so the step fails unless the environment has required reviewers and this
+  # run has an approval for it. No secrets; it outputs who approved.
+  approve:
+    name: Wait for a Nous approval
+    needs: decide
+    if: needs.decide.outputs.publish == 'true'
+    environment: preview-publish-approval
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      actions: read  # the environment's protection rules and this run's approvals
+      contents: read
+    outputs:
+      approvers: ${{ steps.approval.outputs.approvers }}
+    steps:
+      - name: Check out main (the scripts; never the PR)
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+
+      - name: Check the approval
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.docker_preview approval --run-id "$GITHUB_RUN_ID" --github-output "$GITHUB_OUTPUT"
+
   # The same checks as docker.yml's release publish, then the push. Everything up to the login
   # runs without the Docker Hub token, and the PR is read again right before it.
   push:
     name: Push tested image (${{ matrix.variant }}/${{ matrix.arch }})
-    needs: decide
+    needs: [decide, approve]
     if: needs.decide.outputs.publish == 'true'
     environment: container-publish
     permissions:
@@ -152,7 +189,7 @@ jobs:
   # Both manifest lists from the four pushed digests, then a check that each lists exactly two.
   manifest:
     name: Write the preview manifest lists
-    needs: [decide, push]
+    needs: [decide, approve, push]
     environment: container-publish
     permissions:
       contents: read
@@ -200,7 +237,7 @@ jobs:
   # After a publish, or when decide found both lists already on Docker Hub.
   comment:
     name: Comment the preview tags on the PR
-    needs: [decide, manifest]
+    needs: [decide, approve, manifest]
     if: >-
       !cancelled() && needs.decide.outputs.comment == 'true' &&
       (needs.manifest.result == 'success' || needs.decide.outputs.publish != 'true')
@@ -226,4 +263,8 @@ jobs:
           PR: ${{ needs.decide.outputs.pr }}
           HEAD_SHA: ${{ needs.decide.outputs.head-sha }}
           TAG: ${{ needs.decide.outputs.tag }}
-        run: python3 -m scripts.ci.docker_preview comment --tag "$TAG" --pr "$PR" --head-sha "$HEAD_SHA"
+          # Empty when decide found the images already published, so nothing was approved here.
+          APPROVED_BY: ${{ needs.approve.outputs.approvers }}
+        run: >-
+          python3 -m scripts.ci.docker_preview comment --tag "$TAG" --pr "$PR" --head-sha "$HEAD_SHA"
+          --approved-by "$APPROVED_BY"

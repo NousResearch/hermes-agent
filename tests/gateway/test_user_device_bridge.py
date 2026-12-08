@@ -497,14 +497,16 @@ async def test_reconnecting_with_the_setting_off_withdraws_the_chats_device(devi
     device keeps it withdrawn (turned-off error, same agent), and a chat that never had it does not get it."""
     from gateway import user_device_bridge
     from tools.user_device.dispatch import WITHDRAWN_ERROR
-    from tui_gateway.connection_capabilities import apply_client_capabilities
+    from tui_gateway.connection_capabilities import ClientCapabilitiesRefused, apply_client_capabilities
     chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
     try:
         turn = _turn(chat)
         fingerprint = user_device_bridge.turn_device_fingerprint(turn)
         chat.client.closed = True  # the app quit with the device declared
         reborn = _DesktopDevice(asyncio.get_running_loop())
-        apply_client_capabilities(reborn, {"device": {**_descriptor(tmp_path, chat.work), "mode": "off"}})
+        with pytest.raises(ClientCapabilitiesRefused):  # Off never carries the computer's facts
+            apply_client_capabilities(reborn, {"device": {**_descriptor(tmp_path, chat.work), "mode": "off"}})
+        apply_client_capabilities(reborn, {"device": {"device_id": "testdevice01", "mode": "off"}})
         user_device_bridge.note_connection(chat.authority, chat.session_id, reborn)  # it reattached the chat
         assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint
         token = user_device_bridge.bind_turn(turn)

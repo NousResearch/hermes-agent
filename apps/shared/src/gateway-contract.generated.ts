@@ -2094,7 +2094,7 @@ export interface ClientCapabilitiesParams {
   server_requests?: boolean
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
-  device?: UserDeviceDescriptor | null
+  device?: UserDeviceDescriptor | UserDeviceOff | null
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2105,7 +2105,7 @@ export interface CanonicalClientIdentity {
 /** The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when its "Execution on this computer" setting is on and the connection reaches a backend on ANOTHER machine. The backend offers ``device="user"`` on its device-capable tools and describes this computer in the system prompt; every action then crosses the ``device.*`` server requests to this connection only. Electron is the authority: it refuses ``device.exec`` without a grant it minted itself. */
 export interface UserDeviceDescriptor {
   device_id: string
-  mode: 'ask' | 'always' | 'off'
+  mode: 'ask' | 'always'
   os: 'windows' | 'macos' | 'linux'
   os_version: string
   arch: string
@@ -2118,6 +2118,11 @@ export interface UserDeviceDescriptor {
   temp_dir: string
   computer_use?: boolean
   app_version?: string
+}
+/** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
+export interface UserDeviceOff {
+  device_id: string
+  mode: 'off'
 }
 export interface ClientCapabilitiesResult {
   server_requests: string[]

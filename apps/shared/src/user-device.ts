@@ -10,7 +10,8 @@ import type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor
+  UserDeviceDescriptor,
+  UserDeviceOff
 } from './gateway-contract.generated.js'
 
 export type {
@@ -22,18 +23,19 @@ export type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor
+  UserDeviceDescriptor,
+  UserDeviceOff
 }
 
 /** The setting. `off` is the default: every request is refused. */
 export type UserDeviceMode = 'always' | 'ask' | 'off'
 
 /**
- * What a connection to another machine is told: the descriptor with the setting, `off` included,
- * so a backend that reconnects while the setting is Off learns it is turned off rather than gone.
- * Widens the generated `UserDeviceDescriptor.mode` until the backend's contract carries `off`.
+ * What a connection to another machine is told: the full descriptor while the setting is on; while
+ * it is Off only the install id and `off` (a backend that reconnects learns "turned off", never the
+ * computer's hostname, user, home or OS).
  */
-export type UserDeviceDeclaration = Omit<UserDeviceDescriptor, 'mode'> & { mode: UserDeviceMode }
+export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
 
@@ -58,4 +60,11 @@ export interface UserDeviceState {
   mode: UserDeviceMode
   /** The descriptor this window declares when mode is not `off` (its `mode` mirrors the setting). */
   descriptor: Omit<UserDeviceDescriptor, 'mode'>
+}
+
+/** The declaration for *state*: nothing about the machine leaves the app while the setting is Off. */
+export function userDeviceDeclaration(state: UserDeviceState): UserDeviceDeclaration {
+  return state.mode === 'off'
+    ? { device_id: state.descriptor.device_id, mode: 'off' }
+    : { ...state.descriptor, mode: state.mode }
 }

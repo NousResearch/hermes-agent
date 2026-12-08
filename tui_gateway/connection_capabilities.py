@@ -60,9 +60,9 @@ def _device_descriptor(raw) -> dict | None:
     refused like a malformed ``client``."""
     if raw is None:
         return None
-    from pydantic import ValidationError
-    from tui_gateway.contracts.liveness import UserDeviceDescriptor
+    from pydantic import TypeAdapter, ValidationError
+    from tui_gateway.contracts.liveness import UserDeviceDescriptor, UserDeviceOff
     try:
-        return UserDeviceDescriptor.model_validate(raw).model_dump()
+        return TypeAdapter(UserDeviceDescriptor | UserDeviceOff).validate_python(raw).model_dump()
     except ValidationError as exc:
         raise ClientCapabilitiesRefused(f"device is malformed ({exc.error_count()} problem(s))") from exc

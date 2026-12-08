@@ -247,6 +247,23 @@ describe('remote HTML previews', () => {
     expect(parsed.querySelector('script')).toBeNull()
   })
 
+  it.each([
+    ['MathML mtext nested style', '<math><mtext><style>/* <div> */ body { color: red; }</style></mtext></math>'],
+    [
+      'unterminated CSS string followed by raw tag on next line',
+      '<!doctype html><html><head><style>a { content: "unterminated\n<img src=x onerror=alert(1)> }</style></head><body></body></html>'
+    ],
+    [
+      'unterminated unquoted url() followed by raw tag on next line',
+      '<!doctype html><html><head><style>a { background: url(https://example.test/a\n<img src=x onerror=alert(1)>) }</style></head><body></body></html>'
+    ]
+  ])('leaves %s un-neutralized so DOMPurify drops the style block', (_label, html) => {
+    const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(html)}`)
+
+    expect(sanitized).not.toContain('<style')
+    expect(sanitized).not.toContain('onerror')
+  })
+
   it('stages remote HTML before opening it in the system browser', async () => {
     const dataUrl = `data:text/html;base64,${btoa('<h1>remote</h1>')}`
     const saveImageBuffer = vi.fn(async (_data: ArrayBuffer | Uint8Array, _ext: string) => '/tmp/report #1?.html')

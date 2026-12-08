@@ -518,6 +518,19 @@ def _reset_foreground_exit_fence():
 
 
 @pytest.fixture(autouse=True)
+def _drop_leaked_skills_hub_path_pins():
+    """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
+
+    They resolve live via module ``__getattr__``; ``monkeypatch.setattr`` "restores" the value it
+    read as a real attribute, pinning every later test in a pooled process to that test's home.
+    Runs at setup because monkeypatch undoes after any autouse teardown here.
+    """
+    if (hub := sys.modules.get("tools.skills_hub")) is not None:
+        for name in hub._DYNAMIC_PATH_RESOLVERS:
+            hub.__dict__.pop(name, None)
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_kanban_memory_guard(request, monkeypatch):
     """Pin the kanban dispatcher's memory guard to "no data" for every test.
 

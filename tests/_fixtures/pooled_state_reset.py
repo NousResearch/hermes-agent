@@ -336,6 +336,14 @@ def _reset_relay_and_pools() -> None:
             rpc_disp = sys.modules.get("tui_gateway.rpc_dispatch")
             if rpc_disp is not None and hasattr(rpc_disp, "_pool"):
                 rpc_disp._pool = new_pool
+    bg = sys.modules.get("agent.subagents.background")
+    if bg is not None and getattr(getattr(bg, "_executor", None), "_shutdown", False):
+        # A test that joined its worker with ``_executor.shutdown()`` and kept the global would get
+        # every later background dispatch (delegate_task, cronjob run) rejected; the next dispatch
+        # builds a fresh executor, as in a solo process.
+        with bg._executor_lock:
+            bg._executor = None
+            bg._executor_max_workers = 0
     reg_mod = sys.modules.get("tools.registry")
     if reg_mod is not None and callable(getattr(reg_mod, "invalidate_check_fn_cache", None)):
         # Module-level verdicts, incl. the 60 s last-good grace: a True one file's real plugin

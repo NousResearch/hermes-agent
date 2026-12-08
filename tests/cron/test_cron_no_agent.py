@@ -108,6 +108,31 @@ def test_run_job_no_agent_success_returns_script_stdout(hermes_env):
     assert "RAM 92% on host" in doc
 
 
+def test_run_job_no_agent_alerts_when_truncated_stdout_ends_with_a_silent_gate(hermes_env):
+    from cron.jobs import create_job
+    from cron.scheduler import run_job
+
+    (hermes_env / "config.yaml").write_text(
+        "cron:\n  script_output_max_bytes: 96\n", encoding="utf-8"
+    )
+    script = hermes_env / "scripts" / "watchdog.py"
+    script.write_text(
+        "print('watchdog output')\nprint('x' * 128)\nprint('{\"wakeAgent\": false}')\n",
+        encoding="utf-8",
+    )
+    job = create_job(
+        prompt=None, schedule="every 5m", script=script.name, no_agent=True, deliver="local"
+    )
+
+    success, _, response, error = run_job(job)
+
+    assert not success
+    assert "script failed" in response
+    assert error == "Script execution failed: stdout exceeded 96 bytes and complete output is required."
+    assert "watchdog output" in response
+    assert "stdout truncated:" in response
+
+
 def test_run_job_no_agent_reloads_dotenv_before_script(hermes_env, monkeypatch):
     """Regression: a standalone cron tick process starts without home-channel
     vars in its environment, and the agent path's per-run dotenv reload never

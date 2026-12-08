@@ -1075,6 +1075,10 @@ cron:
 
 Or set the `HERMES_CRON_SCRIPT_TIMEOUT` environment variable. The resolution order is: env var → config.yaml → 3600s default.
 
+Cron scripts retain at most 256 KiB of data per stdout and stderr stream by default. Use `cron.script_output_max_bytes` to set a budget from 1 byte through 16 MiB per stream. A script-only run shows a head-and-tail preview and a truncation marker when it exceeds the budget. Monitor snapshots and agent pre-checks require complete stdout, so oversized stdout is reported as a script error.
+
+Set `cron.script_output_spool_max_bytes` to opt into a complete temporary log for overflowing streams, up to 1 GiB per stream. The default, `0`, leaves logging disabled. A log is kept only when capture completes within this separate limit. Its path is written to the local scheduler log. Temporary logs contain raw script output and may include sensitive data, so keep them local and remove them when they are no longer needed.
+
 Cron also bounds post-run session and agent-resource cleanup. This happens after the LLM turn returns, so it is separate from the inactivity timeout. The default is 10 seconds per cleanup operation. If a storage or client finalizer stops returning, the scheduler logs an error, releases the job's in-flight guard, and allows later runs to dispatch instead of skipping that job forever.
 
 ```yaml

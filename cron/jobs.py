@@ -3318,11 +3318,7 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
 
 # --- Run output ---
 
-# Per-run output files (`cron/output/<job>/<timestamp>.md`) are capped so a frequent job can't fill
-# the disk.
-# Unlike the quick-snapshot store (`hermes_cli.backup`, capped at 20) it had no retention, so a
-# frequently-scheduled job on a long-running deploy accumulated one file per run forever and could fill the
-# disk (#52383). Keep the most recent N files per job; a non-positive value disables pruning (opt-out).
+# Bound output retention per job (#52383). A non-positive cap disables pruning.
 _CRON_OUTPUT_DEFAULT_KEEP = 50
 
 
@@ -3353,16 +3349,20 @@ def _prune_job_output(job_output_dir: Path, keep: int) -> int:
     return deleted
 
 
-def save_job_output(job_id: str, output: str):
-    """Save job output to file."""
-    ensure_dirs()
+def save_job_output(job_id: str, output: str, *, guard_capacity: bool = False):
+    """Stage the report alongside its final path, then apply retention after publication."""
     job_output_dir = _job_output_dir(job_id)
+    output_file = job_output_dir / f"{_hermes_now().strftime('%Y-%m-%d_%H-%M-%S')}.md"
+    if guard_capacity:
+        byte_count = len(output.encode("utf-8")) + output.count("\n") * (len(os.linesep) - 1)
+        store_health.check_write_capacity(output_file.resolve().parent, "cron output",
+                                         required_bytes=byte_count)
+    ensure_dirs()
     _ensure_cron_dir(job_output_dir)
     _secure_dir(job_output_dir)
-    output_file = job_output_dir / f"{_hermes_now().strftime('%Y-%m-%d_%H-%M-%S')}.md"
-    atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
+    atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600,
+                      require_atomic=guard_capacity)
     _secure_file(output_file)
-    # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
     _prune_job_output(job_output_dir, _cron_output_keep())
     return output_file
 

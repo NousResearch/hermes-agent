@@ -8,8 +8,11 @@ late-bound (``_sched`` / module refs at the bottom) so monkeypatching the defini
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import contextvars
+import errno
+import locale
 import logging
 import os
 import shutil
@@ -17,21 +20,30 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from cron import store_health
 from cron.env_settings import cron_env_setting
-from cron.jobs import _ensure_cron_dir
+from cron.jobs import _ensure_cron_dir, _job_output_dir
+from cron.script_output import capture_script_output
 from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
+from hermes_constants import SCRATCH_DIR_MARKER_ENV, SCRATCH_TMP_ENV_VARS, mkdir_under_hermes_home
 
 if TYPE_CHECKING:
     from cron.cancellation import _CancelEventLike
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
+_STDOUT_OVERFLOW_PREFIX = "Script execution failed: stdout exceeded "
+_STORAGE_MARKERS = tuple(
+    (code, f"[Errno {code}]", os.strerror(code).casefold()) for code in store_health.CAPACITY_ERRNOS
+)
+_STORAGE_OVERLAP = max(max(len(number), len(message)) for _, number, message in _STORAGE_MARKERS) - 1
 
 
 def _positive_int(raw) -> Optional[int]:
@@ -291,22 +303,6 @@ def _terminate_cron_script_tree(proc: subprocess.Popen) -> None:
     fallback("Cron script tree-kill reported no signal for pid %s", pid)
 
 
-def _drain_script_pipes(proc: subprocess.Popen) -> None:
-    """Reap a terminated script without blocking forever: a surviving descendant can hold the pipe
-    write ends open, so bound the drain and abandon the pipes (output is not needed)."""
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.communicate(timeout=5.0)
-        return
-    with contextlib.suppress(OSError):
-        proc.kill()
-    for stream in (proc.stdout, proc.stderr):
-        with contextlib.suppress(OSError):
-            if stream is not None:
-                stream.close()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        proc.wait(timeout=5.0)
-
-
 def _windows_cron_bootstrap_argv(
     python_exe: str, env_overlay: dict[str, str], script_path: str) -> list[str]:
     """Bootstrap a cron script under the base interpreter with ``.pth`` support. Overlay mode puts
@@ -443,9 +439,56 @@ def _script_argv(
     return [python_exe, str(path)], env_overlay, None
 
 
+def _managed_script_temp(env: dict[str, str]) -> Optional[tempfile.TemporaryDirectory]:
+    scratch = env.get(SCRATCH_DIR_MARKER_ENV)
+    if not scratch or any(env.get(key) not in (None, "", scratch) for key in SCRATCH_TMP_ENV_VARS):
+        return None
+    scratch_path = Path(scratch)
+    store_health.check_write_capacity(scratch_path, "cron script scratch")
+    if not scratch_path.is_dir():
+        # Environment construction treats scratch creation as best-effort.
+        mkdir_under_hermes_home(scratch_path)
+    temporary = tempfile.TemporaryDirectory(dir=scratch, prefix="cron-script-", ignore_cleanup_errors=True)
+    env.update(dict.fromkeys(SCRATCH_TMP_ENV_VARS, temporary.name))
+    return temporary
+
+
+def _script_storage_error(stderr: str) -> Optional[int]:
+    folded = stderr.casefold()
+    for code, number, message in _STORAGE_MARKERS:
+        if number in stderr or message in folded:
+            return code
+    return None
+
+
+def _script_result(
+    captured, stdout: str, stderr: str, returncode: int, storage_error: int | None,
+    output_limit: int, *, require_complete_output: bool, include_truncated_preview: bool,
+) -> tuple[bool, str]:
+    stdout_capture, stderr_capture = captured
+
+    if returncode != 0:
+        code = storage_error if stderr_capture.truncated else _script_storage_error(stderr)
+        if code is not None:
+            raise store_health.CronStorageExhausted("cron script", code, os.strerror(code))
+        parts = [f"Script exited with code {returncode}"]
+        if stderr:
+            parts.append(f"stderr:\n{stderr}")
+        if stdout:
+            parts.append(f"stdout:\n{stdout}")
+        return False, "\n".join(parts)
+    if require_complete_output and stdout_capture.truncated:
+        error = f"{_STDOUT_OVERFLOW_PREFIX}{output_limit} bytes and complete output is required."
+        if include_truncated_preview:
+            error = f"{error}\n\n{stdout}"
+        return False, error
+    return True, stdout
+
+
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
+    *, require_complete_output: bool = False, include_truncated_preview: bool = False,
 ) -> tuple[bool, str]:
     """Execute a cron job's script and return ``(success, output)``; on failure *output* is the
     error message for the LLM to report. Env goes through ``build_subprocess_env`` (SECURITY.md
@@ -465,31 +508,41 @@ def _run_job_script(
     if path is None:
         return False, err or "invalid script path"
     script_timeout = _get_script_timeout()
+    temporary = None
     try:
+        cron_config = (_sched.load_config() or {}).get("cron") or {}
+        output_limit = cron_config.get("script_output_max_bytes", 256 * 1024)
+        spool_limit = cron_config.get("script_output_spool_max_bytes", 0)
+        if type(output_limit) is not int or not 1 <= output_limit <= 16 * 1024**2:
+            return False, "Script execution failed: invalid cron.script_output_max_bytes"
+        if type(spool_limit) is not int or not 0 <= spool_limit <= 1024**3:
+            return False, "Script execution failed: invalid cron.script_output_spool_max_bytes"
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
             return False, err or "invalid script command"
         from terminal_backends.local import build_subprocess_env
-        # Lossy decode only: keep the platform-default (locale) encoding — gating ``encoding=``
-        # to win32 was deliberate (#66566: unconditional UTF-8 leaked into POSIX) — but
-        # ``errors=`` must not stay 'strict': one stray non-UTF-8 byte in the script's stdout
-        # or stderr raises UnicodeDecodeError in communicate() and fails the whole run,
-        # discarding the output (#105582; the Windows branch decodes lossily per #45099).
+        encoding = "utf-8" if sys.flags.utf8_mode else locale.getencoding()
         popen_kwargs: dict[str, Any] = {
             # detached-spawn: ok — awaited; cancel and timeout tree-kill the group
             "start_new_session": True,
-            "errors": "replace",
         }
         if sys.platform == "win32":
+            encoding = "utf-8"
             popen_kwargs = {
                 "creationflags": windows_hide_flags()
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-                # Lossy UTF-8 decode — locale-mismatched bytes from the STT command must not raise in the
-                # reader threads on non-UTF-8 Windows (#45099).
-                # Lossy UTF-8 decode — locale-mismatched bytes from the TTS command must not raise in the
-                # reader threads on non-UTF-8 Windows (#45099).
-                "encoding": "utf-8",
-                "errors": "replace"}
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+        overlap = ""
+        storage_error = None
+
+        def observe_stderr(data: bytes) -> None:
+            nonlocal overlap, storage_error
+            # Catch storage errors in discarded text and across pipe reads.
+            if storage_error != errno.ENOSPC:
+                window = overlap + decoder.decode(data)
+                storage_error = _script_storage_error(window) or storage_error
+                overlap = window[-_STORAGE_OVERLAP:]
+
         # The process env is the LAUNCH profile's. For a job owned by a routed profile, drop that
         # profile's .env residue from the base first (no-op for the launch profile's own jobs), then
         # overlay the routed profile's own scope (which never enters os.environ under multiplex
@@ -498,41 +551,40 @@ def _run_job_script(
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
         env = build_subprocess_env(strip_launch_profile=True)
         env.update(env_overlay)
+        temporary = _managed_script_temp(env)
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
         # gateway sessions (#69396).
         proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
         deadline = time.monotonic() + script_timeout
-        while True:
-            # Tree-kill on cancel AND timeout: killpg misses setsid grandchildren (watchdogs,
-            # backgrounded shell jobs); kill_process_tree snapshots descendants BEFORE signalling.
-            if cancel_event is not None and cancel_event.is_set():
-                _terminate_cron_script_tree(proc)
-                _drain_script_pipes(proc)
+        cancelled = cancel_event.is_set if cancel_event is not None else lambda: False
+        try:
+            captured = capture_script_output(
+                proc, output_limit, spool_limit, deadline, cancelled, _terminate_cron_script_tree,
+                observe_stderr=observe_stderr,
+            )
+        except BaseException:
+            _terminate_cron_script_tree(proc)
+            raise
+        finally:
+            if proc.poll() is None:
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=1.0)
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+        if captured is None:
+            if cancelled():
                 from cron.cancellation import cancel_reason
                 return False, f"Script cancelled: {cancel_reason(cancel_event)}"
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _terminate_cron_script_tree(proc)
-                _drain_script_pipes(proc)
-                # Phase 4a (#85125): a script timeout must leave ZERO living descendants. killpg only
-                # reaches the script's own process group — a grandchild that called setsid (backgrounded
-                # shell jobs, watchdogs) escapes it and keeps running after the job reports failure (#71148
-                # / #59549). agent.deadline.kill_process_tree snapshots the descendant set via psutil BEFORE
-                # signalling, so own-session grandchildren are reached too — the unified deadline layer's
-                # tree-kill (#85147, d6a5cb9725).
-                return False, f"Script timed out after {script_timeout}s: {path}"
-            try:
-                stdout_raw, stderr_raw = proc.communicate(timeout=min(0.1, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
+            return False, f"Script timed out after {script_timeout}s: {path}"
 
-        stdout = (stdout_raw or "").strip()
-        stderr = (stderr_raw or "").strip()
+        stdout_capture, stderr_capture = captured
+        stdout = stdout_capture.text(encoding).strip()
+        stderr = stderr_capture.text(encoding).strip()
 
         # Redact secrets before ANY return path.
         try:
@@ -543,16 +595,20 @@ def _run_job_script(
             logger.warning("Failed to redact sensitive text from output: %s", e)
             stdout = stderr = "[REDACTED - redaction failed]"
 
-        if proc.returncode != 0:
-            parts = [f"Script exited with code {proc.returncode}"]
-            if stderr:
-                parts.append(f"stderr:\n{stderr}")
-            if stdout:
-                parts.append(f"stdout:\n{stdout}")
-            return False, "\n".join(parts)
-        return True, stdout
+        return _script_result(
+            captured, stdout, stderr, proc.returncode, storage_error, output_limit,
+            require_complete_output=require_complete_output,
+            include_truncated_preview=include_truncated_preview,
+        )
+    except store_health.CronStorageExhausted:
+        raise
     except Exception as exc:
+        if isinstance(exc, OSError) and exc.errno in store_health.CAPACITY_ERRNOS:
+            raise store_health.CronStorageExhausted("cron script", exc.errno, exc.strerror) from exc
         return False, f"Script execution failed: {exc}"
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
@@ -576,9 +632,14 @@ def _run_job_script_with_claim_heartbeat(
     the stale-claim TTL; without a heartbeat another scheduler would re-dispatch the one-shot.
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
+    if job_id := job.get("id"):
+        store_health.check_write_capacity(_job_output_dir(job_id), "cron output")
+
     def run() -> tuple[bool, str]:
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
-                               interpreter=job.get("interpreter"))
+                               interpreter=job.get("interpreter"),
+                               require_complete_output=True,
+                               include_truncated_preview=bool(job.get("no_agent")))
 
     schedule = job.get("schedule")
     claim = job.get("run_claim")

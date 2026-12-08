@@ -383,6 +383,7 @@ const sidebars: SidebarsConfig = {
                     'user-guide/skills/optional/creative/creative-social-media-content-calendar',
                     'user-guide/skills/optional/creative/creative-system-atlas',
                     'user-guide/skills/optional/creative/creative-tldraw-offline',
+                    'user-guide/skills/optional/creative/creative-ui-ux-pro-max',
                     'user-guide/skills/optional/creative/creative-unreal-mcp',
                   ],
                 },

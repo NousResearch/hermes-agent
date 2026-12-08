@@ -79,6 +79,7 @@ import {
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
+import { $sessionWindows } from '@/store/session-windows'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -626,6 +627,25 @@ describe('Portal sidebar', () => {
       ).toBeNull()
     } finally {
       $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
+    }
+  })
+
+  it('keeps Load more on another machine whose read of the raised page failed', async () => {
+    const chat = (n: number) =>
+      makeSessionInfo({ id: `lan-${n}`, connection_id: 'lan', profile: 'default', title: `lan chat ${n}` })
+    $sessions.set([chat(1), chat(2), chat(3)])
+    // Load more raised the page to 6; lan's read failed, so its rows are still the 3-row page.
+    $sessionsLimit.set(6)
+    $sessionWindows.set({ lan: 3 })
+
+    try {
+      mount()
+      const lan = await screen.findByRole('group', { name: /· lan$/ })
+
+      expect(await within(lan).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    } finally {
+      $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
+      $sessionWindows.set({})
     }
   })
 

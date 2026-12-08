@@ -146,6 +146,8 @@ At `awareness.digest_at` (default 08:00) the Awareness digest job writes one mes
 auxiliary-model call: **Needs you** (items the daily cap held back), **Can wait**, and **Could not
 check** (broken watchers, and items triage could not sort), plus suggested jobs. If the auxiliary
 model fails, the same facts are listed without it. Nothing to report means no message.
+Changing `digest_at` moves the existing digest job on the next awareness tick (within 5 minutes);
+it never adds a second one.
 
 ## Configuration
 

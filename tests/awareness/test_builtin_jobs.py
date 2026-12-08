@@ -91,3 +91,25 @@ def test_a_builtin_run_stops_on_timeout_or_cancel_and_commits_nothing_after(monk
     assert not any(t.name == "builtin-slow" and t.is_alive() for t in threading.enumerate())
     assert len(details) == 4  # the abandoned run stopped at its next read
     assert list_changes(None) == [] and read_cursor("gmail") == "0"  # and committed nothing
+
+
+def test_changing_digest_at_reschedules_the_one_digest_job(monkeypatch):
+    from awareness import pipeline
+    from cron.jobs import list_jobs
+    from hermes_cli.config import read_raw_config, save_config
+
+    monkeypatch.setattr(pipeline, "run_awareness_tick", lambda **_: "")
+    pipeline.ensure_pipeline_jobs()
+    digest = [j for j in list_jobs(include_disabled=True) if j["name"] == "Awareness digest"]
+    assert [j["schedule"]["expr"] for j in digest] == ["0 8 * * *"]
+
+    cfg = read_raw_config()
+    cfg["awareness"] = {"digest_at": "09:30"}
+    save_config(cfg)
+    pipeline.run_tick_job(pipeline._job(pipeline.TICK_RUNNER), "")
+    pipeline.ensure_pipeline_jobs()  # watching another account later must not add a second digest
+
+    moved = [j for j in list_jobs(include_disabled=True) if j["name"] == "Awareness digest"]
+    assert [(j["id"], j["schedule"]["expr"]) for j in moved] == [(digest[0]["id"], "30 9 * * *")]
+    assert "T09:30:00" in moved[0]["next_run_at"]
+

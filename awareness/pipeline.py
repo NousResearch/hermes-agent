@@ -269,7 +269,23 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
 
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
+    sync_digest_schedule()
     return True, run_awareness_tick()
+
+
+def sync_digest_schedule() -> Optional[dict]:
+    """Move the digest job to ``awareness.digest_at`` when the setting changed: the same job is
+    rescheduled (keeping its pause state and history), never a second one created. Returns the
+    updated job, or None when nothing changed."""
+    from awareness.settings import awareness_settings
+    from cron.jobs import update_job
+
+    job = _job(DIGEST_RUNNER)
+    wanted = awareness_settings().digest_schedule()
+    if job is None or (job.get("schedule") or {}).get("expr") == wanted:
+        return None
+    logger.info("awareness: digest moves to %s", wanted)
+    return update_job(job["id"], {"schedule": wanted})
 
 
 def run_digest_job(job: dict, _argument: str) -> tuple[bool, str]:

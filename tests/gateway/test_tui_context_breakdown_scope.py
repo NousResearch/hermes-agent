@@ -225,7 +225,7 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
     import httpx
     import requests
     from agent.context_pin import is_fallback_context_length
-    from agent.model_metadata import get_model_context_length, save_context_length
+    from agent.model_metadata import _config_override_context_length, get_model_context_length, save_context_length
     from gateway.session_mutation_compress import _configured_context_length
     from gateway.session_tui_reads import _idle_lookup, _idle_route
     from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
@@ -282,6 +282,8 @@ def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monke
                                         config_context_length=_configured_context_length(
                                             config, model, provider, base_url, custom))
         expected = 0 if is_fallback_context_length(full, model=model, base_url=base_url) else full
+        if base_url == loop and _config_override_context_length(model, base_url, provider, custom) is None:
+            expected = 0  # the endpoint's own /models decides; offline the built-in name match is a guess
         case = (model, provider, extra, full, cold)
         assert cold == expected, case
         assert _idle_lookup(config, model) == expected, case
@@ -346,3 +348,50 @@ def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_re
     assert _idle_gauge(payload, 100_000)['context_used'] == 40_000
     stale = {**payload, 'context_used': 0, 'context_source': 'provider_usage'}  # no anchor prices it
     assert _idle_gauge({**stale, 'context_source': None}, 100_000)['context_used'] == 3_200
+
+
+def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in_one(tmp_path, monkeypatch):
+    """A custom endpoint whose ``/models`` advertises 500k for a model id the built-in table lists at 1.05M:
+    the turn gets 500k, so a reopened idle chat draws against that window (saved beside the session's last
+    reading), never the built-in one, and with no saved window it shows the token count alone. Offline."""
+    import httpx
+    import requests
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    assert model_metadata.DEFAULT_CONTEXT_LENGTHS[model] == 1_050_000
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    catalog = {model: {'context_length': 500_000}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: catalog)
+    compressor = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 500_000  # the window an active session's meter draws against
+
+    attempts = []
+
+    def unreachable(*args, **kwargs):
+        attempts.append(args[:2])
+        raise requests.ConnectionError('an idle read is offline')
+    monkeypatch.setattr(requests.Session, 'request', unreachable)
+    monkeypatch.setattr(httpx.Client, 'send', unreachable)
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: attempts.append(a) or catalog)
+    # No window saved for the route: the built-in 1.05M is a guess for this endpoint.
+    assert _idle_lookup(config, model) == 0
+
+    # The session's last provider reading saves the window its agent ran with beside the route.
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    persist_usage_anchor(agent, anchor)
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]})
+    assert _idle_lookup(config, model, row) == 500_000
+    # Another model on that row's route never borrows its window.
+    assert _idle_lookup({'model': {**config['model'], 'default': 'gpt-6-luna'}}, 'gpt-6-luna', row) == 0
+    assert attempts == []

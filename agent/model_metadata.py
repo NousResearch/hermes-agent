@@ -2032,11 +2032,8 @@ def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: 
         _save_unless_skipped(model, base_url, ctx, provider)
         return ctx
     # 3. Probe-down fallback after endpoint-specific detection failed
-    logger.info(
-        "Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
-        "Set model.context_length in config.yaml to override.",
-        model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
-    )
+    logger.info("Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
+                "Set model.context_length in config.yaml to override.", model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}")
     return _catalog_or_fallback(model, base_url)
 
 
@@ -2045,6 +2042,8 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
     its model name still matches DEFAULT_CONTEXT_LENGTHS), else the warned 256K default."""
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:
+        if model_metadata_http.is_offline():  # the endpoint's own /models decides; offline a name match is a guess
+            mark_context_defaulted()
         (logger.debug if model_metadata_http.is_offline() else logger.info)(
             "Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
         return hit[1]

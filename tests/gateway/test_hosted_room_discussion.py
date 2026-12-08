@@ -132,6 +132,29 @@ def _next_task(room: dict, db: Persistence) -> discussion.DiscussionTaskPlan:
     return decision.task
 
 
+@pytest.mark.parametrize(("text", "expected_ids", "everyone"), [
+    ("@code review this", ["member-build"], False),
+    ("@all hands now", [], True),
+    ("@everyone please check", [], True),
+    ("@code가 확인", ["member-build"], False),
+    ("prefix@code review this", ["member-build"], False),
+    ("@Koder check", ["member-review"], False),
+    ("@code: check", [], False),
+])
+def test_title_mentions_preserve_main_handle_and_broadcast_matches(text, expected_ids, everyone):
+    roster = discussion.validate_roster([
+        {**MEMBERS[0], "display_name": "All Hands"},
+        {**MEMBERS[1], "handle": "code", "display_name": "Code"},
+        {**MEMBERS[2], "handle": "koder", "display_name": "Code Review"},
+        {"member_id": "member-ops", "profile": "ops", "handle": "ops", "display_name": "Everyone Please"},
+    ], local_profiles=LOCAL_PROFILES)
+    # Handles and broadcasts route as main reads them, so the message is logged as main writes it.
+    assert discussion.mention_fields(text, roster) == {}
+    expected = [member.member_id for member in roster] if everyone else expected_ids
+    assert [member.member_id for member in discussion.addressed_members(
+        {"text": text}, roster, default_all=False)] == expected
+
+
 def _settle_next(
     room: dict,
     db: Persistence,

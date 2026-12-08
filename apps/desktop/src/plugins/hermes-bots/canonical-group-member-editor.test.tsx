@@ -86,3 +86,30 @@ it('keeps a picked Bot that drops out of the roster and blocks Save until it ret
   const update = request.mock.calls.find(call => call[1] === 'groups.members.update')
   expect(update?.[2].members.map((member: { member_id: string }) => member.member_id)).toEqual(['default', 'alpha', 'beta'])
 })
+
+it('retries the same saved-seat descriptors after the Bot title changes', async () => {
+  const savedRoom = { ...room, members: room.members.map(member =>
+    member.profile === 'alpha' ? { ...member, display_name: 'Stored Alpha' } : member) }
+  const onClose = vi.fn()
+  const update = vi.fn().mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValue({})
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.capabilities') {return { seatable_profiles: ['default', 'alpha', 'beta'] }}
+    if (method === 'groups.members.update') {return update(params)}
+    throw new Error(`Unexpected RPC: ${method}`)
+  })
+  const roster = ['default', 'alpha', 'beta'].map(name => ({ name, connectionId: 'local' }))
+  $lastRoster.set(roster)
+  render(<CanonicalGroupMemberEditor binding={binding} onClose={onClose} onSaved={async () => undefined} room={savedRoom} />)
+  fireEvent.click(await screen.findByRole('checkbox', { name: /@beta/ }))
+  const save = screen.getByRole('button', { name: 'Save members' })
+  act(() => $lastRoster.set(roster.map(bot => bot.name === 'alpha' ? { ...bot, title: 'New Alpha' } : bot)))
+  expect(screen.getByRole('checkbox', { name: /New Alpha/ })).toBeTruthy()
+
+  await act(async () => { fireEvent.click(save) })
+  expect(update.mock.calls[0][0].members.slice(0, 2)).toEqual(savedRoom.members)
+  act(() => $lastRoster.set(roster.map(bot => bot.name === 'alpha' ? { ...bot, title: 'Newest Alpha' } : bot)))
+  await act(async () => { fireEvent.click(save) })
+  expect(update.mock.calls).toHaveLength(2)
+  expect(update.mock.calls[1][0]).toEqual(update.mock.calls[0][0])
+  expect(onClose).toHaveBeenCalledOnce()
+})

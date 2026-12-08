@@ -19,7 +19,7 @@ from gateway import hosted_room_driver as driver
 from gateway import hosted_room_links
 from gateway import hosted_rooms
 from gateway import hosted_room_router as router
-from gateway.hosted_room_context import ROUTING_MODES, room_context
+from gateway.hosted_room_context import ROUTING_MODES, live_roster_members, room_context
 from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, PROTOCOL_VERSION, room_grant_hard_expiry,
@@ -309,7 +309,21 @@ class HostedRoomService:
             if str(room["authority_gateway_id"]) == local_gateway_id)
 
     def _room(self, room_id: str) -> dict[str, Any]:
+        """The stored room: planning and reconstruction replay against this roster, never live display names."""
         return hosted_rooms.room_state(self.store, placement=self.placement, room_id=room_id)
+
+    def _live_members(self, room: Mapping[str, Any]) -> tuple[discussion.DiscussionMember, ...]:
+        """The roster with each local Bot's current title, which a new message's mentions are read against."""
+        return live_roster_members(room, self.profile_homes())
+
+    def _user_mentions(self, room_id: str, event_id: str, text: str) -> dict[str, Any]:
+        room = self._room(room_id)
+        previous = self.store.hosted_rooms.event_by_id(
+            placement=self.placement, room_id=str(room["room_id"]), event_id=event_id)
+        if previous is not None and previous["kind"] == "message.user":
+            # A retried Send repeats the committed event, mentions included, even after a rename.
+            return {key: value for key, value in previous["payload"].items() if key in discussion.RECORDED_MENTION_FIELDS}
+        return discussion.mention_fields(text, self._live_members(room))
 
     def _owned_authority(self, room_id: str) -> tuple[str, int]:
         """(gateway_id, epoch) of a room this gateway owns; conflict error otherwise."""
@@ -747,7 +761,7 @@ class HostedRoomService:
             publication = discussion.plan_publication(
                 room, task_events, plan, status=status, result=task.get("result"),
                 execution_generation=execution_generation if status == "deferred" else None,
-                local_profiles=local_profiles)
+                local_profiles=local_profiles, mention_members=self._live_members(room))
             for event in publication.events:
                 appended = hosted_rooms.append_event(
                     self.store, placement=self.placement, **event.append_kwargs(room_id),
@@ -1013,6 +1027,7 @@ class HostedRoomService:
         try:
             normalized = discussion.validate_user_payload(payload)
             gateway_id, epoch = self._owned_authority(room_id)
+            normalized.update(self._user_mentions(room_id, event_id, normalized["text"]))
             event = append_user_event(
                 self, room_id=room_id, event_id=event_id, payload=normalized,
                 gateway_id=gateway_id, epoch=epoch)

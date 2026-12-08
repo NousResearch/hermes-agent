@@ -60,6 +60,43 @@ def _create_room():
     )["room"]
 
 
+def test_group_responses_keep_the_stored_roster_even_when_bot_titles_differ(home):
+    from gateway.hosted_rooms import room_state
+
+    def call(method, **params):
+        return _result(srv._methods[method](1, params))
+
+    def names(room):
+        return {member["member_id"]: member.get("display_name") for member in room["members"]}
+
+    (home / "profiles" / "ops" / "profile.yaml").write_text("display_name: Live Ops\n")
+    (home / "profile.yaml").write_text("display_name: Live Default\n")
+    room_id = "room-live-view"
+    members = [{"member_id": "default", "profile": "default", "handle": "hermes"},
+               {"member_id": "ops", "profile": "ops", "handle": "ops", "display_name": "Stored Ops"}]
+    create = dict(room_id=room_id, name="Original", members=members)
+    created = call("groups.create", **create)["room"]
+    expected = {"default": None, "ops": "Stored Ops"}
+    assert names(created) == expected
+    retry = call("groups.create", **create)["room"]
+    assert retry["idempotent"] and names(retry) == expected
+    renamed = call("groups.rename", room_id=room_id, event_id="rename", name="Renamed")["room"]
+    assert names(renamed) == expected
+    (home / "profiles" / "ops" / "profile.yaml").write_text("display_name: Renamed Ops\n")
+    edit = dict(room_id=room_id, event_id="reorder", expected_revision=renamed["revision"],
+                members=created["members"][::-1])
+    edited = call("groups.members.update", **edit)["room"]
+    assert names(edited) == expected and edited["revision"] > renamed["revision"]
+
+    (home / "profiles" / "ops" / "profile.yaml").write_text("display_name: Newest Ops\n")
+    retried = call("groups.members.update", **edit)["room"]
+    assert retried["idempotent"] and retried["members"] == edited["members"]
+
+    service = methods_groups.get_hosted_room_service()
+    assert names(room_state(service.store, placement="shared", room_id=room_id)) == expected
+    methods_groups.stop_hosted_room_service(timeout=1.0)
+    assert names(call("groups.state", room_id=room_id)["room"]) == expected
+    assert names(call("groups.list")["rooms"][0]) == expected
 
 
 def test_capabilities_and_invitation_advertise_scoped_roomlink(home, monkeypatch):

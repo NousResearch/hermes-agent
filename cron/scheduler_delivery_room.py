@@ -121,11 +121,17 @@ def deliver_to_room(job: dict, content: str, address: str, *, for_failure: bool 
         job_id = str(job.get("id") or "job")
         # The durable execution id makes a re-delivered run idempotent; direct helper calls get a fresh key.
         run_key = str(job.get("execution_id") or job.setdefault("_room_run_key", uuid.uuid4().hex))
+        homes = None
+        if not for_failure and store[1] == "profile":
+            # That profile's gateway serves the room's Bots from its hosted_rooms.profiles homes.
+            from gateway.session_hosted_members import configured_member_homes
+            homes = configured_member_homes(store[0])
         with _handle(store) as handle:
             event = post_scheduled_message(
                 handle, placement=store[1], room_id=room_id, job_id=job_id,
                 job_name=_redact_cron_payload(str(job.get("name") or job_id), "job name"),
-                run_key=run_key, text=_redact_cron_payload(content, "room payload"), notice=for_failure)
+                run_key=run_key, text=_redact_cron_payload(content, "room payload"), notice=for_failure,
+                profile_homes=homes)
         logger.info("Job '%s': %s Group Chat %s (seq %s)", job_id,
                     "already posted this run to" if event.get("idempotent") else "posted to", room_id, event.get("seq"))
         return None

@@ -749,6 +749,27 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
             srv.connect(srv.provider(flow=flow))
             assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
 
+    # A server without PRM whose own metadata names an issuer on another host is a device-flow shape too
+    # (that path checks no issuer): the configured client signs in there, again after an upgrade, and
+    # refreshes (@BearHuddleston).
+    for state in ("bound", "before_the_fix_then_login"):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=f"refresh_device_no_prm_issuer_elsewhere_{state}")
+        srv.refresh_tokens, srv.current, srv.metadata_issuer = True, None, "https://auth.other.example"
+        srv.device_login()
+        if state != "bound":
+            srv.forget_binding_as_before_the_fix()
+            srv.device_login()
+        srv.expire_tokens()
+        srv.connect(srv.provider(flow="device"))
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (origin, "configured", True)), state
+        assert HermesTokenStorage(srv.name).configured_client_issuer("configured") == "https://auth.other.example", state
+
+    # That issuer is what the client is bound to: when the origin's metadata later names yet another host,
+    # a device login there registers a client of its own and the configured secret stays home.
+    srv.metadata_issuer = "https://auth.third.example"
+    srv.device_login()
+    assert srv.token_posts[-1] == (origin, "dcr-mcp.example.com", False)  # the mock serves every token endpoint on the origin
+
 
 def _without_redirect_iss(provider):
     """Entra's (and the origin-issued shape's) redirect carries no ``iss``: the sign-in then relies on the

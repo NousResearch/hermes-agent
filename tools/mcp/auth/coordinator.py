@@ -997,9 +997,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return origin if meta is None or issuers_match(str(meta.issuer), origin) else None
 
     def _hermes_discovered_issuer(self) -> str:
-        """The SDK's comparison string for the discovery this process just ran (the device flow runs its
-        own every time, so no cached metadata is involved): the PRM-advertised server, else the origin."""
-        return str(self.context.auth_server_url) if self.context.auth_server_url else super()._expected_issuer()
+        """The server the discovery this process just ran found (the device flow runs its own every time,
+        so no cached metadata is involved): the PRM-advertised server, else the origin. Without PRM the
+        device flow accepts metadata whose issuer lives on another host, and a refresh is checked against
+        that issuer (``configured_secret_belongs_at``), so that issuer is the server (@BearHuddleston).
+        Same-host shapes (a path issuer, the root slash) stay the origin, the string the SDK compares."""
+        if self.context.auth_server_url:
+            return str(self.context.auth_server_url)
+        origin, meta = super()._expected_issuer(), self.context.oauth_metadata
+        if meta is not None and urlsplit(str(meta.issuer))[:2] != urlsplit(origin)[:2]:
+            return str(meta.issuer)
+        return origin
 
     async def _handle_refresh_response(self, response) -> bool:
         """Accept any 2xx refresh response; never log the body.

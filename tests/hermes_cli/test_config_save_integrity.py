@@ -229,3 +229,92 @@ def test_authored_nulls_survive_config_writes(tmp_path, monkeypatch, operation):
         assert raw["_config_version"] == DEFAULT_CONFIG["_config_version"]
     else:
         assert raw["display"]["skin"] == "mono"
+
+
+def _load_while_blank(path, reader):
+    original = path.read_bytes()
+    path.write_bytes(b"")
+    try:
+        return reader()
+    finally:
+        path.write_bytes(original)
+
+
+def test_blank_load_collapse_refused_in_store_basic_auth_and_retry_succeeds(tmp_path, monkeypatch):
+    """Regression for #166276: a blank file at load_config() time must not replace a populated
+    config.yaml with defaults + the caller's edit once the file is back at save_config() time."""
+    from hermes_cli import dashboard_password
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    original = "".join(f"section_{i}:\n  opt_{i}: value_{i}\n" for i in range(32)) + "_config_version: 56\n"
+    _fresh_process(tmp_path, original)
+
+    real_load, armed = config_mod.load_config, [True]
+
+    def load_once_from_blank():
+        if not armed[0]:
+            return real_load()
+        armed[0] = False
+        return _load_while_blank(path, real_load)
+
+    monkeypatch.setattr(config_mod, "load_config", load_once_from_blank)
+    with pytest.raises(dashboard_password.DashboardPasswordError, match="not saved"):
+        dashboard_password.store_basic_auth("admin", "correct horse battery staple")
+    assert path.read_text(encoding="utf-8") == original
+
+    dashboard_password.store_basic_auth("admin", "correct horse battery staple")
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert all(f"section_{i}" in saved for i in range(32))
+    assert saved["dashboard"]["basic_auth"]["username"] == "admin"
+
+
+@pytest.mark.parametrize("mode", ["load_config", "read_raw_config", "read_user_config_raw_replace"])
+def test_blank_read_refuses_resetting_standard_sections_to_defaults(home, mode):
+    """Even when every on-disk key is a DEFAULT_CONFIG section (no key-count drop), a save from
+    a blank read must not reset user values such as approvals.deny back to schema defaults."""
+    from hermes_cli.config_backend import ConfigWriteError
+
+    path = home / "config.yaml"
+    _fresh_process(home, _CONFIG)
+    reader = {"load_config": load_config, "read_raw_config": read_raw_config,
+              "read_user_config_raw_replace": config_mod.read_user_config_raw}[mode]
+    cfg = _load_while_blank(path, reader)
+    cfg.setdefault("dashboard", {})["public_url"] = "https://dash.example"
+
+    with pytest.raises(ConfigWriteError, match="not saved"):
+        if mode == "read_user_config_raw_replace":
+            config_mod.atomic_config_replace(path, cfg)
+        else:
+            save_config(cfg)
+    assert path.read_text(encoding="utf-8") == _CONFIG
+
+
+def test_empty_read_guard_allows_first_run_multi_save_and_intentional_shrinks(tmp_path, monkeypatch):
+    """First-run saves (including repeated saves of the same dict, as in setup), intentional
+    section deletions from a populated load, and explicit resets to DEFAULT_CONFIG still succeed."""
+    import copy
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    config_mod._LOAD_CONFIG_CACHE.clear()
+    config_mod._RAW_CONFIG_CACHE.clear()
+
+    cfg = load_config()
+    cfg["display"]["skin"] = "ares"
+    save_config(cfg)
+    cfg["display"]["skin"] = "mono"
+    save_config(cfg)
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["display"]["skin"] == "mono"
+
+    _fresh_process(tmp_path, "".join(f"section_{i}:\n  k: {i}\n" for i in range(20)))
+    populated = load_config()
+    for i in range(18):
+        populated.pop(f"section_{i}", None)
+    save_config(populated)
+    assert sorted(k for k in yaml.safe_load(path.read_text(encoding="utf-8")) if k.startswith("section_")) == [
+        "section_18", "section_19",
+    ]
+
+    save_config(copy.deepcopy(DEFAULT_CONFIG))
+    assert not [k for k in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if k.startswith("section_")]

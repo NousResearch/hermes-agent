@@ -35,6 +35,7 @@ LOG = logging.getLogger(__name__)
 # binds its port is worse than one that binds against the previous generation. Losers skip — the
 # same rule boot_bootstrap._RecordLock states for home maintenance.
 INSTALL_LOCK_TIMEOUT_SECONDS = 10.0
+INCOMPLETE_GENERATION_MARKER = ".build-incomplete"
 
 # Generation directories this process holds a lease on, with how many leases each. A long-lived
 # service reads it to learn whether it pins a generation the install has since replaced.
@@ -218,7 +219,9 @@ def collect_generations(
 
     Generations skipped because a live lease still pins them are appended to
     ``leased_generations`` when given, so a caller like ``pm gc`` can report them
-    instead of printing a bare zero that reads as "nothing to reclaim"."""
+    instead of printing a bare zero that reads as "nothing to reclaim".
+    An interrupted build is eligible immediately once the install lock is free.
+    """
     from pm.environments import selected_venv
     removed = []
     root = install_state_dir(project)
@@ -243,7 +246,8 @@ def collect_generations(
             if leases_held(generation):
                 if leased_generations is not None:
                     leased_generations.append(generation)
-            elif time.time() - marker.stat().st_mtime >= min_age_seconds:
+            elif ((generation / INCOMPLETE_GENERATION_MARKER).is_file()
+                  or time.time() - marker.stat().st_mtime >= min_age_seconds):
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)

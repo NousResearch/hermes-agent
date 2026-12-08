@@ -134,7 +134,7 @@ def test_multiplex_housekeeping_uses_primary_routes_for_credentialless_satellite
     def fake_scope(_home):
         yield
 
-    def fake_shared(adapters):
+    def fake_shared(adapters, **_kwargs):
         calls.append(("routed", adapters))
         return routed
 

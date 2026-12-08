@@ -315,6 +315,16 @@ def _platform_key(platform) -> str:
     return str(getattr(platform, "value", platform)).lower()
 
 
+def _snapshot(items) -> tuple:
+    """Thread-safe snapshot of a live dict/set the gateway loop mutates concurrently."""
+    for _ in range(3):
+        try:
+            return tuple(items)
+        except RuntimeError:
+            continue
+    return tuple(items)
+
+
 class SharedRouteAdapters:
     """Read-only adapter map for a credentialless satellite profile. ``get(platform, target)``
     resolves the PRIMARY adapter iff the inbound route matcher (``ProfileRoute.matches``) accepts
@@ -328,34 +338,56 @@ class SharedRouteAdapters:
     A profile with a bot of its own on another platform passes it as ``own_adapters``/``owned``: a
     platform it owns is served by its own adapter alone (a dropped bot is a miss, never the primary's),
     every other platform rides the routed primary as above — the per-platform credential boundary of
-    ``GatewayRunner._is_shared_bot_satellite(profile, platform)``.
+    ``GatewayRunner._is_shared_bot_satellite(profile, platform)``. Live references (or zero-arg
+    callables returning them) are kept rather than snapshotted so in-flight jobs see reconnects and
+    credential hot-adds before delivery.
 
     See #101113.
     """
 
     def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES,
                  own_adapters=None, owned=None) -> None:
-        self._own = {p: a for p, a in (own_adapters or {}).items() if _platform_key(p) != "local"}
+        self._own = own_adapters
         self._owned = (
-            {_platform_key(p) for p in (owned or ()) if _platform_key(p) != "local"}
-            | {_platform_key(p) for p in self._own}
+            owned
+            if (owned is None or callable(owned) or isinstance(owned, (set, frozenset, list, tuple, dict)))
+            else tuple(owned)
         )
-        self._primary = dict(primary_adapters or {})
+        self._primary = primary_adapters if primary_adapters is not None else {}
         self._routes = list(routes or [])
         if dispatch_routes is _READ_DISPATCH_ROUTES:
             dispatch_routes = _primary_route_tables_for_current_home()[1]
         self._dispatch_routes = None if dispatch_routes is None else list(dispatch_routes)
+
+    def _live_own(self):
+        own = self._own() if callable(self._own) else self._own
+        return own if own is not None else {}
+
+    def _live_owned(self):
+        owned = self._owned() if callable(self._owned) else self._owned
+        return owned if owned is not None else ()
 
     def __bool__(self) -> bool:
         return bool(self._primary) and bool(self._routes)
 
     def owns(self, platform) -> bool:
         """Whether the profile has a bot of its own on *platform* (connected or not)."""
-        return _platform_key(platform) in self._owned
+        platform_key = _platform_key(platform)
+        if platform_key == "local":
+            return False
+        own = self._live_own()
+        if own and (platform in own or any(_platform_key(p) == platform_key for p in _snapshot(own))):
+            return True
+        owned = self._live_owned()
+        return bool(owned) and (
+            platform in owned or any(_platform_key(p) == platform_key for p in _snapshot(owned))
+        )
 
     def get(self, platform, target=None, default=None):
+        if _platform_key(platform) == "local":
+            return default
         if self.owns(platform):
-            return self._own.get(platform, default)
+            return self._live_own().get(platform, default)
         adapter = self._primary.get(platform)
         return adapter if adapter is not None and self.serves(platform, target) else default
 
@@ -419,18 +451,23 @@ def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, 
                                own_adapters=own_adapters, owned=owned)
 
 
+def _resolve_own_adapters(own_adapters):
+    if callable(own_adapters):
+        resolved = own_adapters()
+        return {} if resolved is None else resolved
+    return own_adapters
+
+
 def cron_delivery_adapters(own_adapters, owned, primary_adapters):
     """The adapter map a secondary profile's cron output leaves through (the tick and the restart-safe
     drain). A credentialless satellite rides the routed primary; a profile with a bot of its own keeps
     it for that platform and still rides the routed primary on the platforms it has no bot on. With no
     route mapping here (or no primary), only its own adapters."""
     if not primary_adapters:
-        return own_adapters
-    if has_credential_platform(own_adapters, owned):
-        shared = shared_route_adapters_for_current_home(primary_adapters, own_adapters=own_adapters, owned=owned)
-    else:
-        shared = shared_route_adapters_for_current_home(primary_adapters)
-    return shared if shared else own_adapters
+        return _resolve_own_adapters(own_adapters)
+    shared = shared_route_adapters_for_current_home(
+        primary_adapters, own_adapters=own_adapters, owned=owned)
+    return shared if shared else _resolve_own_adapters(own_adapters)
 
 
 def has_credential_platform(adapters, owned=None) -> bool:

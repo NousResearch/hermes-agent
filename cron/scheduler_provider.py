@@ -325,8 +325,16 @@ def profile_delivery_adapters(
 
     if profile_name is None or profile_name == default_profile:
         return adapters
-    own = (profile_adapters or {}).get(profile_name) or {}
-    owned = (profile_bot_platforms or {}).get(profile_name)
+    if profile_adapters is None:
+        own: Any = {}
+    else:
+        def own() -> Any:
+            return profile_adapters.get(profile_name)
+    if profile_bot_platforms is None:
+        owned: Any = None
+    else:
+        def owned() -> Any:
+            return profile_bot_platforms.get(profile_name)
     return cron_delivery_adapters(own, owned, adapters)
 
 

@@ -2368,8 +2368,12 @@ def _anthropic_connection_error_types() -> tuple:
 
 
 def _is_sse_connection_error(exc: BaseException) -> bool:
-    from openai import APIError as _APIError
-    if not isinstance(exc, _APIError) or getattr(exc, "status_code", None):
+    # An OpenAI error instance implies the SDK is already imported; never import
+    # (or lazy-install) it from inside an error handler.
+    openai = sys.modules.get("openai")
+    if openai is None:
+        return False
+    if not isinstance(exc, openai.APIError) or getattr(exc, "status_code", None):
         return False
     err_lower = str(exc).lower()
     return any(phrase in err_lower for phrase in _SSE_CONN_PHRASES)

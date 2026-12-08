@@ -50,6 +50,7 @@ def arm_post_teardown_exit(code: int, *, grace_s: Optional[float] = None,
                            "(non-daemon threads: %s) — forcing exit %s", grace, lingering or "none", code)
         (hard_exit or _graceful_exit)(code)
 
+    # health: allow HX012 -- process-wide hard-exit backstop intentionally independent of caller profile context
     threading.Thread(target=_fire, daemon=True, name="gateway-post-teardown-exit").start()
     for sig in (signal.SIGTERM, signal.SIGINT):
         if loop is None:

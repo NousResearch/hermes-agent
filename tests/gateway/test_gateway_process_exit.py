@@ -121,6 +121,7 @@ def test_main_exits_when_a_worker_outlives_teardown(monkeypatch):
     assert codes[0] == 0
 
 
+@pytest.mark.platforms("posix")
 def test_sigterm_after_teardown_forces_the_exit_now():
     """A SIGTERM landing after teardown used to only re-run the finished stop: it must exit now."""
     from gateway.run_exit_backstop import exit_after_teardown
@@ -136,3 +137,19 @@ def test_sigterm_after_teardown_forces_the_exit_now():
     asyncio.run(exit_after_teardown(_lingering_lifecycle(release), grace_s=3600,
                                     hard_exit=lambda code: (codes.append(code), release.set())))
     assert codes == [0]
+
+
+def test_normal_shutdown_does_not_fire_backstop_after_loop_closes():
+    """Once asyncio.run closes the loop cleanly, the armed timer must exit without calling hard_exit."""
+    from gateway.run_exit_backstop import exit_after_teardown
+
+    fired = []
+    async def fast_start():
+        return True
+
+    before = set(threading.enumerate())
+    asyncio.run(exit_after_teardown(fast_start, grace_s=0.05, hard_exit=fired.append))
+    for t in set(threading.enumerate()) - before:
+        if t.name == "gateway-post-teardown-exit":
+            t.join(timeout=5)
+    assert fired == []

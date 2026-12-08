@@ -221,6 +221,25 @@ describe('CustomEndpointsSettings', () => {
     )
   })
 
+  it('an unrelated save leaves a stored Context untouched', async () => {
+    getCustomEndpoints.mockResolvedValue({
+      ...savedResponse,
+      endpoints: [{ ...savedResponse.endpoints[0], context_length: 65536 }]
+    })
+    saveCustomEndpoint.mockResolvedValue(savedResponse)
+
+    render(<CustomEndpointsSettings />)
+
+    fireEvent.click(await screen.findByText('Profile A'))
+    fireEvent.change(screen.getByDisplayValue('Profile A'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveCustomEndpoint).toHaveBeenCalled())
+    const [payload] = saveCustomEndpoint.mock.calls[0]
+    expect(payload).toMatchObject({ name: 'Renamed' })
+    expect(payload).not.toHaveProperty('context_length', expect.anything())
+  })
+
   it('hydrates the API mode from a saved endpoint', async () => {
     getCustomEndpoints.mockResolvedValue({
       ...savedResponse,

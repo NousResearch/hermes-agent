@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
-from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.route_identity import is_claimed_root_route, normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from hermes_cli.models_catalog_static import (
@@ -1648,25 +1648,25 @@ def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) ->
     base_url = str(model_cfg.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         return ""
-    # A base_url equal to the provider's own endpoint (the profile's or the registry row's: TokenHub's
-    # profile leaves it empty; OpenRouter has no registry row) is not a relay: setup persists
-    # canonical URLs, and OAuth providers (Codex) need native discovery.
+    # Not a relay: the provider's own endpoint (the profile's or the registry row's: TokenHub's profile leaves it
+    # empty; OpenRouter has no registry row) or, unless the profile opts in, the bare HTTPS root of a host it claims
+    # (raw URL: a stripped ``//`` looks bare). Setup persists canonical URLs; Codex (OAuth) needs native discovery.
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
         from providers import get_provider_profile
 
         profile = get_provider_profile(normalized)
         # Its own catalog source handles model.base_url; own profile only (a providers: entry resolves to custom's).
-        if respect_opt_in and (normalized in _RELAY_AWARE_CATALOG_FETCHERS or (
-                normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
-                and getattr(profile, "relay_aware_catalog", False))):
-            return ""
+        opted_in = normalized in _RELAY_AWARE_CATALOG_FETCHERS or (
+            normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
+            and getattr(profile, "relay_aware_catalog", False))
         profile_url = getattr(profile, "base_url", "")
         registry_url = getattr(PROVIDER_REGISTRY.get(normalized), "inference_base_url", "")
         canonical = {normalize_route_base_url(u) for u in (profile_url, registry_url) if u}
+        own = (respect_opt_in and opted_in) or (not opted_in and is_claimed_root_route(profile, model_cfg.get("base_url")))
     except Exception:
         return base_url  # lookup failed: stay a relay, never widening where credentials go
-    return "" if normalize_route_base_url(base_url) in canonical else base_url
+    return "" if own or normalize_route_base_url(base_url) in canonical else base_url
 
 
 def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:

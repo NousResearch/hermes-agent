@@ -308,7 +308,7 @@ meaning says otherwise.
 | `setup_status()` | External-process login state `{available, logged_in, plan, detail, login_command}` | `None` |
 | `discover_models()` | External-process live picker `[{id, label, note}]` without inference | `None` (`fallback_models`) |
 | `fetch_models()` | Live model ids | GET `{models_url or base_url}/models` |
-| `hostnames` | Hosts (and subdomains) serving this API, so a `custom` endpoint or aux client there is recognised | `()` |
+| `hostnames` | Hosts (and subdomains) serving this API, so a `custom` endpoint or aux client there is recognised. A `model.base_url` that is the bare HTTPS root of such a host is the provider's own endpoint, so live discovery runs for it | `()` |
 | `metadata_hostnames` | Hosts identifying this catalog for model metadata only (other credentials) | `()` |
 | `models_dev_id` | models.dev provider id when it differs from `name` | `""` |
 | `live_context_length()` | Context window from the live, credentialed catalog; after the persistent cache | `None` |
@@ -340,7 +340,7 @@ meaning says otherwise.
 | `picker_catalog` | `(force_refresh) -> list`: the provider's own model-picker catalog, tried before the generic fetch | `None` |
 | `static_models` | Curated ids answered as this provider's row of the static catalog (looked up per agent home, never copied into the shared table) | `()` |
 | `catalog_credential_files` | Credential files whose mtime joins every cached catalog's fingerprint | `()` |
-| `relay_aware_catalog` | `True`: the catalog source runs when `model.base_url` differs from `base_url` (a first-party plan or regional host) instead of core's relay probe. The source then lists what that endpoint serves, and for a host the provider does not run returns its curated list or `None` without sending the credential to its own host | `False` (core probes the configured URL and otherwise serves the curated list) |
+| `relay_aware_catalog` | `True`: the catalog source runs when `model.base_url` differs from `base_url` (a first-party plan or regional host) instead of core's relay probe. The source then lists what that endpoint serves, and for a host the provider does not run returns its curated list or `None` without sending the credential to its own host | `False` (core probes the configured URL and otherwise serves the curated list; the bare HTTPS root of a `hostnames` host gets live discovery) |
 | `probe_models()` | `(ids or None, probed_url, resolved_base_url)` for a `/models` probe this provider answers | `None` (generic HTTP probe) |
 | `invalidate_catalog_cache()` | Drops in-process catalog memos (`/model --refresh`) | no-op |
 | `picker_after` | Provider slug this row follows in the provider list | `""` (appended) |

@@ -51,7 +51,7 @@ Si tu habilidad es especializada, contribuida por la comunidad o de nicho, es me
 
 ## Proveedores de Memoria: Publicar como Plugin Independiente
 
-**Ya no aceptamos nuevos proveedores de memoria en este repositorio.** El conjunto de proveedores integrados en `plugins/memory/` (honcho, mem0, supermemory, byterover, hindsight, holographic, openviking, retaindb) está cerrado. Si quieres añadir un nuevo backend de memoria, publícalo como un **repositorio de plugin independiente** que los usuarios instalen en `~/.hermes/plugins/` (o a través de un entry point de pip).
+**Ya no aceptamos nuevos proveedores de memoria en este repositorio.** `plugins/memory/` ya no contiene proveedores (byterover y retaindb pasaron a los plugins de Hermes Labs en noviembre de 2026), y los antiguos proveedores integrados hindsight, honcho, supermemory, mem0, openviking y holographic ahora se distribuyen desde el catálogo de plugins. Si quieres añadir un nuevo backend de memoria, publícalo como un **repositorio de plugin independiente** que los usuarios instalen en `~/.hermes/plugins/` (o a través de un entry point de pip).
 
 Los plugins de memoria independientes:
 
@@ -61,7 +61,7 @@ Los plugins de memoria independientes:
 - Pueden registrar sus propios subcomandos CLI a través de `register_cli(subparser)` en un archivo `cli.py`
 - Obtienen todos los mismos hooks de ciclo de vida y plomería de configuración que los proveedores incluidos en el árbol
 
-Los PRs que añadan un nuevo directorio bajo `plugins/memory/` serán cerrados con un puntero para publicar el proveedor como su propio repositorio. Los proveedores en árbol existentes se mantienen; las correcciones de errores para ellos son bienvenidas.
+Los PRs que añadan un nuevo directorio bajo `plugins/memory/` serán cerrados con un puntero para publicar el proveedor como su propio repositorio.
 
 Esto no es una barra de calidad — es una decisión de acoplamiento y mantenimiento. Los proveedores de memoria son el tipo de plugin más común y no deberían vivir todos en este árbol.
 
@@ -111,7 +111,7 @@ hermes pm lock
 source ./activate
 ```
 
-Para JavaScript, ejecuta `npm ci` en el workspace correspondiente. Consulta
+Para JavaScript, ejecuta `pnpm install --frozen-lockfile` en la raíz del repositorio. Consulta
 [CONTRIBUTING.md](CONTRIBUTING.md) para los requisitos completos.
 
 ---
@@ -122,9 +122,8 @@ Para JavaScript, ejecuta `npm ci` en el workspace correspondiente. Consulta
 hermes-agent/
 ├── run_agent.py              # Clase AIAgent — bucle de conversación central, despacho de herramientas, persistencia de sesión
 ├── cli.py                    # Clase HermesCLI — TUI interactiva, integración prompt_toolkit
-├── model_tools.py            # Orquestación de herramientas (capa delgada sobre tools/registry.py)
-├── toolsets.py               # Agrupaciones y presets de herramientas (hermes-cli, hermes-telegram, etc.)
-├── hermes_state.py           # Base de datos de sesiones SQLite con búsqueda de texto completo FTS5, títulos de sesión
+├── persistence/              # Contratos de almacenamiento; persistence/sqlite/ es el backend SQLite (búsqueda FTS5, títulos de sesión)
+├── persistence_assembly.py   # open_persistence(): la única entrada al almacén de un perfil
 ├── batch_runner.py           # Procesamiento en lote paralelo para generación de trayectorias
 │
 ├── agent/                    # Internos del agente (módulos extraídos)
@@ -155,7 +154,7 @@ hermes-agent/
 │   ├── file_operations.py        # read_file, write_file, búsqueda, patch, etc.
 │   ├── web_tools.py              # web_search, web_extract (Paralelo/Firecrawl + resumición Gemini)
 │   ├── vision_tools.py           # Análisis de imágenes a través de modelos multimodales
-│   ├── delegate_tool.py          # Lanzamiento de subagentes y ejecución paralela de tareas
+│   ├── delegate_task_tool.py     # La herramienta delegate_task (los subagentes se crean y ejecutan en agent/subagents/)
 │   ├── code_execution_tool.py    # Python sandboxado con acceso a herramientas vía RPC
 │   ├── session_search_tool.py    # Búsqueda en conversaciones pasadas con FTS5 + ventanas ancladas
 │   ├── cronjob_tools.py          # Gestión de tareas programadas
@@ -222,9 +221,9 @@ Mensaje del usuario → AIAgent._run_agent_loop()
 
 ### Patrones de Diseño Clave
 
-- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `model_tools.py` activa el descubrimiento importando todos los módulos de herramientas.
+- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `tools/schemas.py` activa el descubrimiento importando todos los módulos de herramientas.
 - **Agrupación en toolsets**: Las herramientas se agrupan en toolsets (`web`, `terminal`, `file`, `browser`, etc.) que pueden habilitarse/deshabilitarse por plataforma.
-- **Persistencia de sesión**: Todas las conversaciones se almacenan en SQLite (`hermes_state.py`) con búsqueda de texto completo y títulos de sesión únicos.
+- **Persistencia de sesión**: Todas las conversaciones se almacenan en SQLite a través de la interfaz de almacenamiento (`persistence/`, abierta con `persistence_assembly.open_persistence`) con búsqueda de texto completo y títulos de sesión únicos.
 - **Inyección efímera**: Los prompts del sistema y los mensajes de relleno se inyectan en el momento de la llamada API, nunca se persisten en la base de datos ni en los logs.
 - **Abstracción de proveedor**: El agente funciona con cualquier API compatible con OpenAI. La resolución del proveedor ocurre en el momento de la inicialización.
 - **Enrutamiento de proveedor**: Al usar OpenRouter, `provider_routing` en config.yaml controla la selección del proveedor.
@@ -290,12 +289,12 @@ registry.register(
 )
 ```
 
-**Conectar a un toolset (requerido):** Las herramientas integradas se auto-descubren: cualquier
-archivo `tools/*.py` que contenga una llamada de nivel superior `registry.register(...)` es
-importado por `discover_builtin_tools()` en `tools/registry.py` cuando `model_tools`
-se carga. **No** hay una lista de importaciones manual en `model_tools.py` que mantener.
+**Listar el módulo y conectarlo a un toolset (ambos requeridos):** Añade el nombre del módulo
+a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exactamente esa
+lista cuando `tools.schemas` se carga, y `just check` falla cuando un archivo con una llamada de
+nivel superior `registry.register(...)` no está en ella.
 
-Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
+Todavía debes añadir el nombre de la herramienta a la lista apropiada en `tools/toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta
 se registra pero nunca se expone al agente.
 
@@ -478,7 +477,7 @@ Hermes tiene acceso al terminal. La seguridad importa.
 | Capa | Implementación |
 |------|---------------|
 | **Piping de contraseña sudo** | Usa `shlex.quote()` para prevenir inyección de shell |
-| **Detección de comandos peligrosos** | Patrones regex en `tools/approval.py` con flujo de aprobación del usuario |
+| **Detección de comandos peligrosos** | Patrones regex en `approval/gate.py` con flujo de aprobación del usuario |
 | **Inyección de prompts en cron** | Escáner en `tools/cronjob_tools.py` bloquea patrones de anulación de instrucciones |
 | **Lista de denegación de escritura** | Rutas protegidas resueltas a través de `os.path.realpath()` para prevenir bypass de enlaces simbólicos |
 | **Skills Guard** | Escáner de seguridad para habilidades instaladas desde el hub (`tools/skills_guard.py`) |

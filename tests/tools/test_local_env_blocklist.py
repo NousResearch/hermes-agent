@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal  # noqa: F401
-from tools.environments import local
-from tools.environments import local_pythonpath as pp
-from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
+from terminal_backends import local
+from terminal_backends import local_pythonpath as pp
+from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
 
 
 def _running_venv_site_packages() -> Path:
@@ -45,12 +45,16 @@ WHATSAPP_ENABLED WHATSAPP_MODE WHATSAPP_ALLOWED_USERS SIGNAL_HTTP_URL SIGNAL_ACC
 SIGNAL_ALLOWED_USERS SIGNAL_GROUP_ALLOWED_USERS SIGNAL_HOME_CHANNEL SIGNAL_HOME_CHANNEL_NAME
 SIGNAL_IGNORE_STORIES HASS_TOKEN HASS_URL EMAIL_ADDRESS EMAIL_PASSWORD EMAIL_IMAP_HOST
 EMAIL_SMTP_HOST EMAIL_HOME_ADDRESS EMAIL_HOME_ADDRESS_NAME HERMES_DASHBOARD_SESSION_TOKEN
+HERMES_DASHBOARD_BASIC_AUTH_PASSWORD HERMES_DASHBOARD_BASIC_AUTH_SECRET HERMES_DASHBOARD_DRAIN_SECRET
+HERMES_DASHBOARD_OIDC_CLIENT_SECRET HERMES_ANON_API_SECRET HERMES_MEET_REALTIME_KEY
 GATEWAY_ALLOWED_USERS GATEWAY_ALLOW_ALL_USERS GH_TOKEN GITHUB_APP_ID
 GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_INSTALLATION_ID MODAL_TOKEN_ID MODAL_TOKEN_SECRET
 DAYTONA_API_KEY VERCEL_OIDC_TOKEN VERCEL_TOKEN VERCEL_PROJECT_ID VERCEL_TEAM_ID GATEWAY_RELAY_ID
 AUXILIARY_VISION_API_KEY AUXILIARY_WEB_EXTRACT_API_KEY AUXILIARY_APPROVAL_API_KEY
 AUXILIARY_MY_PLUGIN_TASK_API_KEY AUXILIARY_VISION_BASE_URL AUXILIARY_COMPRESSION_BASE_URL
 GATEWAY_RELAY_SECRET GATEWAY_RELAY_DELIVERY_KEY GATEWAY_RELAY_SESSION_TOKEN
+HERMES_MODEL_API_KEY HERMES_DELEGATION_API_KEY HERMES_CUSTOM_LOCALHOST_8080_API_KEY
+HERMES_PROVIDER_ACME_1A2B3C4D_API_KEY GATEWAY_RELAY_SLEEP_URL GATEWAY_STATUS_REPORT_URL
 """.split()
 OPERATOR_ALLOWED = """
 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
@@ -91,6 +95,332 @@ def test_terminal_child_observes_declared_policy(child_env, monkeypatch):
     assert dict(os.environ) == before
 
 
+# Secrets adapters read straight from the environment (webhook signing secrets, access tokens,
+# app secrets), declared in the gateway env-override table, a plugin manifest, or the policy's
+# own short list, none of them among the hand-written OPTIONAL_ENV_VARS entries.
+ADAPTER_SECRETS = """
+TEAMS_INCOMING_WEBHOOK_URL WHATSAPP_CLOUD_ACCESS_TOKEN WHATSAPP_CLOUD_APP_SECRET WHATSAPP_CLOUD_VERIFY_TOKEN WEIXIN_TOKEN
+YUANBAO_APP_SECRET FEISHU_ENCRYPT_KEY FEISHU_VERIFICATION_TOKEN TELEGRAM_WEBHOOK_SECRET
+PHOTON_SIDECAR_TOKEN A2A_PUSH_SECRET TEAMS_GRAPH_ACCESS_TOKEN QQ_STT_API_KEY
+MSGRAPH_WEBHOOK_CLIENT_STATE MSGRAPH_CLIENT_SECRET
+""".split()
+# The user's own credentials that merely start with a platform name. Hermes never reads them, so
+# they reach the terminal like any other variable, and passthrough can forward them.
+OPERATOR_SECRETS = ["MY_APP_KEY", "DEPLOY_WEBHOOK_SECRET", "SLACK_USER_TOKEN", "LOCAL_LLM_API_KEY",
+                    "GATEWAY_API_KEY"]
+
+
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
+def test_adapter_and_provider_profile_secrets_never_reach_children(child_env, monkeypatch, builder):
+    from providers import list_providers
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
+    secrets = set(ADAPTER_SECRETS)
+    # child_env's HERMES_HOME has no provider plugins, so these are the bundled profiles.
+    secrets.update(name for profile in list_providers() for name in (profile.env_vars or ()))
+    secrets.discard("CLAUDE_CODE_OAUTH_TOKEN")  # operator's subscription, not Hermes inference
+    for name in [*secrets, *OPERATOR_SECRETS]:
+        monkeypatch.setenv(name, "fake-" + name)
+    factories = {
+        "foreground": lambda: local._make_run_env({}),
+        "background": lambda: local._sanitize_subprocess_env(dict(os.environ)),
+        "nonterminal": local.hermes_subprocess_env,
+    }
+    observed = observe_child(factories[builder](), sorted(secrets | set(OPERATOR_SECRETS)))
+    assert observed == {**dict.fromkeys(secrets), **{k: "fake-" + k for k in OPERATOR_SECRETS}}
+    # Skill passthrough is what forwards a name into docker/ssh/modal and execute_code children.
+    register_env_passthrough(sorted(secrets | set(OPERATOR_SECRETS)))
+    assert not any(is_env_passthrough(name) for name in secrets)
+    assert all(is_env_passthrough(name) for name in OPERATOR_SECRETS)
+
+
+def _user_platform_plugin(home, name, secret):
+    plugin = home / "plugins" / "platforms" / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(
+        f"name: {name}\nkind: platform\nrequires_env:\n  - name: {secret}\n    password: true\n",
+        encoding="utf-8")
+
+
+def test_user_platform_plugin_secrets_belong_to_their_own_profile(child_env, monkeypatch):
+    """A profile's user-installed platform plugin declares secrets for that profile only: bound to
+    it, the name is stripped from every child and refused for passthrough; bound to a sibling
+    profile, the sibling's own same-named value is its user variable and reaches its children."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
+    a, b = child_env / "profiles" / "a", child_env / "profiles" / "b"
+    _user_platform_plugin(a, "chatx", "CHATX_SIGNING_SECRET")
+    b.mkdir(parents=True)
+    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
+    register_env_passthrough(["CHATX_SIGNING_SECRET"])
+    seen = {}
+    for home in (a, b):
+        token = set_hermes_home_override(home)
+        try:
+            seen[home.name] = (
+                "CHATX_SIGNING_SECRET" in local.hermes_subprocess_env(inherit_credentials=True),
+                "CHATX_SIGNING_SECRET" in local._make_run_env({}),
+                is_env_passthrough("CHATX_SIGNING_SECRET"))
+        finally:
+            reset_hermes_home_override(token)
+    assert seen == {"a": (False, False, False), "b": (True, True, True)}
+    # An in-place manifest edit (no directory mtime change) takes effect on the next spawn.
+    manifest = a / "plugins" / "platforms" / "chatx" / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "  - name: CHATX_WEBHOOK_KEY\n", encoding="utf-8")
+    os.utime(manifest, ns=(manifest.stat().st_atime_ns, manifest.stat().st_mtime_ns + 10**9))
+    monkeypatch.setenv("CHATX_WEBHOOK_KEY", "fake-value")
+    token = set_hermes_home_override(a)
+    try:
+        assert "CHATX_WEBHOOK_KEY" not in local.hermes_subprocess_env(inherit_credentials=True)
+        # Removing the plugin releases its names.
+        manifest.unlink()
+        assert "CHATX_WEBHOOK_KEY" in local.hermes_subprocess_env(inherit_credentials=True)
+    finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,  # windows-footgun: ok — short-circuits on nt
+                    reason="needs POSIX permissions as non-root")
+@pytest.mark.parametrize("layout", ["platforms", "flat"])
+def test_a_failed_rescan_keeps_the_denials_it_already_knew(child_env, monkeypatch, layout):
+    """healthy -> unreadable -> recovered: a plugin the scan cannot read right now still declared
+    its secret a moment ago, and the value may already be in the process or profile overlay."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    home = child_env / "profiles" / "a"
+    if layout == "platforms":
+        _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
+        plugin_dir = home / "plugins" / "platforms" / "chatx"
+        locked = plugin_dir  # unsearchable dir: skipped, the scan is partial
+    else:
+        plugin_dir = home / "plugins" / "chatx"
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "plugin.yaml").write_text(
+            "name: chatx\nkind: platform\nrequires_env:\n  - name: CHATX_SIGNING_SECRET\n    password: true\n",
+            encoding="utf-8")
+        locked = plugin_dir / "plugin.yaml"  # unreadable flat manifest: skipped, the scan is partial
+    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
+    token = set_hermes_home_override(home)
+    try:
+        def stripped():
+            return "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
+        assert stripped()
+        locked.chmod(0)
+        try:
+            assert stripped()
+            assert stripped()  # and again, from the uncached partial result
+        finally:
+            locked.chmod(0o755 if layout == "platforms" else 0o644)
+        assert stripped()
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_a_partial_scan_is_rescanned_on_the_next_spawn(child_env, monkeypatch):
+    """A manifest read that fails once (same file signature afterwards) must not pin the partial
+    result: the next spawn reads it and strips the secret."""
+    import builtins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    home = child_env / "profiles" / "a"
+    plugin_dir = home / "plugins" / "chatx"
+    plugin_dir.mkdir(parents=True)
+    manifest = plugin_dir / "plugin.yaml"
+    manifest.write_text(
+        "name: chatx\nkind: platform\nrequires_env:\n  - name: CHATX_SIGNING_SECRET\n    password: true\n",
+        encoding="utf-8")
+    real_open, failures = builtins.open, [1]
+
+    def flaky_open(path, *args, **kwargs):
+        if failures and Path(path) == manifest:
+            failures.pop()
+            raise PermissionError(13, "denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", flaky_open)
+    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
+    token = set_hermes_home_override(home)
+    try:
+        local.hermes_subprocess_env(inherit_credentials=True)
+        assert not failures  # the failed read happened
+        assert "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
+    finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.platforms("posix")  # symlinks
+def test_a_symlinked_home_alias_shares_its_profiles_plugin_declarations(child_env, monkeypatch):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends import local_env_policy as policy
+    home = child_env / "profiles" / "a"
+    _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
+    alias = child_env / "a-alias"
+    alias.symlink_to(home, target_is_directory=True)
+    monkeypatch.setenv("CHATX_SIGNING_SECRET", "fake-value")
+    sizes = []
+    for bound in (home, alias):
+        token = set_hermes_home_override(bound)
+        try:
+            assert "CHATX_SIGNING_SECRET" not in local.hermes_subprocess_env(inherit_credentials=True)
+        finally:
+            reset_hermes_home_override(token)
+        sizes.append(len(policy._HOME_ADAPTER_SECRET_CACHE))
+    assert sizes[0] == sizes[1]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,  # windows-footgun: ok — short-circuits on nt
+                    reason="needs POSIX permissions as non-root")
+def test_unreadable_platform_manifest_fails_closed(tmp_path):
+    """A manifest that cannot be read might declare secrets, so the policy scan raises rather than
+    returning a set without them. A malformed one declares nothing and is skipped."""
+    from hermes_cli.config import platform_manifest_secret_envs
+    _user_platform_plugin(tmp_path, "chatx", "CHATX_SIGNING_SECRET")
+    broken = tmp_path / "plugins" / "platforms" / "broken"
+    broken.mkdir()
+    (broken / "plugin.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+    assert platform_manifest_secret_envs(tmp_path, strict=True) == {"CHATX_SIGNING_SECRET"}
+    manifest = tmp_path / "plugins" / "platforms" / "chatx" / "plugin.yaml"
+    manifest.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            platform_manifest_secret_envs(tmp_path, strict=True)
+    finally:
+        manifest.chmod(0o644)
+    # Not provably a platform's, so no reason to fail: an unsearchable plugin dir (a root-owned
+    # plugin in a volume) or an unreadable flat plugins/* manifest.
+    locked = [tmp_path / "plugins" / "lockedx", tmp_path / "plugins" / "memx"]
+    for d in locked:
+        d.mkdir()
+    (locked[1] / "plugin.yaml").write_text("kind: memory\n", encoding="utf-8")
+    locked[0].chmod(0)
+    (locked[1] / "plugin.yaml").chmod(0)
+    try:
+        assert platform_manifest_secret_envs(tmp_path, strict=True) == {"CHATX_SIGNING_SECRET"}
+    finally:
+        locked[0].chmod(0o755)
+        (locked[1] / "plugin.yaml").chmod(0o644)
+    # An unlistable platforms root is skipped the same way.
+    other = tmp_path / "other"
+    _user_platform_plugin(other, "chaty", "CHATY_SIGNING_SECRET")
+    (other / "plugins" / "platforms").chmod(0o300)
+    try:
+        assert platform_manifest_secret_envs(other, strict=True) == frozenset()
+    finally:
+        (other / "plugins" / "platforms").chmod(0o755)
+
+
+def test_manifest_scan_follows_plugin_discovery_and_sees_mtime_preserving_edits(tmp_path):
+    """A __dunder__ dir is never a plugin, so it declares nothing; a rewrite that keeps the
+    manifest's size and mtime (cp -p, rsync -t) still changes the stamp."""
+    from hermes_cli.config import platform_manifest_secret_envs, platform_manifest_stamp
+    _user_platform_plugin(tmp_path, "__cache__", "CACHED_SIGNING_SECRET")
+    _user_platform_plugin(tmp_path, "chatx", "CHATX_SIGNING_SECRET")
+    assert platform_manifest_secret_envs(tmp_path) == {"CHATX_SIGNING_SECRET"}
+    manifest = tmp_path / "plugins" / "platforms" / "chatx" / "plugin.yaml"
+    before, st = platform_manifest_stamp(tmp_path), manifest.stat()
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("CHATX_SIGNING", "CHATX_SIGNINGX"),
+                        encoding="utf-8")
+    os.utime(manifest, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert manifest.stat().st_mtime_ns == st.st_mtime_ns
+    assert platform_manifest_stamp(tmp_path) != before
+
+
+def test_unreadable_bundled_manifest_fails_the_policy_instead_of_dropping_it(monkeypatch):
+    """The import-time read keeps the bundled secret set only when every bundled manifest was
+    read; otherwise the policy's strict re-read raises rather than building without them."""
+    import builtins
+    import hermes_cli.config as cfg
+    target = next(path for _name, path, _kind, _st in cfg._platform_manifest_paths(source="bundled") if path)
+    real_open = builtins.open
+
+    def denying_open(file, *args, **kwargs):
+        if str(file) == str(target):
+            raise PermissionError(13, "Permission denied", str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(cfg, "OPTIONAL_ENV_VARS", dict(cfg.OPTIONAL_ENV_VARS))
+    monkeypatch.setattr(builtins, "open", denying_open)
+    assert cfg._inject_platform_plugin_env_vars() is None
+    monkeypatch.setattr(cfg, "BUNDLED_PLATFORM_SECRET_ENVS", None)
+    with pytest.raises(PermissionError):
+        cfg.platform_manifest_secret_envs(source="bundled", strict=True)
+
+
+def test_inheriting_child_gets_provider_keys_but_never_adapter_secrets(child_env, monkeypatch):
+    # inherit_credentials is the narrow grant for model-driving CLIs: provider keys only.
+    granted = ["OPENAI_API_KEY", "NOUS_API_KEY", *OPERATOR_SECRETS]
+    for name in [*ADAPTER_SECRETS, *granted]:
+        monkeypatch.setenv(name, "fake-" + name)
+    observed = observe_child(local.hermes_subprocess_env(inherit_credentials=True),
+                             sorted([*ADAPTER_SECRETS, *granted]))
+    assert observed == {**dict.fromkeys(ADAPTER_SECRETS), **{k: "fake-" + k for k in granted}}
+
+
+def test_runtime_adapter_secret_follows_the_bound_profiles_registry(child_env, monkeypatch):
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
+    home_a, home_b = child_env / "hermes", child_env / "profile-b"
+    home_a.mkdir(exist_ok=True)
+    home_b.mkdir()
+    name = "ACME_CHAT_SIGNING_SECRET"  # declared by a user adapter; no OPTIONAL_ENV_VARS entry
+    monkeypatch.setenv(name, "fake-secret")
+    monkeypatch.setenv("MY_APP_KEY", "operator")
+    scope_a = platform_registry.current_scope_key()
+    # Registered after the policy module was imported, in profile A only.
+    platform_registry.register(PlatformEntry(name="acme-chat", label="Acme", adapter_factory=lambda c: None,
+                                             check_fn=lambda: True, required_env=[name]), scope=scope_a)
+
+    def child_sees():
+        return observe_child(local.hermes_subprocess_env(), [name, "MY_APP_KEY"])
+
+    try:
+        assert child_sees() == {name: None, "MY_APP_KEY": "operator"}
+        register_env_passthrough([name])
+        assert not is_env_passthrough(name)
+        monkeypatch.setenv("HERMES_HOME", str(home_b))  # B has no such adapter: operator-owned
+        assert child_sees() == {name: "fake-secret", "MY_APP_KEY": "operator"}
+        monkeypatch.setenv("HERMES_HOME", str(home_a))
+        assert child_sees() == {name: None, "MY_APP_KEY": "operator"}
+    finally:
+        platform_registry.unregister("acme-chat", scope=scope_a)
+    assert child_sees() == {name: "fake-secret", "MY_APP_KEY": "operator"}
+
+
+@pytest.mark.parametrize("declared_by", ["skill", "config"])
+def test_passthrough_accepted_before_an_adapter_owns_the_name_stops_forwarding_it(
+        child_env, monkeypatch, declared_by):
+    from agent import secret_scope as ss
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from tools.code_execution_env import _scrub_child_env
+    from terminal_backends.env_passthrough import register_env_passthrough
+    name, names = "ACME_CHAT_SIGNING_SECRET", ["ACME_CHAT_SIGNING_SECRET", "MY_APP_KEY"]
+    monkeypatch.setenv(name, "fake-secret")
+    monkeypatch.setenv("MY_APP_KEY", "operator")
+    if declared_by == "skill":
+        register_env_passthrough(names)
+    else:
+        home = child_env / "hermes"
+        home.mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("terminal:\n  env_passthrough: [{}]\n".format(", ".join(names)), encoding="utf-8")
+    builders = [lambda: local._make_run_env({}), lambda: local._sanitize_subprocess_env(dict(os.environ)),
+                lambda: _scrub_child_env(dict(os.environ))]
+    assert [observe_child(b(), names) for b in builders] == [
+        {name: "fake-secret", "MY_APP_KEY": "operator"}] * 3  # accepted while operator-owned
+
+    scope = platform_registry.current_scope_key()
+    platform_registry.register(PlatformEntry(name="acme-chat", label="Acme", adapter_factory=lambda c: None,
+                                             check_fn=lambda: True, required_env=[name]), scope=scope)
+    try:
+        assert [observe_child(b(), names) for b in builders] == [{name: None, "MY_APP_KEY": "operator"}] * 3
+        # A routed profile's value lives only in its scope; the stale declaration must not add it back.
+        monkeypatch.delenv(name)
+        token = ss.set_secret_scope({name: "scoped-secret", "MY_APP_KEY": "scoped-operator"})
+        try:
+            assert [observe_child(b(), names) for b in (builders[0], builders[2])] == [
+                {name: None, "MY_APP_KEY": "scoped-operator"}] * 2
+        finally:
+            ss.reset_secret_scope(token)
+    finally:
+        platform_registry.unregister("acme-chat", scope=scope)
+
+
 @pytest.mark.parametrize("builder", ["foreground", "background", "factory", "nonterminal"])
 def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, builder):
     repo, site = Path(__file__).resolve().parents[2], _running_site()
@@ -119,7 +449,7 @@ def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, 
     ("nonterminal", None, None),
 ])
 def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder, base_force, extra_force):
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     register_env_passthrough(["OPENAI_API_KEY", "AUXILIARY_VISION_API_KEY", "SERVICE_TOKEN"])
     assert not is_env_passthrough("OPENAI_API_KEY")
     assert not is_env_passthrough("AUXILIARY_VISION_API_KEY")
@@ -142,7 +472,7 @@ def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder,
     assert "AUXILIARY_VISION_API_KEY" not in result
     assert not any(k.startswith("_HERMES_FORCE_") for k in result)
     # Even a buggy plugin hook cannot bypass dynamic-secret exclusion.
-    with patch("tools.env_passthrough.is_env_passthrough", return_value=True):
+    with patch("terminal_backends.env_passthrough.is_env_passthrough", return_value=True):
         assert "AUXILIARY_VISION_API_KEY" not in factories[builder]()
 
 
@@ -152,7 +482,7 @@ def test_buzz_context_and_plain_process_value(child_env, monkeypatch, managed, p
     from agent import secret_scope as ss
     from gateway.session_context import _SESSION_PLATFORM
     from tools.code_execution_env import _scrub_child_env
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     buzz = {"BUZZ_PRIVATE_KEY": "fake-process", "BUZZ_AUTH_TAG": "fake-tag", "BUZZ_RELAY_URL": "fake-relay"}
     for k, v in buzz.items():
         monkeypatch.setenv(k, v)
@@ -207,7 +537,7 @@ def test_buzz_secret_never_reaches_second_profile_via_snapshot(child_env, monkey
 @pytest.mark.parametrize("scoped,expected", [({"SERVICE_TOKEN": "fake-routed"}, "fake-routed"), ({}, None)])
 def test_profile_passthrough_in_terminal_child(child_env, monkeypatch, scoped, expected):
     from agent import secret_scope as ss
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     register_env_passthrough(["SERVICE_TOKEN"])
     monkeypatch.setenv("SERVICE_TOKEN", "fake-default")
     ss.set_multiplex_active(True)
@@ -328,6 +658,42 @@ def test_runtime_provenance_is_independent_of_aliases_and_virtual_env(child_env,
     assert base["VIRTUAL_ENV"] == str(user_venv)
 
 
+@pytest.mark.usefixtures("child_env")
+def test_sealed_payload_venv_is_runtime_provenance_without_facts(tmp_path, monkeypatch):
+    """A sealed payload boots its store interpreter (not a venv) on its shipped venv
+    before PM commits a generation; that venv's site-packages must never reach a child."""
+    from pm.environments import site_packages
+    shipped = tmp_path / "payload/venv"
+    shipped.mkdir(parents=True)
+    (shipped / "pyvenv.cfg").write_text("version = 3.14\n", encoding="utf-8")
+    monkeypatch.setattr("pm.environments.install_state_dir", lambda repo: tmp_path / "payload/state")
+    monkeypatch.setattr("pm.environments.payload_venv", lambda repo: shipped)
+    monkeypatch.setattr(local, "_in_venv", False)
+    monkeypatch.setattr(local, "_hermes_site_packages", None)
+    user_site = tmp_path / "user-site"
+    result = local._sanitize_subprocess_env(
+        {"PYTHONPATH": os.pathsep.join([str(site_packages(shipped)), str(user_site)])})
+    assert result["PYTHONPATH"] == str(user_site)
+
+
+@pytest.mark.usefixtures("child_env")
+@pytest.mark.parametrize("shipped", ["phantom", "escapes-root"])
+def test_payload_venv_that_is_not_real_is_not_provenance(tmp_path, monkeypatch, shipped):
+    """A stray manifest.json can name a venv that does not exist, or one that escapes its root:
+    neither may be trusted (a phantom path would shadow the user's own venv) or raise."""
+    def payload_venv(repo):
+        if shipped == "escapes-root":
+            raise RuntimeError("payload environment escapes its root")
+        return tmp_path / "no-such-venv"
+
+    monkeypatch.setattr("pm.environments.install_state_dir", lambda repo: tmp_path / "payload/state")
+    monkeypatch.setattr("pm.environments.payload_venv", payload_venv)
+    monkeypatch.setattr(local, "_hermes_repo_root_aliases", ())
+    from terminal_backends.local_pythonpath import _validated_runtime_venv
+
+    assert _validated_runtime_venv({}) is None
+
+
 @pytest.mark.parametrize("existing,expected", [
     (["/usr/bin", "/bin"], ["/opt/hermes/bin", "/usr/bin", "/bin"]),
     (["/usr/bin", "/opt/hermes/bin"], ["/usr/bin", "/opt/hermes/bin"]),
@@ -381,6 +747,7 @@ def _make_directory_link(link: Path, target: Path) -> None:
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(target)],
         capture_output=True,
+        check=False,
     )
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
@@ -399,7 +766,7 @@ class TestNativeEnvironmentContracts:
         user Windows path is preserved.  Windows-only: POSIX ``Path`` does
         not split on backslashes, so this cannot be meaningfully simulated
         on a POSIX host."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_site())
         # Windows form: C:\...\venv\Lib\site-packages (backslashes)
@@ -415,7 +782,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_pythonpath_unchanged(self):
         """An empty PYTHONPATH is a no-op (falsy -> early return)."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PYTHONPATH": ""}
         _strip_hermes_owned_pythonpath(env)
         # Empty string is falsy, so the function returns early without
@@ -424,7 +791,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_component_preserved(self):
         """An empty component means cwd and must survive unchanged."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join(["/foo", "", "/bar"])
         env = {"PYTHONPATH": user_pp}
@@ -435,7 +802,7 @@ class TestNativeEnvironmentContracts:
 
     def test_raw_user_spelling_preserved(self):
         """The sanitizer does not trim, normalize, or deduplicate user entries."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join([
             " /opt/user-lib ",
@@ -459,8 +826,8 @@ class TestNativeEnvironmentContracts:
         runner: sys.prefix represents base Python, while validated VIRTUAL_ENV
         identifies ``<repo>/venv`` as the Hermes runtime producer contract.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         runtime_venv = repo_root / "venv"
@@ -489,8 +856,8 @@ class TestNativeEnvironmentContracts:
 
     def test_unrelated_virtual_env_is_not_runtime_provenance(self, tmp_path, monkeypatch):
         """An arbitrary inherited VIRTUAL_ENV cannot claim PYTHONPATH ownership."""
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         repo_root.mkdir()
@@ -514,7 +881,7 @@ class TestNativeEnvironmentContracts:
 
     def test_no_pythonpath_key(self):
         """Missing PYTHONPATH key is a no-op."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PATH": "/usr/bin"}
         _strip_hermes_owned_pythonpath(env)
         assert "PYTHONPATH" not in env
@@ -529,7 +896,7 @@ class TestNativeEnvironmentContracts:
         """Every subprocess env builder applies the same sanitation contract:
         Hermes venv site-packages is stripped, user entries survive.
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         venv_sp = str(_running_venv_site_packages())
         seed = {
@@ -556,7 +923,7 @@ class TestNativeEnvironmentContracts:
         while user entries (even for another Python version) are preserved.
         """
         from tools.code_execution_env import _scrub_child_env
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_venv_site_packages())
         other_sp = "/opt/other-venv/lib/python3.99/site-packages"
@@ -622,7 +989,7 @@ class TestNativeEnvironmentContracts:
 
         with patch("tools.code_execution_tool._load_config",
                    return_value={"mode": "strict"}), \
-             patch("model_tools.handle_function_call",
+             patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call), \
              patch("tools.code_execution_env._uses_hermes_python_environment",
                    return_value=same_env), \
@@ -688,10 +1055,10 @@ class TestNativeEnvironmentContracts:
         PYTHONPATH entry.  A user path that merely happens to live under
         the repo directory must therefore be preserved.
         """
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
-        local_file = Path(__import__("tools.environments.local", fromlist=["__file__"]).__file__).resolve()
-        real_repo_root = local_file.parents[2]
+        local_file = Path(__import__("terminal_backends.local", fromlist=["__file__"]).__file__).resolve()
+        real_repo_root = local_file.parents[1]
         direct_child = str(real_repo_root / "tools")
 
         env = {
@@ -705,8 +1072,8 @@ class TestNativeEnvironmentContracts:
 
     def test_configured_home_alias_matches_launcher_output(self, tmp_path, monkeypatch):
         """The real producer spelling is derived and consumed end to end."""
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.gateway_windows import _preserve_hermes_home_path
 
         physical_home = tmp_path / "physical-home"
@@ -754,8 +1121,8 @@ class TestNativeEnvironmentContracts:
         builder must still recover the lexical root so the inherited lexical
         repo-root entry is stripped.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.profiles import resolve_profile_env
 
         physical_home = tmp_path / "physical-home"
@@ -799,8 +1166,8 @@ class TestNativeEnvironmentContracts:
         alias builder must recover the lexical spelling via exact-identity
         proof (strict resolve), not a name-based guess.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -830,8 +1197,8 @@ class TestNativeEnvironmentContracts:
         is never aliased or stripped.  Exact filesystem identity decides,
         not the name; no ownership provenance means no strip.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -859,8 +1226,8 @@ class TestNativeEnvironmentContracts:
         The root spelling must be derived (profiles -> grandparent) and then
         the lexical repo alias recovered from it.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_root = tmp_path / "configured-root"
@@ -891,8 +1258,8 @@ class TestNativeEnvironmentContracts:
         VIRTUAL_ENV (<lexical repo>/venv) validates and its site-packages is
         stripped together with the repo root, while user entries survive.
         """
-        import tools.environments.local as local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         venv_dir = physical_root / "venv"
@@ -952,7 +1319,7 @@ class TestPythonhomeSanitized:
         builder -- terminal, background/PTY, cron no_agent scripts, and
         execute_code children (#75018).
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         seed = {
             "PATH": "/usr/bin:/bin",
@@ -980,7 +1347,7 @@ class TestPythonhomeSanitized:
         secret CLIs) must not have their environment silently altered — this
         test pins that exception as intentional.
         """
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
         base = {
             "PATH": "/usr/bin:/bin",
             "HOME": "/home/user",
@@ -998,8 +1365,8 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_uses_active_profile_for_passthrough(self, monkeypatch):
         """Allowlisted values must come from the routed profile, not os.environ."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1018,8 +1385,8 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_omits_missing_scoped_passthrough(self, monkeypatch):
         """A missing routed secret must not fall back to the default profile."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1183,7 +1550,7 @@ class TestSanePathIncludesHomebrew:
         hermes-install-dir prepend (a separate concern, covered by
         TestHermesBinDirOnPath) so a real ``hermes`` on the test runner's PATH
         doesn't shift the asserted PATH layout."""
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
         saved = local_mod._HERMES_BIN_DIR
         local_mod._HERMES_BIN_DIR = None  # resolved -> no dir to inject
         yield
@@ -1200,9 +1567,9 @@ class TestSanePathIncludesHomebrew:
         input.  Git Bash dir prepending is neutralised so the merged PATH
         layout is deterministic on every host.
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _SANE_PATH, _make_run_env
-        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", lambda: [])
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _SANE_PATH, _make_run_env
+        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
         minimal_env = {"PATH": "/some/custom/bin"}
         with patch.dict(os.environ, minimal_env, clear=True):
             result = _make_run_env({})
@@ -1222,7 +1589,7 @@ class TestSanePathIncludesHomebrew:
         macOS-only: the regression is the launchd environment on macOS, and
         the sane-path merge is a documented passthrough on Windows.
         """
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
         launchd_env = {"PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
         with patch.dict(os.environ, launchd_env, clear=True):
             result = _make_run_env({})
@@ -1242,11 +1609,26 @@ class TestSanePathIncludesHomebrew:
         The Git Bash dir prepend is neutralised so the assertion is about the
         key casing alone (a real Windows box has those dirs).
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _make_run_env
-        windows_env = {"Path": r"C:\Windows\System32;C:\Program Files\Git\bin"}
-        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", lambda: [])
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _make_run_env
+        # Keep the real home vars: the adapter-secret lookup resolves the profile home.
+        windows_env = {"Path": r"C:\Windows\System32;C:\Program Files\Git\bin",
+                       **{k: os.environ[k] for k in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HERMES_HOME")
+                          if k in os.environ}}
+        monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
         with patch.object(local_mod.os, "environ", windows_env):
             result = _make_run_env({})
         assert result["Path"] == windows_env["Path"]
         assert "PATH" not in result
+
+
+@pytest.mark.usefixtures("child_env")
+@pytest.mark.parametrize("builder", ["foreground", "nonterminal"])
+def test_deleted_memory_provider_keys_stay_out_of_children(monkeypatch, builder):
+    """ByteRover/RetainDB lost their OPTIONAL_ENV_VARS rows when they left core for Hermes Labs, but a
+    profile's .env still loads their keys: children must not inherit them."""
+    names = ["BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL"]
+    for name in names:
+        monkeypatch.setenv(name, "fake-" + name)
+    env = local._make_run_env({}) if builder == "foreground" else local.hermes_subprocess_env()
+    assert observe_child(env, names) == dict.fromkeys(names)

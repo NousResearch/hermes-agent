@@ -17,7 +17,8 @@ import { cn } from '@/lib/utils'
 // Reuse these instead of re-deriving per menu so every searchable/compact menu
 // reads identically.
 export const dropdownMenuRow = 'gap-2 rounded-none px-2.5 py-1 text-xs'
-export const dropdownMenuSectionLabel = 'px-2.5 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide'
+export const dropdownMenuSectionLabel =
+  'px-2.5 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide text-(--ui-text-secondary)'
 
 // Keys that must reach Radix's menu handler (navigation/close). Everything else
 // is a filter keystroke and is stopped so the menu's typeahead doesn't hijack it.
@@ -110,6 +111,11 @@ function createHoverSubmenus() {
 
   return {
     cancelOpen,
+    cancelOpenOf: (setOpen: SetSubOpen) => {
+      if (pending === setOpen) {
+        cancelOpen()
+      }
+    },
     dispose: () => {
       cancelOpen()
       keep()
@@ -197,11 +203,14 @@ function DropdownMenuSearch({
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
 
   return (
-    <div className="px-2.5 py-1.5" data-slot="dropdown-menu-search">
+    <div
+      className="px-2.5 py-1.5 has-[>input:focus]:shadow-[inset_0_-1px_0_var(--color-ring)]"
+      data-slot="dropdown-menu-search"
+    >
       <input
         autoFocus
         className={cn(
-          'h-4 w-full bg-transparent text-xs leading-none text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-none',
+          'h-4 w-full bg-transparent text-xs leading-none text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-hidden',
           className
         )}
         onChange={event => {
@@ -230,9 +239,16 @@ function DropdownMenuSearch({
   )
 }
 
+function isModelPickerPortal(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-model-picker-portal="true"]'))
+}
+
 function DropdownMenuContent({
   className,
   collisionPadding = 8,
+  onFocusOutside,
+  onInteractOutside,
+  onPointerDownOutside,
   portalContainer,
   sideOffset = 4,
   ...props
@@ -255,13 +271,40 @@ function DropdownMenuContent({
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto',
+              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
             // (avoidCollisions defaults on); the padding stops it kissing the edge.
             collisionPadding={collisionPadding}
             data-slot="dropdown-menu-content"
+            onFocusOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onFocusOutside?.(event)
+            }}
+            onInteractOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onInteractOutside?.(event)
+            }}
+            onPointerDownOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onPointerDownOutside?.(event)
+            }}
             sideOffset={sideOffset}
             {...props}
           />
@@ -439,13 +482,48 @@ function DropdownMenuSubTrigger({
   hideChevron = false,
   children,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger> & {
+}: Omit<React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>, 'ref'> & {
   inset?: boolean
   /** Suppress the trailing caret — for triggers that own their right-side affordance. */
   hideChevron?: boolean
 }) {
   const sub = React.useContext(SubOpenContext)
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
+  const triggerRef = React.useRef<HTMLDivElement>(null)
+  const subOpen = sub?.open ?? false
+  const setSubOpen = sub?.setOpen
+
+  // The submenu tracks its trigger every frame (see SubContent), so when the
+  // parent list scrolls it would ride the row up and float detached over the
+  // window once the row leaves the list (#158986). Close it on any scroll that
+  // moves this trigger, and drop a hover-open still pending on it so the
+  // submenu cannot open after the row has scrolled away. Scrolls inside the
+  // portaled submenu or other menus never contain the trigger, so they leave
+  // it alone.
+  React.useEffect(() => {
+    const trigger = triggerRef.current
+
+    if (!setSubOpen || !trigger) {
+      return
+    }
+
+    const closeOnAncestorScroll = (event: Event) => {
+      if (!(event.target instanceof Node && event.target.contains(trigger))) {
+        return
+      }
+
+      if (subOpen) {
+        setSubOpen(false)
+      } else {
+        hoverSubmenus?.cancelOpenOf(setSubOpen)
+      }
+    }
+
+    const doc = trigger.ownerDocument
+    doc.addEventListener('scroll', closeOnAncestorScroll, true)
+
+    return () => doc.removeEventListener('scroll', closeOnAncestorScroll, true)
+  }, [hoverSubmenus, subOpen, setSubOpen])
 
   const hoverProps = useSearchSafeHover(props, {
     enter: () => sub && hoverSubmenus?.enterSub(sub.setOpen, sub.open),
@@ -456,13 +534,14 @@ function DropdownMenuSubTrigger({
     <DropdownMenuPrimitive.SubTrigger
       className={cn(
         searchHoverClass,
-        "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs outline-hidden select-none focus:bg-(--ui-control-active-background) focus:text-foreground data-[inset]:pl-7 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-(--ui-text-tertiary)",
+        "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs focus-visible:outline-hidden select-none focus:bg-(--ui-control-active-background) focus:text-foreground data-[inset]:pl-7 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-(--ui-text-tertiary)",
         className
       )}
       data-inset={inset}
       data-slot="dropdown-menu-sub-trigger"
       {...props}
       {...hoverProps}
+      ref={triggerRef}
     >
       {children}
       {!hideChevron && <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />}
@@ -487,6 +566,12 @@ function DropdownMenuSubContent({
     // `overflow` clip. Radix Popper still anchors it to the SubTrigger and
     // handles collision/flip. React events still bubble through the portal, so
     // the parent menu doesn't treat a press here as an outside click.
+    //
+    // `updatePositionStrategy="always"` makes Floating UI's autoUpdate use a
+    // continuous rAF loop instead of the default "optimized" passive scroll
+    // listeners. Without it, a portaled submenu visibly lags behind its trigger
+    // while the parent Content scrolls: the scroll → getBoundingClientRect →
+    // reposition pipeline cannot keep pace with fast wheel events.
     <DropdownMenuPrimitive.Portal container={container}>
       <DropdownMenuPrimitive.SubContent
         // Fixed `max-h-80` rather than the Radix available-height variable:
@@ -516,6 +601,10 @@ function DropdownMenuSubContent({
         // first (child effects run first), so Radix marks it `none`.
         style={{ ...(container ? { pointerEvents: 'auto' } : null), ...style }}
         {...props}
+        // Placed after the spread so callers cannot override it: the rAF loop
+        // is load-bearing for scroll-tracked submenus and must never revert to
+        // the default passive-listener strategy.
+        updatePositionStrategy="always"
       />
     </DropdownMenuPrimitive.Portal>
   )

@@ -11,7 +11,7 @@ const { client } = vi.hoisted(() => ({
     currentVersion: { version: '9.9.9' },
     on: vi.fn(),
     setFeedURL: vi.fn(),
-    checkForUpdates: vi.fn(async () => null)
+    checkForUpdates: vi.fn(async (): Promise<unknown> => null)
   }
 }))
 
@@ -34,7 +34,9 @@ afterEach((): void => {
 })
 
 function deps(
-  feedBaseUrl = '', light = false, channel: 'stable' | 'canary' = 'stable'
+  feedBaseUrl = '',
+  light = false,
+  channel: 'stable' | 'canary' = 'stable'
 ): Parameters<typeof createMacStrategy>[0] {
   return {
     channel,
@@ -88,8 +90,10 @@ describe('macOS client wiring', () => {
     client.checkForUpdates.mockImplementationOnce(async () => {
       expect(client.currentVersion.version).toBe('0.0.0')
       const info = { version, files: [], releaseDate: '', path: '', sha512: '' }
+
       return { isUpdateAvailable: true, updateInfo: info, versionInfo: info }
     })
+
     const strategy = createMacStrategy({
       ...deps('https://updates.example', false, 'canary'),
       appVersion: '0.21.4+canary.20260922T001400Z',

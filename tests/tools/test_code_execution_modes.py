@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.tools._child_env_fixtures import child_env, project_python, run_code  # noqa: F401
+from tests.tools._child_env_fixtures import child_env, project_python, run_code
 from tools import code_execution_env as ce
 from tools.code_execution_tool import build_execute_code_schema
 
@@ -75,7 +75,7 @@ print(json.dumps({{
 @pytest.mark.platforms("linux", "macos", "windows")
 @pytest.mark.parametrize("mode", ["strict", "project"])
 def test_credential_policy_and_whitelist_in_real_child(child_env, monkeypatch, mode):
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     blocked = (
         "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "MY_SECRET",
         "DB_PASSWORD", "VAULT_CREDENTIAL", "LDAP_PASSWD", "AUTH_TOKEN",

@@ -1,8 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
+import { useSessionView } from '@/app/chat/session-view'
 import {
+  gatewayImageProxyDataUrl,
   getMediaImageDimensions,
   isInlineMediaSrc,
   isKnownBrokenMediaImage,
@@ -30,6 +32,10 @@ export function useMediaImage(
 ) {
   const connection = useStore($connection)
   const scope = useComposerScope()
+  const { $runtimeId, $storedId } = useSessionView()
+  const storedId = useStore($storedId)
+  const runtimeId = useStore($runtimeId)
+  const sessionId = storedId || runtimeId || undefined
   const connectionId = scope.connectionId || connection?.connectionId
   const profile = scope.profile ?? connection?.profile
 
@@ -38,8 +44,8 @@ export function useMediaImage(
     [scope.connectionId, scope.profile, connectionId, profile]
   )
 
-  const key = mediaImageKey(path, connection, owner)
-  const ownerKey = mediaImageKey('', connection, owner)
+  const key = mediaImageKey(path, connection, owner, sessionId)
+  const ownerKey = mediaImageKey('', connection, owner, sessionId)
 
   const initialState = () => {
     const dimensions = intrinsic ?? getMediaImageDimensions(key)
@@ -79,11 +85,38 @@ export function useMediaImage(
     setState(inheritsPendingFrame ? { ...next, frameStyle: state.frameStyle } : next)
   }
 
+  // One proxy retry per inline https source (#74564): when the direct load
+  // fails (client blocked from the image CDN), ask the gateway — which
+  // generated the image and can reach the CDN — to fetch the bytes through
+  // its authenticated /api/media/proxy. Latched so a failing proxy data URL
+  // (itself a data: src, which cannot fail with onError again) and a remount
+  // never loop: the failed direct load is remembered via the broken-key
+  // mechanism instead.
+  const proxyRetriedRef = useRef(false)
+
+  const retryThroughGatewayProxy = () => {
+    if (proxyRetriedRef.current || !path || !isInlineMediaSrc(path) || !/^https?:/i.test(path)) {
+      return
+    }
+
+    proxyRetriedRef.current = true
+
+    void gatewayImageProxyDataUrl(path, owner).then(dataUrl => {
+      if (dataUrl) {
+        setState(current =>
+          current.key === key && current.failed && !current.loaded
+            ? { ...current, src: dataUrl, failed: false }
+            : current
+        )
+      }
+    })
+  }
+
   useEffect(() => {
     let cancelled = false
 
     if (path && !isInlineMediaSrc(path)) {
-      void resolveMediaDisplaySrc(path, owner).then(
+      void resolveMediaDisplaySrc(path, owner, sessionId).then(
         src => {
           if (!cancelled) {
             if (!src) {
@@ -105,17 +138,22 @@ export function useMediaImage(
     return () => {
       cancelled = true
     }
-  }, [key, path, owner])
+  }, [key, path, owner, sessionId])
+
+  const onLoad = (image: HTMLImageElement) => {
+    rememberMediaImageDimensions(key, image.naturalWidth, image.naturalHeight)
+    setState(current => ({ ...current, loaded: true }))
+  }
+
+  const onError = () => {
+    rememberMediaImageFailure(key)
+    setState(current => ({ ...current, failed: true, loaded: false }))
+    retryThroughGatewayProxy()
+  }
 
   return {
     ...state,
-    onLoad: (image: HTMLImageElement) => {
-      rememberMediaImageDimensions(key, image.naturalWidth, image.naturalHeight)
-      setState(current => ({ ...current, loaded: true }))
-    },
-    onError: () => {
-      rememberMediaImageFailure(key)
-      setState(current => ({ ...current, failed: true, loaded: false }))
-    }
+    onLoad,
+    onError
   }
 }

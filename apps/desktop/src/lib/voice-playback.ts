@@ -1,7 +1,9 @@
 import { resolveGatewayWsUrl } from '@hermes/shared'
 
+import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
+import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig, synthesizeSpeechClientDirect } from '@/lib/voice-client-direct'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
@@ -20,7 +22,13 @@ import { cutSentences, sanitizeTextForSpeech } from './speech-text'
 const PLAYBACK_STALL_MS = 15_000
 
 let currentAudio: HTMLAudioElement | null = null
-let currentStop: (() => void) | null = null
+// Every live playback registers its barge-in stop here: streaming sessions
+// (kill the WebSocket + AudioContext) and data-URL audio elements (cut
+// playback). A single slot cannot represent two overlapping playbacks — the
+// overwritten session keeps its socket open, keeps scheduling buffers, and
+// its audio resurfaces on a later turn (#91991). Draining the whole set keeps
+// stopVoicePlayback() deterministic no matter how playbacks overlap.
+const liveStops = new Set<() => void>()
 let sequence = 0
 let claimTurnKey: string | null = null
 let inFlight: { done: Promise<boolean>; turnKey: string } | null = null
@@ -86,8 +94,15 @@ export interface VoicePlaybackOptions extends OwnerScope {
 export function stopVoicePlayback() {
   inFlight = null
   sequence += 1
-  currentStop?.()
-  currentStop = null
+
+  // Drain EVERY live playback, not just the newest. Each stop is idempotent
+  // and unregisters itself; the snapshot keeps the iteration safe.
+  for (const stop of [...liveStops]) {
+    stop()
+  }
+
+  liveStops.clear()
+  endAudibleSpeech()
 
   if (currentAudio) {
     currentAudio.pause()
@@ -133,6 +148,15 @@ export async function resolveSpeakStreamUrl(owner?: OwnerScope): Promise<null | 
     // desktop-remote voice report, Aug 2026).
     const profile = owner?.profile || getApiRequestProfile()
     const connectionId = owner?.connectionId || getApiRequestConnection()
+
+    // A host whose gateway ticket opens only `/api/ws` mints the stream its own ticket.
+    if (desktop.getAudioWsUrl) {
+      return await withTimeout(
+        desktop.getAudioWsUrl({ connectionId, path: '/api/audio/speak-stream', profile }),
+        RECONNECT_ATTEMPT_TIMEOUT_MS,
+        `Timed out minting the speech stream URL for profile "${profile}"`
+      )
+    }
 
     // Both awaits below are IPC round-trips into the main process with no
     // timeout of their own (#93454) — a wedged main-process round-trip
@@ -223,6 +247,12 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
 
+  // stopVoicePlayback() → immediate barge-in: settle this session so its
+  // queued audio never resumes. Registered until settle, so a barge always
+  // reaches this session even while another playback is live alongside it
+  // (#91991).
+  const stop = () => settle(started ? 'done' : 'fallback')
+
   const done = new Promise<'done' | 'fallback'>(resolve => {
     settle = value => {
       if (settled) {
@@ -230,7 +260,7 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
       }
 
       settled = true
-      currentStop = null
+      liveStops.delete(stop)
 
       if (playing) {
         playing.pause()
@@ -242,7 +272,7 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
     }
   })
 
-  currentStop = () => settle(started ? 'done' : 'fallback')
+  liveStops.add(stop)
 
   const pump = async () => {
     if (synthesizing || settled) {
@@ -272,12 +302,8 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
           return
         }
 
-        if (!started) {
-          started = true
-          setVoicePlaybackState(currentState('speaking', options))
-        }
-
         const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
+        let endAudible = (): void => undefined
 
         try {
           await new Promise<void>((resolve, reject) => {
@@ -285,13 +311,27 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
             playing = audio
             audio.addEventListener('ended', () => resolve(), { once: true })
             audio.addEventListener('error', () => reject(new Error('Playback failed')), { once: true })
-            void audio.play().catch(reject)
+            // `speaking` and the echo guard's audible span wait for play() to
+            // resolve: a rejected device or blocked autoplay played nothing.
+            void audio.play().then(() => {
+              if (settled) {
+                return
+              }
+
+              endAudible = markSpeechAudible(sentence)
+
+              if (!started) {
+                started = true
+                setVoicePlaybackState(currentState('speaking', options))
+              }
+            }, reject)
           })
         } catch {
           settle(started ? 'done' : 'fallback')
 
           return
         } finally {
+          endAudible()
           playing = null
           URL.revokeObjectURL(url)
         }
@@ -362,7 +402,7 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
  * stream (ChatGPT-style) with no per-sentence connection or synthesis gaps.
  */
 function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechStreamSession {
-  const ws = new WebSocket(wsUrl)
+  const ws = openGatewaySocket(wsUrl)
   ws.binaryType = 'arraybuffer'
 
   let context: AudioContext | null = null
@@ -372,9 +412,16 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let started = false
   let settled = false
   let finished = false
+  let sentText = ''
   const pendingSends: string[] = []
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
+
+  // stopVoicePlayback() → immediate barge-in: kill the socket (the server
+  // aborts synthesis on disconnect) and the audio context (cuts sound now).
+  // Registered until settle, so a barge always reaches this session even
+  // while another playback is live alongside it (#91991).
+  const stop = () => settle('done')
 
   const done = new Promise<'done' | 'fallback'>(resolve => {
     settle = value => {
@@ -383,7 +430,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       }
 
       settled = true
-      currentStop = null
+      liveStops.delete(stop)
 
       try {
         ws.close()
@@ -407,13 +454,21 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     }
   }
 
-  // stopVoicePlayback() → immediate barge-in: kill the socket (the server
-  // aborts synthesis on disconnect) and the audio context (cuts sound now).
-  currentStop = () => settle('done')
+  liveStops.add(stop)
 
-  const finishWhenDrained = () => {
+  // PCM frames carry no text, so which sentence is audible mid-stream is
+  // unknown. Only a reply the server ended (`end`) and that drained played all
+  // of it: then, and only then, its text was audible (the voice echo guard).
+  const finishWhenDrained = (complete = false) => {
     const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
-    window.setTimeout(() => settle('done'), remainingMs + 100)
+
+    window.setTimeout(() => {
+      if (complete && started && !settled) {
+        markSpeechAudible(sanitizeTextForSpeech(sentText))()
+      }
+
+      settle('done')
+    }, remainingMs + 100)
   }
 
   const schedule = (data: ArrayBuffer) => {
@@ -498,7 +553,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       nextStartAt = 0
     } else if (frame.type === 'end') {
-      finishWhenDrained()
+      finishWhenDrained(true)
     } else if (frame.type === 'fallback') {
       settle(started ? 'done' : 'fallback')
     }
@@ -515,6 +570,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     // the only safe granularity when constructs span delta boundaries.
     append: text => {
       if (text && !finished && !settled) {
+        sentText += text
         send({ text })
       }
     },
@@ -537,16 +593,27 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
  * `playSpeechText`).
  */
 export async function startSpeechStream(options: VoicePlaybackOptions): Promise<null | SpeechStreamSession> {
+  const startSequence = sequence
+
   const direct = await directTtsConfig(options).catch(() => null)
 
   if (direct) {
+    // A stop (barge-in, Stop button, another playback) landed while the
+    // direct TTS config was resolving — do not resurrect stopped playback.
+    if (sequence !== startSequence) {
+      return null
+    }
+
     stopVoicePlayback()
     setVoicePlaybackState(currentState('preparing', options))
 
     const session = openClientDirectSpeechSession(direct, options)
+    const sessionSequence = sequence
 
     void session.done.then(outcome => {
-      if (outcome === 'done') {
+      // A settled session must not reset the state of a NEWER playback —
+      // only write idle when no other playback started since this one.
+      if (outcome === 'done' && sessionSequence === sequence) {
         setVoicePlaybackState(currentState('idle'))
       }
     })
@@ -560,13 +627,24 @@ export async function startSpeechStream(options: VoicePlaybackOptions): Promise<
     return null
   }
 
+  // A stop (barge-in, Stop button, another playback) landed while the
+  // stream URL was resolving — do not resurrect playback that was already
+  // stopped. This is the reported overlap (#91991): barge + next-turn open
+  // crossing the async discovery gap previously orphaned the older session.
+  if (sequence !== startSequence) {
+    return null
+  }
+
   stopVoicePlayback()
   setVoicePlaybackState(currentState('preparing', options))
 
   const session = openSpeechStream(wsUrl, options)
+  const sessionSequence = sequence
 
   void session.done.then(outcome => {
-    if (outcome === 'done') {
+    // A settled session must not reset the state of a NEWER playback — only
+    // write idle when no other playback started since this one was created.
+    if (outcome === 'done' && sessionSequence === sequence) {
       setVoicePlaybackState(currentState('idle'))
     }
   })
@@ -596,10 +674,17 @@ async function playSpeechDataUrl(
 
   const audio = new Audio(response.data_url)
   currentAudio = audio
-  setVoicePlaybackState(currentState('speaking', options, audio))
+  let endAudible = (): void => undefined
 
   await new Promise<void>((resolve, reject) => {
     let stall: number | null = null
+
+    // Registered until cleanup so stopVoicePlayback() reaches this element
+    // even while a streaming session is live alongside it (#91991).
+    const stop = () => {
+      cleanup()
+      resolve()
+    }
 
     const cleanup = () => {
       if (stall !== null) {
@@ -610,7 +695,8 @@ async function playSpeechDataUrl(
       audio.removeEventListener('ended', onEnded)
       audio.removeEventListener('error', onError)
       audio.removeEventListener('timeupdate', armStall)
-      currentStop = null
+      liveStops.delete(stop)
+      endAudible()
     }
 
     const armStall = () => {
@@ -634,10 +720,7 @@ async function playSpeechDataUrl(
       reject(new Error('Playback failed'))
     }
 
-    currentStop = () => {
-      cleanup()
-      resolve()
-    }
+    liveStops.add(stop)
 
     audio.addEventListener('ended', onEnded, { once: true })
     audio.addEventListener('error', onError, { once: true })
@@ -648,10 +731,23 @@ async function playSpeechDataUrl(
     // autoplayPolicy: no-user-gesture-required to prevent this, but retry once
     // after resuming a shared AudioContext as a fallback for other surfaces
     // (dashboard-embedded) so the first reply isn't silently dropped.
-    void audio.play().catch(async () => {
+    //
+    // `speaking` and the echo guard's audible span wait for play() to resolve:
+    // a rejected device played nothing, so it must not look audible.
+    const onPlaying = () => {
+      if (!liveStops.has(stop) || !isCurrent()) {
+        return
+      }
+
+      endAudible = markSpeechAudible(speakableText)
+      setVoicePlaybackState(currentState('speaking', options, audio))
+    }
+
+    void audio.play().then(onPlaying, async () => {
       try {
         await unlockAutoplay()
         await audio.play()
+        onPlaying()
       } catch {
         onError()
       }
@@ -765,7 +861,6 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
     return played
   } catch (error) {
     if (isCurrent()) {
-      currentStop = null
       currentAudio = null
       setVoicePlaybackState(currentState('idle'))
     }

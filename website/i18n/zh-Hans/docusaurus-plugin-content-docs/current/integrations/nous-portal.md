@@ -53,7 +53,7 @@ Portal 代理了来自整个生态系统的精选 agentic 模型目录——统�
 | **网页搜索与抓取** | Nous 托管 | Agent 级搜索与整页内容提取。无需搜索 API 密钥，无需管理速率限制。 |
 | **图像生成** | FAL | 单一端点下的九个模型：FLUX 2 Klein 9B、FLUX 2 Pro、Z-Image Turbo、Nano Banana Pro（Gemini 3 Pro Image）、GPT Image 1.5、GPT Image 2、Ideogram V3、Recraft V4 Pro、Qwen Image。 |
 | **文字转语音** | OpenAI TTS | 无需独立 OpenAI 密钥的高质量 TTS。在各消息平台上启用[语音模式](../user-guide/features/voice-mode.md)。 |
-| **云端浏览器自动化** | Browser Use | 用于 `browser_navigate`、`browser_click`、`browser_type`、`browser_vision` 的无头 Chromium 会话。无需 Browserbase 账号。 |
+| **云端浏览器自动化** | Browser Use | 由 `browser_exec` 通过 CDP 驱动的无头云端 Chromium 会话。无需 Browserbase 账号。 |
 | **云端终端沙箱** | Modal | 用于代码执行的无服务器终端沙箱（可选附加项）。 |
 
 不使用 gateway 的话，接入上述每项服务意味着：一个网页搜索账号、一个 FAL 账号、一个 Browser Use 账号、一个 OpenAI 密钥、一个 Modal 账号——五次独立注册、五个独立控制台、五套独立充值流程。使用 gateway 后，所有内容通过一个订阅统一路由。
@@ -118,9 +118,9 @@ hermes model
 
 OAuth 需要浏览器，但回调的 loopback 运行在 Hermes 所在的机器上。对于远程主机，请参阅 [OAuth over SSH / 远程主机](../guides/oauth-over-ssh.md)——与其他基于 OAuth 的提供商相同的方式同样适用于 Portal（`ssh -L` 端口转发）。
 
-### Profile 配置 {#profile-setup}
+### 智能体配置 {#profile-setup}
 
-如果你使用 [Hermes profiles（配置文件）](../user-guide/profiles.md)，Portal 的 refresh token 会通过共享令牌存储自动在所有 profile 间共享。在任意 profile 上登录一次，其余 profile 自动获取——无需为每个 profile 重复 OAuth 流程。
+如果你使用 [Hermes 智能体](../user-guide/profiles.md)，Portal 的 refresh token 会通过共享令牌存储自动在所有智能体间共享。在任意智能体上登录一次，其余智能体自动获取——无需为每个智能体重复 OAuth 流程。
 
 ## 日常使用 Portal
 
@@ -269,4 +269,4 @@ Portal 会为每个模型选择合适的后端——部分模型通过 OpenRoute
 - **[语音模式](../user-guide/features/voice-mode.md)** —— 使用 Portal 的 OpenAI TTS 进行语音对话
 - **[AI 提供商](./providers.md)** —— 完整提供商目录，供对比参考
 - **[OAuth over SSH](../guides/oauth-over-ssh.md)** —— 从远程主机或纯浏览器环境登录
-- **[Profiles](../user-guide/profiles.md)** —— 多个 Hermes 配置共享一个 Portal 登录
+- **[智能体](../user-guide/profiles.md)** —— 多个 Hermes 智能体共享一个 Portal 登录

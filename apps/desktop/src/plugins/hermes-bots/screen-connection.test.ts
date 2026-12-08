@@ -4,15 +4,15 @@
  * screen pane. The event must also have arrived on the bot's own connection.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as routing from './routing'
 import type { RosterRow } from './types'
 
-const routeMock = vi.fn<() => { connectionId: string; profile: string } | null>(() => null)
+const routeMock = vi.fn<() => { connectionId: string; profile: string; targetProfile?: string } | null>(() => null)
 
 vi.mock('@hermes/plugin-sdk', () => ({
-  host: { requestProfile: vi.fn() },
+  host: { requestProfile: vi.fn(), retainProfile: vi.fn() },
   resolveSiblingWsUrl: vi.fn()
 }))
 
@@ -25,7 +25,7 @@ vi.mock('./routing', async importOriginal => {
     const route = routeMock()
 
     return route
-      ? { status: 'resolved', route: { ...route, mode: 'remote', targetProfile: route.profile } }
+      ? { status: 'resolved', route: { ...route, mode: 'remote', targetProfile: route.targetProfile ?? route.profile } }
       : actual.resolveBotConnectionRoute(bot)
   }
 
@@ -44,9 +44,16 @@ vi.mock('./routing', async importOriginal => {
   }
 })
 
-import { host } from '@hermes/plugin-sdk'
+import { host, resolveSiblingWsUrl } from '@hermes/plugin-sdk'
 
-import { displayRequest, isEventForBotScreen } from './screen-connection'
+import {
+  displayRequest,
+  isEventForBotScreen,
+  isEventFromBotConnection,
+  isStatusEventForBotScreen,
+  resolveScreenWsUrl,
+  tryRetainBotScreen
+} from './screen-connection'
 
 const bot = { name: 'ops' } as RosterRow
 const orphan = { name: 'ops', remoteSource: true } as RosterRow
@@ -78,11 +85,125 @@ describe('isEventForBotScreen', () => {
   })
 })
 
+describe('isEventFromBotConnection & isStatusEventForBotScreen', () => {
+  beforeEach(() => {
+    routeMock.mockReturnValue(null)
+  })
+
+  it('matches bare local bots to both untagged and explicit local events', () => {
+    expect(isEventFromBotConnection(bot, { connectionId: undefined })).toBe(true)
+    expect(isEventFromBotConnection(bot, { connectionId: 'local' })).toBe(true)
+    expect(isEventFromBotConnection(bot, { connectionId: 'conn-b' })).toBe(false)
+    expect(isEventFromBotConnection(orphan, { connectionId: 'local' })).toBe(false)
+  })
+
+  it('matches pre-settlement display.status pushes by (connection, targetProfile) and falls back to profile_key once known', () => {
+    routeMock.mockReturnValue({ connectionId: 'conn-a', profile: 'alias', targetProfile: 'default' })
+
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'default', profile_key: key } },
+        undefined
+      )
+    ).toBe(true)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-b', payload: { profile: 'default', profile_key: key } },
+        undefined
+      )
+    ).toBe(false)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'other', profile_key: key } },
+        undefined
+      )
+    ).toBe(false)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'default', profile_key: '/other' } },
+        key
+      )
+    ).toBe(false)
+  })
+})
+
+describe('tryRetainBotScreen', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    routeMock.mockReturnValue(null)
+  })
+
+  it('returns null for owner_removed and delegates resolved routes to host.retainProfile', async () => {
+    await expect(tryRetainBotScreen(orphan)).resolves.toBeNull()
+    expect(host.retainProfile).not.toHaveBeenCalled()
+
+    const release = vi.fn()
+    routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'ops' })
+    vi.mocked(host.retainProfile).mockResolvedValueOnce(release)
+
+    await expect(tryRetainBotScreen(bot)).resolves.toBe(release)
+    expect(host.retainProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'conn-b', profile: 'ops', targetProfile: 'ops' })
+    )
+  })
+})
+
 describe('displayRequest', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    routeMock.mockReturnValue(null)
+  })
+
   it('rejects instead of throwing synchronously for a row whose connection was removed', async () => {
     routeMock.mockReturnValue(null)
 
     await expect(displayRequest(orphan, 'display.status')).rejects.toThrow(/no connection owner/)
     expect(host.requestProfile).not.toHaveBeenCalled()
+  })
+
+  it('scopes display.status to the bot backend profile instead of the launch display', async () => {
+    routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'home-ops' })
+    vi.mocked(host.requestProfile).mockResolvedValue({})
+
+    await displayRequest({ name: 'home-ops' } as RosterRow, 'display.status')
+
+    expect(host.requestProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'conn-b', profile: 'home-ops' }),
+      'display.status',
+      { profile: 'home-ops' }
+    )
+  })
+
+  it('keeps caller params alongside the injected profile', async () => {
+    routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'home-ops' })
+    vi.mocked(host.requestProfile).mockResolvedValue({})
+
+    await displayRequest({ name: 'home-ops' } as RosterRow, 'display.observe', { viewer_id: 'v1' })
+
+    expect(host.requestProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'conn-b', profile: 'home-ops' }),
+      'display.observe',
+      { viewer_id: 'v1', profile: 'home-ops' }
+    )
+  })
+})
+
+describe('resolveScreenWsUrl', () => {
+  it('uses the route target profile for an aliased bot screen', async () => {
+    routeMock.mockReturnValue({ connectionId: 'conn-a', profile: 'launch', targetProfile: 'home-ops' })
+    vi.mocked(resolveSiblingWsUrl).mockResolvedValue('wss://gateway.example/api/display/ws')
+
+    await expect(resolveScreenWsUrl(bot, 'ticket-123')).resolves.toBe(
+      'wss://gateway.example/api/display/ws?display_ticket=ticket-123'
+    )
+    expect(resolveSiblingWsUrl).toHaveBeenCalledWith(
+      { connectionId: 'conn-a', profile: 'home-ops' },
+      '/api/display/ws',
+      { stripGatewayCredential: true }
+    )
   })
 })

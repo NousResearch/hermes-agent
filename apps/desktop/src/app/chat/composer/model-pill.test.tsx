@@ -8,7 +8,15 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
-import { $activeSessionId, $currentModel, setCurrentModel, setCurrentModelSource } from '@/store/session'
+import {
+  $activeSessionId,
+  $currentModel,
+  setCurrentFastMode,
+  setCurrentModel,
+  setCurrentModelSource,
+  setCurrentServiceTier
+} from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { COMPOSER_AREAS, type ComposerModelPillContext, type ComposerModelPillProvider } from './contrib'
 import { requestModelMenuToggle } from './focus'
@@ -25,8 +33,11 @@ const modelState = (over: Partial<ChatBarState['model']> = {}): ChatBarState['mo
 afterEach(() => {
   cleanup()
   $activeSessionId.set(null)
+  setCurrentFastMode(false)
   setCurrentModel('')
   setCurrentModelSource('')
+  setCurrentServiceTier('')
+  $shellChoice.set(null)
 })
 
 // #62055: a manual composer pick is sticky and silently overrides the
@@ -151,6 +162,7 @@ describe('ModelPill per-surface model label', () => {
       $reasoningEffortWire: atom(''),
       $runtimeId: atom('tile-runtime'),
       $storedId: atom('stored-tile'),
+      $transcriptStoredId: atom('stored-tile'),
       $turnStartedAt: atom<number | null>(null)
     }
 
@@ -165,6 +177,27 @@ describe('ModelPill per-surface model label', () => {
 
     expect(screen.getByText('Sonnet')).toBeTruthy()
     expect(screen.queryByText(/primary/i)).toBeNull()
+  })
+})
+
+// #49340: long model names ("DeepSeek V4 Flash · Med") were truncated with a
+// finite `max-w-*` cap even when the composer row had room to spare. The pill
+// now sizes to its content and only gives width back (shrink + min-w-0) under
+// real space pressure, so the label never clips unless the row is actually
+// out of room.
+describe('ModelPill width', () => {
+  it('imposes no finite width cap on the label', () => {
+    setCurrentModel('deepseek/deepseek-v4-flash')
+    $activeSessionId.set(null)
+
+    render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
+
+    const pill = screen.getByRole('button')
+    expect(pill.className).not.toMatch(/\bmax-w-/)
+    // The squeeze path (collapse stages) still has to work: the pill must keep
+    // yielding width, not overflow the composer row.
+    expect(pill.className).toMatch(/\bmin-w-0\b/)
+    expect(pill.className).toMatch(/\bshrink\b/)
   })
 })
 
@@ -244,5 +277,137 @@ describe('ModelPill label providers', () => {
 
     expect(screen.getByText('first wins')).toBeTruthy()
     expect(second).not.toHaveBeenCalled()
+  })
+})
+
+describe('ModelPill speed-tier gating', () => {
+  it('omits Ultrafast when a live session reports fast=false for an unsupported model', () => {
+    $activeSessionId.set('live-gemini')
+    setCurrentFastMode(false)
+    setCurrentServiceTier('ultrafast')
+
+    render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
+
+    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
+    expect(screen.queryByText(/Ultrafast/)).toBeNull()
+  })
+
+  it('omits Ultrafast on a draft when model capabilities report no ultrafast support', () => {
+    $activeSessionId.set(null)
+    setCurrentFastMode(true)
+    setCurrentServiceTier('ultrafast')
+
+    render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          model: 'gemini-4-neon',
+          provider: 'gemini',
+          supportsFast: false,
+          supportsUltrafast: false
+        })}
+      />
+    )
+
+    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
+    expect(screen.queryByText(/Ultrafast/)).toBeNull()
+  })
+
+  it('omits Ultrafast on a draft before model capabilities load', () => {
+    $activeSessionId.set(null)
+    setCurrentFastMode(true)
+    setCurrentServiceTier('ultrafast')
+
+    render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
+
+    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
+    expect(screen.queryByText(/Ultrafast/)).toBeNull()
+  })
+
+  it('shows Ultrafast when both fastMode and ultrafast support are true', () => {
+    $activeSessionId.set('live-codex')
+    setCurrentFastMode(true)
+    setCurrentServiceTier('ultrafast')
+
+    render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          model: 'openai/gpt-6.1-sol',
+          provider: 'openai-codex',
+          supportsFast: true,
+          supportsUltrafast: true
+        })}
+      />
+    )
+
+    expect(screen.getByText('GPT-6.1-sol · Ultrafast')).toBeTruthy()
+  })
+})
+
+// A `-900k` pick is the base model with the larger window: the pill names the base and chips the window.
+describe('ModelPill on a large-context pick', () => {
+  it('shows the base model label plus the account budget chip, never the raw -900k id', () => {
+    render(<ModelPill disabled={false} model={modelState({ contextWindow: 872_000, model: 'gpt-6.2-sol-900k' })} />)
+
+    expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
+    expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
+    expect(screen.queryByText(/900k/i)).toBeNull()
+  })
+})
+
+describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-532)', () => {
+  it('hides the caret on ModelPill in Portal when ReasoningPill is available and restores it in model-only mode or Classic', () => {
+    $shellChoice.set(true)
+
+    const { unmount } = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    const withEffort = screen.getByTestId('model-pill')
+
+    // Hidden by CSS, not dropped: the narrow lane folds Effort into `…` and shows this caret again.
+    expect(withEffort.getAttribute('data-caret-hidden')).toBe('true')
+    expect(withEffort.querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    unmount()
+
+    // Model-only mode (effort unavailable): ModelPill keeps its caret.
+    const modelOnly = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: false
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    modelOnly.unmount()
+
+    // Classic shell: untouched, always keeps its caret even when effort is available.
+    $shellChoice.set(false)
+    render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
   })
 })

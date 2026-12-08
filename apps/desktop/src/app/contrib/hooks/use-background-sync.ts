@@ -6,28 +6,58 @@ import {
   graftRefreshedTailOntoBackfill,
   olderPageReader
 } from '@/app/chat/transcript-backfill'
+import {
+  isSessionRecentlyInterrupted,
+  recentInterruptRemainingMs
+} from '@/app/session/hooks/use-prompt-actions/utils'
+import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { preserveLocalPendingTurnMessages } from '@/app/session/hooks/use-session-actions/utils'
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
-import { type ChatMessage, preserveLocalAssistantErrors, sealOpenToolParts, toChatMessages } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  preserveLocalAssistantErrors,
+  preserveLocalSystemNotices,
+  sealOpenToolParts,
+  toChatMessages
+} from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { sessionMessagesSignature } from '@/lib/session-signatures'
-import { latestSessionTodos } from '@/lib/todos'
+import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
+import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
-import { $sidebarShowArchived } from '@/store/layout'
-import { $changeEventsAvailable, $cronChangeTick, $projectsChangeTick, $sessionsChangeTick } from '@/store/live-sync'
+import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
+import {
+  $changeEventsAvailable,
+  $cronChangeTick,
+  $projectsChangeTick,
+  $sessionsChangeTick,
+  projectsChangeNoticeForTick,
+  projectsNoticeMatchesOwner,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
-import { refreshActiveProfile } from '@/store/profile'
+import {
+  $profileScope,
+  ALL_PROFILES,
+  normalizeProfileKey,
+  refreshActiveProfile
+} from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import {
   $activeSessionId,
   $busy,
+  $connection,
   $currentCwd,
+  $currentModelSource,
+  $messagingSessions,
   $selectedStoredSessionId,
+  $sessions,
   getSessionOwnerHint,
   ownerLookupSessionRows,
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $sessionStates,
@@ -36,13 +66,24 @@ import {
   noteSessionEvent,
   publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS,
+  setLiveTurnBackend,
   setSessionStalled
 } from '@/store/session-states'
-import { loadArchivedSessions } from '@/store/sidebar-archive'
-import { clearSessionTodos, setSessionTodos, todosForHydration } from '@/store/todos'
+import { noteLiveSessionSource } from '@/store/session-unread'
+import {
+  clearActiveSessionTodos,
+  clearSessionTodos,
+  restoreSessionTodosFromSnapshot,
+  setSessionTodos,
+  todosForHydration
+} from '@/store/todos'
+import { createTranscriptTailRefresh } from '@/store/transcript-tail'
 
 import type { ClientSessionState } from '../../types'
 import type { GatewayRequester } from '../types'
+
+import { useLiveWorkRoster } from './use-live-work-roster'
+import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
 
 interface ActiveTranscriptSession {
   ownerRoute?: SessionOwnerRoute
@@ -63,6 +104,19 @@ export function profileScopeForTranscriptSession(stored: ActiveTranscriptSession
   }
 
   return stored.profile
+}
+
+/** Dedupe key for one active transcript's last published page signature. */
+function transcriptSignatureKey(stored: ActiveTranscriptSession, storedSessionId: string): string {
+  return stored.ownerRoute
+    ? JSON.stringify([
+        stored.ownerRoute.connectionId,
+        stored.ownerRoute.profile,
+        stored.ownerRoute.targetProfile ?? '',
+        stored.ownerRoute.mode ?? '',
+        storedSessionId
+      ])
+    : `${stored.profile ?? 'default'}:${storedSessionId}`
 }
 
 /** Only a runtime-matched explicit tile owner overrides visible rows; unique hints are the last fallback. */
@@ -103,10 +157,36 @@ export interface ActiveTranscriptRefreshDeps {
   ) => ClientSessionState
 }
 
+/**
+ * Stop idles the view at the click, but the stopped turn's rows stay unstored
+ * until its interrupted `message.complete` binds the receipt. A page read in
+ * that gap already holds the stored turn, so the merge drew it twice until the
+ * completion landed (#144899 N2). The hold ends with the binding, or with the
+ * Stop cooldown when no receipt ever comes.
+ */
+export function stopAwaitsItsReceipt(state: ClientSessionState, runtimeId: string): boolean {
+  if (!state.interrupted || !isSessionRecentlyInterrupted(runtimeId)) {
+    return false
+  }
+
+  const messages = state.messages
+  const lastUser = messages.findLastIndex(message => message.role === 'user')
+  const lastReply = messages.findLastIndex(message => message.role === 'assistant' && !message.hidden)
+
+  if (lastReply > lastUser) {
+    return !messages[lastReply].persistedTurn
+  }
+
+  return lastUser >= 0 && messages[lastUser].rowId === undefined
+}
+
 function tileRuntimeOwnsLiveState(runtimeId: string): boolean {
   const state = $sessionStates.get()[runtimeId]
 
-  return Boolean(state && (state.busy || state.awaitingResponse || state.needsInput || state.turnLive))
+  return Boolean(
+    state &&
+      (state.busy || state.awaitingResponse || state.needsInput || state.turnLive || stopAwaitsItsReceipt(state, runtimeId))
+  )
 }
 
 /** Backfill/retention may prepend or release a prefix without changing the tail. */
@@ -155,6 +235,23 @@ function tileTranscriptSignatureKey(tile: TileTranscriptTarget): string {
   return `tile:${route ? `${route.connectionId}:${route.targetProfile ?? route.profile}:` : ''}${tile.storedSessionId}`
 }
 
+/** Sidebar-row fingerprint key for the pre-fetch gate (#95767). */
+function tileRowFingerprintKey(storedSessionId: string): string {
+  return `tile-meta:${storedSessionId}`
+}
+
+/** The session row backing a tile, if it is listed in the sidebar slices.
+ *  Hidden bot chats have no row — they keep fetching every tick. Listed
+ *  slices only, never ownerLookupSessionRows(): its owner-only stubs include
+ *  parked hidden rows no list page refreshes, so their fingerprint would
+ *  freeze the tile. */
+function tileListRow(storedSessionId: string) {
+  return (
+    $sessions.get().find(session => sessionMatchesStoredId(session, storedSessionId)) ??
+    $messagingSessions.get().find(session => sessionMatchesStoredId(session, storedSessionId))
+  )
+}
+
 /**
  * Reconcile the persisted transcripts of every open WORKSPACE TILE (#93942
  * slice 1). Bot canonical chats live here — never in $sessions /
@@ -171,14 +268,85 @@ function tileTranscriptSignatureKey(tile: TileTranscriptTarget): string {
  * tick bursts only the final tick lands updates; that is intended, since each
  * tick re-reads from storage anyway.
  */
+function pruneClosedTileSignatures(
+  signatureRef: MutableRefObject<Map<string, string>>,
+  tiles: readonly TileTranscriptTarget[]
+): void {
+  const openSignatureKeys = new Set(tiles.map(tileTranscriptSignatureKey))
+  // The pre-fetch row fingerprints (#95767) live in the same map under
+  // `tile-meta:` keys — they track open tiles the same way, so a closed tile
+  // prunes both and the map never grows one entry per ever-opened tile.
+  const openFingerprintKeys = new Set(tiles.map(tile => tileRowFingerprintKey(tile.storedSessionId)))
+
+  for (const signatureKey of signatureRef.current.keys()) {
+    if (!openSignatureKeys.has(signatureKey) && !openFingerprintKeys.has(signatureKey)) {
+      signatureRef.current.delete(signatureKey)
+    }
+  }
+}
+
+function pruneClosedTileRequestSequences(
+  tileRequestSequencesRef: MutableRefObject<Map<string, number>> | undefined,
+  tiles: readonly TileTranscriptTarget[]
+): void {
+  if (!tileRequestSequencesRef) {
+    return
+  }
+
+  const openKeys = new Set(tiles.map(tileTranscriptSignatureKey))
+
+  for (const key of tileRequestSequencesRef.current.keys()) {
+    if (!openKeys.has(key)) {
+      tileRequestSequencesRef.current.delete(key)
+    }
+  }
+}
+
+function beginTileTranscriptRequest(
+  signatureKey: string,
+  requestSequenceRef: MutableRefObject<number>,
+  tileRequestSequencesRef: MutableRefObject<Map<string, number>> | undefined
+): () => boolean {
+  if (!tileRequestSequencesRef) {
+    const requestId = ++requestSequenceRef.current
+
+    return () => requestId !== requestSequenceRef.current
+  }
+
+  const requestId = (tileRequestSequencesRef.current.get(signatureKey) ?? 0) + 1
+  tileRequestSequencesRef.current.set(signatureKey, requestId)
+
+  return () => tileRequestSequencesRef.current.get(signatureKey) !== requestId
+}
+
+function isTileStillPresent(
+  storedSessionId: string,
+  runtimeSessionId: string,
+  tilesOverride: TileTranscriptTarget[] | undefined,
+  preserveOtherSignatures: boolean
+): boolean {
+  // Scoped production passes (`preserveOtherSignatures: true`) pass a filtered
+  // subset of tiles to request, so liveness MUST check the live `$sessionTiles`
+  // store; only direct unit tests with a synthetic `tilesOverride` check the override.
+  const source = tilesOverride && !preserveOtherSignatures ? tilesOverride : $sessionTiles.get()
+
+  return source.some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
+}
+
 export async function reconcileTileTranscripts({
+  preserveOtherSignatures = false,
   requestSequenceRef,
   signatureRef,
+  tileRequestSequencesRef,
   updateSessionState,
   tiles: tilesOverride
 }: {
+  preserveOtherSignatures?: boolean
   requestSequenceRef: MutableRefObject<number>
   signatureRef: MutableRefObject<Map<string, string>>
+  /** Per-tile request sequence map so a scoped refresh for one tile never
+   *  cancels an in-flight transcript read for a different tile. */
+  tileRequestSequencesRef?: MutableRefObject<Map<string, number>>
   tiles?: TileTranscriptTarget[]
   updateSessionState: (
     sessionId: string,
@@ -187,12 +355,10 @@ export async function reconcileTileTranscripts({
   ) => ClientSessionState
 }): Promise<void> {
   const tiles = tilesOverride ?? $sessionTiles.get()
-  const openSignatureKeys = new Set(tiles.map(tileTranscriptSignatureKey))
 
-  for (const signatureKey of signatureRef.current.keys()) {
-    if (!openSignatureKeys.has(signatureKey)) {
-      signatureRef.current.delete(signatureKey)
-    }
+  if (!preserveOtherSignatures) {
+    pruneClosedTileSignatures(signatureRef, tiles)
+    pruneClosedTileRequestSequences(tileRequestSequencesRef, tiles)
   }
 
   for (const tile of tiles) {
@@ -213,14 +379,8 @@ export async function reconcileTileTranscripts({
       continue
     }
 
-    const requestId = ++requestSequenceRef.current
-
-    // With a tiles override (test path), the live $sessionTiles check can't
-    // see the synthetic tile — treat override tiles as present.
     const tileStillPresent = () =>
-      tilesOverride
-        ? tilesOverride.some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
-        : $sessionTiles.get().some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
+      isTileStillPresent(storedSessionId, runtimeSessionId, tilesOverride, preserveOtherSignatures)
 
     // Bot tiles are pinned to an exact owner (connection + target profile);
     // read from that backend, not whichever profile is foreground. Tiles
@@ -229,6 +389,23 @@ export async function reconcileTileTranscripts({
 
     const signatureKey = tileTranscriptSignatureKey(tile)
 
+    // Pre-fetch gate (#95767): when the session's sidebar row is listed and its
+    // message_count / last_active / preview fingerprint is unchanged, the
+    // 120-row transcript fetch is skipped entirely — a no-change tick costs
+    // nothing. Tiles with no row (hidden bot chats) or explicitly named in a
+    // scoped change notice (`preserveOtherSignatures`) bypass the gate so a
+    // concurrent delta row patch cannot mask a known transcript update.
+    const listRow = tileListRow(storedSessionId)
+    const rowFingerprintKey = tileRowFingerprintKey(storedSessionId)
+
+    if (!preserveOtherSignatures && listRow) {
+      if (signatureRef.current.get(rowFingerprintKey) === sessionListFingerprint(listRow)) {
+        continue
+      }
+    }
+
+    const requestSuperseded = beginTileTranscriptRequest(signatureKey, requestSequenceRef, tileRequestSequencesRef)
+
     try {
       const replay = pendingSessionReplay(runtimeSessionId)
 
@@ -236,83 +413,123 @@ export async function reconcileTileTranscripts({
         continue
       }
 
-      if (
-        requestId !== requestSequenceRef.current ||
-        !tileStillPresent() ||
-        tileRuntimeOwnsLiveState(runtimeSessionId)
-      ) {
+      if (requestSuperseded() || !tileStillPresent() || tileRuntimeOwnsLiveState(runtimeSessionId)) {
         continue
       }
 
       const messagesAtRequest = $sessionStates.get()[runtimeSessionId]?.messages
+
+      // A freshly minted draft tile has no state.db row until the first prompt
+      // persists it (#123622) — reading its transcript before anything was ever
+      // sent only ever 404s.
+      if (!messagesAtRequest?.length && sessionCreatedThisRun(storedSessionId)) {
+        continue
+      }
+
       // Passive: a hidden tile's refresh must never cold-start its owner
       // backend or hold a pool slot (#103375); no warm backend = retry next tick.
-      const latest = await getLatestSessionMessages(storedSessionId, profileScope, { passive: true })
-      const replayAtReturn = pendingSessionReplay(runtimeSessionId)
+      const tailRefresh = createTranscriptTailRefresh()
+      try {
+        const latest = await getLatestSessionMessages(storedSessionId, profileScope, {
+          passive: true,
+          tailCapture: tailRefresh.sink
+        })
+        const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
-      if (replayAtReturn && !(await replayAtReturn)) {
-        continue
+        if (replayAtReturn && !(await replayAtReturn)) {
+          continue
+        }
+
+        // Re-checked after every await: reads the fresh store each time.
+        const stale = () =>
+          requestSuperseded() ||
+          tileRuntimeOwnsLiveState(runtimeSessionId) ||
+          transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages) ||
+          !tileStillPresent()
+
+        const current = $sessionStates.get()[runtimeSessionId]
+
+        if (stale()) {
+          // Tile closed or superseded mid-read — discard AND prune its
+          // signature so the map doesn't grow one entry per ever-opened tile
+          // for the app's lifetime (#94255 review point 3).
+          signatureRef.current.delete(signatureKey)
+
+          continue
+        }
+
+        // Same rule as the active pane below: a transient zero-row page must not
+        // blank a populated tile, and leaves no signature behind.
+        if (emptyPageOverPopulatedTranscript(latest.messages, current, storedSessionId)) {
+          continue
+        }
+
+        const signature = sessionMessagesSignature(latest.messages)
+
+        if (signatureRef.current.get(signatureKey) === signature) {
+          // Restore any LRU-evicted paging entry without overwriting an active
+          // backfill or retention-rewind boundary.
+          tailRefresh.seedIfMissing()
+
+          // Transcript already in sync — arm the pre-fetch gate so the next
+          // no-change tick skips the fetch entirely (#95767).
+          if (listRow) {
+            signatureRef.current.set(rowFingerprintKey, sessionListFingerprint(listRow))
+          }
+
+          continue
+        }
+
+        const messages = await extendRefreshPageToOverlap(
+          toChatMessages(latest.messages),
+          current?.messages ?? [],
+          olderPageReader(storedSessionId, profileScope, latest)
+        )
+
+        if (stale()) {
+          signatureRef.current.delete(signatureKey)
+
+          continue
+        }
+
+        signatureRef.current.set(signatureKey, signature)
+
+        // Remember the row fingerprint that produced this transcript, so the
+        // next tick's pre-fetch gate can skip the fetch while the row is
+        // unchanged (#95767).
+        if (listRow) {
+          signatureRef.current.set(rowFingerprintKey, sessionListFingerprint(listRow))
+        }
+
+        let graftedMessages: ChatMessage[] | undefined
+        updateSessionState(
+          runtimeSessionId,
+          state => {
+            graftedMessages = graftRefreshedTailOntoBackfill(messages, state.messages)
+
+            return {
+              ...state,
+              // An un-acked optimistic `user-*` row exists only here, so a
+              // background refresh that lands mid-send would drop it and the
+              // message would have to be retyped. Same composition order as
+              // reconcileAuthoritativeChatMessages (use-session-actions/index.ts).
+              // Trailing client-local system notices (fallback switch, #126422)
+              // are re-grafted last: the stored page cannot carry them.
+              messages: preserveLocalSystemNotices(
+                preserveLocalAssistantErrors(
+                  preserveLocalPendingTurnMessages(graftedMessages, state.messages),
+                  state.messages
+                ),
+                state.messages
+              )
+            }
+          },
+          storedSessionId
+        )
+        tailRefresh.commit(messagesAtRequest, graftedMessages)
+      } finally {
+        tailRefresh.cancel()
       }
-
-      // Re-checked after every await: reads the fresh store each time.
-      const stale = () =>
-        requestId !== requestSequenceRef.current ||
-        tileRuntimeOwnsLiveState(runtimeSessionId) ||
-        transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages) ||
-        !tileStillPresent()
-
-      const current = $sessionStates.get()[runtimeSessionId]
-
-      if (stale()) {
-        // Tile closed or superseded mid-read — discard AND prune its
-        // signature so the map doesn't grow one entry per ever-opened tile
-        // for the app's lifetime (#94255 review point 3).
-        signatureRef.current.delete(signatureKey)
-
-        continue
-      }
-
-      // Same rule as the active pane below: a transient zero-row page must not
-      // blank a populated tile, and leaves no signature behind.
-      if (emptyPageOverPopulatedTranscript(latest.messages, current, storedSessionId)) {
-        continue
-      }
-
-      const signature = sessionMessagesSignature(latest.messages)
-
-      if (signatureRef.current.get(signatureKey) === signature) {
-        continue
-      }
-
-      const messages = await extendRefreshPageToOverlap(
-        toChatMessages(latest.messages),
-        current?.messages ?? [],
-        olderPageReader(storedSessionId, profileScope, latest)
-      )
-
-      if (stale()) {
-        signatureRef.current.delete(signatureKey)
-
-        continue
-      }
-
-      signatureRef.current.set(signatureKey, signature)
-
-      updateSessionState(
-        runtimeSessionId,
-        state => ({
-          ...state,
-          // An un-acked optimistic `user-*` row exists only here, so a
-          // background refresh that lands mid-send would drop it and the
-          // message would have to be retyped. Same composition order as
-          // reconcileAuthoritativeChatMessages (use-session-actions/index.ts).
-          messages: preserveLocalAssistantErrors(
-            preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(messages, state.messages), state.messages),
-            state.messages
-          )
-        }),
-        storedSessionId
-      )
     } catch {
       // Non-fatal: the next change event retries.
     }
@@ -354,8 +571,11 @@ export async function hydrateStoredSessionTranscript({
       return
     }
 
+    const tailRefresh = createTranscriptTailRefresh()
     try {
-      const latest = await getLatestSessionMessages(storedSessionId, storedProfile)
+      const latest = await getLatestSessionMessages(storedSessionId, storedProfile, {
+        tailCapture: tailRefresh.sink
+      })
       const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
       if (replayAtReturn && !(await replayAtReturn)) {
@@ -384,29 +604,56 @@ export async function hydrateStoredSessionTranscript({
         return
       }
 
+      let graftedMessages: ChatMessage[] | undefined
       updateSessionState(
         runtimeSessionId,
-        state => ({
-          ...state,
-          // Keep backfilled pages, un-acked optimistic input and local errors.
-          messages: preserveLocalAssistantErrors(
-            preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(messages, state.messages), state.messages),
-            state.messages
-          )
-        }),
+        state => {
+          graftedMessages = graftRefreshedTailOntoBackfill(messages, state.messages)
+
+          return {
+            ...state,
+            // Keep backfilled pages, un-acked optimistic input, local errors, and
+            // trailing client-local system notices (#126422).
+            messages: preserveLocalSystemNotices(
+              preserveLocalAssistantErrors(
+                preserveLocalPendingTurnMessages(graftedMessages, state.messages),
+                state.messages
+              ),
+              state.messages
+            )
+          }
+        },
         storedSessionId
       )
-      const restored = todosForHydration(latestSessionTodos(messages))
+      tailRefresh.commit(messagesAtRequest, graftedMessages)
+      const snapshot = latestSessionTodoSnapshot(messages)
 
-      if (restored) {
+      if (snapshot) {
+        // Deferred Desktop resume sends no todo_state on its initial ACK.
+        // The persisted tool result is the first authoritative snapshot.
+        restoreSessionTodosFromSnapshot(runtimeSessionId, snapshot, false)
+      }
+
+      const latestTodos = latestSessionTodos(messages)
+      const restored = todosForHydration(latestTodos)
+
+      if (latestTodos?.length === 0) {
+        // An explicit empty result retires the list; missing paged history does not.
+        // A valid older snapshot must not mask a newer legacy clear without a revision.
+        if (!snapshot || snapshot.todos.length > 0) {
+          clearSessionTodos(runtimeSessionId)
+        }
+      } else if (restored) {
         setSessionTodos(runtimeSessionId, restored)
       } else {
-        clearSessionTodos(runtimeSessionId)
+        clearActiveSessionTodos(runtimeSessionId)
       }
 
       return
     } catch {
       // Best-effort fallback when live stream payloads are empty.
+    } finally {
+      tailRefresh.cancel()
     }
   }
 }
@@ -424,7 +671,24 @@ export async function reconcileActiveTranscript({
   const storedSessionId = selectedStoredSessionIdRef.current
   const runtimeSessionId = activeSessionIdRef.current
 
-  if (!storedSessionId || !runtimeSessionId || busyRef.current || tileRuntimeOwnsLiveState(runtimeSessionId)) {
+  // The two refs move separately on a switch (resumeSession names the new
+  // stored id before the active runtime changes). A runtime already hosting a
+  // different stored session is mid-switch: writing under the selected id
+  // would re-key it, and its next session.info would read as a compression
+  // rotation that drags the route back.
+  const hostsOtherSession = () => {
+    const hosted = runtimeSessionId ? $sessionStates.get()[runtimeSessionId]?.storedSessionId : null
+
+    return Boolean(hosted && hosted !== storedSessionId)
+  }
+
+  if (
+    !storedSessionId ||
+    !runtimeSessionId ||
+    busyRef.current ||
+    tileRuntimeOwnsLiveState(runtimeSessionId) ||
+    hostsOtherSession()
+  ) {
     return
   }
 
@@ -456,10 +720,19 @@ export async function reconcileActiveTranscript({
   // while HTTP was in flight. Never let that older read replace newer text.
   const messagesAtRequest = $sessionStates.get()[runtimeSessionId]?.messages
 
-  try {
-    const profileScope: ProfileScope = profileScopeForTranscriptSession(stored)
+  // A freshly minted draft has no state.db row until the first prompt persists it
+  // (#123622) — reading its transcript before anything was ever sent only ever
+  // 404s, since an empty local view already IS the correct (empty) render.
+  if (!messagesAtRequest?.length && sessionCreatedThisRun(storedSessionId)) {
+    return
+  }
 
-    const latest = await getLatestSessionMessages(storedSessionId, profileScope)
+  const profileScope: ProfileScope = profileScopeForTranscriptSession(stored)
+  const tailRefresh = createTranscriptTailRefresh()
+  try {
+    const latest = await getLatestSessionMessages(storedSessionId, profileScope, {
+      tailCapture: tailRefresh.sink
+    })
     const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
     if (replayAtReturn && !(await replayAtReturn)) {
@@ -473,7 +746,8 @@ export async function reconcileActiveTranscript({
       tileRuntimeOwnsLiveState(runtimeSessionId) ||
       transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages) ||
       selectedStoredSessionIdRef.current !== storedSessionId ||
-      activeSessionIdRef.current !== runtimeSessionId
+      activeSessionIdRef.current !== runtimeSessionId ||
+      hostsOtherSession()
 
     const current = $sessionStates.get()[runtimeSessionId]
 
@@ -481,15 +755,7 @@ export async function reconcileActiveTranscript({
       return
     }
 
-    const signatureKey = stored.ownerRoute
-      ? JSON.stringify([
-          stored.ownerRoute.connectionId,
-          stored.ownerRoute.profile,
-          stored.ownerRoute.targetProfile ?? '',
-          stored.ownerRoute.mode ?? '',
-          storedSessionId
-        ])
-      : `${stored.profile ?? 'default'}:${storedSessionId}`
+    const signatureKey = transcriptSignatureKey(stored, storedSessionId)
 
     // Same rule as the warm-activation guard (use-session-actions/index.ts):
     // publishing the page would blank the thread and trip the routed loading
@@ -502,6 +768,10 @@ export async function reconcileActiveTranscript({
     const signature = sessionMessagesSignature(latest.messages)
 
     if (signatureRef.current.get(signatureKey) === signature) {
+      // Restore any LRU-evicted paging entry without overwriting an active
+      // backfill or retention-rewind boundary.
+      tailRefresh.seedIfMissing()
+
       return
     }
 
@@ -517,22 +787,34 @@ export async function reconcileActiveTranscript({
 
     signatureRef.current.set(signatureKey, signature)
 
+    let graftedMessages: ChatMessage[] | undefined
     updateSessionState(
       runtimeSessionId,
-      state => ({
-        ...state,
-        // The refresh re-reads only the newest tail page; graft it onto any
-        // older pages "Show earlier" already backfilled instead of clobbering
-        // them (see transcript-backfill).
-        messages: preserveLocalAssistantErrors(
-          preserveLocalPendingTurnMessages(graftRefreshedTailOntoBackfill(messages, state.messages), state.messages),
-          state.messages
-        )
-      }),
+      state => {
+        graftedMessages = graftRefreshedTailOntoBackfill(messages, state.messages)
+
+        return {
+          ...state,
+          // The refresh re-reads only the newest tail page; graft it onto any
+          // older pages "Show earlier" already backfilled instead of clobbering
+          // them (see transcript-backfill). Trailing client-local system notices
+          // (fallback switch, #126422) are re-grafted last.
+          messages: preserveLocalSystemNotices(
+            preserveLocalAssistantErrors(
+              preserveLocalPendingTurnMessages(graftedMessages, state.messages),
+              state.messages
+            ),
+            state.messages
+          )
+        }
+      },
       storedSessionId
     )
+    tailRefresh.commit(messagesAtRequest, graftedMessages)
   } catch {
     // Non-fatal: the next change event or manual resume can hydrate the view.
+  } finally {
+    tailRefresh.cancel()
   }
 }
 
@@ -558,11 +840,6 @@ const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
 // the interval only covers the degraded-socket edge the stream can't replay
 // (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
 const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
-// Coalesce tick-driven sidebar list refreshes: sessions.changed fires (floored
-// to 2s server-side) on every state.db write during a streaming turn, and the
-// full list refresh is heavier than the active_list snapshot. Trailing-edge
-// scheduled, so the burst's last write always lands.
-const SESSIONS_LIST_TICK_GAP_MS = 10_000
 // A typing burst keeps the composer's contentEditable input handling on the
 // same renderer main thread as the list refresh above (#95033): with a large
 // session store, one refresh pass can block keystroke echo long enough that
@@ -573,11 +850,18 @@ const SESSIONS_LIST_TICK_GAP_MS = 10_000
 // backstops) keep their cadence because they carry liveness, not the heavy
 // list reconciliation.
 const TYPING_BURST_QUIET_MS = 1_500
+// Returning to the window fires both `visibilitychange` and `focus`, and a
+// rapid cmd-tab switch fires another pair seconds later. The return refresh
+// (#125532) is signature-gated downstream, but collapses to one read per
+// return instead — the transcript it protects is only readable behind a
+// socket the window just regained.
+export const TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS = 5_000
 
 interface LiveSessionStatusItem {
   id?: string
   last_active?: number
   session_key?: string
+  source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
 }
 
@@ -650,6 +934,7 @@ export function rehydrateLiveSessionStatuses(
     }
 
     seen.add(runtimeSessionId)
+    noteLiveSessionSource(storedSessionId, session.source, profileKey)
 
     if (working) {
       workingStoredIds.add(storedSessionId)
@@ -690,10 +975,12 @@ export function rehydrateLiveSessionStatuses(
       })
     }
 
-    if (working) {
-      // A poll that still lists the turn is an event. Reset the silence clock
-      // so a quiet tool call is not settled; a dead backend stops answering
-      // this poll and the clock runs out.
+    if (working || session.status === 'starting') {
+      // A poll that still lists the turn is an event: reset the silence
+      // clock so a quiet tool call is not checked early. 'starting' is the
+      // agent build for a turn the backend accepted (a cold local model); it
+      // feeds the clock without claiming a spinner, since a lazy resume
+      // builds with no turn at all.
       noteSessionEvent(runtimeSessionId)
     }
 
@@ -762,6 +1049,38 @@ export function rehydrateLiveSessionStatuses(
   // over, whether or not an earlier poll ever saw its runtime (a turn that
   // started just before the drop was never polled).
   confirmReconnectSettlesExcept(workingStoredIds)
+}
+
+/** Params for the live-status poll. With a session open the session RPC
+ *  dispatcher routes it to that session's owner, so it names nothing. With none
+ *  open it rides the active socket, and a profile that shares the primary socket
+ *  (a Webapp tab's live pick, a native local profile, a global remote) is only
+ *  reached by naming it: the socket answers an unnamed request for its own
+ *  profile, and the sidebar would paint that profile's turns instead of the
+ *  selected one's.
+ *
+ *  The published descriptor is not enough on its own: a reconnect republishes
+ *  the primary's own descriptor (sharedPrimary false, local or remote) while the
+ *  picked profile stays selected. So a descriptor that isn't the selected
+ *  profile's own asks main for the selected profile's route, the check
+ *  requestGatewayForProfile routes by. The selected profile's own descriptor
+ *  asks nothing. */
+async function liveStatusParams(activeGatewayProfile: string): Promise<Record<string, unknown>> {
+  const connection = $connection.get()
+
+  if ($focusedStoredSessionId.get() || !connection) {
+    return {}
+  }
+
+  if (connection.sharedPrimary === true) {
+    return { profile: activeGatewayProfile }
+  }
+
+  const ownSocket =
+    Boolean(connection.profile?.trim()) &&
+    normalizeProfileKey(connection.profile) === normalizeProfileKey(activeGatewayProfile)
+
+  return !ownSocket && (await sharedPrimaryRoute(activeGatewayProfile)) ? { profile: activeGatewayProfile } : {}
 }
 
 /** Forget every profile's live-runtime bookkeeping. A gateway wipe already
@@ -861,14 +1180,15 @@ export function useBackgroundSync({
   requestGateway,
   updateSessionState
 }: BackgroundSyncParams): void {
+  useLiveWorkRoster()
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const cronChangeTick = useStore($cronChangeTick)
-  const projectsChangeTick = useStore($projectsChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)
   const activeTranscriptReadRef = useRef<{ sessionKey: string; preservePending: boolean } | null>(null)
-  // Tile reconcile state (#93942 slice 1): shared sequence guard + per-tile
-  // transcript signatures, so no-change ticks and closed tiles cost nothing.
+  // Tile reconcile state (#93942 slice 1): per-tile sequence guards + transcript
+  // signatures, so no-change ticks, closed tiles, and parallel scoped updates stay isolated.
   const tileRequestSequenceRef = useRef(0)
+  const tileRequestSequencesRef = useRef(new Map<string, number>())
   const tileSignatureRef = useRef(new Map<string, string>())
   // Tile reconciliation reads each runtime's live state directly from
   // $sessionStates; the primary chat's $busy atom has no authority over tiles.
@@ -907,7 +1227,7 @@ export function useBackgroundSync({
     [activeSessionId, activeStoredSessionId, refreshActiveTranscript]
   )
 
-  // eslint-disable-next-line no-restricted-syntax -- request obligations updated by synchronous subscriptions, not mirrored atom values
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- request obligations updated by synchronous subscriptions, not mirrored atom values
   useEffect(() => {
     if (gatewayState !== 'open' || !activeSessionId || !activeStoredSessionId) {
       return
@@ -921,6 +1241,20 @@ export function useBackgroundSync({
       $activeSessionId.get() === activeSessionId && $selectedStoredSessionId.get() === activeStoredSessionId
 
     const isLive = () => $busy.get() || tileRuntimeOwnsLiveState(activeSessionId)
+    let stopHoldTimer: null | ReturnType<typeof setTimeout> = null
+
+    // A Stop hold whose receipt never comes ends on the clock, not on a store
+    // write, so wake the observer once the cooldown runs out.
+    const observeWhenStopHoldExpires = () => {
+      const state = $sessionStates.get()[activeSessionId]
+
+      if (stopHoldTimer === null && state && stopAwaitsItsReceipt(state, activeSessionId)) {
+        stopHoldTimer = setTimeout(() => {
+          stopHoldTimer = null
+          observe()
+        }, recentInterruptRemainingMs(activeSessionId) + 1)
+      }
+    }
 
     const observe = () => {
       if (!isCurrent()) {
@@ -928,6 +1262,8 @@ export function useBackgroundSync({
       }
 
       if (isLive()) {
+        observeWhenStopHoldExpires()
+
         const read = activeTranscriptReadRef.current
 
         if (read?.sessionKey === sessionKey) {
@@ -966,6 +1302,11 @@ export function useBackgroundSync({
       disposed = true
       unsubscribeState()
       unsubscribeBusy()
+
+      if (stopHoldTimer !== null) {
+        clearTimeout(stopHoldTimer)
+      }
+
       activeTranscriptReadRef.current = null
       activeTranscriptRefreshPendingRef.current = null
     }
@@ -1017,6 +1358,97 @@ export function useBackgroundSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- connect-scoped: session deps would fire on every switch
   }, [activeConnectionId, activeGatewayProfile, gatewayState])
 
+  // A live turn that goes quiet is checked against the backend that runs it
+  // (store/session-states onEventSilence), not against this window's poll
+  // cadence, which pauses while unfocused and slows on battery. When that
+  // backend reports the turn over, the stored transcript catches up the
+  // reply its lost end events would have carried.
+  useEffect(
+    () =>
+      setLiveTurnBackend({
+        request: requestGateway,
+        refreshTranscript: (runtimeSessionId, storedSessionId) =>
+          hydrateStoredSessionTranscript({
+            attempts: 3,
+            runtimeSessionId,
+            storedProfile: profileScopeForTranscriptSession(
+              resolveActiveTranscriptSession(storedSessionId, runtimeSessionId)
+            ),
+            storedSessionId,
+            updateSessionState
+          })
+      }),
+    [requestGateway, updateSessionState]
+  )
+
+  // Wake/return backstop (#125532): a socket that zombie-survives laptop sleep
+  // never transitions gatewayState, so the reconnect backstop above cannot
+  // fire, and replies that completed while the machine slept leave the open
+  // transcript behind. Catch up when the window is viewed again;
+  // the reconcile is signature-gated, so an unchanged transcript costs one
+  // cheap tail read. Messaging transcripts keep their own visible poll below.
+  useEffect(() => {
+    if (gatewayState !== 'open' || activeIsMessaging) {
+      return
+    }
+
+    let lastRefreshAt = 0
+
+    const refreshOnReturn = (event?: Event) => {
+      // Each leg gates on its own signal: a window that is visible but never
+      // focused (another app in front, a secondary space, read without
+      // clicking) drops the visibility leg under a combined focused gate, and
+      // the focus leg it would wait for never arrives — the return refresh is
+      // lost for a window the user is reading.
+      const viewed = event?.type === 'visibilitychange' ? document.visibilityState === 'visible' : document.hasFocus()
+
+      if (!viewed) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRefreshAt < TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS) {
+        return
+      }
+
+      lastRefreshAt = now
+
+      // The main pane resolves only with a selected session; a workspace whose
+      // pane shows just bot tiles has none, and the tile reconcile below still
+      // owes those tiles their catch-up.
+      if (activeSessionId && activeStoredSessionId) {
+        requestActiveTranscriptRefresh(true)
+      }
+
+      // Workspace tiles share the zombie-socket blind spot: the sessions.changed
+      // tick that would have reconciled them does not replay on wake, and bot
+      // canonical chats never resolve through the main-pane path. The shared
+      // signature gate keeps a no-change pass free (#125532).
+      void reconcileTileTranscripts({
+        requestSequenceRef: tileRequestSequenceRef,
+        signatureRef: tileSignatureRef,
+        tileRequestSequencesRef,
+        updateSessionState
+      })
+    }
+
+    document.addEventListener('visibilitychange', refreshOnReturn)
+    window.addEventListener('focus', refreshOnReturn)
+
+    return () => {
+      document.removeEventListener('visibilitychange', refreshOnReturn)
+      window.removeEventListener('focus', refreshOnReturn)
+    }
+  }, [
+    activeIsMessaging,
+    activeSessionId,
+    activeStoredSessionId,
+    gatewayState,
+    requestActiveTranscriptRefresh,
+    updateSessionState
+  ])
+
   // A reconnect loses renderer-only working/attention atoms while the backend
   // keeps the actual turns alive. Re-seed from the gateway's in-memory session
   // registry immediately, then re-pull on every sessions.changed broadcast; a
@@ -1046,7 +1478,10 @@ export function useBackgroundSync({
       const stateAtRequest = $sessionStates.get()
 
       try {
-        const response = await requestGateway<LiveSessionStatusResponse>('session.active_list', {})
+        const response = await requestGateway<LiveSessionStatusResponse>(
+          'session.active_list',
+          await liveStatusParams(activeGatewayProfile)
+        )
 
         if (!cancelled) {
           rehydrateLiveSessionStatuses(response, Date.now(), activeGatewayProfile, stateAtRequest)
@@ -1070,7 +1505,13 @@ export function useBackgroundSync({
       }
     }
 
-    const unsubscribe = $sessionsChangeTick.listen(() => void refreshLiveStatuses())
+    const unsubscribe = $sessionsChangeTick.listen(tick => {
+      const notice = sessionsChangeNoticeForTick(tick)
+
+      if (sessionsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
+        void refreshLiveStatuses()
+      }
+    })
 
     const dispose = visiblePoll(
       changeEventsAvailable ? LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS : LIVE_SESSION_STATUS_POLL_INTERVAL_MS,
@@ -1088,111 +1529,29 @@ export function useBackgroundSync({
     // not create a new request (and invalidate the old result) on every tick.
   }, [activeConnectionId, activeGatewayProfile, changeEventsAvailable, gatewayState, requestGateway])
 
-  // sessions.changed also means the *stored* list may have new rows (a cron
-  // run's session, an inbound messaging turn creating a thread). The full list
-  // refresh is heavier than the active_list snapshot, so trail it on a gap
-  // instead of firing per tick. Direct atom subscription: the throttle state
-  // lives in the effect closure, not in refs synced from renders.
-  useEffect(() => {
-    if (gatewayState !== 'open' || !changeEventsAvailable) {
-      return
-    }
-
-    let lastRunAt = 0
-    let timer: null | number = null
-    let typingDeferTimer: null | number = null
-
-    const run = () => {
-      lastRunAt = Date.now()
-      void refreshSessions()
-      void refreshMessagingSessions()
-
-      // Archived sessions use their own capped query. Reload it only while the
-      // sidebar is showing that view, matching the on-demand fetch contract.
-      if ($sidebarShowArchived.get()) {
-        void loadArchivedSessions()
-      }
-
-      // The project tree is a grouping of the same stored rows, so a session
-      // created/deleted/renamed/re-homed outside this window goes stale in the
-      // Projects sidebar without this (#100354). refreshProjectTree() keeps the
-      // cached tree on failure, so a not-yet-ready backend costs nothing.
-      void refreshProjectTree()
-
-      requestActiveTranscriptRefresh(true)
-      // Bot canonical chats live in workspace tiles, never in the main-pane
-      // selection — without this they never see background deliveries
-      // (#93942 scenario A). Signature-gated per tile, so no-change ticks
-      // cost nothing.
-      void reconcileTileTranscripts({
-        requestSequenceRef: tileRequestSequenceRef,
-        signatureRef: tileSignatureRef,
-        updateSessionState
-      })
-    }
-
-    // Hold the coalesced pass while a typing burst is warm (#95033) so the
-    // heavy list work never lands under keystrokes. One timer services every
-    // caller: ticks that arrive mid-deferral find it already armed and return.
-    // Fire time is the remaining quiet window, not a poll — a later key
-    // extends lastRendererInputAt, and the firing callback re-arms if still
-    // warm. There is no starvation cap: a continuous burst keeps holding.
-    const runWhenKeyboardQuiet = () => {
-      const now = Date.now()
-
-      if (!isTypingBurstActive(now)) {
-        if (typingDeferTimer !== null) {
-          window.clearTimeout(typingDeferTimer)
-          typingDeferTimer = null
-        }
-
-        run()
-
-        return
-      }
-
-      if (typingDeferTimer === null) {
-        typingDeferTimer = window.setTimeout(() => {
-          typingDeferTimer = null
-          runWhenKeyboardQuiet()
-        }, remainingTypingQuietMs(now))
-      }
-    }
-
-    const unsubscribe = $sessionsChangeTick.listen(() => {
-      const since = Date.now() - lastRunAt
-
-      if (since >= SESSIONS_LIST_TICK_GAP_MS) {
-        runWhenKeyboardQuiet()
-      } else if (typingDeferTimer === null && timer === null) {
-        // Within the gap a pass is already scheduled — trailing timer or a
-        // typing deferral. Arming another one here would stack extra passes.
-        timer = window.setTimeout(() => {
-          timer = null
-          runWhenKeyboardQuiet()
-        }, SESSIONS_LIST_TICK_GAP_MS - since)
-      }
-    })
-
-    return () => {
-      unsubscribe()
-
-      if (timer !== null) {
-        window.clearTimeout(timer)
-      }
-
-      if (typingDeferTimer !== null) {
-        window.clearTimeout(typingDeferTimer)
-      }
-    }
-  }, [
+  useScopedSessionsChangeSync({
+    activeConnectionId,
+    activeGatewayProfile,
+    activeSessionId,
+    activeStoredSessionId,
     changeEventsAvailable,
     gatewayState,
+    isTypingBurstActive,
+    reconcileTiles: tiles => {
+      void reconcileTileTranscripts({
+        ...(tiles ? { preserveOtherSignatures: true, tiles } : {}),
+        requestSequenceRef: tileRequestSequenceRef,
+        signatureRef: tileSignatureRef,
+        tileRequestSequencesRef,
+        updateSessionState
+      })
+    },
     refreshMessagingSessions,
     refreshSessions,
+    remainingTypingQuietMs,
     requestActiveTranscriptRefresh,
-    updateSessionState
-  ])
+    resolveActiveSession: resolveActiveTranscriptSession
+  })
 
   // Keyboard warmth for the deferral above: capture phase on window. Any
   // keydown in this renderer (composer, modal, settings) counts — conservative
@@ -1225,19 +1584,37 @@ export function useBackgroundSync({
     )
   }, [changeEventsAvailable, cronChangeTick, gatewayState, refreshCronJobs])
 
-  // Projects created or switched by CLI / agent tooling write projects.db without any
-  // state.db movement, so sessions.changed never fires and the Projects sidebar used to
-  // go stale until a manual refresh (#56757). The gateway's change watcher now
-  // broadcasts projects.changed when projects.db moves; this effect refetches the
-  // project list + tree on that tick.
+  // projects.changed (projects.db moved: a CLI `hermes projects create`, another
+  // window's folder picker, a `set_primary` from the workspace settings) refreshes
+  // both the projects list and the sidebar tree — the desktop's own mutations
+  // refresh optimistically, so this only needs to cover writers in OTHER
+  // processes, exactly the sessions.changed contract (#53046, #56757). The
+  // refreshes keep the cached atoms on failure, so an older backend that never
+  // broadcasts costs nothing. Subscribed (not mount-read) so a tick that landed
+  // before this hook mounted — a stale value from a previous connection —
+  // doesn't fire a refresh into a wiped store.
   useEffect(() => {
-    if (gatewayState !== 'open' || !changeEventsAvailable || projectsChangeTick === 0) {
+    if (gatewayState !== 'open') {
       return
     }
 
-    void refreshProjects()
-    void refreshProjectTree()
-  }, [changeEventsAvailable, gatewayState, projectsChangeTick, refreshProjects, refreshProjectTree])
+    return $projectsChangeTick.listen(tick => {
+      if (tick <= 0) {
+        return
+      }
+
+      const notice = projectsChangeNoticeForTick(tick)
+      const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : activeGatewayProfile
+
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
+        void refreshProjects()
+      }
+
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, treeScope)) {
+        void refreshProjectTree()
+      }
+    })
+  }, [activeConnectionId, activeGatewayProfile, gatewayState])
 
   // Preserve the pre-existing messaging behavior: refresh once when a
   // messaging transcript opens, then keep its visibility backstop. Desktop
@@ -1283,4 +1660,23 @@ export function useBackgroundSync({
       void refreshHermesConfig()
     }
   }, [activeSessionId, freshDraftReady, gatewayState, refreshCurrentModel, refreshHermesConfig])
+
+  // A refused mid-turn pick hands new chats back to the default (deferred-pick.ts) while a draft may already
+  // be open: repaint that draft's pill with the default it now launches with.
+  useEffect(() => {
+    if (gatewayState !== 'open' || activeSessionId) {
+      return
+    }
+
+    let last = $currentModelSource.get()
+
+    return $currentModelSource.listen(next => {
+      const released = last === 'manual' && next === 'default'
+      last = next
+
+      if (released) {
+        void refreshCurrentModel()
+      }
+    })
+  }, [activeSessionId, gatewayState, refreshCurrentModel])
 }

@@ -9,6 +9,7 @@ import type { StarmapGraph } from '@/types/hermes'
 
 import { computePalette, memoryInkFor, resolveRgb, rgba } from './color'
 import { RING_OUTER, TILT, ZOOM_MAX, ZOOM_MIN } from './constants'
+import { registerStarMapContextMenu } from './context-menu-handle'
 import { clamp, distToSegmentSq, fitScale, fitViewport, nodeRadius } from './geometry'
 import { NodeContextMenu, type NodeMenuTarget } from './node-context-menu'
 import { shouldIgnorePlaybackHotkey } from './playback-hotkey'
@@ -275,7 +276,7 @@ export function StarMap({
   }, [])
 
   // (Re)build the radial simulation whenever the graph or size changes.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     sizeRef.current = size
 
@@ -311,7 +312,7 @@ export function StarMap({
     }
   }, [graph, invalidate, resetFades, size])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     adjacencyRef.current = adjacency
     memByIdRef.current = memById
@@ -324,14 +325,14 @@ export function StarMap({
     document.fonts?.load('1em "JetBrains Mono"').then(invalidate, () => {})
   }, [invalidate])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     selectedIdRef.current = selectedId
     invalidate()
   }, [invalidate, selectedId])
 
   // A fresh graph resets the scrubber to "fully built" (the idle default).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     camRadiusRef.current = RING_OUTER
     snapMotionRef.current = false
@@ -377,7 +378,7 @@ export function StarMap({
   )
 
   // Playback: sweep reveal 0 → 1 over SWEEP_MS, then stop (play once).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!playing) {
       return
@@ -494,7 +495,7 @@ export function StarMap({
 
   // Repaint + repalette when the theme/mode repaints (the shared observer fires
   // after applyTheme rewrites the class + inline vars on <html>).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     themeDirtyRef.current = true
     invalidate()
@@ -504,7 +505,7 @@ export function StarMap({
   // the window is visible — but each frame is cheap (live scramble + a blit of the
   // cached static layer). The expensive scene only re-renders when invalidate()
   // marks it dirty. Capped to ~30fps; interaction (force) bypasses the cap.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     let raf = 0
     const ANIM_MS = 1000 / 30
@@ -675,7 +676,7 @@ export function StarMap({
   }, [])
 
   // Size the backing canvas (DPR-aware).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     sizeRef.current = size
     dprRef.current = Math.min(2, window.devicePixelRatio || 1)
@@ -692,7 +693,7 @@ export function StarMap({
   }, [invalidate, size])
 
   // ── Pointer interactions (invert the tilted projection for hit-testing) ─────
-  const pickNode = (cssX: number, cssY: number): null | SimNode => {
+  const pickNode = useCallback((cssX: number, cssY: number): null | SimNode => {
     const vp = viewportRef.current
     // Hit radius mirrors the billboarded draw: rested fit scale, screen space.
     const nodeK = fitScale(sizeRef.current.w, sizeRef.current.h, ringsRef.current)
@@ -712,7 +713,7 @@ export function StarMap({
     }
 
     return best
-  }
+  }, [])
 
   // Nearest link within ~5px of the cursor (screen space), or null.
   const pickLink = (cssX: number, cssY: number): null | string => {
@@ -761,6 +762,37 @@ export function StarMap({
 
     return { x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) }
   }
+
+  const openNodeMenuAt = useCallback(
+    (clientX: number, clientY: number): boolean => {
+      const rect = canvasRef.current?.getBoundingClientRect()
+      const node = pickNode(clientX - (rect?.left ?? 0), clientY - (rect?.top ?? 0))
+
+      if (!node) {
+        setMenuTarget(null)
+
+        return false
+      }
+
+      setSelectedId(node.id)
+      setMenuTarget({
+        id: node.id,
+        kind: node.kind === 'memory' ? 'memory' : 'skill',
+        label: node.label,
+        x: clientX,
+        y: clientY
+      })
+
+      return true
+    },
+    [pickNode]
+  )
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+
+    return canvas ? registerStarMapContextMenu(canvas, { openNodeMenuAt }) : undefined
+  }, [openNodeMenuAt])
 
   const resetView = () => {
     setPlaying(false)
@@ -872,22 +904,9 @@ export function StarMap({
   }
 
   const onContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    e.preventDefault()
-    const { x, y } = localXY(e)
-    const node = pickNode(x, y)
-
-    if (!node) {
-      return setMenuTarget(null)
+    if (openNodeMenuAt(e.clientX, e.clientY)) {
+      e.preventDefault()
     }
-
-    setSelectedId(node.id)
-    setMenuTarget({
-      id: node.id,
-      kind: node.kind === 'memory' ? 'memory' : 'skill',
-      label: node.label,
-      x: e.clientX,
-      y: e.clientY
-    })
   }
 
   const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {

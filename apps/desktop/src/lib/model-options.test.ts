@@ -2,8 +2,16 @@ import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
-import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from './model-options'
+import {
+  cachedDeclaredEffortLevels,
+  catalogProviderMatches,
+  customDefaultSupersedesPick,
+  moaPickRemoved,
+  modelOptionsQueryKey,
+  requestModelOptions
+} from './model-options'
 
 const globalOptions = { model: 'hermes-4', provider: 'nous', providers: [] }
 
@@ -154,9 +162,11 @@ describe('requestModelOptions', () => {
       params?: Record<string, unknown>
     ) => Promise<T>
 
-    await expect(requestModelOptions({ gateway: gateway as never, request, sessionId: 'tile-1' })).resolves.toBe(
-      routedPayload
-    )
+    // The window's ambient profile must not ride along: the backend lets an
+    // explicit profile override the session the owner already resolves.
+    await expect(
+      requestModelOptions({ gateway: gateway as never, profile: 'default', request, sessionId: 'tile-1' })
+    ).resolves.toBe(routedPayload)
 
     expect(request).toHaveBeenCalledWith('model.options', { explicit_only: true, session_id: 'tile-1' })
     expect(gateway.request).not.toHaveBeenCalled()
@@ -207,6 +217,25 @@ describe('modelOptionsQueryKey', () => {
   })
 })
 
+describe('cachedDeclaredEffortLevels', () => {
+  const catalog = (levels: string[]) => ({
+    providers: [{ capabilities: { m: { reasoning_efforts: levels } }, models: ['m'], name: 'Local', slug: 'local' }]
+  })
+
+  afterEach(() => queryClient.clear())
+
+  it("reads only the owner's own catalog (#164122), never another profile's", () => {
+    queryClient.setQueryData(modelOptionsQueryKey('other', null), catalog(['low', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', null), catalog(['medium', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['medium', 'high'])
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', 's1'), catalog(['xhigh']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['xhigh'])
+  })
+})
+
 describe('catalogProviderMatches', () => {
   const cloudflare = {
     aliases: ['custom:cloudflare', 'cloudflare'],
@@ -220,5 +249,63 @@ describe('catalogProviderMatches', () => {
     expect(catalogProviderMatches(cloudflare, 'Cloudflare')).toBe(true)
     expect(catalogProviderMatches(cloudflare, 'custom:cloudflare')).toBe(true)
     expect(catalogProviderMatches(cloudflare, 'openrouter')).toBe(false)
+  })
+})
+
+describe('moaPickRemoved', () => {
+  const providers = [
+    { models: ['deepseek-v4-pro'], name: 'DeepSeek', slug: 'deepseek' },
+    { models: ['default', 'balanced'], name: 'Mixture of Agents', slug: 'moa' }
+  ]
+
+  it('flags a manual moa pick when the populated catalog has no moa row (#90244)', () => {
+    const noMoa = [providers[0]]
+    expect(moaPickRemoved({ providers: noMoa }, 'moa', 'default')).toBe(true)
+  })
+
+  it('flags a manual moa pick whose preset the moa row no longer lists', () => {
+    expect(moaPickRemoved({ providers }, 'moa', 'retired-preset')).toBe(true)
+  })
+
+  it('keeps a manual moa pick while the catalog still offers the preset', () => {
+    expect(moaPickRemoved({ providers }, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers }, 'MOA', 'balanced')).toBe(false)
+  })
+
+  it('never clobbers while the catalog is unavailable or loading', () => {
+    expect(moaPickRemoved(undefined, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers: [] }, 'moa', 'default')).toBe(false)
+    expect(moaPickRemoved({ providers: undefined }, 'moa', 'default')).toBe(false)
+  })
+
+  it('leaves every non-moa provider to the sticky-pick design', () => {
+    // A custom slug the catalog lacks is the user's choice, not a removal
+    // (d595e636c83: picks are never retargeted from catalog membership).
+    expect(moaPickRemoved({ providers: [providers[0]] }, 'deepseek', 'deepseek-v4.1-flash')).toBe(false)
+    expect(moaPickRemoved({ providers: [providers[0]] }, 'custom', 'my-own-slug')).toBe(false)
+    expect(moaPickRemoved({ providers: [providers[0]] }, '', 'default')).toBe(false)
+  })
+})
+
+describe('customDefaultSupersedesPick', () => {
+  it('flags a bare pick the default has migrated to its custom-provider form (#81922)', () => {
+    // The wire payload for `nvidia` builds the NATIVE provider and drops the
+    // custom entry's extra_body; `custom:nvidia` is the same endpoint.
+    expect(customDefaultSupersedesPick('nvidia', 'custom:nvidia')).toBe(true)
+    expect(customDefaultSupersedesPick('  NVIDIA ', 'Custom:NVIDIA')).toBe(true)
+  })
+
+  it('keeps a pick that already names the custom entry, or a different provider', () => {
+    expect(customDefaultSupersedesPick('custom:nvidia', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('custom:relay', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('anthropic', 'custom:nvidia')).toBe(false)
+  })
+
+  it('never fires for a non-custom default or an empty pick', () => {
+    expect(customDefaultSupersedesPick('nvidia', 'nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('custom', 'custom')).toBe(false)
+    expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
+    expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
+    expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
   })
 })

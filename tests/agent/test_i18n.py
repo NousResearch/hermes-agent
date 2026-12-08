@@ -70,6 +70,14 @@ def test_catalog_placeholders_match_english(lang: str):
         )
 
 
+@pytest.mark.parametrize("lang", list(i18n.SUPPORTED_LANGUAGES))
+def test_catalog_values_have_no_escaped_newlines(lang: str):
+    """A double-escaped ``\\\\n`` in YAML loads as a visible backslash-n, so
+    pickers render ``\\n`` text instead of line breaks (e.g. /reasoning, /fast)."""
+    escaped = [key for key, value in _flatten(_load_raw(lang)).items() if "\\n" in value]
+    assert not escaped, f"{lang}.yaml has literal \\n in: {escaped}"
+
+
 # ---------------------------------------------------------------------------
 # Language resolution
 # ---------------------------------------------------------------------------
@@ -84,12 +92,14 @@ def test_catalog_placeholders_match_english(lang: str):
 
 
 
-def test_default_when_nothing_set(monkeypatch):
-    """With no env var and no config override, falls back to English."""
+def test_default_when_nothing_set(monkeypatch, tmp_path):
+    """With no env var and no config override (or an empty language key), falls back to English."""
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
-    # Force config lookup to return None -- patch the cached reader.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     i18n.reset_language_cache()
-    monkeypatch.setattr(i18n, "_config_language", lambda: None)
+    assert i18n.get_language() == "en"
+    (tmp_path / "config.yaml").write_text("display:\n  language: ''\n", encoding="utf-8")
+    i18n.reset_language_cache()
     assert i18n.get_language() == "en"
 
 

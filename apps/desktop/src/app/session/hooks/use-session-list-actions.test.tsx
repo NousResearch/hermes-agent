@@ -1,38 +1,56 @@
-import { act, render, renderHook } from '@testing-library/react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
+import type { HermesConnection } from '@/global'
+import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
+  $gatewaySwitching,
   beginGatewaySwitch,
   endGatewaySwitch,
+  isCurrentGatewaySwitch,
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
   $messagingPlatformTotals,
   $messagingSessions,
   $messagingTruncated,
+  $sessionProfilesFailed,
   $sessionProfilesTruncated,
   $sessionProfilesUsage,
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  MESSAGING_SECTION_LIMIT,
+  setConnection,
   setCronSessions,
   setMessagingPlatformTotals,
   setMessagingSessions,
   setMessagingTruncated,
+  setSessionProfilesFailed,
   setSessionProfilesTruncated,
   setSessionProfilesUsage,
   setSessions,
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import {
+  $workingSessionIds,
+  clearAllSessionStates,
+  publishSessionState,
+  recordSessionEventScope
+} from '@/store/session-states'
+import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 
 import { deferred } from '../../../test/deferred'
 
+import { useBackgroundQueueDrain } from './use-background-queue-drain'
 import { useSessionListActions } from './use-session-list-actions'
 
 // Sidebar refresh hygiene: a content-identical refresh (turn complete,
@@ -105,13 +123,27 @@ vi.mock('@/store/session-removal', async importActual => ({
   $removedSessionIds: { get: () => removed.ids }
 }))
 
+// The settle-grace keep set must be mocked at MODULE scope: the hook imports
+// getRecentlySettledSessionIds as a live ESM binding, so patching a
+// dynamically-imported copy (or a temporary object) never reaches it.
+const settled = vi.hoisted(() => ({ ids: [] as string[] }))
+
+vi.mock('@/store/session-states', async importActual => ({
+  ...(await importActual<Record<string, unknown>>()),
+  getRecentlySettledSessionIds: () => settled.ids
+}))
+
 beforeEach(() => {
   gatewayScope.epoch = 0
+  settled.ids = []
   getCronJobs.mockReset()
   getCronJobs.mockResolvedValue([])
   listSidebarSessions.mockReset()
   listAllProfileSessions.mockReset()
   removed.ids = new Set()
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -120,11 +152,15 @@ beforeEach(() => {
   setMessagingTruncated(false)
   setSessionProfilesTruncated({})
   setSessionProfilesUsage({})
+  setSessionProfilesFailed([])
   setSessionsLoading(false)
   setSessionsLoadError(false)
 })
 
 afterEach(() => {
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -133,8 +169,42 @@ afterEach(() => {
   setMessagingTruncated(false)
   setSessionProfilesTruncated({})
   setSessionProfilesUsage({})
+  setSessionProfilesFailed([])
   setSessionsLoading(false)
   setSessionsLoadError(false)
+})
+
+describe('workspace-only sidebar refresh', () => {
+  it.each(['cwd', 'git_repo_root', 'git_branch'] as const)(
+    'publishes %s changes to all slices without another message or a session click',
+    async field => {
+      const previous = row('moved', { cwd: '/old', git_repo_root: '/old', git_branch: 'old' })
+      const incoming = { ...previous, [field]: '/new' }
+      setSessions([previous])
+      setCronSessions([{ ...previous, source: 'cron' }])
+      setMessagingSessions([{ ...previous, source: 'telegram' }])
+      listSidebarSessions.mockResolvedValue(
+        sidebar({ sessions: [incoming] }, [{ ...incoming, source: 'cron' }], [{ ...incoming, source: 'telegram' }])
+      )
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+
+      for (const store of [$sessions, $cronSessions, $messagingSessions]) {
+        expect(store.get()[0]?.[field]).toBe('/new')
+      }
+
+      const snapshots = [$sessions.get(), $cronSessions.get(), $messagingSessions.get()]
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+      ;[$sessions, $cronSessions, $messagingSessions].forEach((store, i) => {
+        expect(store.get()).toBe(snapshots[i])
+      })
+    }
+  )
 })
 
 // #67600: a cold-start read that fails must not render as "No sessions yet".
@@ -165,6 +235,23 @@ describe('refreshSessions cold-start load error', () => {
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
   })
 
+  // A Cloud primary parked on a refused Nous login: the read rejects with the typed refusal, which
+  // is the one Sign in again prompt, so the list is empty, never the "Could not load chats" error.
+  it('a refused Cloud sign-in is not a list load error', async () => {
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    listSidebarSessions.mockImplementationOnce(async () =>
+      unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionsLoading.get()).toBe(false)
+  })
+
   it('flags a reported scan failure that leaves the list empty', async () => {
     listSidebarSessions.mockResolvedValueOnce(failedScan())
     const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
@@ -174,6 +261,23 @@ describe('refreshSessions cold-start load error', () => {
     })
 
     expect($sessionsLoadError.get()).toBe(true)
+  })
+
+  it('flags a failed load that carries retry and omits the session list', async () => {
+    listSidebarSessions.mockResolvedValueOnce({
+      cron: { errors: [{ error: 'schema heal exhausted', profile: 'default' }], failed: true, retry: true },
+      errors: [{ error: 'schema heal exhausted', profile: 'default' }],
+      messaging: { errors: [{ error: 'schema heal exhausted', profile: 'default' }], failed: true, retry: true },
+      recents: { errors: [{ error: 'schema heal exhausted', profile: 'default' }], failed: true, retry: true }
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessions.get()).toEqual([])
   })
 
   it('leaves a corrupt store to its own notice instead of offering retry', async () => {
@@ -198,6 +302,28 @@ describe('refreshSessions cold-start load error', () => {
 
     expect($sessionsLoadError.get()).toBe(false)
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
+  })
+
+  it('names a profile whose scan failed beside rows that loaded, until a scan reads it', async () => {
+    listSidebarSessions.mockResolvedValueOnce({
+      ...sidebar({ sessions: [row('a')] }),
+      errors: [{ error: 'database is locked', profile: 'work' }]
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionProfilesFailed.get()).toEqual(['work'])
+
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [row('a')] }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessionProfilesFailed.get()).toEqual([])
   })
 })
 
@@ -283,6 +409,125 @@ describe('refreshSessions identity + loading hygiene', () => {
     })
 
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
+  })
+
+  it('never resurrects a just-archived row the keep set still names (#118156)', async () => {
+    // The archive race: the RPC landed (so the in-flight pin released and the
+    // projects.tree prune dropped the tombstone — hence EMPTY tombstones
+    // here), but the row is still inside the 30s settle grace, so
+    // sessionsToKeep() names it. A refresh whose `previous` still holds the
+    // row must not carry it back through the survivor path. The map from
+    // tombstone→epoch keeps the exclusion alive exactly as long as the
+    // tombstone stood, so it must reproduce with the tombstone still set.
+    removed.ids = new Set(['just-archived'])
+
+    // Seed $sessions with the row still present, as a refresh racing the
+    // optimistic drop would see it.
+    setSessions([row('just-archived'), row('mine')])
+    // And make the settle grace name it: simulate a turn that just ended.
+    settled.ids = ['just-archived']
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('mine', { message_count: 3 })] }))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['mine'])
+  })
+
+  it('drops a doomed row whose tombstone was pruned while the page was in flight (#123685)', async () => {
+    // The observed Windows resurrection: a sidebar refresh STARTS (reads the
+    // page pre-archive-commit), the user archives, the RPC lands, the
+    // projects.tree refresh prunes the tombstone (its snapshot is right —
+    // the id is gone), and THEN the stale page arrives. Membership is empty
+    // by then, so dropTombstoned has nothing to say; only the removal
+    // generation delta still names the row.
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    const refresh = result.current.refreshSessions()
+
+    // The archive lands mid-flight: tombstone armed, RPC resolves, the tree
+    // prune clears membership (the real prune writes the atom directly,
+    // which is exactly why the generation guard is needed).
+    const removals = await import('@/store/session-removal')
+    removals.tombstoneSessions(['doomed'])
+    removed.ids = new Set()
+
+    // The keep set still names the doomed row (settle grace), so the
+    // survivor path would carry it back if the guard were absent.
+    setSessions([row('doomed')])
+    settled.ids = ['doomed']
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('doomed', { message_count: 4 }), row('mine')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['mine'])
+
+    removals.untombstoneSessions(['doomed'])
+  })
+
+  it('re-admits a row whose archive rolled back mid-flight (release edge)', async () => {
+    // A failed archive untombstones immediately; a page that raced the
+    // rollback must still list the row — the guard only vetoes rows whose
+    // removal lifecycle moved TOWARD removal.
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    const refresh = result.current.refreshSessions()
+
+    const removals = await import('@/store/session-removal')
+    removals.tombstoneSessions(['rollback'])
+    removals.untombstoneSessions(['rollback'])
+    removed.ids = new Set()
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('rollback')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['rollback'])
+  })
+
+  it('matches a pruned-tombstone row by any lineage segment, and filters the cron slice too (#123685)', async () => {
+    // The tombstone was armed on the ROOT id while the page carries the row
+    // under a middle lineage segment (post-compression): the match must go
+    // through _lineage_ids, not just tip + root. Same race shape as above —
+    // the prune has already cleared membership.
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    const refresh = result.current.refreshSessions()
+
+    const removals = await import('@/store/session-removal')
+    removals.tombstoneSessions(['root-x'])
+    removed.ids = new Set()
+
+    await act(async () => {
+      pending.resolve(
+        sidebar(
+          { sessions: [row('segment', { _lineage_ids: ['root-x', 'segment', 'tip-x'] } as Partial<SessionInfo>)] },
+          [row('cron-doomed', { source: 'cron', _lineage_root_id: 'root-x' } as Partial<SessionInfo>)]
+        )
+      )
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual([])
+    expect($cronSessions.get().map(s => s.id)).toEqual([])
+
+    removals.untombstoneSessions(['root-x'])
   })
 
   it('keeps idle recents when the sidebar returns an empty page plus profile errors', async () => {
@@ -384,6 +629,132 @@ describe('refreshSessions identity + loading hygiene', () => {
     off()
     expect(loadingStates).toEqual([false, true, false])
   })
+
+  it('releases discovery and drains a queued prompt after a populated-list refresh supersedes boot', async () => {
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(pending.promise)
+    const submitText = vi.fn(async () => true)
+    const runtimeMap = { current: new Map([['queued-session', 'queued-runtime']]) }
+
+    const { result, unmount } = renderHook(() => {
+      useBackgroundQueueDrain({
+        enabled: true,
+        runtimeIdByStoredSessionIdRef: runtimeMap,
+        selectedStoredSessionId: 'foreground-session',
+        submitText
+      })
+
+      return useSessionListActions({ profileScope: 'default' })
+    })
+
+    try {
+      let boot!: Promise<void>
+
+      act(() => {
+        boot = result.current.refreshSessions()
+        enqueueQueuedPrompt('queued-session', { attachments: [], text: 'continue' })
+        // Another publisher (e.g. new-session creation) fills the cache while
+        // boot is pending. The next refresh does not raise its own spinner.
+        setSessions([row('queued-session')])
+      })
+
+      expect($sessionsLoading.get()).toBe(true)
+      expect(submitText).not.toHaveBeenCalled()
+      listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('queued-session')] }))
+
+      await act(async () => {
+        await result.current.refreshSessions()
+        pending.resolve(sidebar({ sessions: [row('queued-session')] }))
+        await boot
+      })
+
+      expect($sessionsLoading.get()).toBe(false)
+      await waitFor(() => expect(getQueuedPrompts('queued-session')).toHaveLength(0))
+      expect(submitText).toHaveBeenCalledExactlyOnceWith('continue', {
+        attachments: [],
+        fromQueue: true,
+        sessionId: 'queued-runtime',
+        storedSessionId: 'queued-session',
+        submission_id: expect.any(String)
+      })
+    } finally {
+      unmount()
+      $queuedPromptsBySession.set({})
+    }
+  })
+
+  it.each([
+    ['populated', 'resolve'],
+    ['populated', 'reject'],
+    ['empty', 'resolve'],
+    ['empty', 'reject']
+  ] as const)('keeps a newer switch barrier when an old %s refresh settles via %s', async (cache, outcome) => {
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(pending.promise)
+    setSessions(cache === 'populated' ? [row('outgoing')] : [])
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions().catch(() => undefined)
+
+    expect($sessionsLoading.get()).toBe(cache === 'empty')
+    const token = beginGatewaySwitch()
+
+    try {
+      // Settle before the new dial advances the epoch or starts its refresh:
+      // neither request identity nor activation epoch identifies this wipe.
+      expect($gatewaySwitching.get()).toBe(true)
+      expect($sessionsLoading.get()).toBe(true)
+      expect($sessions.get()).toEqual([])
+
+      await act(async () => {
+        if (outcome === 'resolve') {
+          pending.resolve(sidebar({ sessions: [row('outgoing')] }))
+        } else {
+          pending.reject(new Error('outgoing gateway disconnected'))
+        }
+
+        await refresh
+      })
+
+      expect($gatewaySwitching.get()).toBe(true)
+      expect($sessionsLoading.get()).toBe(true)
+    } finally {
+      endGatewaySwitch(token)
+    }
+  })
+
+  it.each(['empty', 'populated'] as const)(
+    'lets the switch-own %s-list refresh release discovery before the switch ends',
+    async cache => {
+      const pending = deferred<SidebarSessionsResponse>()
+      listSidebarSessions.mockReturnValueOnce(pending.promise)
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+      const token = beginGatewaySwitch()
+
+      try {
+        // Another publisher can fill the wiped list before the switch's read.
+        if (cache === 'populated') {
+          setSessions([row('incoming')])
+        }
+
+        gatewayScope.epoch += 1
+        const refresh = result.current.refreshSessions(() => isCurrentGatewaySwitch(token))
+        expect($sessionsLoading.get()).toBe(true)
+
+        await act(async () => {
+          pending.resolve(sidebar({ sessions: [row('incoming')] }))
+          await refresh
+        })
+
+        expect($sessions.get().map(session => session.id)).toEqual(['incoming'])
+        expect($gatewaySwitching.get()).toBe(true)
+        expect($sessionsLoading.get()).toBe(false)
+        endGatewaySwitch(token)
+        expect($sessionsLoading.get()).toBe(false)
+      } finally {
+        endGatewaySwitch(token)
+      }
+    }
+  )
 
   it('does not let a superseded owner publish or release a newer switch loading barrier', async () => {
     const pending = deferred<SidebarSessionsResponse>()
@@ -948,5 +1319,389 @@ describe('messaging profile scope', () => {
 
     expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
     expect($messagingSessions.get().map(session => session.id)).toEqual(['tg'])
+  })
+})
+
+// The flag is raised when the renderer starts ($sessionsLoading = atom(true)) and by a refresh that begins over an
+// empty list. Queued prompts wait for it to drop (use-composer-queue, use-background-queue-drain), and with rows in
+// the list no skeleton shows that it is still up.
+describe('refreshSessions lowers a loading flag it did not raise', () => {
+  it('lowers the start-up flag when a row was listed before the first refresh began', async () => {
+    setSessionsLoading(true) // as the renderer starts
+    setSessions([row('routed')]) // a window reloaded on a chat resumes it and lists its row
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('routed'), row('b')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['b', 'routed'])
+    expect($sessionsLoading.get()).toBe(false)
+  })
+
+  it('lowers the flag of a refresh that was superseded by one begun over a filled list', async () => {
+    setSessionsLoading(true) // as the renderer starts
+    const first = deferred<SidebarSessionsResponse>()
+    const second = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    const boot = result.current.refreshSessions() // list empty: raises the flag
+    setSessions([row('routed')]) // the routed chat's row lands while the first read is out
+    const later = result.current.refreshSessions() // reconnect or another window's broadcast: list not empty
+
+    await act(async () => {
+      first.resolve(sidebar({ sessions: [row('routed')] }))
+      await boot
+    })
+
+    expect($sessionsLoading.get()).toBe(true) // the newest read is still out
+
+    await act(async () => {
+      second.resolve(sidebar({ sessions: [row('routed'), row('b')] }))
+      await later
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['b', 'routed'])
+    expect($sessionsLoading.get()).toBe(false)
+  })
+
+  it('still leaves a populated, settled list alone', async () => {
+    setSessions([row('a')])
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('a')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const states: boolean[] = []
+    const off = $sessionsLoading.subscribe(value => states.push(value))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    off()
+    expect(states).toEqual([false])
+  })
+
+  it('leaves a gateway switch its barrier when a refresh from before the switch settles', async () => {
+    setSessions([row('a')])
+    const stale = deferred<SidebarSessionsResponse>()
+    const switched = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValueOnce(stale.promise).mockReturnValueOnce(switched.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    const before = result.current.refreshSessions() // over a populated, settled list: flag down
+    const token = beginGatewaySwitch() // wipes the lists and raises its barrier
+
+    try {
+      await act(async () => {
+        stale.resolve(sidebar({ sessions: [row('a')] }))
+        await before
+      })
+
+      expect($sessionsLoading.get()).toBe(true) // the switch has not loaded its list yet
+
+      const after = result.current.refreshSessions() // begins under the barrier
+
+      await act(async () => {
+        switched.resolve(sidebar({ sessions: [row('b')] }))
+        await after
+      })
+
+      expect($sessionsLoading.get()).toBe(false)
+    } finally {
+      endGatewaySwitch(token)
+    }
+  })
+})
+
+// A gateway PICK is a live activation, not a switch: the outgoing backend keeps
+// its socket, so its turns stay busy in the mirror while the window shows the
+// new backend. The sidebar refresh pages ONE backend, and carrying a row into
+// it only because that row is running elsewhere paints the other backend's
+// conversation into this sidebar as if it lived here.
+describe('live rows stay on the backend that runs them', () => {
+  const connection = (connectionId: string, mode: 'local' | 'remote') =>
+    ({ baseUrl: 'http://127.0.0.1:9', connectionId, mode, profile: 'default' }) as unknown as HermesConnection
+
+  // The fetch's request scope switches ahead of the window's descriptor; a
+  // settled activation names the same backend in both.
+  const activate = (connectionId: string, mode: 'local' | 'remote') => {
+    setConnection(connection(connectionId, mode))
+    setApiRequestConnection(mode === 'local' ? null : connectionId)
+  }
+
+  afterEach(() => {
+    clearAllSessionStates()
+    setConnection(null)
+    setApiRequestConnection(null)
+  })
+
+  it('drops a row still running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    // Local primary events arrive untagged, so this turn is this device's.
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+    // Only the row left this sidebar; the turn keeps running where it started.
+    expect($workingSessionIds.get()).toContain('local-running')
+  })
+
+  it('drops a compressed row running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    // The live tip still answers to its lineage root, which the merge also matches.
+    setSessions([row('local-tip', { _lineage_root_id: 'local-root' })])
+    publishSessionState('rt-local', { ...createClientSessionState('local-tip'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it('drops a row whose turn on the backend the window left finishes mid-refresh', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-done')])
+    const running = { ...createClientSessionState('local-done'), busy: true }
+    publishSessionState('rt-local', running)
+
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions()
+
+    // The outgoing turn ends before the new backend's page lands: the row
+    // moves from the working set into the settle grace set.
+    publishSessionState('rt-local', { ...running, busy: false })
+    settled.ids = ['local-done']
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('remote-idle')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it("keeps a running row the active backend's own socket reported", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('remote-running')])
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rt-remote' })
+    publishSessionState('rt-remote', { ...createClientSessionState('remote-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-old')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['remote-old', 'remote-running'])
+  })
+
+  it("keeps another gateway's running row in the unified list, which shows every gateway", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['local-running', 'remote-idle'])
+  })
+})
+
+describe('a sidebar refresh keeps messaging rows paged in with Load more', () => {
+  it('a capped messaging seed does not collapse a platform the user paged deeper', async () => {
+    // One recency page across platforms: Telegram traffic fills it, so only
+    // the 3 newest Signal rows make the seed.
+    const signal = Array.from({ length: 13 }, (_, i) => row(`signal-${i}`, { last_active: 2000 - i, source: 'signal' }))
+
+    const telegram = Array.from({ length: MESSAGING_SECTION_LIMIT - 3 }, (_, i) =>
+      row(`tg-${i}`, { last_active: 3000 - i, source: 'telegram' })
+    )
+
+    listAllProfileSessions.mockResolvedValueOnce({ limit: 113, offset: 0, sessions: signal, total: 13 })
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], [...telegram, ...signal.slice(0, 3)]))
+    setMessagingSessions(signal.slice(0, 3))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('signal')
+    })
+    expect($messagingSessions.get().filter(s => s.source === 'signal')).toHaveLength(13)
+
+    // Every finished turn re-reads the sidebar.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $messagingSessions
+        .get()
+        .filter(s => s.source === 'signal')
+        .map(s => s.id)
+    ).toEqual(signal.map(s => s.id))
+    expect($messagingSessions.get().filter(s => s.source === 'telegram')).toHaveLength(telegram.length)
+  })
+
+  it('keeps a paged chat older than a one-platform seed window through the next refresh', async () => {
+    // 100 newer Telegram chats fill the combined seed window; the paged one is older than all of them.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, source: 'telegram', started_at: 4000 - i })
+    )
+
+    const paged = row('work-tg', { last_active: 100, profile: 'work', source: 'telegram', started_at: 90 })
+    const gone = row('gone-tg', { last_active: 4990, source: 'telegram', started_at: 4000 })
+    setMessagingSessions([...seed, gone])
+    listAllProfileSessions.mockResolvedValue({ sessions: [...seed, gone, paged], total: MESSAGING_SECTION_LIMIT + 2 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('telegram')
+    })
+
+    expect($messagingSessions.get().map(s => s.id)).toContain('work-tg')
+
+    // The Load more click also deepens recents, whose batched refresh re-seeds messaging at the cap.
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    const ids = $messagingSessions.get().map(s => s.id)
+    // Older than the window's oldest row: the capped page says nothing about it, so it stays.
+    expect(ids).toContain('work-tg')
+    // Inside the window but not listed: the page is authoritative there, so it goes.
+    expect(ids).not.toContain('gone-tg')
+    expect(ids).toHaveLength(MESSAGING_SECTION_LIMIT + 1)
+  })
+})
+
+describe('HADESK-439: settled empty lists do not flash loading skeletons on idle background refreshes', () => {
+  it('keeps $sessionsLoading false on subsequent refreshes after a scope has settled live empty', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    const second = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [] })).mockReturnValueOnce(second.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessions.get()).toEqual([])
+    expect($sessionsLoading.get()).toBe(false)
+
+    const states: boolean[] = []
+    const off = $sessionsLoading.listen(value => states.push(value))
+
+    try {
+      const idleRefresh = result.current.refreshSessions()
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+
+      await act(async () => {
+        second.resolve(sidebar({ sessions: [] }))
+        await idleRefresh
+      })
+
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+    } finally {
+      off()
+    }
+
+    // A real gateway switch still resets live provenance so the incoming gateway shows skeletons.
+    const token = beginGatewaySwitch()
+
+    try {
+      expect($sessionsLoading.get()).toBe(true)
+    } finally {
+      endGatewaySwitch(token)
+    }
+  })
+
+  it('still surfaces $sessionsLoadError on rejected or retryable-error refreshes over a settled empty list', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    listSidebarSessions
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ ...sidebar({ sessions: [] }), errors: [{ error: 'boom', profile: 'default' }] })
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+
+    // Rejected refresh over a settled empty list still offers Retry without flashing skeletons.
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Retryable scan failure over a settled empty list keeps Retry visible.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Subsequent healthy refresh clears the error banner.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
   })
 })

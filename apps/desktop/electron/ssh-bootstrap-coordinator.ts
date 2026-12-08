@@ -1,5 +1,7 @@
 import crypto from 'node:crypto'
 
+import { markExpectedTransition } from './crash-forensics'
+
 function sshConfigFingerprint(scope, config) {
   const parts = [
     scope,
@@ -18,6 +20,11 @@ function sshConfigFingerprint(scope, config) {
     .digest('hex')
 }
 
+interface SshBootstrapMetadata {
+  managedScope?: string
+  registryConnectionId?: string
+}
+
 function createBootstrapCoordinator() {
   const active = new Set<any>()
   const pending = new Map<string, any>()
@@ -25,12 +32,12 @@ function createBootstrapCoordinator() {
   const drains = new Map<string, Promise<void>>()
   let shutdownRequested = false
 
-  function start(scope, fingerprint, run, metadata = null) {
+  function start(scope, fingerprint, run, metadata: SshBootstrapMetadata | null = null) {
     if (shutdownRequested) {
       const error: any = new Error('SSH bootstrap was cancelled because Desktop is quitting.')
       error.kind = 'superseded'
 
-      return Promise.reject(error)
+      return Promise.reject(markExpectedTransition(error))
     }
 
     const current = pending.get(scope)

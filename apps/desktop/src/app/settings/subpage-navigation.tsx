@@ -1,36 +1,45 @@
-import { Button } from '@/components/ui/button'
+import type { ReactNode } from 'react'
+import { useNavigate } from 'react-router'
+
 import { useI18n } from '@/i18n'
-import { ChevronRight } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 
-import { PAGE_INSET_X } from '../layout-constants'
+import { OverlayBreadcrumbHeader } from '../overlays/overlay-breadcrumb-header'
 import type { OverlayNavGroup, OverlayNavLink } from '../overlays/overlay-split-layout'
+import { SETTINGS_ROUTE } from '../routes'
 
-export function SettingsSubpageHeader({ group, child }: { group: OverlayNavGroup; child?: OverlayNavLink }) {
+export function SettingsSubpageHeader({
+  description,
+  group,
+  groupNavigable = true,
+  child
+}: {
+  description?: ReactNode
+  group: OverlayNavGroup
+  groupNavigable?: boolean
+  child?: OverlayNavLink
+}) {
   const { t } = useI18n()
+  const navigate = useNavigate()
+
+  // A third rail level (a plugin's sub-page under Settings ▸ Plugins).
+  const grandchild = child?.children?.find(link => link.active)
+
+  // Every Settings detail page is reached from the full-page home now, so its Settings crumb runs
+  // back there instead of reopening a menu that no longer exists (HADESK-440).
+  const openHome = () => {
+    void navigate(SETTINGS_ROUTE)
+  }
 
   return (
-    <nav
-      aria-label={group.label}
-      className={cn('mb-3 flex shrink-0 items-center gap-1.5 text-xs text-(--ui-text-tertiary)', PAGE_INSET_X)}
-    >
-      <span className="shrink-0">{t.commandCenter.settings}</span>
-      <ChevronRight aria-hidden className="size-3 shrink-0" />
-      {child ? (
-        <>
-          <Button onClick={group.onSelect} size="inline" variant="text">
-            {group.label}
-          </Button>
-          <ChevronRight aria-hidden className="size-3 shrink-0" />
-          <span aria-current="page" className="truncate text-foreground">
-            {child.label}
-          </span>
-        </>
-      ) : (
-        <span aria-current="page" className="truncate text-foreground">
-          {group.label}
-        </span>
-      )}
-    </nav>
+    <OverlayBreadcrumbHeader
+      child={child}
+      description={description}
+      grandchild={grandchild}
+      group={group}
+      groupNavigable={groupNavigable}
+      onRootClick={openHome}
+      rootLabel={t.commandCenter.settings}
+      showRootBreadcrumb
+    />
   )
 }

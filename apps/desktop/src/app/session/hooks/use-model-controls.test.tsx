@@ -2,6 +2,8 @@ import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
+import type { ClientSessionState } from '@/app/types'
 import { getGlobalModelInfo } from '@/hermes'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -9,10 +11,14 @@ import {
   $activeSessionId,
   $currentModel,
   $currentProvider,
+  $currentReasoningEffortWire,
   getCurrentModelSource,
+  setComposerSelectionOwner,
+  setConnection,
   setCurrentModel,
   setCurrentModelSource,
-  setCurrentProvider
+  setCurrentProvider,
+  setCurrentReasoningEffortWire
 } from '@/store/session'
 import * as SessionStates from '@/store/session-states'
 
@@ -21,6 +27,7 @@ import { deferred } from '../../../test/deferred'
 import { useModelControls } from './use-model-controls'
 
 const setGlobalModel = vi.fn()
+const tile = vi.hoisted(() => ({ delegate: null as unknown }))
 const confirmMock = vi.fn()
 const notify = vi.fn()
 const notifyError = vi.fn()
@@ -37,7 +44,7 @@ vi.mock('@/store/session-states', async importOriginal => {
 
   return {
     ...actual,
-    sessionTileDelegate: () => null
+    sessionTileDelegate: () => tile.delegate
   }
 })
 
@@ -49,7 +56,8 @@ vi.mock('@/i18n', async importOriginal => ({
     t: {
       desktop: {
         modelSwitchFailed: 'Model switch failed'
-      }
+      },
+      shell: { modelMenu: { pickDeferred: (model: string) => `${model} applies from your next message` } }
     }
   })
 }))
@@ -81,6 +89,28 @@ function Harness({
   onReady(controls)
 
   return null
+}
+
+// Mirrors useSessionStateCache.updateSessionState: an updater that hands back the same state is a
+// no-op, so the slice is not published again. Returns the ids of the slices it did publish.
+function sliceBackedTileDelegate() {
+  const published: string[] = []
+
+  tile.delegate = {
+    updateSession: (id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+      const states = SessionStates.$sessionStates.get()
+      const next = update(states[id])
+
+      if (next !== states[id]) {
+        published.push(id)
+        SessionStates.$sessionStates.set({ ...states, [id]: next })
+      }
+
+      return next
+    }
+  }
+
+  return published
 }
 
 describe('useModelControls', () => {
@@ -304,6 +334,22 @@ describe('useModelControls', () => {
     expect($currentProvider.get()).toBe('xai')
     expect(invalidate).not.toHaveBeenCalled()
     expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'grok-4.5 applies from your next message' }))
+  })
+
+  it('names the owner refusal of a pick in the failure toast', async () => {
+    $activeSessionId.set('session-1')
+    setCurrentModel('old')
+    setCurrentProvider('xai')
+    const refusal = Object.assign(new Error('model_resolution_failed'), { data: { reason: 'model_resolution_failed' } })
+    const requestGateway = vi.fn(async () => { throw refusal })
+    let controls!: Controls
+
+    render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
+
+    await expect(controls.selectModel({ model: 'nope', provider: 'xai' })).resolves.toBe(false)
+    expect(notifyError).toHaveBeenCalledWith(refusal, 'Model switch failed')
+    expect($currentModel.get()).toBe('old')
   })
 
   it('still refetches after a switch that applied immediately', async () => {
@@ -431,6 +477,7 @@ describe('useModelControls', () => {
     $activeSessionId.set('session-1')
     setCurrentModel('fable-5')
     setCurrentProvider('nous')
+    setCurrentReasoningEffortWire('max')
 
     const requestGateway = vi.fn(async () => {
       throw new Error('no such model')
@@ -444,6 +491,8 @@ describe('useModelControls', () => {
 
     expect($currentModel.get()).toBe('fable-5')
     expect($currentProvider.get()).toBe('nous')
+    // The old route's clamp is true again once the switch is undone.
+    expect($currentReasoningEffortWire.get()).toBe('max')
     expect(notifyError).toHaveBeenCalled()
   })
 
@@ -622,6 +671,28 @@ describe('useModelControls', () => {
     expect(getCurrentModelSource()).toBe('manual')
   })
 
+  it('drops a model refresh if its composer owner changed before the reply', async () => {
+    const previous = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
+    vi.mocked(getGlobalModelInfo).mockReturnValueOnce(previous.promise)
+    setComposerSelectionOwner('studio', 'previous')
+
+    try {
+      const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
+      const pending = result.current.refreshCurrentModel(true)
+
+      setComposerSelectionOwner('studio', 'project')
+      setCurrentModel('project-model')
+      setCurrentProvider('project-provider')
+      previous.resolve({ model: 'previous-model', provider: 'previous-provider' })
+      await pending
+
+      expect($currentModel.get()).toBe('project-model')
+      expect($currentProvider.get()).toBe('project-provider')
+    } finally {
+      setConnection({ mode: 'local', baseUrl: '' } as never)
+    }
+  })
+
   it('does not let an older profile refresh overwrite a newer profile', async () => {
     const profileB = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
     const profileC = deferred<Awaited<ReturnType<typeof getGlobalModelInfo>>>()
@@ -714,6 +785,355 @@ describe('useModelControls', () => {
     })
   })
 
+  it("withdraws the old route's wire stamp when a tile switches model", async () => {
+    let tileState: Record<string, unknown> = {
+      model: 'gpt-6.1-sol',
+      provider: 'openai-codex',
+      reasoningEffortWire: 'max'
+    }
+
+    tile.delegate = {
+      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        tileState = update(tileState)
+      }
+    }
+    $activeSessionId.set('runtime-a')
+    const requestGateway = vi.fn(async () => ({ key: 'model', value: 'gpt-6.1-luna' }) as never)
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await result.current.selectModel({ model: 'gpt-6.1-luna', provider: 'openai-codex', sessionId: 'runtime-b' })
+    } finally {
+      tile.delegate = null
+    }
+
+    // Until session.info re-stamps it, the tile pill must not present the old route's clamp.
+    expect(tileState).toMatchObject({ model: 'gpt-6.1-luna', reasoningEffortWire: '' })
+  })
+
+  it("leaves a tile's slice alone when the pick re-selects the model it already runs", async () => {
+    const running = { model: 'gpt-6.1-luna', provider: 'openai-codex', reasoningEffortWire: '' }
+    $activeSessionId.set('runtime-a')
+    SessionStates.$sessionStates.set({ 'runtime-b': running } as never)
+    const published = sliceBackedTileDelegate()
+    const requestGateway = vi.fn(async () => ({ key: 'model', value: running.model }) as never)
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(
+        result.current.selectModel({ model: running.model, provider: running.provider, sessionId: 'runtime-b' })
+      ).resolves.toBe(true)
+    } finally {
+      tile.delegate = null
+    }
+
+    expect(published).toEqual([])
+    expect(SessionStates.$sessionStates.get()['runtime-b']).toBe(running)
+  })
+
+  it("leaves a tile's slice alone when a failed pick rolls back onto what session.info already restored", async () => {
+    const running = { model: 'gpt-6.1-sol', provider: 'openai-codex', reasoningEffortWire: 'max' }
+    $activeSessionId.set('runtime-a')
+    SessionStates.$sessionStates.set({ 'runtime-b': running } as never)
+    const published = sliceBackedTileDelegate()
+
+    const requestGateway = vi.fn(async () => {
+      // A session.info heartbeat lands while config.set is in flight and repaints what the tile runs.
+      SessionStates.$sessionStates.set({ ...SessionStates.$sessionStates.get(), 'runtime-b': running } as never)
+      throw new Error('no such model')
+    })
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(
+        result.current.selectModel({ model: 'gpt-6.1-luna', provider: 'openai-codex', sessionId: 'runtime-b' })
+      ).resolves.toBe(false)
+    } finally {
+      tile.delegate = null
+    }
+
+    // Only the optimistic paint is published; the rollback has nothing left to change.
+    expect(published).toEqual(['runtime-b'])
+    expect(SessionStates.$sessionStates.get()['runtime-b']).toBe(running)
+  })
+
+  it('repaints the primary live session slice so the collapsed pill follows the pick', async () => {
+    // The composer pill reads view.$model, which prefers the LIVE session
+    // slice (state.model) over the composer draft atom. Painting only the
+    // globals leaves the pill on the old model until the next session.info
+    // heartbeat — the expanded menu, fed by the optimistic options cache,
+    // already shows the new one. The slice must be painted optimistically,
+    // exactly like a tile pick.
+    let primaryState: Record<string, unknown> = {
+      model: 'fast-model',
+      provider: 'workbuddy',
+      reasoningEffortWire: 'high'
+    }
+
+    tile.delegate = {
+      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        primaryState = update(primaryState)
+      }
+    }
+    $activeSessionId.set('runtime-a')
+    setCurrentModel('fast-model')
+    setCurrentProvider('workbuddy')
+    const requestGateway = vi.fn(async () => ({ key: 'model', value: 'deep-model' }) as never)
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(result.current.selectModel({ model: 'deep-model', provider: 'workbuddy' })).resolves.toBe(true)
+    } finally {
+      tile.delegate = null
+    }
+
+    expect(primaryState).toMatchObject({ model: 'deep-model', provider: 'workbuddy', reasoningEffortWire: '' })
+    expect($currentModel.get()).toBe('deep-model')
+    expect($currentProvider.get()).toBe('workbuddy')
+  })
+
+  it('restores the primary live session slice when the switch fails', async () => {
+    let primaryState: Record<string, unknown> = {
+      model: 'fast-model',
+      provider: 'workbuddy',
+      reasoningEffortWire: 'high'
+    }
+
+    tile.delegate = {
+      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
+        primaryState = update(primaryState)
+      }
+    }
+    $activeSessionId.set('runtime-a')
+    SessionStates.$sessionStates.set({
+      'runtime-a': { model: 'fast-model', provider: 'workbuddy', reasoningEffortWire: 'high' }
+    } as never)
+    setCurrentModel('fast-model')
+    setCurrentProvider('workbuddy')
+    setCurrentReasoningEffortWire('high')
+
+    const requestGateway = vi.fn(async () => {
+      throw new Error('no such model')
+    })
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(result.current.selectModel({ model: 'bogus', provider: 'workbuddy' })).resolves.toBe(false)
+    } finally {
+      tile.delegate = null
+    }
+
+    expect(primaryState).toMatchObject({ model: 'fast-model', provider: 'workbuddy', reasoningEffortWire: 'high' })
+  })
+
+  it('restores the live pill and composer from the live session when a model switch fails', async () => {
+    const runtimeId = 'runtime-live'
+    const liveSelection = { model: 'live-model', provider: 'live-provider', reasoningEffortWire: 'high' }
+    $activeSessionId.set(runtimeId)
+    SessionStates.$sessionStates.set({ [runtimeId]: liveSelection } as never)
+    setCurrentModel('stale-draft-model')
+    setCurrentProvider('stale-draft-provider')
+    setCurrentReasoningEffortWire('low')
+    tile.delegate = {
+      updateSession: (id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+        const states = SessionStates.$sessionStates.get()
+        const updated = update(states[id])
+        SessionStates.$sessionStates.set({ ...states, [id]: updated })
+
+        return updated
+      }
+    }
+
+    const requestGateway = vi.fn(async () => {
+      throw new Error('no such model')
+    })
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      expect(PRIMARY_SESSION_VIEW.$model.get()).toBe('live-model')
+      await expect(result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })).resolves.toBe(
+        false
+      )
+
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        session_id: runtimeId,
+        key: 'model',
+        value: 'unavailable-model --provider unavailable-provider'
+      })
+      expect({
+        model: PRIMARY_SESSION_VIEW.$model.get(),
+        provider: PRIMARY_SESSION_VIEW.$provider.get(),
+        reasoningEffortWire: PRIMARY_SESSION_VIEW.$reasoningEffortWire.get()
+      }).toEqual(liveSelection)
+      expect({
+        model: $currentModel.get(),
+        provider: $currentProvider.get(),
+        reasoningEffortWire: $currentReasoningEffortWire.get()
+      }).toEqual(liveSelection)
+    } finally {
+      tile.delegate = null
+    }
+  })
+
+  it('restores the live pill and composer from the live session when a CONFIRMED guarded switch fails', async () => {
+    const runtimeId = 'runtime-live'
+    const liveSelection = { model: 'live-model', provider: 'live-provider', reasoningEffortWire: 'high' }
+    $activeSessionId.set(runtimeId)
+    SessionStates.$sessionStates.set({ [runtimeId]: liveSelection } as never)
+    setCurrentModel('stale-draft-model')
+    setCurrentProvider('stale-draft-provider')
+    setCurrentReasoningEffortWire('low')
+    tile.delegate = {
+      updateSession: (id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+        const states = SessionStates.$sessionStates.get()
+        const updated = update(states[id])
+        SessionStates.$sessionStates.set({ ...states, [id]: updated })
+
+        return updated
+      }
+    }
+
+    // First answer asks for confirmation; the confirmed resend is then refused.
+    const requestGateway = vi
+      .fn()
+      .mockResolvedValueOnce({
+        confirm_message: 'This contributor model trains on your data.',
+        confirm_required: true,
+        key: 'model',
+        value: 'muse-spark-1.2-contributor'
+      })
+      .mockRejectedValueOnce(new Error('no such model'))
+
+    confirmMock.mockResolvedValueOnce(true)
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(
+        result.current.selectModel({ model: 'muse-spark-1.2-contributor', provider: 'opencode-go' })
+      ).resolves.toBe(false)
+
+      // The confirmed retry repaints optimistically, then fails: the rollback
+      // baseline for that retry is the LIVE slice, never the stale draft globals.
+      await waitFor(() => expect(requestGateway).toHaveBeenCalledTimes(2))
+      expect(requestGateway).toHaveBeenLastCalledWith('config.set', {
+        confirm_expensive_model: true,
+        key: 'model',
+        session_id: runtimeId,
+        value: 'muse-spark-1.2-contributor --provider opencode-go'
+      })
+      await waitFor(() =>
+        expect({
+          model: PRIMARY_SESSION_VIEW.$model.get(),
+          provider: PRIMARY_SESSION_VIEW.$provider.get(),
+          reasoningEffortWire: PRIMARY_SESSION_VIEW.$reasoningEffortWire.get()
+        }).toEqual(liveSelection)
+      )
+      expect({
+        model: $currentModel.get(),
+        provider: $currentProvider.get(),
+        reasoningEffortWire: $currentReasoningEffortWire.get()
+      }).toEqual(liveSelection)
+    } finally {
+      tile.delegate = null
+    }
+  })
+
+  it('does not repaint a stale slice over the session the user switched to while the pick was in flight', async () => {
+    // The pick is made on runtime-live, then the user activates runtime-next
+    // while `config.set` is still pending. runtime-next may already be running
+    // its own model, so the failed pick's rollback must leave its slice alone.
+    const runtimeId = 'runtime-live'
+    $activeSessionId.set(runtimeId)
+    SessionStates.$sessionStates.set({
+      [runtimeId]: { model: 'live-model', provider: 'live-provider', reasoningEffortWire: 'high' },
+      'runtime-next': { model: 'next-model', provider: 'next-provider', reasoningEffortWire: 'max' }
+    } as never)
+    setCurrentModel('live-model')
+    setCurrentProvider('live-provider')
+    tile.delegate = {
+      updateSession: (id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+        const states = SessionStates.$sessionStates.get()
+        const updated = update(states[id])
+        SessionStates.$sessionStates.set({ ...states, [id]: updated })
+
+        return updated
+      }
+    }
+    const switchAttempt = deferred()
+
+    const requestGateway = vi.fn((_method: string, _params?: Record<string, unknown>) =>
+      switchAttempt.promise.then(() => ({}) as never)
+    )
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      const picking = result.current.selectModel({ model: 'pending-model', provider: 'pending-provider' })
+
+      $activeSessionId.set('runtime-next')
+      await act(async () => {
+        switchAttempt.reject(new Error('no such model'))
+      })
+
+      await expect(picking).resolves.toBe(false)
+
+      expect(SessionStates.$sessionStates.get()['runtime-next']).toMatchObject({
+        model: 'next-model',
+        provider: 'next-provider',
+        reasoningEffortWire: 'max'
+      })
+      expect(SessionStates.$sessionStates.get()[runtimeId]).toMatchObject({
+        model: 'live-model',
+        provider: 'live-provider',
+        reasoningEffortWire: 'high'
+      })
+    } finally {
+      tile.delegate = null
+    }
+  })
+
+  it('shows no wire stamp on the pill when the live slice carries none, even if the draft globals do', async () => {
+    // The wire stamp belongs to the route the session is actually running. A
+    // slice with no stamp must not inherit the stale draft's stamp while the
+    // pick is in flight or after it fails.
+    const runtimeId = 'runtime-live'
+    const liveSelection = { model: 'live-model', provider: 'live-provider', reasoningEffortWire: '' }
+    $activeSessionId.set(runtimeId)
+    SessionStates.$sessionStates.set({ [runtimeId]: liveSelection } as never)
+    setCurrentModel('live-model')
+    setCurrentProvider('live-provider')
+    setCurrentReasoningEffortWire('max')
+    tile.delegate = {
+      updateSession: (id: string, update: (state: ClientSessionState) => ClientSessionState) => {
+        const states = SessionStates.$sessionStates.get()
+        const updated = update(states[id])
+        SessionStates.$sessionStates.set({ ...states, [id]: updated })
+
+        return updated
+      }
+    }
+
+    const requestGateway = vi.fn(async () => {
+      throw new Error('no such model')
+    })
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
+
+    try {
+      await expect(result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })).resolves.toBe(
+        false
+      )
+
+      expect(PRIMARY_SESSION_VIEW.$reasoningEffortWire.get()).toBe('')
+      expect(SessionStates.$sessionStates.get()[runtimeId].reasoningEffortWire).toBe('')
+    } finally {
+      tile.delegate = null
+    }
+  })
+
   it('rolls a failed focused-B selection back only in B cache', async () => {
     const queryClient = new QueryClient()
     const ownerBKey = modelOptionsQueryKey('profile-b', 'runtime-b', 'connection-b')
@@ -746,5 +1166,172 @@ describe('useModelControls', () => {
     expect(queryClient.getQueryData(ownerBKey)).toMatchObject({ model: 'old-b', provider: 'provider-b' })
     expect(queryClient.getQueryData(ambientAKey)).toMatchObject({ model: 'model-a', provider: 'provider-a' })
     expect(notifyError).toHaveBeenCalled()
+  })
+
+  // ── Stale MoA pick (#90244) ───────────────────────────────────────────────
+  // The composer pill kept reading `Model · moa: default` after every MoA
+  // preset was disabled: a manual pick is sticky by design, but the virtual
+  // `moa` provider's catalog row disappears entirely once no preset is
+  // enabled — that one absence is authoritative, so the pick reseeds from
+  // the profile default instead of persisting forever.
+  it('reseeds a manual moa pick when the catalog no longer carries it (#90244)', async () => {
+    const queryClient = new QueryClient()
+    setCurrentModel('default')
+    setCurrentProvider('moa')
+    setCurrentModelSource('manual')
+    // Populated catalog without a moa row: every preset disabled.
+    queryClient.setQueryData(modelOptionsQueryKey('default'), {
+      model: 'openai/gpt-5.5',
+      provider: 'openai',
+      providers: [{ models: ['gpt-5.5'], name: 'OpenAI', slug: 'openai' }]
+    })
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'openai/gpt-5.5', provider: 'openai' })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        queryClient,
+        requestGateway: vi.fn()
+      })
+    )
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentModel.get()).toBe('openai/gpt-5.5')
+    expect($currentProvider.get()).toBe('openai')
+    expect(getCurrentModelSource()).toBe('default')
+  })
+
+  it('keeps a manual moa pick while the catalog still offers the preset', async () => {
+    const queryClient = new QueryClient()
+    setCurrentModel('balanced')
+    setCurrentProvider('moa')
+    setCurrentModelSource('manual')
+    queryClient.setQueryData(modelOptionsQueryKey('default'), {
+      model: 'openai/gpt-5.5',
+      provider: 'openai',
+      providers: [{ models: ['default', 'balanced'], name: 'Mixture of Agents', slug: 'moa' }]
+    })
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'openai/gpt-5.5', provider: 'openai' })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        queryClient,
+        requestGateway: vi.fn()
+      })
+    )
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentModel.get()).toBe('balanced')
+    expect($currentProvider.get()).toBe('moa')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
+
+  it('keeps a manual moa pick when the catalog has not loaded yet', async () => {
+    const queryClient = new QueryClient()
+    setCurrentModel('default')
+    setCurrentProvider('moa')
+    setCurrentModelSource('manual')
+    // Empty cache AND a catalog dispatcher that fails: absence of data must
+    // never read as "the preset was removed".
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'openai/gpt-5.5', provider: 'openai' })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        queryClient,
+        requestGateway: vi.fn(() => Promise.reject(new Error('gateway unavailable')))
+      })
+    )
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentModel.get()).toBe('default')
+    expect($currentProvider.get()).toBe('moa')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
+
+  it('never reseeds an ordinary manual pick the catalog lacks (custom slug)', async () => {
+    const queryClient = new QueryClient()
+    setCurrentModel('my-own-slug')
+    setCurrentProvider('custom')
+    setCurrentModelSource('manual')
+    queryClient.setQueryData(modelOptionsQueryKey('default'), {
+      model: 'openai/gpt-5.5',
+      provider: 'openai',
+      providers: [{ models: ['gpt-5.5'], name: 'OpenAI', slug: 'openai' }]
+    })
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'openai/gpt-5.5', provider: 'openai' })
+
+    const { result } = renderHook(() =>
+      useModelControls({
+        queryClient,
+        requestGateway: vi.fn()
+      })
+    )
+
+    await act(() => result.current.refreshCurrentModel())
+
+    // d595e636c83: a picked id is never rewritten to a catalog neighbour —
+    // the moa exception must not leak into the general design.
+    expect($currentModel.get()).toBe('my-own-slug')
+    expect($currentProvider.get()).toBe('custom')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
+
+  // ── Stale native pick superseded by a custom default (#81922) ─────────────
+  // `nvidia` -> `custom:nvidia` in config.yaml: the bare slug is the
+  // pre-migration spelling of the SAME endpoint (#87035 aliases the two for one
+  // catalog row), but shipping it builds the NATIVE provider and silently drops
+  // the custom entry's `extra_body` (e.g. `thinking: {type: adaptive}`). The
+  // bare slug must yield to the configured default.
+  it('reseeds a sticky manual pick the profile default migrated to its custom-provider form (#81922)', async () => {
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'z-ai/glm-5.2', provider: 'custom:nvidia' })
+    setCurrentModel('z-ai/glm-5.2')
+    setCurrentProvider('nvidia')
+    setCurrentModelSource('manual')
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentProvider.get()).toBe('custom:nvidia')
+    expect($currentModel.get()).toBe('z-ai/glm-5.2')
+    // 'default' means the next session.create omits the override entirely, so
+    // the gateway resolves config.yaml's custom entry (with its extra_body).
+    expect(getCurrentModelSource()).toBe('default')
+  })
+
+  it('keeps a manual pick of a different provider while the default is a custom entry', async () => {
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'z-ai/glm-5.2', provider: 'custom:nvidia' })
+    setCurrentModel('claude-sonnet-4-6')
+    setCurrentProvider('anthropic')
+    setCurrentModelSource('manual')
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentModel.get()).toBe('claude-sonnet-4-6')
+    expect($currentProvider.get()).toBe('anthropic')
+    expect(getCurrentModelSource()).toBe('manual')
+  })
+
+  it('keeps a manual custom:* pick without consulting the profile default', async () => {
+    setCurrentModel('deepseek-v4-flash')
+    setCurrentProvider('custom:relay')
+    setCurrentModelSource('manual')
+    // getGlobalModelInfo is a shared module mock; count only this test's calls.
+    vi.mocked(getGlobalModelInfo).mockClear()
+
+    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
+
+    await act(() => result.current.refreshCurrentModel())
+
+    expect($currentModel.get()).toBe('deepseek-v4-flash')
+    expect($currentProvider.get()).toBe('custom:relay')
+    expect(getCurrentModelSource()).toBe('manual')
+    // A provider-class pick can never be shadowed by a custom:<key> default, so
+    // the sticky path must not pay for a /api/model/info round trip.
+    expect(getGlobalModelInfo).not.toHaveBeenCalled()
   })
 })

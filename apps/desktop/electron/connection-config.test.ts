@@ -2,7 +2,7 @@
  * Tests for electron/connection-config.ts.
  *
  * Run with: node --test electron/connection-config.test.ts
- * (Wire into npm test:desktop:platforms in package.json.)
+ * (Wire into pnpm run test:desktop:platforms in package.json.)
  *
  * These are the pure helpers behind the remote-gateway connection settings:
  * URL normalization, WS-URL construction (token vs OAuth ticket), auth-mode
@@ -71,6 +71,7 @@ test('resolveRemoteSshDashboardProfile never sends a conn: pool key to the remot
   assert.equal(resolveRemoteSshDashboardProfile('', 'bob'), 'bob')
   assert.equal(resolveRemoteSshDashboardProfile('', 'default'), '')
   assert.equal(resolveRemoteSshDashboardProfile('writer', 'conn:mac-mini::default'), 'writer')
+  assert.equal(resolveRemoteSshDashboardProfile('default', 'mac-mini'), '')
 })
 
 test('normAuthMode coerces to token unless explicitly oauth', () => {
@@ -186,7 +187,7 @@ test('profileRemoteOverride returns the per-profile remote with defaulted auth m
 
 test('profileRemoteOverride preserves an explicit oauth auth mode', () => {
   const config = { profiles: { coder: { mode: 'remote', url: 'https://x', authMode: 'oauth' } } }
-  assert.equal(profileRemoteOverride(config, 'coder').authMode, 'oauth')
+  assert.equal(profileRemoteOverride(config, 'coder')?.authMode, 'oauth')
 })
 
 test('profileRemoteOverride preserves normalized remote headers', () => {
@@ -252,6 +253,37 @@ test('SSH remains separate from URL-shaped remote modes and preserves an explici
     keyPath: '/key',
     remoteProfile: 'default'
   })
+})
+
+test('profileRemoteOverride preserves an explicit remote profile mapping on a URL override', () => {
+  const config = {
+    profiles: { gris: { mode: 'remote', url: 'https://agent.example.com/hermes', remoteProfile: 'main-gris' } }
+  }
+
+  assert.deepEqual(profileRemoteOverride(config, 'gris'), {
+    url: 'https://agent.example.com/hermes',
+    authMode: 'token',
+    token: undefined,
+    remoteProfile: 'main-gris'
+  })
+})
+
+test('profileRemoteOverride drops invalid or reserved remote profile mappings', () => {
+  assert.equal(
+    profileRemoteOverride({ profiles: { p: { mode: 'remote', url: 'https://x', remoteProfile: 'bad profile' } } }, 'p')
+      ?.remoteProfile,
+    undefined
+  )
+  assert.equal(
+    profileRemoteOverride({ profiles: { p: { mode: 'cloud', url: 'https://x', remoteProfile: 'root' } } }, 'p')
+      ?.remoteProfile,
+    undefined
+  )
+  assert.equal(
+    profileRemoteOverride({ profiles: { p: { mode: 'remote', url: 'https://x', remoteProfile: '' } } }, 'p')
+      ?.remoteProfile,
+    undefined
+  )
 })
 
 test('normalizeSshConfig rejects unsafe remote profile mappings', () => {
@@ -554,6 +586,53 @@ test('resolveProfileBackendRoute only tags a descriptor when the backend is shar
   }
 })
 
+test('GitHub PR previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/git/github-pr?owner=NousResearch&repo=hermes-agent&number=165012'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
+  }
+})
+
+test('Linear issue previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/linear/issue?identifier=HADESK-455&workspace=hermes'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    assert.ok(resolved.requestPath.includes('identifier=HADESK-455'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
+  }
+})
+
 // --- registry-pinned REST routing (cron run history on remote gateways, #87882) ---
 
 test('apiRequestRegistryConnectionId extracts a genuinely non-local connection id', () => {
@@ -615,6 +694,32 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
     ),
     '/api/profiles/sessions/sidebar?recents_profile=remote-research&recents_exclude=cron%2Cdesktop'
   )
+})
+
+test('a /api/profiles/<name>/… path already names its profile: no ambient scope is appended (#140791)', () => {
+  for (const backend of [{ mode: 'local' }, { sharedPrimary: true }, { sharedRemote: true }]) {
+    for (const ambient of ['default', '__all__', 'beta']) {
+      for (const path of ['/api/profiles/p2/soul', '/api/profiles/p2', '/api/profiles/p2/model',
+        '/api/profiles/projects/soul', '/api/profiles/sessions/soul']) {
+        assert.equal(pathForRegistryBackendRequest(path, ambient, backend), path)
+      }
+
+      // Collection routes under /api/profiles/ carry no name in the path: they still get the scope.
+      for (const path of ['/api/profiles/sessions', '/api/profiles/projects/tree', '/api/profiles']) {
+        assert.equal(pathForRegistryBackendRequest(path, ambient, backend), `${path}?profile=${ambient}`)
+      }
+    }
+  }
+
+  assert.equal(pathWithProfileScope('/api/profiles/p2/soul', 'default'), '/api/profiles/p2/soul')
+  // Method-aware: PATCH/DELETE of a profile NAMED active/import/sessions names that profile.
+  for (const [path, method] of [['/api/profiles/active', 'PATCH'], ['/api/profiles/import', 'DELETE'],
+    ['/api/profiles/sessions', 'DELETE']]) {
+    assert.equal(pathForRegistryBackendRequest(path, 'beta', { mode: 'local' }, method), path)
+  }
+
+  assert.equal(pathForRegistryBackendRequest('/api/profiles/active', 'beta', { mode: 'local' }, 'GET'),
+    '/api/profiles/active?profile=beta')
 })
 
 test('registry model reads and writes retain each profile on a shared local backend', () => {
@@ -697,6 +802,32 @@ test('pathWithGlobalRemoteProfile translates a desktop SSH alias in an explicit 
       backendProfile: 'default'
     }),
     '/api/cron/jobs?profile=default'
+  )
+})
+
+test('pathWithGlobalRemoteProfile translates a URL-remote override alias via backendProfile', () => {
+  // A URL-remote per-profile override (gris → main-gris) must rewrite the
+  // self-profile scope the same way the SSH mapping does, or the backend 404s
+  // on a profile it does not have (#88282).
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/cron/jobs?profile=gris', 'gris', {
+      globalRemote: false,
+      profileRemoteOverride: true,
+      backendProfile: 'main-gris'
+    }),
+    '/api/cron/jobs?profile=main-gris'
+  )
+})
+
+test('pathWithGlobalRemoteProfile keeps the local label when a URL override has no mapping', () => {
+  // Blank remoteProfile → the label itself is the scope (historical behavior).
+  assert.equal(
+    pathWithGlobalRemoteProfile('/api/cron/jobs?profile=gris', 'gris', {
+      globalRemote: false,
+      profileRemoteOverride: true,
+      backendProfile: undefined
+    }),
+    '/api/cron/jobs?profile=gris'
   )
 })
 
@@ -997,8 +1128,8 @@ test('resolveProfileApiRequest keeps gateway lifecycle verbs on the primary with
 
 test('resolveProfileApiRequest routes action-status polls with the action-spawning routes', () => {
   // /api/actions/{name}/status must land on the SAME backend as the endpoints
-  // that spawn actions (skills hub install/uninstall/update, mcp catalog
-  // install): _spawn_hermes_action registers the dynamic action name only in
+  // that spawn actions (skills hub install/uninstall/update):
+  // _spawn_hermes_action registers the dynamic action name only in
   // the spawning process. Splitting the pair 404s the poll with
   // "Unknown action: skills-install-<slug>-<hash>".
   assert.deepEqual(
@@ -1016,13 +1147,6 @@ test('resolveProfileApiRequest routes action-status polls with the action-spawni
       requestMethod: 'POST'
     }),
     { backendProfile: null, requestPath: '/api/skills/hub/install?profile=iris' }
-  )
-  // MCP catalog installs spawn background actions too — same pairing rule.
-  assert.deepEqual(
-    resolveProfileApiRequest('iris', '/api/mcp/catalog/install', {
-      requestMethod: 'POST'
-    }),
-    { backendProfile: null, requestPath: '/api/mcp/catalog/install?profile=iris' }
   )
 })
 
@@ -1196,6 +1320,18 @@ test('cookiesHaveSession handles non-arrays', () => {
   assert.equal(cookiesHaveSession(null), false)
   assert.equal(cookiesHaveSession(undefined), false)
   assert.equal(cookiesHaveSession([]), false)
+})
+
+test('a gateway Webapp signs in with cookies named for its gateway, and they count as a session', () => {
+  // Cookies are not scoped to a port, so the gateway's Webapp names its login cookies
+  // hermes_session_at_<gateway> and hermes_session_rt_<gateway>; the dashboard keeps the bare names.
+  const gateway = '0123456789abcdef'
+  assert.equal(cookiesHaveSession([{ name: `hermes_session_at_${gateway}`, value: 'x' }]), true)
+  assert.equal(cookiesHaveSession([{ name: `__Host-hermes_session_at_${gateway}`, value: 'x' }]), true)
+  assert.equal(cookiesHaveSession([{ name: `hermes_session_rt_${gateway}`, value: 'x' }]), false)
+  assert.equal(cookiesHaveLiveSession([{ name: `__Secure-hermes_session_rt_${gateway}`, value: 'x' }]), true)
+  assert.equal(cookiesHaveSession([{ name: 'hermes_session_at_other', value: 'x' }]), false)
+  assert.equal(cookiesHaveLiveSession([{ name: `hermes_webapp_signin_${gateway}`, value: 'x' }]), false)
 })
 
 // --- cookiesHaveLiveSession (AT or RT — the connectivity check) ---
@@ -1421,17 +1557,16 @@ test('withTransientRetries retries transport blips but not auth rejections', asy
 
 test('gateway WS URL IPC result serializes success and the auth-vs-transport matrix', async () => {
   assert.deepEqual(await gatewayWsUrlIpcResult(async () => 'wss://gateway.example.com/api/ws?ticket=fresh'), {
-    ok: true,
-    wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh'
+    hermesIpc: 'ok',
+    value: { ok: true, wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh' }
   })
 
   for (const statusCode of [401, 403]) {
     const error = Object.assign(new Error(`${statusCode}: rejected`), { statusCode })
 
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: `${statusCode}: rejected`,
-      needsOauthLogin: true,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: `${statusCode}: rejected`, needsOauthLogin: true, ok: false }
     })
   }
 
@@ -1441,8 +1576,8 @@ test('gateway WS URL IPC result serializes success and the auth-vs-transport mat
     Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
   ]) {
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: error.message,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: error.message, ok: false }
     })
   }
 })

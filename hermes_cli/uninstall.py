@@ -2,12 +2,15 @@
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
+from pm.filesystem import is_junction
 
+from hermes_cli._startup_fast import project_root_str
 from hermes_cli.colors import Colors, color
 
 def _logger(mark: str, col: str):
@@ -64,10 +67,10 @@ def _remove_each(candidates, remove) -> list:
 
 def get_project_root() -> Path:
     """Get the project installation directory."""
-    return Path(__file__).parent.parent.resolve()
+    return Path(project_root_str())
 
 
-def code_removal_refusal() -> "str | None":
+def code_removal_refusal() -> str | None:
     """Why the uninstaller must not remove this tree's code, or ``None``.
 
     A git checkout (the install.sh / install.ps1 / `hermes desktop` layout)
@@ -188,7 +191,7 @@ def remove_wrapper_script():
     return removed
 
 
-def _node_symlink_candidate_dirs() -> "list[Path]":
+def _node_symlink_candidate_dirs() -> list[Path]:
     """Directories where the installer may have placed node/npm/npx symlinks."""
     dirs: list[Path] = [Path.home() / ".local" / "bin"]
     if sys.platform == "linux":  # root FHS installs put links in /usr/local/bin
@@ -294,16 +297,44 @@ def _remove_systemd_gateway() -> bool:
     return removed_any
 
 
-def _remove_launchd_gateway() -> bool:
-    """macOS: uninstall launchd plist."""
+# Both gateway LaunchAgent naming schemes: the current ``ai.hermes.gateway*``
+# label and the ``io.nousresearch.hermes-agent.gateway*`` label older builds
+# installed. An uninstall must sweep BOTH — a stale agent keeps respawning the
+# gateway after the code tree is gone (#62209).
+_LAUNCHD_GATEWAY_PLIST_PATTERNS = (
+    "ai.hermes.gateway*.plist",
+    "io.nousresearch.hermes-agent.gateway*.plist",
+)
+
+
+def _launchd_gateway_plists() -> list[Path]:
+    """Every gateway LaunchAgent plist on disk, under the real account home."""
     from hermes_cli.gateway import get_launchd_plist_path
-    plist_path = get_launchd_plist_path()
-    if not plist_path.exists():
-        return False
-    subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True, check=False)
-    plist_path.unlink()
-    log_success(f"Removed macOS gateway service ({plist_path})")
-    return True
+
+    launch_agents = get_launchd_plist_path().parent
+    return sorted({p for pattern in _LAUNCHD_GATEWAY_PLIST_PATTERNS for p in launch_agents.glob(pattern)})
+
+
+def _remove_launchd_gateway() -> bool:
+    """macOS: boot out and uninstall every gateway LaunchAgent plist.
+
+    Sweeps BOTH label patterns (see ``_LAUNCHD_GATEWAY_PLIST_PATTERNS``):
+    uninstalling only the current label's plist left older-label agents
+    registered, and launchd kept respawning the gateway after removal.
+    ``bootout`` (both Aqua and per-user domains, whichever holds the job) plus
+    the legacy ``unload`` run before the unlink so launchd never respawns a
+    job whose plist is gone.
+    """
+    plists = _launchd_gateway_plists()
+    uid = os.getuid()  # windows-footgun: ok — darwin-only (called from the macOS branch)
+    for plist_path in plists:
+        label = plist_path.stem
+        for domain in (f"gui/{uid}", f"user/{uid}"):
+            subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, check=False)
+        subprocess.run(["launchctl", "unload", str(plist_path)], capture_output=True, check=False)
+        plist_path.unlink()
+        log_success(f"Removed macOS gateway service ({plist_path})")
+    return bool(plists)
 
 
 def _remove_windows_gateway() -> bool:
@@ -317,7 +348,10 @@ def _remove_windows_gateway() -> bool:
     except Exception as e:
         log_warn(f"Could not stop Windows gateway cleanly: {e}")
     try:
-        gw.uninstall()
+        removed = gw.uninstall()
+        if removed is False:
+            log_warn("Windows gateway Scheduled Task is still registered; remove it manually in Task Scheduler")
+            return False
         log_success("Removed Windows gateway (Scheduled Task + Startup entry)")
         return True
     except Exception as e:
@@ -339,7 +373,7 @@ _GATEWAY_SERVICE_REMOVERS = {
 
 
 def _hermes_path_markers(hermes_home: Path, *, include_managed_bin: bool = False) -> list[str]:
-    """Prefixes identifying Hermes-owned User-PATH entries (prefix match sweeps git\cmd, git\bin,
+    r"""Prefixes identifying Hermes-owned User-PATH entries (prefix match sweeps git\cmd, git\bin,
     node...). ``include_managed_bin`` adds ``<root>\bin`` (launchers + managed uv) — only when that
     dir is about to be deleted, so a keep-data uninstall keeps the working uv resolvable."""
     root = str(hermes_home).rstrip("\\/")
@@ -407,6 +441,64 @@ def remove_portable_tooling_windows(hermes_home: Path) -> list[Path]:
     ``hermes_home`` (isolated from any system Git / Node, so nothing else breaks)."""
     targets = (hermes_home / sub for sub in ("git", "node", "gateway-service"))
     return _remove_each((t for t in targets if t.exists()), lambda t: shutil.rmtree(t) or True)
+
+
+def _xdg_leftover_paths(full_uninstall: bool) -> tuple[list[Path], list[Path]]:
+    """The XDG cache/data dirs an install scatters outside HERMES_HOME.
+
+    Returns (removable, data_preserved): the cache dir is always removable;
+    the XDG data dir is user data, so it is only removed on a full uninstall
+    and otherwise reported as intentionally preserved.
+    """
+    home = Path.home()
+    cache = home / ".cache" / "hermes"
+    data = home / ".local" / "share" / "hermes"
+    removable = [cache] if cache.exists() else []
+    if data.exists() and full_uninstall:
+        removable.append(data)
+    preserved = [data] if data.exists() and not full_uninstall else []
+    return removable, preserved
+
+
+def remove_desktop_app_leftovers(*, full_uninstall: bool) -> list[Path]:
+    """Remove per-user app leftovers that live outside HERMES_HOME and the
+    checkout, which earlier uninstallers left behind (#62209): the macOS
+    Library caches/logs/browser-store/state entries the packaged app and
+    Electron scatter, and the XDG cache dir on every platform. On a full
+    uninstall the XDG data dir (``~/.local/share/hermes``) goes too.
+
+    Only well-known Hermes-named entries are touched — never a glob of the
+    whole Library.
+    """
+    import sys as _sys
+
+    targets: list[Path] = []
+    home = Path.home()
+    if _sys.platform == "darwin":
+        library = home / "Library"
+        for parent in ("Caches", "Logs", "WebKit", "HTTPStorages", "Saved Application State"):
+            parent_dir = library / parent
+            if not parent_dir.is_dir():
+                continue
+            try:
+                entries = list(parent_dir.iterdir())
+            except OSError:
+                continue
+            targets.extend(e for e in entries if "hermes" in e.name.lower())
+    removable, _ = _xdg_leftover_paths(full_uninstall=full_uninstall)
+    targets.extend(removable)
+    return _remove_each((t for t in targets if t.exists()), _remove_path_or_tree)
+
+
+def _remove_path_or_tree(path: Path) -> bool:
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            shutil.rmtree(path)
+        return True
+    except OSError:
+        return False
 
 
 def remove_legacy_runtime_trees(hermes_home: Path) -> list[Path]:
@@ -530,7 +622,7 @@ def _uninstall_profile(profile) -> None:
     log_info(f"Uninstalling profile '{name}'...")
 
     # 1. Gateway service, via `python -m hermes_cli.main` (the `hermes` wrapper may be half-gone).
-    hermes_invocation = [sys.executable, "-m", "hermes_cli.main", "--profile", name]
+    hermes_invocation = [sys.executable, "-P", "-m", "hermes_cli.main", "--profile", name]
     for subcmd in ("stop", "uninstall"):
         try:
             subprocess.run(
@@ -555,12 +647,13 @@ def _uninstall_profile(profile) -> None:
 
 def run_data_uninstall(args):
     """Erase this home's data, preserving installed runtimes and sibling profiles."""
-    from hermes_cli.data_cleanup import plan_data_removal, remove_data
+    from hermes_cli.data_cleanup import guard_data_removal_home, plan_data_removal, remove_data
     from hermes_cli.gui_uninstall import desktop_userdata_dir
 
     home = get_hermes_home()
     try:
         userdata = getattr(args, "desktop_userdata", None)
+        guard_data_removal_home(home, get_project_root())
         plan = plan_data_removal(home, get_project_root(), Path(userdata) if userdata else desktop_userdata_dir())
     except (OSError, ValueError, RuntimeError) as exc:
         log_warn(str(exc))
@@ -609,6 +702,7 @@ def run_gui_uninstall(args):
     """
     from hermes_cli.gui_uninstall import (
         agent_is_installed,
+        desktop_install_record,
         gui_install_summary,
         uninstall_gui,
     )
@@ -633,6 +727,8 @@ def run_gui_uninstall(args):
     print(color("Will remove:", Colors.YELLOW, Colors.BOLD))
     for p in (*summary["source_built_artifacts"], *summary["packaged_app_paths"]):
         print(f"  • {p}")
+    if (install_record := desktop_install_record()).exists():
+        print(f"  • {install_record}  (desktop install record)")
     if summary["userdata_exists"]:
         print(f"  • {summary['userdata_dir']}  (desktop app data)")
     print()
@@ -640,7 +736,13 @@ def run_gui_uninstall(args):
         print(color("Kept intact:", Colors.GREEN, Colors.BOLD))
         print(f"  • The Hermes agent at {hermes_home / 'hermes-agent'}")
         print(f"  • Your config, sessions, and secrets under {hermes_home}")
+        if (shared_modules := hermes_home / "hermes-agent" / "node_modules").exists():
+            print(f"  • Shared workspace dependencies at {shared_modules}")
         print()
+
+    if bool(getattr(args, "dry_run", False)):
+        print("Dry run: no files or processes changed.")
+        return
 
     if not skip_confirm and not _confirm_yes("to remove the Chat GUI"):
         return
@@ -668,10 +770,15 @@ def run_uninstall(args):
     """
     _refuse_if_steward_owned()
 
-    project_root = get_project_root()
-    hermes_home = get_hermes_home()
+    from hermes_cli.data_cleanup import guard_data_removal_home, guard_whole_home_removal
 
+    project_root = get_project_root()
+    configured_home = get_hermes_home()
     full_flag = bool(getattr(args, "full", False))
+    # Keep-data mode still deletes under the home (node/, bin/uv, Windows git/), so every mode
+    # vets the home before its first step; the dry run reports the same refusal.
+    hermes_home = _guarded_home(
+        guard_whole_home_removal if full_flag else guard_data_removal_home, configured_home, project_root)
     if bool(getattr(args, "dry_run", False)):
         _print_uninstall_dry_run(
             project_root=project_root, hermes_home=hermes_home, full_uninstall=full_flag)
@@ -700,6 +807,9 @@ def run_uninstall(args):
     print(f"  Config:  {hermes_home / 'config.yaml'}")
     print(f"  Secrets: {hermes_home / '.env'}")
     print(f"  Data:    {hermes_home / 'cron/'}, {hermes_home / 'sessions/'}, {hermes_home / 'logs/'}")
+    from hermes_cli.gui_uninstall import desktop_userdata_dir
+    if (desktop_userdata := desktop_userdata_dir()).exists():
+        print(f"  Desktop: {desktop_userdata}  (app data - kept by 'Keep data', removed by 'Full uninstall')")
     print()
 
     if named_profiles:
@@ -729,6 +839,8 @@ def run_uninstall(args):
         return
 
     full_uninstall = (choice == "2")
+    if full_uninstall:
+        _guarded_home(guard_whole_home_removal, configured_home, project_root)
 
     # Full uninstall from the default profile: offer to remove named profiles too (gateway
     # services, alias wrappers, HERMES_HOME dirs) — otherwise they leave zombie services behind.
@@ -764,6 +876,17 @@ def run_uninstall(args):
         remove_profiles=remove_profiles, named_profiles=named_profiles)
 
 
+def _guarded_home(guard, home: Path, project_root: Path) -> Path:
+    """``guard(home, project_root)``, or exit before anything is removed when it refuses."""
+    try:
+        return guard(home, project_root)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log_warn(str(exc))
+        log_info(f"Nothing was removed. HERMES_HOME is {home}: check where it is set "
+                 "(shell profile, service environment, or a Hermes .env file).")
+        raise SystemExit(1) from exc
+
+
 def _print_uninstall_dry_run(*, project_root: Path, hermes_home: Path, full_uninstall: bool) -> None:
     """Print the uninstall plan without stopping services or deleting files."""
     print()
@@ -775,10 +898,18 @@ def _print_uninstall_dry_run(*, project_root: Path, hermes_home: Path, full_unin
     print("  • Hermes wrapper scripts and Hermes-managed node/npm/npx symlinks")
     print("  • Desktop Chat GUI artifacts")
     print(f"  • Code checkout: {project_root}")
+    from hermes_cli.gui_uninstall import desktop_userdata_dir
+    userdata = desktop_userdata_dir()
     if not full_uninstall:
         print(f"  • Keep Hermes config/data: {hermes_home}")
+        if userdata.exists():
+            print(f"  • Keep desktop app data: {userdata}")
     else:
         print(f"  • Hermes config/data: {hermes_home}")
+        if sys.platform == "darwin":
+            print("  • macOS: dashboard/serve launchd jobs, Electron + setup caches")
+        if userdata.exists():
+            print(f"  • Desktop app data: {userdata}")
         profiles = _discover_named_profiles() if _is_default_hermes_home(hermes_home) else []
         if profiles:
             print("  • Named profiles (interactive uninstall asks before removing):")
@@ -797,16 +928,176 @@ def _remove_step(label: str, remove, success_fmt: str, none_msg: str) -> None:
         log_info(none_msg)
 
 
-def _rmtree_step(path: Path, *, indent: str = "", fully: bool = True) -> None:
-    """Best-effort ``rmtree`` with the shared success/warning lines."""
+def _rmtree(path: Path) -> None:
+    """``shutil.rmtree`` that also clears Windows read-only bits.
+
+    Git stores objects read-only, and the Windows installer puts the checkout
+    inside HERMES_HOME, so a plain rmtree of the home fails there with WinError 5.
+    """
+    if _is_windows():
+        from hermes_cli.fs_utils import rmtree_force
+        rmtree_force(path)
+    else:
+        shutil.rmtree(path)
+
+
+def _rmtree_step(path: Path, *, indent: str = "", fully: bool = True) -> bool:
+    """Best-effort ``rmtree`` with the shared success/warning lines.
+
+    Return whether ``path`` is gone afterwards, so callers that promise a
+    complete removal can refuse to report success.
+    """
     try:
         if path.exists():
-            shutil.rmtree(path)
+            _rmtree(path)
             log_success(f"{indent}Removed {path}")
     except Exception as e:
         log_warn(f"{indent}Could not {'fully ' if fully else ''}remove {path}: {e}")
         if fully:
             log_info("You may need to manually remove it")
+    return not (path.exists() or path.is_symlink())
+
+
+def _remove_default_data_preserving_profiles(hermes_home: Path) -> bool:
+    """Remove default-profile data while retaining ``profiles/``.
+
+    Return whether every targeted entry was removed so a partial full uninstall
+    cannot be reported as complete.  Named profiles stay in place even when a
+    sibling removal fails.
+    """
+    profiles_root = hermes_home / "profiles"
+    if not (profiles_root.exists() or profiles_root.is_symlink()):
+        return _rmtree_step(hermes_home)
+
+    try:
+        children = list(hermes_home.iterdir())
+    except OSError as e:
+        log_warn(f"Could not inspect {hermes_home}: {e}")
+        log_info("You may need to manually remove its default-profile data")
+        return False
+
+    failed = False
+    for child in children:
+        if child == profiles_root:
+            continue
+        try:
+            # lstat, as remove_data does: a stale gateway socket or FIFO is neither a file nor a directory.
+            mode = child.lstat().st_mode
+            if is_junction(child):
+                child.rmdir()  # the link itself, never its target
+            elif child.is_symlink() or not stat.S_ISDIR(mode):
+                if _is_windows() and stat.S_ISREG(mode):
+                    os.chmod(child, stat.S_IWRITE)
+                child.unlink()
+            else:
+                _rmtree(child)
+        except OSError as e:
+            failed = True
+            log_warn(f"Could not remove {child}: {e}")
+    if failed:
+        log_warn(f"Default-profile data was only partially removed from {hermes_home}")
+    else:
+        log_success(f"Removed default-profile data from {hermes_home}")
+    log_info(f"Preserved named profiles in {profiles_root}")
+    return not failed
+
+
+def _remove_home(hermes_home: Path, *, remove_profiles: bool) -> None:
+    """The full wipe's last step; named profiles stay unless the user opted in."""
+    log_info("Removing configuration and data...")
+    if not remove_profiles and _is_default_hermes_home(hermes_home):
+        removed_home = _remove_default_data_preserving_profiles(hermes_home)
+    else:
+        removed_home = _rmtree_step(hermes_home)
+    if not removed_home:
+        # The checkout and launchers are already gone: claiming success here
+        # would leave an orphaned home with no way to re-run the uninstall.
+        log_warn(f"Uninstall did not finish: Hermes data is still present in {hermes_home}")
+        raise SystemExit(1)
+
+
+def _macos_cache_leftover_dirs() -> list[Path]:
+    """Cache dirs Electron/Chromium and the setup binary write OUTSIDE HERMES_HOME on
+    macOS. Chromium splits the desktop app's HTTP/script caches under ``~/Library/Caches``
+    keyed by both the product name and the app id, and the Tauri setup binary does the
+    same under its own pair of identifiers. ``gui_uninstall`` removes the userData dir
+    (``Application Support/Hermes``) but never these (#62209)."""
+    caches = Path.home() / "Library" / "Caches"
+    return [
+        caches / "Hermes",
+        caches / "com.nousresearch.hermes",
+        caches / "hermes-setup",
+        caches / "com.nousresearch.hermes.setup",
+    ]
+
+
+def _rmtree_if_exists(path: Path) -> bool:
+    """``_remove_each`` remover: True (after removing) when *path* exists, else False."""
+    if not path.exists():
+        return False
+    shutil.rmtree(path)
+    return True
+
+
+def remove_dashboard_launchd_jobs() -> list[Path]:
+    """macOS: boot out and delete every launchd job whose ``ProgramArguments`` runs a
+    ``hermes dashboard`` / ``hermes serve`` backend, returning the removed plist paths.
+
+    The gateway uninstall only reaches the gateway label, so a dashboard/serve
+    LaunchAgent survives a full uninstall and launchd keeps respawning its backend.
+    Mirrors the enumeration ``hermes_cli.main_dashboard`` uses to find those jobs
+    (``_launchd_plist_dirs`` + ``_parse_dashboard_runtime``): read each plist, match the
+    arguments, ``launchctl bootout`` the job's domains (launchd takes the process down;
+    booting out an already-unloaded job is fine and never checked), then delete the
+    plist — a stale, not-loaded plist is still Hermes-created and still goes. A missing,
+    unreadable, or malformed plist is skipped, never fatal. macOS only (empty list
+    elsewhere)."""
+    if sys.platform != "darwin":
+        return []
+    import plistlib
+    import shlex
+    from xml.parsers.expat import ExpatError
+
+    from hermes_cli.main_dashboard import _launchd_plist_dirs, _parse_dashboard_runtime
+
+    uid = os.getuid()  # windows-footgun: ok — darwin-only branch
+    removed: list[Path] = []
+    for kind, plist_dir in _launchd_plist_dirs():
+        try:
+            plists = sorted(plist_dir.glob("*.plist"))
+        except OSError:
+            continue
+        for plist_path in plists:
+            try:
+                with open(plist_path, "rb") as f:
+                    data = plistlib.load(f)
+            # ExpatError is NOT a ValueError: plistlib propagates it unwrapped for XML
+            # that is not well-formed; one malformed operator file must skip — not
+            # abort — the sweep (same contract as main_dashboard's scan).
+            except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            label = str(data.get("Label") or "").strip()
+            args = data.get("ProgramArguments")
+            if not label or not isinstance(args, list) or not args:
+                continue
+            if _parse_dashboard_runtime(shlex.join([str(a) for a in args])) is None:
+                continue
+            domains = ("system",) if kind == "daemon" else (f"gui/{uid}", f"user/{uid}")
+            for domain in domains:
+                try:
+                    subprocess.run(
+                        ["launchctl", "bootout", f"{domain}/{label}"],
+                        capture_output=True, check=False, timeout=90)
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    log_warn(f"Could not boot out {domain}/{label}: {e}")
+            try:
+                plist_path.unlink()
+                removed.append(plist_path)
+            except OSError as e:
+                log_warn(f"Could not remove {plist_path}: {e}")
+    return removed
 
 
 def _perform_uninstall(
@@ -854,13 +1145,26 @@ def _perform_uninstall(
 
     # 3c. Chat GUI artifacts go with the agent code. uninstall_gui() never touches config/sessions/
     #     .env (safe in keep-data mode); the packaged app + Electron userData live OUTSIDE HERMES_HOME.
+    #     The userData dir is user configuration (connections.json, OAuth partitions, renderer
+    #     state), so keep-data preserves it — only the full wipe removes it.
     log_info("Removing desktop Chat GUI artifacts...")
     try:
         from hermes_cli.gui_uninstall import uninstall_gui
-        if not uninstall_gui(hermes_home):
+        if not uninstall_gui(hermes_home, remove_userdata=full_uninstall):
             log_info("No desktop GUI artifacts found")
     except Exception as e:
         log_warn(f"Could not remove desktop GUI artifacts: {e}")
+
+    # 3d. Per-user app leftovers outside HERMES_HOME: macOS Library caches/logs/
+    #     browser-store/state entries, the XDG cache dir, and (full mode) the XDG
+    #     data dir. Only Hermes-named entries are touched (#62209).
+    log_info("Removing app caches and leftovers outside the install...")
+    removed_leftovers = remove_desktop_app_leftovers(full_uninstall=full_uninstall)
+    if removed_leftovers:
+        for path in removed_leftovers:
+            log_success(f"Removed {path}")
+    else:
+        log_info("No app caches or leftovers found")
 
     # 4. Remove installation directory (code) — we may be running from inside it.
     log_info("Removing installation directory...")
@@ -890,12 +1194,26 @@ def _perform_uninstall(
 
     # 5. Optionally remove ~/.hermes/ data directory (and named profiles)
     if full_uninstall:
-        # 5a. Named profiles' homes live under <default>/profiles/ (swept by the rmtree below),
+        # 5a. Named profiles' homes live under <default>/profiles/ (kept below unless opted in),
         #     but their services + alias scripts live OUTSIDE the default root.
         for prof in named_profiles if remove_profiles else ():
             _uninstall_profile(prof)
-        log_info("Removing configuration and data...")
-        _rmtree_step(hermes_home)
+        # 5b. macOS: dashboard/serve launchd jobs the gateway uninstall never reaches (it
+        #     only removes the gateway label) — boot them out and delete their plists,
+        #     mirroring the enumeration main_dashboard uses to find them (#62209).
+        if sys.platform == "darwin":
+            _remove_step(
+                "Removing dashboard/serve launchd jobs...",
+                remove_dashboard_launchd_jobs, "Removed {}",
+                "No dashboard/serve launchd jobs found")
+        # 5c. macOS: Electron/Chromium and setup cache dirs written OUTSIDE HERMES_HOME
+        #     survive both the checkout removal and the home rmtree below (#62209).
+        if sys.platform == "darwin":
+            _remove_step(
+                "Removing Electron and setup caches...",
+                lambda: _remove_each(_macos_cache_leftover_dirs(), _rmtree_if_exists), "Removed {}",
+                "No Electron or setup caches found")
+        _remove_home(hermes_home, remove_profiles=remove_profiles)
     else:
         log_info(f"Keeping configuration and data in {hermes_home}")
 
@@ -906,6 +1224,12 @@ def _perform_uninstall(
     if not full_uninstall:
         print(color("Your configuration and data have been preserved:", Colors.CYAN))
         print(f"  {hermes_home}/")
+        from hermes_cli.gui_uninstall import desktop_userdata_dir
+        if (desktop_userdata := desktop_userdata_dir()).exists():
+            print(f"  {desktop_userdata}  (desktop app data)")
+        _, preserved = _xdg_leftover_paths(full_uninstall=False)
+        for path in preserved:
+            print(f"  {path}/")
         print()
         print("To reinstall later with your existing settings:")
         print(color(_REINSTALL_HINT[windows], Colors.DIM))

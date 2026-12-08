@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from tests.fixtures.child_env import hermes_child_env
 
 REPO = Path(__file__).resolve().parents[4]
 PY = sys.executable
@@ -77,6 +78,9 @@ class Board:
             "  api_max_retries: 1\n"
             "updates:\n"
             "  check: false\n"
+            # Workers run inside the profile's owner daemon; its embedded dispatcher would race
+            # the explicit ticks these tests count. A test that wants it brings its own block.
+            + ("" if "kanban:" in self.extra_config else "kanban:\n  dispatch_in_gateway: false\n")
             + self.extra_config,
             encoding="utf-8",
         )
@@ -90,8 +94,7 @@ class Board:
 
     # env / processes -------------------------------------------------------
     def env(self) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("HERMES_") and not k.endswith(("_API_KEY", "_TOKEN"))}
+        env = hermes_child_env(lambda k: not k.startswith("HERMES_") and not k.endswith(("_API_KEY", "_TOKEN")))
         env.pop("PYTEST_CURRENT_TEST", None)
         env.update({
             "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home),
@@ -110,6 +113,7 @@ class Board:
         proc = subprocess.run(
             [PY, "-m", "hermes_cli.main", "kanban", *args], cwd=str(self.root), env=self.env(),
             capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            check=False,
         )
         if check and proc.returncode != 0:
             raise AssertionError(f"kanban {' '.join(args)} rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}")

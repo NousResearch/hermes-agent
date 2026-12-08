@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopUninstallSummary } from '@/global'
 import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
 import type { I18nContextValue } from '@/i18n'
+import { en } from '@/i18n/en'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { UninstallSection } from './uninstall-section'
 
@@ -18,6 +20,9 @@ function Surface(): React.JSX.Element {
 function summary(allowed: boolean): DesktopUninstallSummary {
   return {
     code_removal_allowed: allowed,
+    native_removal_instructions: allowed
+      ? null
+      : 'Quit the app and drag Hermes Agent.app from /Applications to the Trash.',
     hermes_home: '/test/home',
     agent_installed: true,
     gui_installed: true,
@@ -29,14 +34,19 @@ function summary(allowed: boolean): DesktopUninstallSummary {
   }
 }
 
+beforeEach((): void => {
+  $shellChoice.set(false)
+})
+
 afterEach((): void => {
   cleanup()
+  $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
 
-it.each(['external', 'missing-policy', 'probe-failed', 'loading'] as const)(
+it.each(['missing-policy', 'probe-failed', 'loading'] as const)(
   'does not offer uninstall actions when ownership is %s',
-  async (state: 'external' | 'missing-policy' | 'probe-failed' | 'loading'): Promise<void> => {
+  async (state: 'missing-policy' | 'probe-failed' | 'loading'): Promise<void> => {
     const getSummary: ReturnType<typeof vi.fn> = vi.fn(async (): Promise<DesktopUninstallSummary> => {
       if (state === 'probe-failed') {
         throw new Error('IPC unavailable')
@@ -107,3 +117,54 @@ it.each(['gui', 'lite', 'full'] as const)(
     expect(run).toHaveBeenCalledWith(mode)
   }
 )
+
+it('shows native removal steps, data location, and Apps settings on a managed Windows install', async (): Promise<void> => {
+  const run: ReturnType<typeof vi.fn> = vi.fn()
+  const openAppsSettings: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(undefined)
+
+  vi.stubGlobal('hermesDesktop', {
+    uninstall: {
+      summary: async (): Promise<DesktopUninstallSummary> => ({
+        ...summary(false),
+        platform: 'win32',
+        native_removal_instructions: 'To uninstall, go to Windows Settings → Apps → Installed apps.'
+      }),
+      run,
+      openAppsSettings
+    }
+  })
+  render(<UninstallSection />)
+  expect(await screen.findByText(/Installed apps/)).toBeTruthy()
+  expect(screen.getByText(/\/test\/home/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Open Apps settings' }))
+  expect(openAppsSettings).toHaveBeenCalledOnce()
+  expect(run).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: /Uninstall/ })).toBeNull()
+})
+
+it('files the danger zone on the redesign card', async (): Promise<void> => {
+  $shellChoice.set(true)
+  vi.stubGlobal('hermesDesktop', {
+    uninstall: { summary: async (): Promise<DesktopUninstallSummary> => summary(true), run: vi.fn() }
+  })
+  const { container } = render(<UninstallSection />)
+
+  expect(await screen.findByText(en.settings.uninstallSection.uninstallHermes)).toBeTruthy()
+  expect(container.querySelector('.global-settings-card')?.textContent).toContain(
+    en.settings.uninstallSection.uninstallHermes
+  )
+})
+
+it('keeps classic’s max-width panel without a settings card', async (): Promise<void> => {
+  $shellChoice.set(false)
+  vi.stubGlobal('hermesDesktop', {
+    uninstall: { summary: async (): Promise<DesktopUninstallSummary> => summary(true), run: vi.fn() }
+  })
+  const { container } = render(<UninstallSection />)
+
+  expect(await screen.findByText(en.settings.uninstallSection.uninstallHermes)).toBeTruthy()
+  expect(container.querySelector('.global-settings-card')).toBeNull()
+  const panel = container.querySelector('.max-w-2xl')
+  expect(panel).toBeTruthy()
+  expect(panel?.textContent).toContain(en.settings.uninstallSection.dangerZone)
+})

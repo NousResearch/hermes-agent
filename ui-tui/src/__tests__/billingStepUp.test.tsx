@@ -1,5 +1,6 @@
 import { PassThrough } from 'stream'
 
+import type * as HermesInk from '@hermes/ink'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
@@ -7,14 +8,16 @@ import { describe, expect, it, vi } from 'vitest'
 
 // Stub useInput so the overlay doesn't enter raw mode under renderSync.
 vi.mock('@hermes/ink', async importOriginal => {
-  const mod = await importOriginal()
+  const mod = await importOriginal<typeof HermesInk>()
 
   return { ...mod, useInput: () => {} }
 })
 
+import type { BillingStateResponse } from '@hermes/shared/gateway-types'
+
 import type { BillingOverlayState } from '../app/interfaces.js'
 import { BillingOverlay } from '../components/billingOverlay.js'
-import type { BillingStateResponse } from '../gatewayTypes.js'
+import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 const t = DEFAULT_THEME
@@ -42,9 +45,9 @@ function render(overlay: BillingOverlayState): string {
     }),
     {
       patchConsole: false,
-      stderr: stderr as NodeJS.WriteStream,
-      stdin: stdin as NodeJS.ReadStream,
-      stdout: stdout as NodeJS.WriteStream
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
     }
   )
 
@@ -78,6 +81,7 @@ const billState = (overrides: Partial<BillingStateResponse> = {}): BillingStateR
 
 const ctx = {
   applyAutoReload: vi.fn(() => Promise.resolve(true)),
+  applyKeepGoingOnCredits: vi.fn(() => Promise.resolve(true)),
   charge: vi.fn(() => Promise.resolve('submitted' as const)),
   openPortal: vi.fn(),
   refreshState: vi.fn(() => Promise.resolve(null)),
@@ -168,6 +172,6 @@ describe('BillingOverlay — auto-reload card divergence', () => {
     })
 
     expect(out).not.toContain('not your card on file')
-    expect(out).not.toContain('Use your card on file — manage on portal')
+    expect(out).not.toContain(messages().billing.autoReload.manageCardOnPortal)
   })
 })

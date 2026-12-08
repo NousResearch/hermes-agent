@@ -13,13 +13,13 @@ from pm import paths
 from pm.package import InstallError
 from pm.plugin_inputs import Members, Selection
 from pm.runtime import runtime_python
-from tests.pm._range_server import RangeHandler, dl_server, url  # noqa: F401
-from tests.pm.test_runtime_wheelhouse import locked_wheelhouse  # noqa: F401
+from tests.pm._range_server import RangeHandler, dl_server, url
+from tests.pm.test_runtime_wheelhouse import locked_wheelhouse
 from tests.pm._fixtures import (
     _wheel,
-    build_worker as build_worker,
-    client as client,
-    isolated_python as isolated_python,
+    build_worker as build_worker,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    client as client,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 )
 
 # Spawns children with a home it builds itself; the parent's must stay real.
@@ -528,6 +528,7 @@ def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monk
     assert not runtime_facts_path(original_root).exists()
 
 
+@pytest.mark.allow_network  # locked_wheelhouse downloads real wheels from PyPI
 def test_cold_manager_build_does_not_bootstrap_a_worker(client, tmp_path, monkeypatch, locked_wheelhouse):
     import pm
 
@@ -542,7 +543,7 @@ def test_cold_manager_build_does_not_bootstrap_a_worker(client, tmp_path, monkey
     python = pm.stage_manager_runtime(python=Path(sys.executable), destination=tmp_path / "manager",
                                      project=project, wheelhouse=wheels, offline=True)
     result = subprocess.run([str(python), "-I", "-c", "import packaging, tomli_w, truststore; from ruamel.yaml import YAML"],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
     with pytest.raises(FileExistsError):
         pm.stage_manager_runtime(python=Path(sys.executable), destination=python.parent.parent)
@@ -563,7 +564,7 @@ def test_worker_side_environment_reuses_and_keeps_selection_on_failed_tool(clien
     assert environment_python("proof", root=root) is None
     executable = client.ensure_python_tool("proof", requirements, "side-proof", root=root, explicit=True)
     assert python_tool("proof", "side-proof", root=root) == executable
-    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "real side dependency"
     selected = environment_python("proof", root=root)
@@ -599,9 +600,55 @@ def test_unknown_worker_operation_is_not_dispatched(client, monkeypatch, tmp_pat
         worker = Path(client.__file__).with_name("worker.py")
         result = subprocess.run(client.runtime_command(worker), input=json.dumps(request) + "\n",
                                 capture_output=True, text=True, encoding="utf-8", timeout=30,
-                                env=client.runtime_environment())
+                                env=client.runtime_environment(), check=False)
         assert result.returncode == 0, result.stderr
         response = json.loads(result.stdout)
         assert response["error"]["type"] == "KeyError", response
         assert operation in response["error"]["message"]
     assert not paths.facts_path().exists()
+
+
+def test_one_worker_replaces_a_dead_worker_and_a_concurrent_request_gets_its_own(client, tmp_path, monkeypatch,
+                                                                                isolated_python):
+    """Inside ``one_worker()`` requests share a worker; one that dies mid-request is replaced for the next, and a
+    request made while the shared worker is busy (another thread in the same block) runs in a worker of its own."""
+    import contextvars
+    import threading
+    import time
+    from tests.pm._fixtures import worker_toolchain
+
+    worker_toolchain(client, monkeypatch, isolated_python,
+        "import os, time\nfrom pm import build_operations\n"
+        "def probe(cache, ci=False):\n"
+        "    if cache.endswith('die'):\n        os._exit(3)\n"
+        "    if cache.endswith('hold'):\n"
+        "        open(cache + '.started', 'w').close()\n"
+        "        while not os.path.exists(cache + '.go'):\n            time.sleep(0.01)\n"
+        "    return os.getpid()\n"
+        "build_operations.prune_cache = probe\n")
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+
+    def worker_pid(name):
+        return client._python_operation("prune_cache", {"cache": tmp_path / name})
+
+    with client.one_worker():
+        first = worker_pid("a")
+        assert worker_pid("b") == first, "a second request started a new worker"
+        with pytest.raises(InstallError, match="without a result"):
+            worker_pid("die")
+        replacement = worker_pid("c")
+        assert replacement != first
+
+        held: list = []
+        busy = threading.Thread(target=contextvars.copy_context().run, args=(lambda: held.append(worker_pid("hold")),))
+        busy.start()
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "hold.started").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (tmp_path / "hold.started").exists(), "the held request never reached the shared worker"
+        concurrent = worker_pid("d")
+        (tmp_path / "hold.go").touch()
+        busy.join(timeout=30)
+
+    assert held == [replacement], "the held request did not run in the shared worker"
+    assert concurrent not in (first, replacement), "a request ran in a worker busy with another"

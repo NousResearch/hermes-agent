@@ -53,7 +53,7 @@ export function ScreenshotSettings() {
     [api]
   )
 
-  // eslint-disable-next-line no-restricted-syntax -- IPC request/status generations, not atom mirrors.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- IPC request/status generations, not atom mirrors.
   useEffect(() => {
     if (!api) {
       return

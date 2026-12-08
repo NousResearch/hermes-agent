@@ -33,6 +33,7 @@ function installDesktopMock(state: DesktopBootstrapState) {
       return () => bootstrapListeners.delete(listener)
     }),
     continueBootstrapLocal: vi.fn().mockResolvedValue({ ok: true }),
+    resetBootstrap: vi.fn().mockResolvedValue({ ok: true }),
     probeConnectionConfig: vi.fn(),
     testConnectionConfig: vi.fn(),
     applyConnectionConfig: vi.fn(),
@@ -224,22 +225,6 @@ describe('DesktopInstallOverlay first-run setup', () => {
     expect(screen.queryByText('Local installation could not start. Restart Hermes Desktop and try again.')).toBeNull()
   })
 
-  it('opens the remote connection form from the first-run choice', async () => {
-    installDesktopMock(
-      bootstrapState({
-        setupChoice: { platform: 'linux', activeRoot: '/home/me/.hermes/hermes-agent', local: 'none', bundled: false }
-      })
-    )
-
-    render(<DesktopInstallOverlay />)
-
-    fireEvent.click(await screen.findByText('Connect to existing Hermes'))
-
-    expect(await screen.findByText('Gateway URL')).toBeTruthy()
-    expect(screen.getByText('Test connection')).toBeTruthy()
-    expect(screen.getByText('Apply and reconnect')).toBeTruthy()
-  })
-
   it('returns from the remote connection form to the first-run choice', async () => {
     installDesktopMock(
       bootstrapState({
@@ -250,9 +235,8 @@ describe('DesktopInstallOverlay first-run setup', () => {
     render(<DesktopInstallOverlay />)
 
     fireEvent.click(await screen.findByText('Connect to existing Hermes'))
-    expect(await screen.findByText('Gateway URL')).toBeTruthy()
 
-    fireEvent.click(screen.getByText('Back'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
 
     expect(await screen.findByText('Set up Hermes Desktop')).toBeTruthy()
     expect(screen.getByText('Install Hermes locally')).toBeTruthy()
@@ -372,7 +356,6 @@ describe('DesktopInstallOverlay first-run setup', () => {
 
     expect(await screen.findByText('remote apply failed')).toBeTruthy()
     expect(apply.disabled).toBe(false)
-    expect(screen.getByText('Gateway URL')).toBeTruthy()
   })
 
   it('signs in, tests, and applies a password-style remote gateway', async () => {
@@ -506,8 +489,6 @@ describe('DesktopInstallOverlay first-run setup', () => {
 
     fireEvent.click(screen.getByText('Connect existing'))
 
-    expect(await screen.findByText('Gateway URL')).toBeTruthy()
-
     desktop.probeConnectionConfig.mockResolvedValue({
       authMode: 'token',
       baseUrl: 'https://gateway.example.com/hermes',
@@ -544,6 +525,34 @@ describe('DesktopInstallOverlay first-run setup', () => {
 
     await waitFor(() => expect(screen.queryByText('Gateway URL')).toBeNull())
     expect(screen.queryByText('Hermes needs a one-time install')).toBeNull()
+  })
+
+  it('dismisses a cancelled/failed install via the footer Close button, without reloading or resetting bootstrap', async () => {
+    const desktop = installDesktopMock(bootstrapState({ error: 'cancelled by user' }))
+
+    render(<DesktopInstallOverlay />)
+
+    expect(await screen.findByText('Installation failed')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Close'))
+
+    await waitFor(() => expect(screen.queryByText('Installation failed')).toBeNull())
+    expect(desktop.resetBootstrap).not.toHaveBeenCalled()
+  })
+
+  it('dismisses a failed install on Escape', async () => {
+    installDesktopMock(bootstrapState({ error: 'cancelled by user' }))
+
+    render(<DesktopInstallOverlay />)
+
+    expect(await screen.findByText('Installation failed')).toBeTruthy()
+
+    // The Escape listener is bound in a passive effect that can flush after the failed state is
+    // already painted; a key landing in that gap is (correctly) ignored, so press until it is heard.
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByText('Installation failed')).toBeNull()
+    })
   })
 })
 

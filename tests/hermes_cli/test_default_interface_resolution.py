@@ -169,13 +169,10 @@ class TestParserFlags:
         args = self._parser().parse_args(["chat", "--tui"])
         assert args.tui is True
 
-    def test_cli_and_tui_are_relaunch_inherited(self):
-        from hermes_cli.relaunch import _INHERITED_FLAGS_TABLE
-
-        inherited = {flag for flag, _takes_value in _INHERITED_FLAGS_TABLE}
-        assert "--cli" in inherited
-        assert "--tui" in inherited
-
+    def test_native_flag_at_both_parser_levels(self):
+        parser = self._parser()
+        assert parser.parse_args(["--native"]).tui_native is True
+        assert parser.parse_args(["chat", "--tui-native"]).tui_native is True
 
 # ---------------------------------------------------------------------------
 # config default — shipped default preserves classic behavior

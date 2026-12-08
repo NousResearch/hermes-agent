@@ -13,10 +13,12 @@ import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation } from '../data/account-operations'
+import { EMPTY_POLICY, joinHostedConnectors } from '../data/join'
 import { type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
 import { asConnectorError } from '../data/rpc'
+import { cardKey, deriveCards } from '../derive'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
@@ -712,6 +714,136 @@ describe('ConnectionSheet sign-in that could not start', () => {
     renderShopify(shopifyOperation('pending', { connectUrl: 'https://vendor.test/oauth' }))
     fireEvent.click(screen.getByRole('button', { name: 'Reopen sign-in page' }))
     expect(open).toHaveBeenCalledWith('https://vendor.test/oauth')
+  })
+
+  function joinedShopify(accounts: AccountRow[]): ConnectorCardModel {
+    const [card] = deriveCards({
+      hosted: joinHostedConnectors({
+        accounts,
+        catalog: [{ category: 'sales', description: 'Store', name: 'Shopify', slug: 'shopify' }],
+        list: [],
+        policy: EMPTY_POLICY
+      }),
+      local: [],
+      titles: { shopify: 'Shopify' }
+    })
+
+    return card
+  }
+
+  const shopifyAccount = (overrides: Partial<AccountRow>): AccountRow => ({
+    ...WORK,
+    connection_id: 'ca_shop_1',
+    connector: 'shopify',
+    label: 'Shopify',
+    ...overrides
+  })
+
+  it('shows an expired first sign-in even though its pending account row marks the app connected', () => {
+    const expired = shopifyAccount({
+      active: false,
+      alias: null,
+      connection_id: 'ca_shop_expired',
+      status: 'expired',
+      status_reason: 'The authorization window expired'
+    })
+    const card = joinedShopify([expired])
+    expect(card.ways.hosted?.connected).toBe(true)
+
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }), {
+      card,
+      hosted: hostedView({ accounts: [expired], listSlugs: new Set(['shopify']) })
+    })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add another account' })).toBeNull()
+  })
+
+  it('shows a failed Add another account above the accounts an already-connected app keeps', () => {
+    const work = shopifyAccount({})
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    const onRetry = vi.fn()
+    renderShopify(
+      { ...operation, request: { alias: 'Second shop', reconnect: false } },
+      {
+        card: joinedShopify([work]),
+        hosted: hostedView({ accounts: [work], listSlugs: new Set(['shopify']) }),
+        onRetry
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+    const work = shopifyAccount({})
+    const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
+    const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })
+    renderShopify(
+      { ...operation, request: { connectionId: 'ca_shop_old', reconnect: true } },
+      {
+        card: joinedShopify([work, stale]),
+        hosted: hostedView({ accounts: [work, stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The shop revoked access')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByText('Old shop')).toBeTruthy()
+  })
+
+  it('keeps Try again disabled while its retry is in flight, so a second click sends nothing', async () => {
+    let settle = () => {}
+    const retried = vi.fn()
+
+    function RetryHarness() {
+      const [busyKey, setBusyKey] = useState<null | string>(null)
+
+      return (
+        <ConnectionsView
+          {...baseViewProps({ cards: [SHOPIFY], hosted: hostedView({ listSlugs: new Set(['shopify']) }) })}
+          busyKey={busyKey}
+          onRetrySignIn={card => {
+            retried()
+            setBusyKey(cardKey(card))
+            void new Promise<void>(resolve => {
+              settle = resolve
+            }).then(() => setBusyKey(null))
+          }}
+          openCard={SHOPIFY}
+        />
+      )
+    }
+
+    $accountOperations.set({ op_shop: shopifyOperation('failed', { detail: 'Shop domain is required' }) })
+    render(
+      <I18nProvider>
+        <RetryHarness />
+      </I18nProvider>
+    )
+
+    await screen.findByRole('heading', { level: 3, name: 'Could not connect Shopify' })
+    // A loading button hides its label from the accessibility tree, so hold the element across the click.
+    const tryAgain = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement
+    expect(tryAgain.disabled).toBe(false)
+
+    fireEvent.click(tryAgain)
+    expect(tryAgain.disabled).toBe(true)
+    expect(tryAgain.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(tryAgain)
+    expect(retried).toHaveBeenCalledTimes(1)
+
+    settle()
+    await waitFor(() => expect(tryAgain.disabled).toBe(false))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBe(tryAgain)
   })
 })
 

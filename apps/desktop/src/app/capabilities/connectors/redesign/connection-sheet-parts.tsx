@@ -992,6 +992,8 @@ export interface AccountSectionProps {
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
+  /** A sign-in request for this app is in flight, so Try again must not send a second one. */
+  retrying?: boolean
   waiting: boolean
 }
 
@@ -1014,6 +1016,7 @@ export function AccountSection({
   onStopWaiting,
   operation,
   renameAccountId,
+  retrying = false,
   waiting
 }: AccountSectionProps) {
   const copy = useConnectionsCopy()
@@ -1029,18 +1032,47 @@ export function AccountSection({
       />
     ) : null
 
+  const failedCard = retryable(operation) ? (
+    <SignInFailedCard
+      appName={appName}
+      busy={busy || retrying}
+      onCancel={() => onGiveUp(operation.opId)}
+      onRetry={onRetry ? () => onRetry(operation) : undefined}
+      operation={operation}
+    />
+  ) : null
+
   if (hostedConnected) {
+    // A started sign-in lists its pending account at once, so a failed or expired first sign-in still marks the
+    // app connected. With no working account the failure replaces the account list; otherwise it sits above it.
+    const hasActiveAccount =
+      accounts.length > 0
+        ? accounts.some(account => account.status === 'active')
+        : card.ways.hosted?.state === 'connected' || card.ways.hosted?.state === 'off'
+
+    if (failedCard && !hasActiveAccount) {
+      return (
+        <>
+          {localCard}
+          {failedCard}
+        </>
+      )
+    }
+
     return (
-      <HostedAccountsCard
-        accounts={accounts}
-        appName={appName}
-        busy={busy}
-        onAdd={onAdd}
-        onRemove={onRemove}
-        onRename={onRename}
-        onRenamed={onRenamed}
-        renameAccountId={renameAccountId}
-      />
+      <>
+        {failedCard}
+        <HostedAccountsCard
+          accounts={accounts}
+          appName={appName}
+          busy={busy}
+          onAdd={onAdd}
+          onRemove={onRemove}
+          onRename={onRename}
+          onRenamed={onRenamed}
+          renameAccountId={renameAccountId}
+        />
+      </>
     )
   }
 
@@ -1048,17 +1080,11 @@ export function AccountSection({
     return localCard
   }
 
-  if (retryable(operation)) {
+  if (failedCard) {
     return (
       <>
         {localCard}
-        <SignInFailedCard
-          appName={appName}
-          busy={busy}
-          onCancel={() => onGiveUp(operation.opId)}
-          onRetry={onRetry ? () => onRetry(operation) : undefined}
-          operation={operation}
-        />
+        {failedCard}
       </>
     )
   }

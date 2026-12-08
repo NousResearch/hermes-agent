@@ -283,6 +283,7 @@ export function ConnectionsView({
           open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
+          retrying={busyKey === cardKey(activeSheet.card)}
           togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}

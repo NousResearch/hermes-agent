@@ -75,6 +75,8 @@ export interface ConnectionSheetProps {
   open?: boolean
   pendingRename?: PendingRename | null
   profile: ProfileScope
+  /** A sign-in request for this app is in flight; Try again stays disabled until it settles. */
+  retrying?: boolean
   togglePending: boolean
 }
 
@@ -103,6 +105,7 @@ export function ConnectionSheet({
   open = true,
   pendingRename = null,
   profile,
+  retrying = false,
   togglePending
 }: ConnectionSheetProps) {
   const copy = useConnectionsCopy()
@@ -359,6 +362,7 @@ export function ConnectionSheet({
                 onStopWaiting={onStopWaiting}
                 operation={operation}
                 renameAccountId={renameAccountId}
+                retrying={retrying}
                 waiting={waiting}
               />
 

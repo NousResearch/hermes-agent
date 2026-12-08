@@ -17,7 +17,8 @@ export const jaModelMenu = {
   localSetup: {
     title: 'ローカルで実行 · 無料・プライベート',
     text: (model: string, size: string) => `${model} はこのマシンで動きます · ${size} をダウンロード`,
-    action: '設定する'
+    action: '設定する',
+    dismiss: '表示しない'
   },
   limited: '制限中',
   limitedUntil: (time: string) => `${time} まで制限中`,

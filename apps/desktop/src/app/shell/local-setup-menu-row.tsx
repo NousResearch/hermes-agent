@@ -6,13 +6,14 @@ import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, dropdownMenuRow, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { $localSetupRowFit, refreshLocalSetupEligibility } from '@/store/local-setup-offer'
+import { $localSetupRowFit, dismissLocalSetupOffer, refreshLocalSetupEligibility } from '@/store/local-setup-offer'
 import { requestRoute } from '@/store/recovery-requests'
 
 /**
  * "Run locally" at the top of the composer's model menu, for as long as this
- * machine qualifies and nothing is set up. Every menu open re-reads eligibility (a user action, not a poll),
- * so finishing setup retires the row. A menu item, so the keyboard reaches it.
+ * machine qualifies, nothing is set up, and the user has not dismissed it.
+ * Every menu open re-reads eligibility (a user action, not a poll), so
+ * finishing setup retires the row. A menu item, so the keyboard reaches it.
  */
 export function LocalSetupMenuRow() {
   const fit = useStore($localSetupRowFit)
@@ -41,6 +42,18 @@ export function LocalSetupMenuRow() {
           </span>
         </span>
         <span className="shrink-0 self-center text-(--ui-accent)">{copy.action}</span>
+      </DropdownMenuItem>
+      {/* Its own menu item, so the keyboard and screen readers reach it; set under "Set up".
+          preventDefault keeps the menu open, and the row it dismisses simply unmounts. */}
+      <DropdownMenuItem
+        className={cn(dropdownMenuRow, 'justify-end py-0.5 text-(--ui-text-tertiary)')}
+        data-slot="model-menu-local-setup-dismiss"
+        onSelect={event => {
+          event.preventDefault()
+          dismissLocalSetupOffer()
+        }}
+      >
+        {copy.dismiss}
       </DropdownMenuItem>
       <DropdownMenuSeparator className="mx-0" />
     </>

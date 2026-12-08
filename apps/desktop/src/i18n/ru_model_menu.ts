@@ -17,7 +17,8 @@ export const ruModelMenu = {
   localSetup: {
     title: 'Запуск локально · бесплатно, приватно',
     text: (model: string, size: string) => `${model} подходит для этого компьютера · загрузка ${size}`,
-    action: 'Настроить'
+    action: 'Настроить',
+    dismiss: 'Скрыть'
   },
   limited: 'Лимит',
   limitedUntil: (time: string) => `Лимит до ${time}`,

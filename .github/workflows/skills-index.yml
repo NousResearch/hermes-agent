@@ -70,6 +70,12 @@ jobs:
           GITHUB_TOKEN: ${{ steps.probe-token.outputs.token }}
         run: python website/scripts/fetch-plugin-stars.py --probe
 
+      # Subdir README existence follows the same rule: probed here on the schedule (HEADs
+      # against raw file URLs — CDN requests, no API quota, no credential sent), reused by
+      # docs deploys. Keys carry the immutable pinned sha, so a stored answer never stales.
+      - name: Probe plugin catalog READMEs
+        run: python website/scripts/fetch-plugin-readmes.py --probe
+
       - name: Upload index artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -77,6 +83,7 @@ jobs:
           path: |
             website/static/api/skills-index.json
             website/static/api/plugin-stars.json
+            website/static/api/plugin-readmes.json
           retention-days: 7
 
   # Re-trigger the docs deploy so the refreshed index lands on the live site.

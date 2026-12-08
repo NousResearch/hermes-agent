@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read the PR-controlled clone source of one catalog entry and print it as one JSON object.
 
-Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "REQUIRES_HERMES": ..., "BAD": ...}``,
+Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "README": ...,
+"REQUIRES_HERMES": ..., "BAD": ...}`` (``README`` is ``"false"`` only when the entry sets
+``readme: false``, the Marketplace opt-out the README-reachability gate exempts),
 every value a string (``ATTESTED`` is newline-separated). These fields are
 PR-controlled, so the entry is rejected here (non-empty ``BAD``) before anything uses them: the
 clone must be remote-only and the subdir a plain relative path, or the pinned sha ends up
@@ -121,6 +123,9 @@ def source_fields(data: object) -> dict[str, str]:
         # A ``default: ">=X"`` spec is a default too (on Hermes X+), so it gets the same venv-rebuild lint.
         "DEFAULT": "true" if mapping.get("default") is True or (
             isinstance(mapping.get("default"), str) and mapping["default"].strip()) else "",
+        # Only a literal `readme: false` opts out (extract-plugins.py reads it the same way);
+        # anything else — absent, true, a stray string — leaves the pane on.
+        "README": "false" if mapping.get("readme") is False else "",
         "PLATFORMS": "\n".join(_platforms(data)),
         "REQUIRES_HERMES": requires_hermes,
         "BAD": bad,

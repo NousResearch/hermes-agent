@@ -55,6 +55,8 @@ class AwarenessAccountStatus(Result):
     cost_usd: float
     last_check_at: str | None = None
     last_status: str | None = None
+    # The last check that worked (``last_check_at`` is the latest, which may have failed).
+    last_ok_at: str | None = None
     paused: bool
     # The open broken-watcher notice's text, while the watcher keeps failing.
     broken: str | None = None

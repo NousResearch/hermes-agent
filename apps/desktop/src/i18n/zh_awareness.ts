@@ -10,6 +10,8 @@ export const zhAwareness: AwarenessCopy = {
     statusOff: '关闭',
     statusWatching: (detail: string) => `留意中 · ${detail}`,
     lastChecked: (when: string) => `上次检查 ${when}`,
+    couldntCheck: (when: string) => `无法检查（${when}）`,
+    lastWorked: (when: string) => `上次成功 ${when}`,
     notCheckedYet: '尚未检查',
     paused: '已暂停',
     broken: (name: string) => `Hermes 无法检查 ${name}。它会再试一次；如果一直这样，请重新连接。`,

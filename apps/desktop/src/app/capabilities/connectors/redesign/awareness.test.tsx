@@ -54,6 +54,7 @@ function entry(
     connection_id: null,
     cost_usd: 0,
     last_check_at: null,
+    last_ok_at: null,
     last_status: null,
     mcp_server: null,
     paused: false,
@@ -312,5 +313,49 @@ describe('formatCostToday', () => {
     expect(formatCostToday(0, 'under $0.01')).toBe('$0.00')
     expect(formatCostToday(0.0006, 'under $0.01')).toBe('under $0.01')
     expect(formatCostToday(1.234, 'under $0.01')).toBe('$1.23')
+  })
+})
+
+describe('watch status line', () => {
+  it('says "couldn’t check" when the latest check failed, and when it last worked', async () => {
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString()
+
+    serveAwareness([
+      entry({
+        broken: 'Watcher for mcp:mailfeed could not read its changes',
+        key: 'mcp:mailfeed',
+        label: 'mcp:mailfeed',
+        last_check_at: minutesAgo(3),
+        last_ok_at: minutesAgo(120),
+        last_status: 'error',
+        mcp_server: 'mailfeed'
+      })
+    ])
+
+    renderWith(<Watch accounts={[]} card={MAILFEED} />)
+
+    await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' })
+    const [line] = statusLines()
+    expect(line).toMatch(/^Watching · couldn’t check 3 min.* · last worked 2 h/)
+    expect(line).not.toContain('last checked')
+    // The notice stays below the line.
+    expect(screen.getByRole('alert').textContent).toContain('Hermes couldn’t check Mailfeed.')
+  })
+
+  it('names no earlier success when the account never worked', async () => {
+    serveAwareness([
+      entry({
+        key: 'mcp:mailfeed',
+        label: 'mcp:mailfeed',
+        last_check_at: new Date(Date.now() - 43_000).toISOString(),
+        last_status: 'error',
+        mcp_server: 'mailfeed'
+      })
+    ])
+
+    renderWith(<Watch accounts={[]} card={MAILFEED} />)
+
+    await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' })
+    expect(statusLines()).toEqual([expect.stringMatching(/^Watching · couldn’t check 43 sec.* ago$/)])
   })
 })

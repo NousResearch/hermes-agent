@@ -53,6 +53,7 @@ export interface AwarenessAccountStatus {
   cost_usd: number
   last_check_at?: string | null
   last_status?: string | null
+  last_ok_at?: string | null
   paused: boolean
   broken?: string | null
 }

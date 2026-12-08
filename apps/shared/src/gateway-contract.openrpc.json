@@ -6184,6 +6184,18 @@
             "default": null,
             "title": "Last Status"
           },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Ok At"
+          },
           "paused": {
             "title": "Paused",
             "type": "boolean"

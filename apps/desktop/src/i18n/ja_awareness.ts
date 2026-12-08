@@ -10,6 +10,8 @@ export const jaAwareness: AwarenessCopy = {
     statusOff: 'オフ',
     statusWatching: (detail: string) => `見守り中 · ${detail}`,
     lastChecked: (when: string) => `最終確認 ${when}`,
+    couldntCheck: (when: string) => `確認できませんでした（${when}）`,
+    lastWorked: (when: string) => `最後に成功 ${when}`,
     notCheckedYet: 'まだ確認していません',
     paused: '一時停止中',
     broken: (name: string) =>

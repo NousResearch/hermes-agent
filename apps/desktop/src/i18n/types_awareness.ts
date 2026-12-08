@@ -9,6 +9,8 @@ export interface AwarenessCopy {
     statusOff: string
     statusWatching: (detail: string) => string
     lastChecked: (when: string) => string
+    couldntCheck: (when: string) => string
+    lastWorked: (when: string) => string
     notCheckedYet: string
     paused: string
     broken: (name: string) => string

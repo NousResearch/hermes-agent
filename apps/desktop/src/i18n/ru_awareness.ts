@@ -10,6 +10,8 @@ export const ruAwareness: AwarenessCopy = {
     statusOff: 'Выкл.',
     statusWatching: (detail: string) => `Слежение · ${detail}`,
     lastChecked: (when: string) => `проверено ${when}`,
+    couldntCheck: (when: string) => `не удалось проверить ${when}`,
+    lastWorked: (when: string) => `в последний раз работало ${when}`,
     notCheckedYet: 'ещё не проверялось',
     paused: 'приостановлено',
     broken: (name: string) =>

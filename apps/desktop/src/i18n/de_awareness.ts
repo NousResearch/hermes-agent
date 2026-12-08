@@ -10,6 +10,8 @@ export const deAwareness: AwarenessCopy = {
     statusOff: 'Aus',
     statusWatching: (detail: string) => `Wird beobachtet · ${detail}`,
     lastChecked: (when: string) => `zuletzt geprüft ${when}`,
+    couldntCheck: (when: string) => `konnte ${when} nicht prüfen`,
+    lastWorked: (when: string) => `zuletzt erfolgreich ${when}`,
     notCheckedYet: 'noch nicht geprüft',
     paused: 'pausiert',
     broken: (name: string) =>

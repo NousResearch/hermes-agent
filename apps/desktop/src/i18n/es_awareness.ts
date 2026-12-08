@@ -10,6 +10,8 @@ export const esAwareness: AwarenessCopy = {
     statusOff: 'Desactivado',
     statusWatching: (detail: string) => `Vigilando · ${detail}`,
     lastChecked: (when: string) => `última revisión ${when}`,
+    couldntCheck: (when: string) => `no se pudo revisar ${when}`,
+    lastWorked: (when: string) => `funcionó por última vez ${when}`,
     notCheckedYet: 'aún sin revisar',
     paused: 'en pausa',
     broken: (name: string) =>

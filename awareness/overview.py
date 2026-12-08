@@ -30,6 +30,8 @@ class AccountOverview:
     cost_usd: float
     last_check_at: Optional[str]
     last_status: Optional[str]
+    # The last read that worked; differs from ``last_check_at`` when the latest check failed.
+    last_ok_at: Optional[str]
     paused: bool
     broken: Optional[str]
 
@@ -62,7 +64,7 @@ def _digest_job() -> Optional[dict[str, Any]]:
     return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
 
 
-def _account(account, row, broken: dict[str, str]) -> AccountOverview:
+def _account(account, row, broken: dict[str, str], worked: dict[str, str]) -> AccountOverview:
     from awareness.watch_jobs import watcher_job
 
     job = watcher_job(account) or {}
@@ -72,10 +74,12 @@ def _account(account, row, broken: dict[str, str]) -> AccountOverview:
         triage_calls=len(row.triage_calls) if row else 0, triaged=row.triaged if row else 0, wakes=len(row.wakes) if row else 0,
         cap_holds=row.cap_holds if row else 0, cost_usd=row.cost_usd if row else 0.0,
         last_check_at=job.get("last_run_at"), last_status=job.get("last_status"),
+        last_ok_at=worked.get(account.key),
         paused=bool(job) and job.get("state") == "paused", broken=broken.get(account.key))
 
 
 def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
+    from awareness import queue
     from awareness.consent import watched_accounts
     from awareness.notices import open_watcher_incidents
     from awareness.settings import awareness_settings
@@ -92,9 +96,10 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
     for incident in open_watcher_incidents():
         broken.setdefault(incident.account, incident.error)
     accounts = watched_accounts()
+    worked = queue.last_event_at("tick")
     digest = _digest_job() or {}
     return AwarenessOverview(
-        accounts=tuple(_account(a, rows.get(a.key), broken) for a in accounts),
+        accounts=tuple(_account(a, rows.get(a.key), broken, worked) for a in accounts),
         watchable_apps=tuple(sorted(DEFINITIONS)),
         wakes_today=report.wakes_today, max_wakes_per_day=settings.max_wakes_per_day,
         triage_calls=report.triage_calls, triaged_today=report.triaged_today,

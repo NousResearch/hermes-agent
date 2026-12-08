@@ -10,6 +10,8 @@ export const enAwareness: AwarenessCopy = {
     statusOff: 'Off',
     statusWatching: (detail: string) => `Watching · ${detail}`,
     lastChecked: (when: string) => `last checked ${when}`,
+    couldntCheck: (when: string) => `couldn’t check ${when}`,
+    lastWorked: (when: string) => `last worked ${when}`,
     notCheckedYet: 'not checked yet',
     paused: 'paused',
     broken: (name: string) =>

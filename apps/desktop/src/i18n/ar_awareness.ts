@@ -10,6 +10,8 @@ export const arAwareness: AwarenessCopy = {
     statusOff: 'متوقف',
     statusWatching: (detail: string) => `قيد المتابعة · ${detail}`,
     lastChecked: (when: string) => `آخر فحص ${when}`,
+    couldntCheck: (when: string) => `تعذّر الفحص ${when}`,
+    lastWorked: (when: string) => `آخر نجاح ${when}`,
     notCheckedYet: 'لم يُفحص بعد',
     paused: 'متوقف مؤقتًا',
     broken: (name: string) => `تعذّر على Hermes فحص ${name}. سيحاول مجددًا؛ إن تكرر ذلك فأعد ربطه.`,

@@ -143,7 +143,10 @@ interface WatchRowProps {
 type WatchEntry = NonNullable<ReturnType<typeof watchedEntry>>
 type WatchCopy = ReturnType<typeof useI18n>['t']['awareness']['watch']
 
-/** The one status line under a switch: "Off", or "Watching · <last check>". */
+/**
+ * The one status line under a switch: "Off", or "Watching · <last check>". "Last checked" is a
+ * check that worked; when the latest one failed the line says so (and when it last worked).
+ */
 export function watchStatusLine(entry: undefined | WatchEntry, copy: WatchCopy, locale: string): string {
   if (!entry) {
     return copy.statusOff
@@ -153,11 +156,19 @@ export function watchStatusLine(entry: undefined | WatchEntry, copy: WatchCopy, 
     return copy.statusWatching(copy.paused)
   }
 
-  return copy.statusWatching(
-    entry.last_check_at
-      ? copy.lastChecked(relativeTime(Date.parse(entry.last_check_at), Date.now(), locale))
-      : copy.notCheckedYet
-  )
+  const ago = (stamp: string) => relativeTime(Date.parse(stamp), Date.now(), locale)
+
+  if (!entry.last_check_at) {
+    return copy.statusWatching(copy.notCheckedYet)
+  }
+
+  if (entry.last_status !== 'error') {
+    return copy.statusWatching(copy.lastChecked(ago(entry.last_check_at)))
+  }
+
+  const failed = copy.couldntCheck(ago(entry.last_check_at))
+
+  return copy.statusWatching(entry.last_ok_at ? `${failed} · ${copy.lastWorked(ago(entry.last_ok_at))}` : failed)
 }
 
 function WatchRow({ entry, onChange, onReconnect, pending, target }: WatchRowProps) {

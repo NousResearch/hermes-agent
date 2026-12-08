@@ -10,6 +10,8 @@ export const frAwareness: AwarenessCopy = {
     statusOff: 'Désactivé',
     statusWatching: (detail: string) => `Surveillé · ${detail}`,
     lastChecked: (when: string) => `vérifié ${when}`,
+    couldntCheck: (when: string) => `vérification impossible ${when}`,
+    lastWorked: (when: string) => `dernier succès ${when}`,
     notCheckedYet: 'pas encore vérifié',
     paused: 'en pause',
     broken: (name: string) => `Hermes n’a pas pu vérifier ${name}. Il réessaiera ; si cela se répète, reconnectez-le.`,

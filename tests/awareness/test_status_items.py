@@ -25,3 +25,17 @@ def test_items_sorted_and_cost_today_count_items_and_the_local_day():
     assert report.triaged_today == 5
     assert {row.account: row.triaged for row in report.accounts} == {"gmail@c1": 3, "mcp:mail": 2}
     assert abs(report.cost_today_usd - 0.005) < 1e-9
+
+
+def test_last_worked_is_the_latest_tick_per_account():
+    from awareness.queue import last_event_at
+
+    queue.record_event("tick", account="mcp:mail", items=1)
+    queue.record_event("tick", account="mcp:mail", items=0)
+    queue.record_event("notice", account="mcp:broken", ref="inc-1")
+
+    worked = last_event_at("tick")
+
+    assert set(worked) == {"mcp:mail"}  # an account whose reads all failed never worked
+    assert worked["mcp:mail"] == max(e["at"] for e in queue.events_since("1970-01-01T00:00:00+00:00")
+                                     if e["kind"] == "tick")

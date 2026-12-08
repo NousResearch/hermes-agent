@@ -1,0 +1,49 @@
+"""A preview publish goes on only after someone in the approval environment's required
+reviewers approved this run, and only while that environment really has required reviewers:
+GitHub creates an environment a workflow names with no protection at all.
+
+Canned GitHub API (``publish_fakes``); no network.
+"""
+import pytest
+
+from scripts.ci.docker_preview.approval import APPROVAL_ENVIRONMENT, require_approval
+from tests.ci.docker_preview.publish_fakes import REPOSITORY, Canned
+
+# This publish run (not the build run it publishes).
+PUBLISH_RUN = 9191
+ENVIRONMENT = f"/repos/{REPOSITORY}/environments/{APPROVAL_ENVIRONMENT}"
+APPROVALS = f"/repos/{REPOSITORY}/actions/runs/{PUBLISH_RUN}/approvals"
+TEAM = {"type": "Team", "reviewer": {"id": 7, "slug": "all-of-nous", "name": "Everyone at Nous Research"}}
+
+
+def environment(*rules):
+    """``GET /environments/{name}``; by default required reviewers = the all-of-nous team."""
+    if not rules:
+        rules = ({"id": 1, "type": "required_reviewers", "prevent_self_review": False, "reviewers": [TEAM]},)
+    return {"id": 55, "name": APPROVAL_ENVIRONMENT, "protection_rules": list(rules)}
+
+
+def review(login, state="approved", env=APPROVAL_ENVIRONMENT):
+    """One entry of ``GET /actions/runs/{id}/approvals``."""
+    return {"state": state, "comment": "", "environments": [{"id": 55, "name": env}],
+            "user": {"login": login, "type": "User"}}
+
+
+def api(env=None, reviews=None):
+    return Canned({
+        ("GET", ENVIRONMENT): (200, env if env is not None else environment()),
+        ("GET", APPROVALS): (200, reviews if reviews is not None else [review("octocat")]),
+    })
+
+
+def approve(github):
+    return require_approval(github, REPOSITORY, PUBLISH_RUN)
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_an_unreadable_review_history_stops_the_publish(status):
+    github = api()
+    github.routes[("GET", APPROVALS)] = (status, None)
+
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        approve(github)

@@ -357,7 +357,8 @@ export function ModelCatalogMenu({
   )
 
   const pickerProviders = usePickerProviders({ customModels, localModelsShown, providers })
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } =
+    useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
 
   const current = controller.current
 
@@ -367,9 +368,12 @@ export function ModelCatalogMenu({
   // exists, else as their own trailing 'Local' group (first download —
   // nothing staged yet, so the catalog has no local provider row).
   const localProviderVisible = filterState.providerId === null || filterState.providerId === LOCAL_PROVIDER_SLUG
-  const shownDownloads = localProviderVisible ? (q ? downloads.filter(job => foldIncludes(job.target || '', q)) : downloads) : []
-  const hasLocalGroup =
-    localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
+  const shownDownloads = localProviderVisible
+    ? q
+      ? downloads.filter(job => foldIncludes(job.target || '', q))
+      : downloads
+    : []
+  const hasLocalGroup = localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
   // Resolve visibility HERE, against the catalog we actually fetched: an empty
   // provider list would otherwise resolve to an empty key set that reads as
@@ -393,10 +397,22 @@ export function ModelCatalogMenu({
   const favoriteKeys = useFavoriteKeys(pickerProviders)
 
   // Portal only. Classic renders the full catalog exactly as before.
-  const displayedProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
+  const displayedProviders = useFilteredPickerProviders({
+    favoriteKeys,
+    portal,
+    providers: pickerProviders,
+    state: filterState
+  })
 
   const favoriteRows = useMemo(
-    () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys, portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical'))),
+    () =>
+      q
+        ? []
+        : resolveFavoriteRows(
+            displayedProviders,
+            favoriteKeys,
+            portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical')
+          ),
     [displayedProviders, favoriteKeys, q, portal, filterState.favoritesOnly, filterState.sort]
   )
 
@@ -446,7 +462,11 @@ export function ModelCatalogMenu({
   const customSlug =
     slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
 
-  const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
+  const customProviders = useCustomSlugProviders({
+    currentProvider: current.provider,
+    customSlug,
+    providers: displayedProviders
+  })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 
@@ -521,8 +541,7 @@ export function ModelCatalogMenu({
       ? current.provider === 'moa' && row.preset === current.model
       : row.kind === 'custom'
         ? false
-        : catalogProviderMatches(row.provider, current.provider) &&
-          familyModelIds(row.family).includes(current.model)
+        : catalogProviderMatches(row.provider, current.provider) && familyModelIds(row.family).includes(current.model)
 
   const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
 
@@ -764,13 +783,15 @@ export function ModelCatalogMenu({
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
-        <div className="overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
+        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
           {favoriteRows.length > 0 ? (
             <DropdownMenuGroup className="py-0.5">
-              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copy.favorites}</DropdownMenuLabel>
+              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">
+                {copy.favorites}
+              </DropdownMenuLabel>
               {favoriteRows.map(({ family, provider }, index) => (
                 <Fragment key={`${provider.slug}:${family.id}`}>
                   {favoritesSpanProviders && favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
@@ -835,7 +856,10 @@ export function ModelCatalogMenu({
                   group.families.map((family, familyIdx) => (
                     <Fragment key={`${group.provider.slug}:${family.id}`}>
                       {!search && sectionTitle(group, familyIdx, copyPicker) ? (
-                        <DropdownMenuLabel className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)" data-model-picker-heading="true">
+                        <DropdownMenuLabel
+                          className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)"
+                          data-model-picker-heading="true"
+                        >
                           {sectionTitle(group, familyIdx, copyPicker)}
                         </DropdownMenuLabel>
                       ) : null}
@@ -864,7 +888,9 @@ export function ModelCatalogMenu({
           })}
           {!hasLocalGroup && shownDownloads.length > 0 && (
             <DropdownMenuGroup className="py-0.5" key="local-downloads">
-              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copyPicker.localDownloadsHeading}</DropdownMenuLabel>
+              <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">
+                {copyPicker.localDownloadsHeading}
+              </DropdownMenuLabel>
               {shownDownloads.map(job => (
                 <DownloadingModelRow jobId={job.jobId} key={job.jobId} owner={owner} target={job.target} />
               ))}
@@ -876,7 +902,9 @@ export function ModelCatalogMenu({
       {!hideCatalog && shownMoaPresets.length > 0 ? (
         <div>
           {hasList ? <DropdownMenuSeparator className="mx-0" /> : null}
-          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">MoA presets</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+            MoA presets
+          </DropdownMenuLabel>
           {shownMoaPresets.map(preset => {
             const isCurrentMoa = current.provider === 'moa' && current.model === preset
 
@@ -902,7 +930,9 @@ export function ModelCatalogMenu({
       {customSlug && customProviders.length > 0 ? (
         <div>
           {hasList || shownMoaPresets.length > 0 ? <DropdownMenuSeparator className="mx-0" /> : null}
-          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">{copyPicker.customModel}</DropdownMenuLabel>
+          <DropdownMenuLabel className={dropdownMenuSectionLabel} data-model-picker-heading="true">
+            {copyPicker.customModel}
+          </DropdownMenuLabel>
           {customProviders.map(provider => (
             <DropdownMenuItem
               key={`custom:${provider.slug}`}
@@ -1238,7 +1268,7 @@ function ModelFamilyRow({
             ) : null}
             {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
             {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-            {settings.map((setting) => (
+            {settings.map(setting => (
               <ModelChip key={setting} setting>
                 {setting}
               </ModelChip>
@@ -1523,7 +1553,10 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
 
 // Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
 function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
-  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+  const basis = usageBasis(
+    group.provider,
+    group.families.map(family => family.id)
+  )
 
   return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }

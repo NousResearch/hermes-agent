@@ -70,3 +70,13 @@ def test_an_approval_for_another_environment_does_not_count():
 def test_only_an_approved_review_counts(state):
     with pytest.raises(PublishRefused, match="nobody approved"):
         approve(api(reviews=[review("someone", state=state)]))
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_an_unreadable_approval_environment_stops_the_publish(status):
+    # 404: nobody set the environment up, and GitHub would create it unprotected.
+    github = api()
+    github.routes[("GET", ENVIRONMENT)] = (status, None)
+
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        approve(github)

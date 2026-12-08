@@ -432,12 +432,12 @@ def _model_flow_qwen_oauth(_config, current_model="", *, args=None):
     the retired ``oauth_creds.json`` portal credentials.
     """
     from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
-    _say(QWEN_OAUTH_DISCONTINUED, "Using the Qwen CLI login (Qwen Plus subscription).")
+    _say(QWEN_OAUTH_DISCONTINUED, "Using the Qwen CLI login (Qwen Plus/Pro subscription).")
     return _model_flow_qwen_subscription(_config, current_model, args=args)
 
 
 def _add_qwen_subscription_account(args, _pconfig=None) -> None:
-    """``hermes model`` add option: register an independent Qwen Plus account through the same path
+    """``hermes model`` add option: register an independent Qwen Plus/Pro account through the same path
     as ``hermes auth add qwen-subscription`` (a fresh device flow with ``write_shared_file=False``),
     keeping the existing CLI singleton and every prior pool entry. Failures propagate to
     ``_run_login``, which prints the sign-in failure copy and the ``hermes auth add`` retry command."""
@@ -447,7 +447,7 @@ def _add_qwen_subscription_account(args, _pconfig=None) -> None:
 
 
 def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
-    """Qwen Plus subscription provider: reuse the Qwen CLI login, add another independent account,
+    """Qwen Plus/Pro subscription provider: reuse the Qwen CLI login, add another independent account,
     or sign in, then pick model."""
     from hermes_cli.auth import (
         AuthError, get_qwen_subscription_auth_status, resolve_qwen_subscription_runtime_credentials,
@@ -465,7 +465,7 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     try:
         creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=True)
     except AuthError as exc:
-        _say("Qwen Plus subscription credentials unavailable.", f"Error: {exc}")
+        _say("Qwen Plus/Pro subscription credentials unavailable.", f"Error: {exc}")
         _note_setup_failure("auth")
         return
 
@@ -482,7 +482,7 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-subscription",
                                        confirm_base_url=creds["base_url"])
     _activate_provider_model(selected, "qwen-subscription", creds["base_url"],
-                             f"Default model set to: {selected} (via Qwen Plus subscription)")
+                             f"Default model set to: {selected} (via Qwen Plus/Pro subscription)")
 
 
 def _model_flow_minimax_oauth(config, current_model="", args=None):

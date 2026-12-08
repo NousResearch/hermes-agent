@@ -218,7 +218,7 @@ def _remove_codex_device_code(provider: str, removed) -> RemovalResult:
 
 
 def _remove_qwen_subscription_device_code(provider: str, removed) -> RemovalResult:
-    """Qwen Plus tokens also live in ~/.qwen/subscription_credentials.json (the CLI's file, kept).
+    """Qwen Plus/Pro tokens also live in ~/.qwen/subscription_credentials.json (the CLI's file, kept).
 
     Suppress the canonical ``qwen-cli-subscription`` key — not just ``removed.source`` — so a
     ``manual:device_code`` removal still blocks the re-seed path, exactly as the Codex step does.

@@ -902,12 +902,12 @@ def persist_pool_entries(
 _TOKENS_SINGLETON_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
     "openai-codex": ("Codex", "Codex", "refresh_codex_oauth_pure", "_is_terminal_codex_oauth_refresh_error"),
     "xai-oauth": ("xAI OAuth", "xAI", "refresh_xai_oauth_pure", "_is_terminal_xai_oauth_refresh_error"),
-    "qwen-subscription": ("Qwen Plus", "Qwen Plus", "refresh_qwen_subscription_oauth_pure",
+    "qwen-subscription": ("Qwen Plus/Pro", "Qwen Plus/Pro", "refresh_qwen_subscription_oauth_pure",
                           "_is_terminal_qwen_subscription_refresh_error"),
 }
 # Built-in providers whose pool rows are re-read under the store lock before a refresh (log name).
 _POOL_ROW_SYNC_DISPLAY = {
-    "anthropic": "Anthropic", "openai-codex": "Codex", "xai-oauth": "xAI", "qwen-subscription": "Qwen Plus",
+    "anthropic": "Anthropic", "openai-codex": "Codex", "xai-oauth": "xAI", "qwen-subscription": "Qwen Plus/Pro",
 }
 
 # Built-in providers whose pooled OAuth entries ``_refresh_entry_impl`` can actually refresh. Plugin
@@ -1622,7 +1622,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return updated
 
     def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
-        """Codex / xAI / Qwen Plus: POST the refresh and return the rotated (unpersisted) entry."""
+        """Codex / xAI / Qwen Plus/Pro: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
 
         def post() -> PooledCredential:
@@ -1631,7 +1631,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 "access_token": refreshed["access_token"], "refresh_token": refreshed["refresh_token"],
                 "last_refresh": refreshed.get("last_refresh"),
             }
-            # Expiry-stamped providers (Qwen Plus) renew expires_at_ms from the token response;
+            # Expiry-stamped providers (Qwen Plus/Pro) renew expires_at_ms from the token response;
             # JWT-exp providers (Codex/xAI) derive expiry from the access token and return none.
             if refreshed.get("expires_at_ms") is not None:
                 updates["expires_at_ms"] = refreshed["expires_at_ms"]

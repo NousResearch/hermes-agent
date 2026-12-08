@@ -42,6 +42,7 @@ export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   nous: 'Nous Portal',
   'openai-codex': 'ChatGPT or Codex Subscription',
   'qwen-oauth': 'Qwen Code',
+  'qwen-subscription': 'Qwen Plus/Pro',
   xai: 'xAI',
   'xai-oauth': 'xAI Grok'
 }

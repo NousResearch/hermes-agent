@@ -1,4 +1,4 @@
-"""Qwen Plus subscription provider profile (current Qwen CLI login, #156945)."""
+"""Qwen Plus/Pro subscription provider profile (current Qwen CLI login, #156945)."""
 import os
 import threading
 from contextlib import contextmanager
@@ -103,7 +103,7 @@ def _picker_catalog(force_refresh: bool):
 
 
 class QwenSubscriptionProfile(ProviderProfile):
-    """Qwen Plus subscription — runtime credential self-heal on the error path."""
+    """Qwen Plus/Pro subscription — runtime credential self-heal on the error path."""
 
     def refresh_runtime_credentials(self, *, reason: str, rejected_token: str | None = None):
         """Renew the CLI subscription token on ``unauthorized`` (401), ``stale`` (a non-auth
@@ -148,7 +148,7 @@ class QwenSubscriptionProfile(ProviderProfile):
         return "PROXY_TOKEN_EXPIRED" in str(message or "")
 
     def credential_refresh_notice(self, *, reason: str) -> str:
-        return "Qwen Plus sign-in renewed from the Qwen CLI login. Retrying request..."
+        return "Qwen Plus/Pro sign-in renewed from the Qwen CLI login. Retrying request..."
 
     def credential_refresh_retry_after(self, *, reason: str) -> float | None:
         """The recorded CLI-parity refresh cooldown: a 429 bars redemption until it passes. A pure

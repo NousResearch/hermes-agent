@@ -90,6 +90,23 @@ afterEach(() => {
   mocked.restartWebAccess.mockReset()
 })
 
+describe('Web Access (Portal shell)', () => {
+  it('wraps the controls in a Portal card with its description and status pill', async () => {
+    $shellChoice.set(true)
+    const { container } = renderPane(SERVING)
+
+    expect(await screen.findByRole('link', { name: /192\.168\.1\.50:9120/ })).toBeTruthy()
+
+    expect(container.querySelector('.global-settings-card')).not.toBeNull()
+    const description = container.querySelector('[data-slot="page-description"]')
+    expect(description?.textContent).toContain('Open Hermes on this computer from your phone')
+
+    const pill = screen.getByText('Running')
+    expect(pill.closest('.global-settings-section-head'), 'status pill sits on the group heading').not.toBeNull()
+    expect(pill.closest('.global-settings-card'), 'the pill is not a card row').toBeNull()
+  })
+})
+
 describe('WebAccessSettings', () => {
   it('offers Start only with a Nous account to sign in with', async () => {
     const signedOut = renderPane({ ...OFF, nous_signed_in: false })

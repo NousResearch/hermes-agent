@@ -7,6 +7,7 @@ and ``ast.parse`` passes across guards.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import gc
 import importlib.util
@@ -376,3 +377,148 @@ def run_guards(
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+SCOPED_PY_GUARD_SCRIPTS: dict[str, str] = {
+    "config-writers": "scripts/check_config_yaml_writers.py",
+    "config-readers": "scripts/check_config_yaml_readers.py",
+    "profile-create-entry": "scripts/check_profile_create_entry.py",
+    "install-root": "scripts/install_root_lint.py",
+    "packaged-imports": "scripts/check_packaged_imports.py",
+    "backend-imports": "scripts/ci/check_backend_imports.py",
+    "lazy-deps": "scripts/ci/check_lazy_deps_imports.py",
+}
+
+
+def _in_trees(rel: str, trees: tuple[str, ...], *, skip_parts: frozenset[str]) -> bool:
+    parts = Path(rel).parts
+    if skip_parts.intersection(parts[:-1]):
+        return False
+    return any(rel == tree or rel.startswith(tree + "/") for tree in trees)
+
+
+def _run_scoped_config_writers(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_config_writers", SCOPED_PY_GUARD_SCRIPTS["config-writers"])
+    trees = tuple(mod.current_path(t) for t in mod.DEFAULT_TREES)
+    scoped = [f for f in files if _in_trees(f, trees, skip_parts=frozenset({"node_modules"}))]
+    if not scoped:
+        return 0, ""
+    return mod.run_check(scoped, read_text=index.file_text_strict, parse_ast=index.parse_ast)
+
+
+def _run_scoped_config_readers(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_config_readers", SCOPED_PY_GUARD_SCRIPTS["config-readers"])
+    trees = tuple(mod.current_path(t) for t in mod.DEFAULT_TREES)
+    scoped = [f for f in files if _in_trees(f, trees, skip_parts=frozenset({"node_modules", "tests"}))]
+    if not scoped:
+        return 0, ""
+    return mod.run_check(scoped, read_text=index.file_text_strict, parse_ast=index.parse_ast)
+
+
+def _run_scoped_profile_create_entry(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_profile_create_entry", SCOPED_PY_GUARD_SCRIPTS["profile-create-entry"])
+    scoped = []
+    for rel in files:
+        parts = Path(rel).parts
+        parents = parts[:-1]
+        if any(d.startswith(".") or d in mod.SKIP_ANY for d in parents):
+            continue
+        if parents and parents[0] in mod.SKIP_TOP:
+            continue
+        scoped.append(rel)
+    if not scoped:
+        return 0, ""
+    return mod.run_check(scoped, read_text=index.file_text_strict, parse_ast=index.parse_ast)
+
+
+def _run_scoped_install_root(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_install_root", SCOPED_PY_GUARD_SCRIPTS["install-root"])
+    return mod.run_check(root, paths=files, read_text=index.file_text_strict, parse_ast=index.parse_ast_strict)
+
+
+def _run_scoped_packaged_imports(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_packaged_imports", SCOPED_PY_GUARD_SCRIPTS["packaged-imports"])
+    return mod.run_check(
+        root,
+        tracked=index.tracked_py(),
+        only_files=files,
+        read_text=index.file_text_strict,
+        parse_ast=index.parse_ast_strict,
+    )
+
+
+def _run_scoped_backend_imports(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_backend_imports", SCOPED_PY_GUARD_SCRIPTS["backend-imports"])
+    return mod.run_check(root, paths=files, read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_scoped_lazy_deps(root: Path, index: RepoIndex, files: list[str]) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_lazy_deps", SCOPED_PY_GUARD_SCRIPTS["lazy-deps"])
+    return mod.run_check(root, paths=files, read_text=index.file_text_strict, parse_ast=index.parse_ast_strict)
+
+
+_SCOPED_PY_GUARDS: dict[str, Callable[[Path, RepoIndex, list[str]], tuple[int, str]]] = {
+    "config-writers": _run_scoped_config_writers,
+    "config-readers": _run_scoped_config_readers,
+    "profile-create-entry": _run_scoped_profile_create_entry,
+    "install-root": _run_scoped_install_root,
+    "packaged-imports": _run_scoped_packaged_imports,
+    "backend-imports": _run_scoped_backend_imports,
+    "lazy-deps": _run_scoped_lazy_deps,
+}
+
+
+def run_scoped_py_guards(
+    names: list[str],
+    root: Path,
+    files: list[str],
+) -> dict[str, tuple[int, str]]:
+    """Run path-scoped Python guards on ``files`` with one shared ``RepoIndex``."""
+    root = root.resolve()
+    existing = sorted({f.replace("\\", "/") for f in files if (root / f).is_file()})
+    if not existing or not names:
+        return {name: (0, "") for name in names}
+    index = RepoIndex(root)
+    results: dict[str, tuple[int, str]] = {}
+    for name in names:
+        fn = _SCOPED_PY_GUARDS.get(name)
+        script_rel = SCOPED_PY_GUARD_SCRIPTS.get(name)
+        if fn is None or script_rel is None or not (root / script_rel).is_file():
+            results[name] = (0, "")
+            continue
+        try:
+            code, output = fn(root, index, existing)
+            results[name] = (code, output.strip())
+        except SystemExit as exc:
+            if isinstance(exc.code, int):
+                results[name] = (exc.code, "")
+            else:
+                results[name] = (1, str(exc.code or "").strip())
+        except Exception:  # health: allow BLE001 -- top-level guard boundary matching subprocess exit isolation
+            results[name] = (1, traceback.format_exc().strip())
+    return results
+
+
+def _cli(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run path-scoped Python guards with a shared RepoIndex.")
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--only", required=True, help="comma-separated scoped guard names")
+    parser.add_argument("files", nargs="*", help="repo-relative Python files to check")
+    args = parser.parse_args(argv)
+    names = [n.strip() for n in args.only.split(",") if n.strip()]
+    unknown = sorted(set(names) - set(_SCOPED_PY_GUARDS))
+    if unknown:
+        parser.error(f"unknown scoped guard(s): {', '.join(unknown)}")
+    results = run_scoped_py_guards(names, args.root, args.files)
+    exit_code = 0
+    for name, (code, output) in results.items():
+        if code != 0:
+            exit_code = max(exit_code, code)
+            print(f"=== {name} (failed) ===")
+            if output:
+                print(output)
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli())

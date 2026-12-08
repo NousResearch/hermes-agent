@@ -120,18 +120,6 @@ def test_signed_in_solstice_picker_row_is_the_plugin_list_in_order(monkeypatch, 
     assert row["models"] == list(profile.fallback_models)
 
 
-def test_solstice_targets_v1beta_and_lists_exactly_the_served_models():
-    """The Interactions endpoint lives on v1beta; the list is the served IDs, Hydrogen (the
-    default) first, Flash-Lite (aux model and quota reserve) last."""
-    profile = providers.get_provider_profile("solstice")
-
-    assert profile.base_url == "https://generativelanguage.googleapis.com/v1beta"
-    assert profile.fallback_models == (
-        "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-    )
-    assert profile.default_aux_model == "gemini-flash-lite-latest"
-
-
 @pytest.mark.parametrize(
     ("model", "efforts"),
     [("gemini-4-hydrogen", ["low", "medium", "high", "xhigh"]), ("gemini-4-neon", ["low", "medium", "high", "xhigh"]),

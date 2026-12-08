@@ -11,21 +11,27 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _parse_schema_columns
 from persistence.sqlite._schema_ddl import SCHEMA_SQL
 from persistence.sqlite.conversation._store.core import _session_row_dict
-from persistence.sqlite.conversation._store.sql_common import _sql_preview_raw, _sql_session_last_active
+from persistence.sqlite.conversation._store.sql_common import (
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active,
+)
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, SKILL_SCAFFOLD_SQL_LIKE,
 )
 
 
-def _rich_select(select_cols: str, where: str, tail: str = "", prompt_select: Optional[str] = "") -> str:
+def _rich_select(
+    select_cols: str, where: str, tail: str = "", prompt_select: Optional[str] = "", *,
+    include_preview: bool = True,
+) -> str:
     """``list_sessions_rich``-shaped SELECT: resolved prompt (``prompt_select`` fragment;
     None omits prompt columns AND the join), preview, last_active. Whitespace matches
     the historical inline queries (SQL text is pinned)."""
     prompt_join = "" if prompt_select is None else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
+    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     return f"""
             SELECT {select_cols}{prompt_select or ""},
-                {_sql_preview_raw()},
+                {preview_expr},
                 {_sql_session_last_active("s")} AS last_active
             FROM sessions s
             {prompt_join}
@@ -79,6 +85,33 @@ def _rich_row(row) -> dict[str, Any]:
     s["preview"] = _shape_preview(s.pop("_preview_raw", ""))
     return s
 
+
+def hydrate_branch_first_messages(holder: StoreHolder, sessions: list[dict[str, Any]]) -> None:
+    """Populate ``first_branch_message`` on branched rows (first user prompt after the fork boundary)."""
+    targets = [s for s in sessions if s.get("_branched_from")]
+    if not targets:
+        return
+    with holder._read_ctx() as conn:
+        for s in targets:
+            target_id = s.get("_lineage_root_id") or s["id"]
+            fork_id = s.get("fork_after_row_id")
+            if isinstance(fork_id, int) and not isinstance(fork_id, bool):
+                row = conn.execute(
+                    f"SELECT {_PREVIEW_RAW_SELECT} AS _raw FROM messages m "
+                    f"WHERE m.session_id = ? AND m.role = 'user' AND m.content IS NOT NULL "
+                    f"AND {_PREVIEW_ELIGIBLE_SQL} AND m.id > ? ORDER BY m.id LIMIT 1",
+                    (target_id, fork_id),
+                ).fetchone()
+            else:
+                started = float(s.get("started_at") or 0)
+                row = conn.execute(
+                    f"SELECT {_PREVIEW_RAW_SELECT} AS _raw FROM messages m "
+                    f"WHERE m.session_id = ? AND m.role = 'user' AND m.content IS NOT NULL "
+                    f"AND {_PREVIEW_ELIGIBLE_SQL} AND m.timestamp >= ? ORDER BY m.timestamp, m.id LIMIT 1",
+                    (target_id, started - 0.001),
+                ).fetchone()
+            if row is not None and (msg := _shape_preview(row["_raw"])):
+                s["first_branch_message"] = msg
 
 def _read_rows(holder: StoreHolder, sql: str, params=()) -> list:
     """Pure-read query via ``_read_ctx()`` (never the writer lock: turn persistence must not convoy)."""
@@ -155,7 +188,9 @@ def _get_session_rich_row(holder: StoreHolder, session_id: str, compact_rows: bo
 get_session_rich_row = _get_session_rich_row
 
 
-def _get_session_rich_rows_batch(holder: StoreHolder, session_ids, compact_rows: bool = False) -> dict[str, dict[str, Any]]:
+def _get_session_rich_rows_batch(
+    holder: StoreHolder, session_ids, compact_rows: bool = False, *, include_preview: bool = True,
+) -> dict[str, dict[str, Any]]:
     """Enriched rows for many sessions in one query, keyed by id; missing ids are absent
     (a page of compression tips resolves in one round trip)."""
     ids = [sid for sid in session_ids if sid]
@@ -167,15 +202,23 @@ def _get_session_rich_rows_batch(holder: StoreHolder, session_ids, compact_rows:
     if len(ids) > _CHUNK:
         result: dict[str, dict[str, Any]] = {}
         for start in range(0, len(ids), _CHUNK):
-            result.update(_get_session_rich_rows_batch(holder, ids[start:start + _CHUNK], compact_rows=compact_rows))
+            result.update(
+                _get_session_rich_rows_batch(
+                    holder, ids[start:start + _CHUNK], compact_rows=compact_rows, include_preview=include_preview,
+                )
+            )
         return result
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
         _compact_session_cols(holder.db_path.parent) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
+        include_preview=include_preview,
     )
-    return {s["id"]: s for s in map(_rich_row, _read_rows(holder, query, ids))}
+    rows = list(map(_rich_row, _read_rows(holder, query, ids)))
+    if include_preview:
+        hydrate_branch_first_messages(holder, rows)
+    return {s["id"]: s for s in rows}
 
 
 def list_skill_scaffolded_sessions(holder: StoreHolder, limit: int = 200) -> list[dict[str, Any]]:

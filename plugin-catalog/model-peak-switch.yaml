@@ -1,0 +1,19 @@
+name: model-peak-switch
+repo: https://github.com/npetroff24/hermes-plugin-model-peak-switch
+sha: "4c9a299651d7913f6a0893242b3a37fc9763cfbd"
+title: Model Peak Switch
+description: "Switches the main model's outgoing requests to a cheaper backup during that model's peak windows, using cost.multipliers from the provider's public /models. Delegates, the model route and delegation.* are never written; a desktop chip shows the real request model. Disclosure — during the current model's peak-price windows this plugin rewrites each outgoing main-agent request to your configured backup model and reasoning level on the same provider (the model shown in Hermes and config.yaml stay unchanged), so every switch into or out of a peak window loses the provider prompt cache for that conversation; `/peak windows` and `/peak check` fetch the provider's public model catalog (<provider base URL>/models, or the catalog_url you set) without credentials."
+maintainer: npetroff24
+tier: community
+category: models
+version: "3.0.4"
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/npetroff24/hermes-plugin-model-peak-switch
+screenshots:
+  - https://raw.githubusercontent.com/npetroff24/hermes-plugin-model-peak-switch/4c9a299651d7913f6a0893242b3a37fc9763cfbd/docs/statusbar.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: [llm_request]
+  requires_env: []
+

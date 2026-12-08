@@ -329,6 +329,56 @@ def _with_session_maintenance(profile, operation, *args):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
+    """Store maintenance a standalone dashboard offers (bulk delete, delete-empty, prune): ``(False,
+    operation(*args))`` under the exclusive owner lock as always; when a gateway owns the home that lock
+    is refused, so the owner runs it (``session.prune`` with *owner_params*): ``(True, its result)``.
+    This process never writes beside the owner. No endpoint keeps the refusal (409)."""
+    from fastapi import HTTPException
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+    from hermes_cli.sessions_owner import PRUNE_RPC_TIMEOUT
+
+    home = await asyncio.to_thread(lambda: _session_db_path_for_profile(profile).parent)  # profile checks hit disk
+
+    def offline():
+        with exclusive_maintenance([home]):
+            return operation(*args)
+    try:
+        return False, await asyncio.to_thread(offline)
+    except OwnershipConflict as exc:
+        conflict = exc
+
+    def refused():  # logged where it is the answer (#138915), not before a hand-over that succeeds
+        _log.warning('session write refused for %s: %s', home, conflict)
+        return HTTPException(status_code=409, detail=str(conflict))
+    from hermes_cli import web_server_session_relay as relay
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    if hosted_by_nous_cloud() and relay.sessions_mode() != relay.GATEWAY:
+        raise refused() from conflict  # a Hermes Cloud agent's dashboard answers as it did before this hand-over
+    discovery = await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)
+    endpoint = discovery.endpoint
+    if endpoint is None:
+        if discovery.state == 'absent':
+            raise refused() from conflict
+        known = ''.join(f', {value}' for value in (discovery.reason_code, discovery.detail) if value)
+        _log.warning('session write for %s: gateway owner not reachable (%s%s)', home, discovery.state, known)
+        reason = discovery.reason_code or discovery.state
+        raise HTTPException(status_code=503, detail=f'owner_unavailable: {reason}: {conflict}') from conflict
+    if not getattr(endpoint, 'control_home', True):  # as ``_mutate_via_gateway_owner``: mint on its socket
+        from dataclasses import replace
+        endpoint = replace(endpoint, control_home=str(home.expanduser().resolve()))
+    try:
+        async with connect_gateway(endpoint=endpoint) as client:
+            return True, await client.rpc('session.prune', _timeout=PRUNE_RPC_TIMEOUT, **owner_params)
+    except GatewayRPCError as exc:  # the owner's verdict
+        raise HTTPException(status_code=_MUTATION_REFUSAL_STATUS.get(str(exc), 409), detail=str(exc)) from exc
+    except (GatewayClientError, DiscoveryError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail='owner_unreachable') from exc
+
+
 _SCHEMA_UNAVAILABLE = (
     "Session store schema is unavailable or corrupt. Start or restart this profile's "
     "gateway to reconcile it; if it persists, run `hermes doctor` for diagnosis. "
@@ -442,7 +492,7 @@ def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_pre
         include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents)
 
 
-def _session_rows(store, *, limit: int, offset: int = 0, order_by_last_active: bool = False,
+def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
                   compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow

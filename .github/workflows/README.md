@@ -37,7 +37,8 @@ pull_request / push main
  │                                                   (+ the CI timing report steps)
  ├─ docker.yml   (own run; build/test, push :main on main)
  ├─ nix.yml      (own run; nix flake check)
- └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk
+ └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk,
+                    codeql-canaries
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
@@ -236,9 +237,9 @@ of every suite that reads it.
 | ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
-| ↳ Windows footguns + sibling guards, `ruff check .` (steps) | | `python` | frontend-only |
+| ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |
 | ↳ code health ratchet (step) | | PR (Python and TS) | push / dispatch / release |
-| ↳ ruff + ty diff (advisory steps) | | PR and `python` | push, or frontend-only |
+| ↳ ruff + ty diff gate (blocking on new production `ty` errors) | | PR and `python` | push, or frontend-only |
 | JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |
 | Rust tests | `rust-tests.yml` | `rust` | no Rust change |
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
@@ -257,7 +258,7 @@ of every suite that reads it.
 | ↳ Lint Docker scripts (steps) | | `docker_meta` | no Docker meta change |
 | ↳ Supply-chain scan / PyPI upper bounds (steps) | | PR and `scan` / `deps` | push, or neither lane |
 | All required checks pass (v2) | inline | `always()` | never |
-| ↳ CI timing report (advisory steps of the gate job) | | `always()`. Saves a baseline on `main`; makes a diff report on PRs | never |
+| ↳ CI timing report and execution budget check (advisory steps of the gate job) | | `always()`. Saves a baseline on `main`; makes a diff report on PRs and checks per-lane execution budgets (`scripts/ci/ci_budgets.json`) | never |
 
 Steps inside one job keep what told the old jobs apart: the lane gate is the step's
 `if:`, each guard runs whether or not an earlier one failed (`!cancelled()`), any red
@@ -346,6 +347,7 @@ branch protection.
 | `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
 | `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; `workflow_run` of a successful Stable Release; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`, plus `:v<version>-desktop` after a stable release) on those three, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
 | `windows-bundle-sdk.yml`, **Windows bundle SDK** | `pull_request` on the Windows bundle and signing scripts plus their tests; `workflow_dispatch` | Runs the real Windows SDK downloader on cold Windows runners. | `gh workflow run windows-bundle-sdk.yml --ref <branch>` |
+| `codeql-canaries.yml`, **CodeQL canaries** | `pull_request` on `.github/codeql/**`, `codeql.yml`, itself, `scripts/ci/check_codeql_canaries.py` and `scripts/ci/codeql_alert_drift.py`; weekly `schedule`; `workflow_dispatch` | Calls `codeql.yml` with `canaries: true`: one full scan with the detection canaries in `.github/codeql/canaries` included, fails if any case gives the wrong result, uploads nothing. Also compares the alert counts with main's last scan (advisory). | `gh workflow run codeql-canaries.yml` |
 
 ---
 
@@ -354,6 +356,8 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
+| `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 
 ---
@@ -377,6 +381,8 @@ branch protection.
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
+| `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
+| `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
 | `osv-scanner.yml` | Mondays 09:00 | dispatch | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab. Advisory (does not fail on vulnerabilities). Intentionally not per-PR. |
 | `sandbox-image.yml` | Mondays 04:23 | PR (paths), `workflow_run` after Stable Release, dispatch | Upstream only. Rebuilds `nousresearch/hermes-sandbox:desktop` without layer cache so base-image and apt security fixes land between releases. See [standalone](#standalone-pr--main-checks). |
 
@@ -590,6 +596,8 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
+| `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
+| `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
@@ -611,6 +619,8 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `nix.yml` | Nix flake check | PR, main, call | stable |
 | `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
 | `plugin-catalog-ci.yml` | Plugin Catalog CI | PR (paths) | none |
+| `plugin-catalog-review-relay.yml` | Plugin catalog review relay | PR, PR review | none |
+| `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | workflow_run(review relay) | none |
 | `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | stable |
 | `remote-backends.yml` | Remote terminal backends | R | ci |
 | `repo-guards.yml` | Repository guards | R | ci |

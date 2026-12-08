@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { __resetSessionLinkTitleCache } from '@/lib/session-link-title'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 
-import { DirectiveContent } from './directive-text'
+import { DirectiveContent } from './directive-content'
 import { MarkdownTextContent } from './markdown-text'
 
 const openSession = vi.fn()

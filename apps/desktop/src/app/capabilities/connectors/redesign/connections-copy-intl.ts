@@ -3,11 +3,10 @@ import type { ConnectionsCopy } from './connections-copy'
 export const ja: ConnectionsCopy = {
   badges: { destructive: '破壊的', off: 'オフ', read: '読み取り', write: '書き込み' },
   bulk: {
-    discard: '破棄',
-    save: '保存',
     someOn: '一部オン',
     turnAllOff: 'すべてオフ',
-    turnAllOn: 'すべてオン'
+    turnAllOn: 'すべてオン',
+    undo: '元に戻す'
   },
   card: {
     add: '追加',
@@ -123,6 +122,7 @@ export const ja: ConnectionsCopy = {
     connected: '接続済み',
     other: 'その他のアプリ',
     seeAll: count => `すべて表示（${count}）`,
+    shownAbove: '上に表示済み',
     suggested: 'おすすめ'
   },
   sheet: {
@@ -199,7 +199,9 @@ export const ja: ConnectionsCopy = {
     connected: name => `${name} を接続しました。`,
     disconnected: name => `${name} を切断しました。`,
     removed: name => `${name} を削除しました。`,
-    renamed: name => `${name} に名前を変更しました。`
+    renamed: name => `${name} に名前を変更しました。`,
+    toolsOff: count => `${count} 個のツールをオフにしました。`,
+    toolsOn: count => `${count} 個のツールをオンにしました。`
   },
   toolFilters: {
     all: 'すべて',
@@ -215,7 +217,6 @@ export const ja: ConnectionsCopy = {
   tools: {
     allAreas: 'すべての領域',
     areaChipLabel: '領域',
-    back: '接続に戻る',
     emptyBody: 'このアプリはツールを公開していません。',
     emptyTitle: 'ツールはまだありません',
     errorBody: 'ツール一覧を読み取れませんでした。もう一度お試しください。',
@@ -229,7 +230,7 @@ export const ja: ConnectionsCopy = {
     off: 'オフ',
     on: 'オン',
     pageSummary: (on, total, app) =>
-      `${total} 個中 ${on} 個のツールがオンです。変更はまとめて保存され、${app} を使うすべてのエージェントに適用されます。`,
+      `${total} 個中 ${on} 個のツールがオンです。変更は ${app} を使うすべてのエージェントに適用されます。`,
     pageTitle: app => `${app} のツール`,
     permissionChipLabel: '権限',
     searchAppTools: app => `${app} のツールを検索`,
@@ -239,7 +240,6 @@ export const ja: ConnectionsCopy = {
     summary: (on, total) => `${on}/${total} 件オン`,
     title: 'すべてのツール',
     toolNamePrefix: 'ツール名:',
-    unsavedChanges: count => `${count} 件の未保存の変更`,
     whatItDoes: 'できること',
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
   }
@@ -249,11 +249,10 @@ export const ja: ConnectionsCopy = {
 export const zh: ConnectionsCopy = {
   badges: { destructive: '破坏性', off: '已关闭', read: '读取', write: '写入' },
   bulk: {
-    discard: '放弃',
-    save: '保存',
     someOn: '部分开启',
     turnAllOff: '全部关闭',
-    turnAllOn: '全部开启'
+    turnAllOn: '全部开启',
+    undo: '撤销'
   },
   card: {
     add: '添加',
@@ -369,6 +368,7 @@ export const zh: ConnectionsCopy = {
     connected: '已连接',
     other: '其他应用',
     seeAll: count => `查看全部 ${count} 个`,
+    shownAbove: '已在上方列出',
     suggested: '为你推荐'
   },
   sheet: {
@@ -443,7 +443,9 @@ export const zh: ConnectionsCopy = {
     connected: name => `${name} 已连接。`,
     disconnected: name => `${name} 已断开连接。`,
     removed: name => `已移除 ${name}。`,
-    renamed: name => `已重命名为 ${name}。`
+    renamed: name => `已重命名为 ${name}。`,
+    toolsOff: count => `${count} 个工具已关闭。`,
+    toolsOn: count => `${count} 个工具已开启。`
   },
   toolFilters: {
     all: '全部',
@@ -459,7 +461,6 @@ export const zh: ConnectionsCopy = {
   tools: {
     allAreas: '所有领域',
     areaChipLabel: '领域',
-    back: '返回连接',
     emptyBody: '此应用尚未提供任何工具。',
     emptyTitle: '还没有工具',
     errorBody: '无法读取工具列表。请重试。',
@@ -473,7 +474,7 @@ export const zh: ConnectionsCopy = {
     off: '已关闭',
     on: '已开启',
     pageSummary: (on, total, app) =>
-      `${total} 个工具中有 ${on} 个已开启。更改会一起保存，并应用于每个使用 ${app} 的智能体。`,
+      `${total} 个工具中有 ${on} 个已开启。更改会应用于每个使用 ${app} 的智能体。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '权限',
     searchAppTools: app => `搜索 ${app} 工具`,
@@ -483,7 +484,6 @@ export const zh: ConnectionsCopy = {
     summary: (on, total) => `${total} 个中有 ${on} 个已开启`,
     title: '所有工具',
     toolNamePrefix: '工具名称：',
-    unsavedChanges: count => `${count} 项未保存的更改`,
     whatItDoes: '功能',
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
   }
@@ -493,11 +493,10 @@ export const zh: ConnectionsCopy = {
 export const zhHant: ConnectionsCopy = {
   badges: { destructive: '破壞性', off: '已關閉', read: '讀取', write: '寫入' },
   bulk: {
-    discard: '捨棄',
-    save: '儲存',
     someOn: '部分開啟',
     turnAllOff: '全部關閉',
-    turnAllOn: '全部開啟'
+    turnAllOn: '全部開啟',
+    undo: '復原'
   },
   card: {
     add: '新增',
@@ -613,6 +612,7 @@ export const zhHant: ConnectionsCopy = {
     connected: '已連線',
     other: '其他應用程式',
     seeAll: count => `查看全部 ${count} 個`,
+    shownAbove: '已在上方列出',
     suggested: '為你推薦'
   },
   sheet: {
@@ -687,7 +687,9 @@ export const zhHant: ConnectionsCopy = {
     connected: name => `${name} 已連線。`,
     disconnected: name => `${name} 已中斷連線。`,
     removed: name => `已移除 ${name}。`,
-    renamed: name => `已重新命名為 ${name}。`
+    renamed: name => `已重新命名為 ${name}。`,
+    toolsOff: count => `${count} 個工具已關閉。`,
+    toolsOn: count => `${count} 個工具已開啟。`
   },
   toolFilters: {
     all: '全部',
@@ -703,7 +705,6 @@ export const zhHant: ConnectionsCopy = {
   tools: {
     allAreas: '所有領域',
     areaChipLabel: '領域',
-    back: '返回連線',
     emptyBody: '此應用程式尚未提供任何工具。',
     emptyTitle: '尚無工具',
     errorBody: '無法讀取工具清單。請再試一次。',
@@ -717,7 +718,7 @@ export const zhHant: ConnectionsCopy = {
     off: '已關閉',
     on: '已開啟',
     pageSummary: (on, total, app) =>
-      `${total} 個工具中有 ${on} 個已開啟。變更會一起儲存，並套用至每個使用 ${app} 的智慧代理。`,
+      `${total} 個工具中有 ${on} 個已開啟。變更會套用至每個使用 ${app} 的智慧代理。`,
     pageTitle: app => `${app} 工具`,
     permissionChipLabel: '權限',
     searchAppTools: app => `搜尋 ${app} 工具`,
@@ -727,7 +728,6 @@ export const zhHant: ConnectionsCopy = {
     summary: (on, total) => `${total} 個中有 ${on} 個已開啟`,
     title: '所有工具',
     toolNamePrefix: '工具名稱：',
-    unsavedChanges: count => `${count} 項未儲存的變更`,
     whatItDoes: '功能',
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
   }
@@ -753,11 +753,10 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 export const ru: ConnectionsCopy = {
   badges: { destructive: 'Разрушительное', off: 'Выключено', read: 'Чтение', write: 'Запись' },
   bulk: {
-    discard: 'Отменить',
-    save: 'Сохранить',
     someOn: 'Часть включена',
     turnAllOff: 'Выключить все',
-    turnAllOn: 'Включить все'
+    turnAllOn: 'Включить все',
+    undo: 'Отменить'
   },
   card: {
     add: 'Добавить',
@@ -876,6 +875,7 @@ export const ru: ConnectionsCopy = {
     connected: 'Подключено',
     other: 'Другие приложения',
     seeAll: count => `Показать все (${count})`,
+    shownAbove: 'Уже показаны выше',
     suggested: 'Рекомендуем вам'
   },
   sheet: {
@@ -951,7 +951,9 @@ export const ru: ConnectionsCopy = {
     connected: name => `${name} подключено.`,
     disconnected: name => `${name} отключено.`,
     removed: name => `${name} удалено.`,
-    renamed: name => `Переименовано в ${name}.`
+    renamed: name => `Переименовано в ${name}.`,
+    toolsOff: count => `${count} ${ruPlural(count, 'инструмент выключен', 'инструмента выключено', 'инструментов выключено')}.`,
+    toolsOn: count => `${count} ${ruPlural(count, 'инструмент включён', 'инструмента включено', 'инструментов включено')}.`
   },
   toolFilters: {
     all: 'Все',
@@ -967,7 +969,6 @@ export const ru: ConnectionsCopy = {
   tools: {
     allAreas: 'Все области',
     areaChipLabel: 'Область',
-    back: 'Назад к подключениям',
     emptyBody: 'Это приложение не предоставило инструментов.',
     emptyTitle: 'Инструментов пока нет',
     errorBody: 'Не удалось прочитать список инструментов. Повторите попытку.',
@@ -981,7 +982,7 @@ export const ru: ConnectionsCopy = {
     off: 'Выключено',
     on: 'Включено',
     pageSummary: (on, total, app) =>
-      `${on} из ${total} инструментов включено. Изменения сохраняются вместе и применяются ко всем агентам, использующим ${app}.`,
+      `${on} из ${total} инструментов включено. Изменения применяются ко всем агентам, использующим ${app}.`,
     pageTitle: app => `Инструменты ${app}`,
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
@@ -992,8 +993,6 @@ export const ru: ConnectionsCopy = {
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
     toolNamePrefix: 'Название инструмента:',
-    unsavedChanges: count =>
-      `${count} ${ruPlural(count, 'несохранённое изменение', 'несохранённых изменения', 'несохранённых изменений')}`,
     whatItDoes: 'Что делает',
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
   }
@@ -1003,11 +1002,10 @@ export const ru: ConnectionsCopy = {
 export const ar: ConnectionsCopy = {
   badges: { destructive: 'تدميرية', off: 'متوقفة', read: 'قراءة', write: 'كتابة' },
   bulk: {
-    discard: 'تجاهل',
-    save: 'حفظ',
     someOn: 'بعضها مفعّل',
     turnAllOff: 'إيقاف الكل',
-    turnAllOn: 'تشغيل الكل'
+    turnAllOn: 'تشغيل الكل',
+    undo: 'تراجع'
   },
   card: {
     add: 'إضافة',
@@ -1123,6 +1121,7 @@ export const ar: ConnectionsCopy = {
     connected: 'متصل',
     other: 'تطبيقات أخرى',
     seeAll: count => `عرض الكل (${count})`,
+    shownAbove: 'معروضة بالفعل أعلاه',
     suggested: 'مقترح لك'
   },
   sheet: {
@@ -1198,7 +1197,9 @@ export const ar: ConnectionsCopy = {
     connected: name => `تم اتصال ${name}.`,
     disconnected: name => `تم قطع اتصال ${name}.`,
     removed: name => `تمت إزالة ${name}.`,
-    renamed: name => `أُعيدت التسمية إلى ${name}.`
+    renamed: name => `أُعيدت التسمية إلى ${name}.`,
+    toolsOff: count => `${count} أداة أُوقفت.`,
+    toolsOn: count => `${count} أداة شُغّلت.`
   },
   toolFilters: {
     all: 'الكل',
@@ -1214,7 +1215,6 @@ export const ar: ConnectionsCopy = {
   tools: {
     allAreas: 'كل المجالات',
     areaChipLabel: 'المجال',
-    back: 'العودة إلى الاتصالات',
     emptyBody: 'لم يشارك هذا التطبيق أي أدوات.',
     emptyTitle: 'لا أدوات بعد',
     errorBody: 'تعذّرت قراءة قائمة الأدوات. أعد المحاولة.',
@@ -1228,7 +1228,7 @@ export const ar: ConnectionsCopy = {
     off: 'متوقفة',
     on: 'مفعّلة',
     pageSummary: (on, total, app) =>
-      `${on} من ${total} أداة مفعّلة. تُحفظ التغييرات معًا وتُطبّق على كل وكيل يستخدم ${app}.`,
+      `${on} من ${total} أداة مفعّلة. تُطبّق التغييرات على كل وكيل يستخدم ${app}.`,
     pageTitle: app => `أدوات ${app}`,
     permissionChipLabel: 'الإذن',
     searchAppTools: app => `ابحث في أدوات ${app}`,
@@ -1238,7 +1238,6 @@ export const ar: ConnectionsCopy = {
     summary: (on, total) => `${on} من ${total} مفعّلة`,
     title: 'كل الأدوات',
     toolNamePrefix: 'اسم الأداة:',
-    unsavedChanges: count => `${count} تغيير غير محفوظ`,
     whatItDoes: 'ما تفعله',
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }

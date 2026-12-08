@@ -63,7 +63,7 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   },
   free_tier_rate_limited: {
     title: '免费额度已用完',
-    body: '额度很快就会刷新。使用 Nous 账户登录可获得更多额度，完全免费。'
+    body: '登录或注册 Nous Portal 以继续，或连接其他服务商。'
   },
   free_tier_at_capacity: {
     title: '免费服务繁忙',

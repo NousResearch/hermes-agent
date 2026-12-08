@@ -10,6 +10,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 from functools import partialmethod
 from pathlib import Path
@@ -25,6 +26,7 @@ try:
 except ImportError:
     msvcrt = None
 
+from hermes_cli.auth_store_read import read_store_text
 from hermes_constants import secure_parent_dir
 from utils.files import atomic_json_write, atomic_write_bytes
 
@@ -92,8 +94,6 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
         secure_parent_dir(lock_path)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
-        # No lock file means no ownership proof. Fail closed: see the
-        # class docstring for why proceeding is worse than aborting.
         raise RefreshFenceTimeout(
             f"refresh fence unavailable ({lock_path.name}): {exc}"
         ) from exc
@@ -104,7 +104,7 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
             try:
                 if fcntl is not None:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                elif msvcrt is not None:
+                elif sys.platform == "win32" and msvcrt is not None:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 else:  # pragma: no cover - no advisory locking primitive
                     raise RefreshFenceTimeout(
@@ -134,7 +134,7 @@ def release_refresh_fence(fd: int) -> None:
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_UN)
-        elif msvcrt is not None:
+        elif sys.platform == "win32" and msvcrt is not None:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     except OSError:
         pass
@@ -176,8 +176,6 @@ def _cached_client_info(storage: HermesTokenStorage | None) -> dict | None:
         info = _read_json(storage._client_info_path()) if storage is not None else None
     except (AttributeError, TypeError, ValueError):
         return None
-    # A non-object payload is not a registration get_client_info could ever load, so callers
-    # (CIMD eligibility, redirect reuse) must see "no cached registration", not "exists".
     return info if isinstance(info, dict) else None
 
 
@@ -204,12 +202,14 @@ def _cached_redirect(storage: HermesTokenStorage | None) -> tuple[str | None, in
     return uri, port
 
 def _read_json(path: Path) -> dict | None:
-    """Read a JSON file, returning None if it doesn't exist or is invalid."""
-    if not path.exists():
-        return None
+    """Read a JSON file: None when it is absent or corrupt. A file that exists but cannot be read
+    (EACCES, EIO, EMFILE) RAISES: reporting it as absent makes the SDK register a new client over
+    the stored one and ask for a fresh sign-in, although the saved grant is fine."""
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (json.JSONDecodeError, OSError) as exc:
+        return json.loads(read_store_text(path))  # rides out a Windows reader colliding with an atomic save
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:  # unparseable JSON or non-UTF-8 bytes
         logger.warning("Failed to read %s: %s", path, exc)
         return None
 
@@ -247,9 +247,6 @@ class HermesTokenStorage:
     def __init__(self, server_name: str, *, hermes_home: str | Path | None = None):
         self._server_name = _safe_filename(server_name)
         self._hermes_home = Path(hermes_home) if hermes_home is not None else None
-        # Issuer binding: ``loaded_issuer`` is what the token file on disk recorded (the authorization
-        # server that granted the stored refresh token); ``_bound_issuer`` is stamped onto the next
-        # ``set_tokens`` write. See ``tools.mcp.oauth_provider.enforce_refresh_token_issuer``.
         self.loaded_issuer: str | None = None
         self._bound_issuer: str | None = None
 
@@ -270,16 +267,14 @@ class HermesTokenStorage:
         ``fixup(data)`` may rewrite the raw dict before validation."""
         data = _read_json(path)
         if data is not None and not isinstance(data, dict):
-            # A non-object payload (list/str/number) has no fields for the fixups' ``.get``/``.pop``
-            # and cannot validate: treat it like any other corrupt file instead of crashing auth init.
             logger.warning("Corrupt %s at %s -- ignoring: expected a JSON object, got %s",
                            label, path, type(data).__name__)
             return None
         cls = _sdk_class(sdk_name) if data is not None else None
         if (cls is not None and sdk_name == "OAuthMetadata" and isinstance(data, dict)
                 and data.get("device_authorization_endpoint")):
-            from tools.mcp.auth.device import DeviceOAuthMetadata
-            cls = DeviceOAuthMetadata
+            from tools.mcp.auth.flows import _device_oauth_metadata_cls  # health: allow PLC0415 -- avoid flows<->storage cycle
+            cls = _device_oauth_metadata_cls()
         if cls is None:
             return None
         if fixup is not None:
@@ -289,10 +284,11 @@ class HermesTokenStorage:
         except (ValueError, TypeError, KeyError) as exc:
             # A pydantic ValidationError's str() echoes the raw input (the token material); log
             # only which fields failed.
-            detail = exc
-            if hasattr(exc, "errors"):  # pydantic ValidationError
+            detail: Any = exc
+            errors_fn = getattr(exc, "errors", None)
+            if callable(errors_fn):
                 detail = "validation failed for " + ", ".join(
-                    ".".join(map(str, e.get("loc", ()))) for e in exc.errors(include_input=False))
+                    ".".join(map(str, e.get("loc", ()))) for e in errors_fn(include_input=False))
             logger.warning("Corrupt %s at %s -- ignoring: %s", label, path, detail)
             return None
 
@@ -303,7 +299,6 @@ class HermesTokenStorage:
         to zero (self-heals on the next ``set_tokens``)."""
         absolute_expiry = data.pop("expires_at", None)
         if absolute_expiry is not None:
-            # A corrupt stamp ("soon", NaN, inf, an object) reads as expired so the SDK refreshes (#118714).
             data["expires_in"] = _remaining_seconds(absolute_expiry)
         elif data.get("expires_in") is not None:
             with contextlib.suppress(OSError, TypeError, ValueError, OverflowError):
@@ -320,11 +315,10 @@ class HermesTokenStorage:
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         payload = _model_json(tokens)
-        # Absolute ``expires_at``: see _rebase_expires_in.
         if payload.get("expires_in") is not None:
-            with contextlib.suppress(TypeError, ValueError, OverflowError):  # mock tokens / odd shapes: skip, don't fail persistence
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
                 payload["expires_at"] = time.time() + int(payload["expires_in"])
-        if self._bound_issuer:  # which authorization server granted these tokens (never sent on the wire)
+        if self._bound_issuer:
             payload["hermes_issuer"] = self._bound_issuer
             self.loaded_issuer = self._bound_issuer
         _write_json(self._tokens_path(), payload)
@@ -337,13 +331,13 @@ class HermesTokenStorage:
     def stamp_issuer(self, issuer: str) -> None:
         """Backfill ``hermes_issuer`` onto a pre-binding token file: adopt the currently discovered
         issuer once instead of forcing a re-login, so the *next* read is protected."""
-        data = _read_json(self._tokens_path())
-        if data is None or data.get("hermes_issuer"):
-            return
-        data["hermes_issuer"] = str(issuer)
         try:
+            data = _read_json(self._tokens_path())
+            if data is None or data.get("hermes_issuer"):
+                return
+            data["hermes_issuer"] = str(issuer)
             _write_json(self._tokens_path(), data)
-        except OSError as exc:  # non-fatal — worst case we stamp next time
+        except OSError as exc:
             logger.debug("Could not stamp issuer on tokens for %s: %s", self._server_name, exc)
             return
         self.loaded_issuer = str(issuer)
@@ -352,13 +346,13 @@ class HermesTokenStorage:
         """Drop the refresh token (and its issuer record) from disk, keeping the access token: the
         unexpired access token may still be used, but a refresh token must never go to a different
         issuer than the one that granted it."""
-        data = _read_json(self._tokens_path())
-        if data is None or not data.get("refresh_token"):
-            return
-        data.pop("refresh_token", None)
-        data.pop("hermes_issuer", None)
-        self.loaded_issuer = None
         try:
+            data = _read_json(self._tokens_path())
+            if data is None or not data.get("refresh_token"):
+                return
+            data.pop("refresh_token", None)
+            data.pop("hermes_issuer", None)
+            self.loaded_issuer = None
             _write_json(self._tokens_path(), data)
         except OSError as exc:
             logger.warning("Could not strip refresh token for %s: %s", self._server_name, exc)
@@ -382,7 +376,7 @@ class HermesTokenStorage:
             self._client_info_path(), "OAuthClientInformationFull", "client info",
             lambda data: coerced.append(self._coerce_secret_auth_method(data)))
         if info is not None and coerced[0]:
-            _write_json(self._client_info_path(), _model_json(info))  # persist so later flows skip the coercion
+            _write_json(self._client_info_path(), _model_json(info))
         return info
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
@@ -398,7 +392,13 @@ class HermesTokenStorage:
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
     def load_oauth_metadata(self) -> OAuthMetadata | None:
-        return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+        """Cached discovery, or None. Unlike the token and client files, an unreadable cache reads as
+        absent: it is replaceable by re-discovery, so it must not block a valid stored grant."""
+        try:
+            return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+        except OSError as exc:
+            logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
+            return None
 
     def mark_cimd_rejected(self) -> None:
         """Durably record that this server refused our CIMD document so a restart does not re-present
@@ -409,7 +409,7 @@ class HermesTokenStorage:
 
             mkdir_under_hermes_home(path.parent)
             path.touch()
-        except OSError as exc:  # non-fatal — worst case we retry CIMD later
+        except OSError as exc:
             logger.debug("Could not record CIMD rejection at %s: %s", path, exc)
 
     def cimd_rejected(self) -> bool:
@@ -465,7 +465,7 @@ class HermesTokenStorage:
         backup = client_path.with_name(client_path.name + ".bak")
         try:
             atomic_write_bytes(backup, client_path.read_bytes(), mode=0o600)
-        except OSError as exc:  # non-fatal — proceed with the removal anyway
+        except OSError as exc:
             logger.warning("Could not back up client info at %s: %s", client_path, exc)
         client_path.unlink(missing_ok=True)
         self._meta_path().unlink(missing_ok=True)

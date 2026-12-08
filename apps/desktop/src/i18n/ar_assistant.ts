@@ -43,6 +43,8 @@ export const arAssistant = {
       thought: 'فكّر',
       thoughtBriefly: 'فكّر قليلاً',
       thoughtFor: duration => `فكّر لمدة ${duration}`,
+      worked: 'عمل',
+      workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
@@ -173,7 +175,7 @@ export const arAssistant = {
         },
         free_tier_rate_limited: {
           title: 'نفدت الحصة المجانية',
-          body: 'تتجدد قريبًا. سجّل الدخول بحساب Nous للحصول على حصة أكبر، فهو مجاني.'
+          body: 'سجّل الدخول أو أنشئ حسابًا في Nous Portal للمتابعة، أو اربط مزوّدًا آخر.'
         },
         free_tier_at_capacity: {
           title: 'الفئة المجانية مزدحمة',
@@ -255,6 +257,7 @@ export const arAssistant = {
       errorRetryScheduledCancel: 'إلغاء',
       errorStartNewSession: 'بدء جلسة جديدة',
       errorSwitchProvider: 'تبديل المزوّد',
+      errorConnectProvider: 'استخدام مزوّد آخر',
       errorSignInAgain: provider => `تسجيل الدخول إلى ${provider} مجدداً`,
       errorOauthExpired: provider =>
         `انتهت صلاحية تسجيل دخولك إلى ${provider} أو أُلغي. سجّل الدخول مجدداً لمتابعة المحادثة.`,
@@ -271,7 +274,14 @@ export const arAssistant = {
       copyFullResponse: 'نسخ الرد الكامل',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
+      failedTurnRetry: {
+        before: 'لم تتم معالجة طلبك. ',
+        action: 'أرسله مرة أخرى',
+        after: ' إذا كنت لا تزال تريدني أن أنفذه.'
+      },
       editMessage: 'تحرير الرسالة',
+      pinPrompts: 'تثبيت الرسائل',
+      unpinPrompts: 'إلغاء تثبيت الرسائل',
       scrollToBottom: 'التمرير إلى الأسفل',
       stop: 'إيقاف',
       restorePrevious: 'استعادة السابق',
@@ -319,6 +329,15 @@ export const arAssistant = {
         alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      device: {
+        title: 'هل تريد التشغيل على حاسوبك؟',
+        allowOnce: 'السماح مرة واحدة',
+        allowSession: 'السماح لهذه المحادثة',
+        deny: 'رفض',
+        badge: 'حاسوبك',
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
+        sendFailed: 'تعذر إرسال إجابتك'
       }
     },
     clarify: {
@@ -348,6 +367,7 @@ export const arAssistant = {
       copyFile: 'نسخ الملف',
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
+      notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',
@@ -374,6 +394,12 @@ export const arAssistant = {
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
+      previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
+      previewSummaryUnknown: 'عرض المعاينة',
+      showAllOutput: 'عرض الكل',
+      loadingFullOutput: 'جارٍ التحميل…',
+      loadFullOutputFailed: 'تعذر تحميل المخرجات الكاملة',
+      retryLoadFullOutput: 'إعادة المحاولة',
       actions: {
         read: 'قراءة',
         reading: 'جار القراءة',

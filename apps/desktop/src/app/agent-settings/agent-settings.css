@@ -1,13 +1,16 @@
+@import '../capabilities/connectors/redesign/connections.css';
+
 /* The column is the page stage contract's (portal-pages.css). No bottom padding: the scrollers run
    to the stage's edge and keep their own end space. */
 [data-page-surface] .management-panel.agent-management {
-  /* The page hero's containing block (page-hero.css). */
+  /* The page hero's containing block (page-hero.css). The breadcrumb always opens this page, so the
+     stage starts at the top of its band; the H1 below it lands at --portal-page-top (HADESK-387). */
   position: relative;
-  padding-block: var(--portal-page-eyebrow-top) 0;
+  padding-block: var(--portal-page-top-breadcrumb) 0;
   font-family: var(--portal-font-body);
 }
 
-/* This page's content scrolls as ONE page: the header (avatar, name, badge, eyebrow, actions) and
+/* This page's content scrolls as ONE page: the breadcrumb, header (avatar, name, badge, actions) and
    the hero leave with the content while the slim Overview / History / Settings bar holds the top
    (index.tsx). The stage hands the column's paddings to that scroller (portal-pages.css) and lays
    none itself, so the wheel turns over the blank gutters beside the column. A state with no page
@@ -15,6 +18,11 @@
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+  /* The scroller reserves its scrollbar on both edges (scrollbar-gutter below): the stage gives that
+     width back out of the paddings it hands over, as a stage that scrolls itself does, so the
+     column lands on the same text edge as every other page (HADESK-379). */
+  --page-stage-scrollbar: var(--portal-scrollbar-size);
+
   padding: 0;
 }
 
@@ -22,7 +30,7 @@
   [data-page-surface]
   .management-panel.agent-management.page-stage
   > .agent-page-scroll {
-  padding-block-start: var(--portal-page-top);
+  padding-block-start: var(--portal-page-top-breadcrumb);
   padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
 }
 
@@ -48,9 +56,10 @@
 }
 
 /* The title block ends in the page's gap to the sticky bar; the bar separates cleanly from the
-   tab body below and bleeds full width when stuck so scrolled content never peeks around edges. */
+   tab body below and bleeds full width when stuck so scrolled content never peeks around edges. The
+   header lays no top padding of its own: the scroller's breadcrumb band does that (HADESK-387). */
 .agent-page-scroll > .portal-page-header {
-  padding-block-start: 0.5rem;
+  padding-block-start: 0;
   margin-bottom: var(--portal-page-header-gap);
 }
 .agent-page-scroll > .portal-page-sticky-bar {
@@ -59,8 +68,8 @@
   padding-inline: var(--page-content-inset);
 }
 .agent-management-avatar {
-  width: 56px;
-  height: 56px;
+  width: 3.5rem;
+  height: 3.5rem;
   flex-shrink: 0;
   border-radius: var(--portal-radius-round);
 }
@@ -84,7 +93,10 @@
 
 /* A long machine name gives way before the agent's own name does: it keeps at most 14rem and ends
    in an ellipsis (the shared header holds everything beside an H1 at its full width). */
-.portal-page-header-name > .agent-management-machine {
+.portal-page-header-name > .agent-management-machine,
+.agent-management-gated-title > .agent-management-machine {
+  /* A flex container never draws text-overflow: the chip is a block here so its ellipsis paints. */
+  display: block;
   min-width: 0;
   max-width: 14rem;
   flex-shrink: 1;
@@ -99,15 +111,33 @@
   color: var(--portal-badge-ok-ink);
 }
 
+/* Another machine's agent before it is opened: its name, then its machine; a long machine name
+ * wraps to its own line and truncates rather than leaving the card. The name breaks anywhere: an
+ * unbroken display name is otherwise the card's min-content width and pushes "Open agent" out. */
+.agent-management-gated-title {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
 /* The overflow sits on the hero's brightest corner: it takes the solid floating fill (page-hero.css). */
 :root[data-shell='portal'] .agent-management .portal-page-header .portal-page-header-actions button[data-variant='secondary'] {
   background-color: var(--portal-surface-elevated);
 }
 
-/* The description row is held for every agent (one 14px line at 1.4 and its 6px gap), so the tab
-   bar lands at one y whether the agent is the default (which fills it) or not. */
-:root[data-shell='portal'] .agent-management .portal-page-header-title {
-  grid-template-rows: auto auto minmax(1.6rem, auto);
+
+/* The description line, after the default-agent chip when there is one (HADESK-387). */
+.agent-management-description {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 /* "DEFAULT AGENT" under the name (18563:12868): the 10px caps caption at the quiet ink. */
@@ -152,12 +182,12 @@
 .agent-channel-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0.375rem;
 }
 
 .agent-channel-status::before {
-  width: 6px;
-  height: 6px;
+  width: 0.375rem;
+  height: 0.375rem;
   flex-shrink: 0;
   border-radius: 50%;
   background: currentColor;
@@ -182,11 +212,17 @@
 }
 
 .agent-overview-menu [data-slot='dropdown-menu-item'] {
-  min-height: 2.75rem;
+  min-height: calc(2.75rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.75rem;
   border-radius: var(--portal-radius-surface);
-  padding: 0.5rem 0.75rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.75rem;
   font-size: var(--portal-type-body-size);
+}
+
+/* The shared menu row (portal-floating.css, 0,3,0) sets a 4px block pad on every portal menu row;
+   this row keeps its own 8px pad, and Compact trims it to 4px. */
+:root[data-shell='portal'] .agent-overview-menu [data-slot='dropdown-menu-item'] {
+  padding-block: calc(0.5rem - var(--portal-row-trim, 0px));
 }
 
 /* Every agent page body ends like a Settings page: the last row clears the stage edge by the
@@ -204,33 +240,25 @@
   display: grid;
   grid-template-columns: minmax(0, 436fr) minmax(0, 300fr);
   align-items: start;
-  gap: 24px;
+  /* Two columns of 24px-bleeding cards: 72px text gap leaves a clean 24px gutter between cards. */
+  gap: 2rem 4.5rem;
 }
 
 .agent-overview-column {
   display: grid;
   min-width: 0;
   align-content: start;
-  gap: 32px;
+  gap: 2rem;
 }
 
 .agent-overview-section {
-  display: grid;
   min-width: 0;
-  gap: 12px;
-}
-
-.agent-overview-section h2 {
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-section-size);
-  font-weight: var(--portal-weight-medium);
-  line-height: 1.1;
 }
 
 .agent-overview-section-link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0.375rem;
   text-align: start;
 }
 
@@ -248,25 +276,14 @@
   border-radius: var(--portal-radius-chip);
 }
 
-.agent-overview-row:has(.agent-overview-row-subtitle) {
-  min-height: 64px;
-}
-
-.agent-overview-card {
-  overflow: hidden;
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
-  background: var(--ui-bg-card);
-}
-
-/* List row (877:4230): 44px, label 14 Medium, value 13 at .6, chevron at .4. */
+/* List row (HADESK-379): 12px vertical padding, zero side padding (PageCard supplies inset). */
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 44px;
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px 10px 16px;
+  gap: 0.75rem;
+  padding: var(--portal-settings-row-pad) 0;
   text-align: start;
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-medium);
@@ -274,28 +291,33 @@
 }
 
 .agent-overview-row + .agent-overview-row,
+.agent-overview-empty + .agent-overview-row,
 .agent-overview-footer {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* A stopped screen's row with Start beside it: the row keeps its own inset and the button stands
-   in the card's, so the pair reads as one row. */
+/* A stopped screen's row with Start beside it: sits flush on the card's text edge. */
 .agent-overview-screen-stopped {
   display: flex;
   align-items: center;
   gap: var(--portal-space-compact);
-  padding-inline-end: var(--portal-space-compact);
+  padding-inline-end: 0;
 }
 
-.agent-overview-row + .agent-overview-screen-stopped {
-  border-top: 1px solid var(--portal-stroke-divider);
+/* Start stands where the row's hover would bleed on the right, so that hover stops at the row. */
+.agent-overview-screen-stopped > .portal-row-bleed-hover::before {
+  inset-block: calc(-1 * var(--portal-card-pad-block));
+  inset-inline-end: 0;
 }
 
-/* A running screen in the Screen row's place: the plugin's own tile (its colours and caption are
-   classic's), never wider than a comfortable preview, with the radius of a control nested in the
-   card. The row around it is not itself a control. */
-.agent-overview-row.agent-overview-screen:hover {
-  background: none;
+/* A running screen in its own section: the plugin's tile, on the rows' own rhythm. */
+.agent-overview-screen {
+  padding-block: var(--portal-settings-row-pad);
+}
+
+/* The tile is centred in the card rather than hugging its leading edge. */
+.agent-overview-screen .portal-agent-screen-thumbnail {
+  margin-inline: auto;
 }
 
 .portal-agent-screen-thumbnail {
@@ -307,18 +329,9 @@
   border-radius: var(--portal-radius-control);
 }
 
-.agent-overview-row:hover {
-  background: var(--portal-surface-row-hover);
-}
-
 .agent-overview-row:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
-}
-
-.agent-overview-row > span:nth-child(2) {
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-regular);
 }
 
 .agent-overview-row > .codicon {
@@ -327,7 +340,7 @@
 
 .agent-overview-empty,
 .agent-overview-footer {
-  padding: 12px 16px;
+  padding: var(--portal-settings-row-pad) 0;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-ui-size);
 }
@@ -335,18 +348,14 @@
 .agent-instructions-preview {
   display: block;
   width: 100%;
-  padding: 16px;
+  padding: var(--portal-settings-row-pad) 0;
   color: var(--ui-text-primary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.55;
   text-align: start;
   cursor: pointer;
-}
-
-.agent-instructions-preview:hover {
-  background: var(--portal-surface-row-hover);
 }
 
 .agent-instructions-preview:focus-visible {
@@ -367,8 +376,8 @@
 
 /* Three 18px lines, the clamped preview's height. */
 .agent-instructions-skeleton > span {
-  height: 8px;
-  margin-block: 5px;
+  height: 0.5rem;
+  margin-block: 0.3125rem;
   translate: none;
 }
 
@@ -379,7 +388,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-top: 10px;
+  margin-top: 0.625rem;
   white-space: nowrap;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);
@@ -409,8 +418,8 @@
 .agent-management-error {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 24px;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
   font-size: var(--portal-type-ui-size);
 }
 
@@ -429,7 +438,7 @@
 @media (max-width: 1023.98px) {
   .agent-overview-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
+    gap: 2rem;
   }
 }
 
@@ -437,7 +446,7 @@
 .agent-management-default {
   align-self: center;
   flex-shrink: 0;
-  padding: 0 4px;
+  padding: 0 0.25rem;
   border-radius: var(--portal-radius-chip);
   background: var(--portal-surface-brand-selected);
   box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
@@ -452,10 +461,29 @@
   color: var(--portal-text-brand);
 }
 
-/* ── Full-page Agents Directory (HADESK-265 / Figma 2663:15013) ── */
+/* ── Full-page Agents Directory (HADESK-265 / HADESK-379) ── */
 [data-page-surface] .management-panel.agent-directory {
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
   font-family: var(--portal-font-body);
+}
+
+/* Hand the stage paddings to .agent-directory-scroll so bleeding PageCards are never clipped by
+   the scroller's overflow box (matches .agent-management > .agent-page-scroll above). */
+:root[data-shell='portal']
+  [data-page-surface]
+  .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll) {
+  /* Its scroller reserves both scrollbar gutters too: give them back as the agent page does. */
+  --page-stage-scrollbar: var(--portal-scrollbar-size);
+
+  padding: 0;
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  .management-panel.agent-directory.page-stage
+  > .agent-directory-scroll {
+  padding-block: var(--portal-page-top) var(--portal-page-end-space);
+  padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
 }
 
 .agent-directory-scroll {
@@ -463,82 +491,105 @@
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
 }
 
 .agent-directory-sections {
   display: flex;
   flex-direction: column;
   gap: 2.1875rem;
-  margin-top: var(--portal-page-header-gap);
 }
 
-.agent-directory-section {
+/* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
+   with the name as the fold control and the chevron right after it; folded points along the line. */
+.agent-directory-group {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 0.75rem;
 }
 
-.agent-directory-section-head {
-  display: flex;
+/* A card dragged over a section outlines the section it would land in. */
+.agent-directory-group[data-drop-hover] {
+  border-radius: var(--portal-radius-surface);
+  outline: 1px dashed var(--portal-stroke-field);
+  outline-offset: 0.375rem;
+}
+
+.agent-directory-group-toggle {
+  display: inline-flex;
+  max-width: 100%;
   align-items: center;
-  justify-content: space-between;
-  padding-inline: 0.25rem;
+  gap: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
 }
 
-.agent-directory-section-head h2 {
-  margin: 0;
-  color: var(--portal-nav-ink-active);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.4286;
+.agent-directory-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.agent-directory-section-count {
+.agent-directory-group-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
   color: var(--portal-nav-count-ink);
-  font-size: var(--portal-type-body-size);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.4286;
 }
 
-.agent-directory-surface {
-  padding: 1.5rem 2rem;
-  border-radius: var(--portal-radius-settings-card);
-  background: var(--portal-settings-card);
+.agent-directory-group-toggle[aria-expanded='false'] .agent-directory-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.agent-directory-group-toggle[aria-expanded='false']:dir(rtl) .agent-directory-group-chevron {
+  transform: rotate(90deg);
 }
 
 .agent-directory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem 2rem;
+  gap: 0.25rem 2rem;
 }
 
 @media (max-width: 639.98px) {
-  .agent-directory-surface {
-    padding: 1rem;
-  }
-
   .agent-directory-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 .agent-directory-card {
+  position: relative;
+  isolation: isolate;
   display: flex;
   min-width: 0;
-  min-height: 3.25rem;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.375rem 0.5rem;
-  margin: -0.375rem -0.5rem;
+  padding: var(--portal-settings-row-pad) 0;
+  margin: 0;
   border-radius: var(--portal-radius-surface);
   text-align: start;
   cursor: pointer;
+}
+
+.agent-directory-card::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0.25rem -0.5rem;
+  border-radius: var(--portal-radius-surface);
+  background: transparent;
+  pointer-events: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
 }
 
-.agent-directory-card:hover {
+.agent-directory-card:hover::before {
   background-color: var(--portal-nav-fill-hover);
 }
 
@@ -586,17 +637,13 @@
   color: var(--portal-nav-ink-active);
 }
 
-.agent-directory-shared-surface {
-  padding-block: 0.75rem;
-}
-
 .agent-directory-shared-row {
   display: flex;
-  min-height: 3.5rem;
+  min-height: 0;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding-block: 0.75rem;
+  padding-block: var(--portal-settings-row-pad);
 }
 
 .agent-directory-settings-link {
@@ -611,4 +658,574 @@
 .agent-directory-settings-link:hover {
   text-decoration: underline;
   text-underline-offset: 0.1875rem;
+}
+
+/* ── HADESK-380 · the flat Overview ─────────────────────────────────────────────────────────
+   One scrolling stack: attention (when needed), chats, then the four sections. Every row is a
+   56px single line or a 62px two-line row (20px title + 2px gap + 16px description), with the
+   value at 14/20 72% and a 20px chevron. Cards are the shared HADESK-379 borderless bleed. */
+.agent-overview-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-overview-section {
+  min-width: 0;
+}
+
+.agent-overview-card {
+  min-width: 0;
+}
+
+.agent-overview-row[data-two-line] {
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
+}
+
+.agent-overview-row + .agent-overview-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-overview-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.agent-overview-row-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-overview-row-description {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* HADESK-305 §4: what needs setup, where the description would be: 12px in tertiary ink (64% dark,
+   72% light), never a badge. */
+.agent-overview-row-reason,
+.agent-collection-row-reason {
+  min-width: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+}
+
+/* Machine offline (HADESK-305 §2): the one notice sits under the header, above the sections. */
+.agent-overview-offline {
+  margin-bottom: 1.5rem;
+}
+
+.agent-overview-row-value {
+  max-width: 50%;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--ui-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-overview-row-link {
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+}
+
+.agent-overview-row > .codicon {
+  flex-shrink: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--ui-text-quaternary);
+}
+
+.agent-overview-skeleton {
+  display: block;
+  height: 0.625rem;
+  border-radius: var(--portal-radius-chip);
+  background: var(--portal-surface-skeleton);
+}
+
+.agent-overview-empty {
+  padding: var(--portal-settings-row-pad) 0;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.agent-open-chat {
+  display: inline-flex;
+  height: 2.25rem;
+  white-space: nowrap;
+  align-items: center;
+  padding-inline: 1rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+}
+
+.agent-open-chat:hover {
+  background: var(--portal-surface-brand-hover);
+}
+
+.agent-open-chat:active {
+  background: var(--portal-surface-brand-pressed);
+}
+
+.agent-open-chat:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* ── HADESK-380 · 640px right sheets ─────────────────────────────────────────────────────── */
+/* A sheet owns the window while it is open, exactly like the Connections drawer: the band's fixed
+   clusters stand down and the scrim/panel take the modal rungs so nothing chrome-shaped floats over
+   the dimmed page. */
+:root[data-shell='portal'][data-agent-sheet] :is([data-titlebar-cluster], .portal-session-tab-cluster) {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-slot='sheet-overlay'] {
+  z-index: var(--z-modal-backdrop);
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-browser-portal-host='menu'] {
+  z-index: var(--z-modal-popover);
+}
+
+:root[data-shell='portal'] .agent-sheet {
+  z-index: var(--z-modal);
+  inset-block: 0.3125rem;
+  inset-inline-end: 0.3125rem;
+  width: min(40rem, calc(100vw - 0.625rem));
+  height: auto;
+  max-width: calc(100vw - 0.625rem);
+  gap: 0;
+  padding: 1rem 3.625rem 0;
+  overflow: hidden;
+  border: 1px solid var(--portal-stroke-floating);
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal']:not(.dark) .agent-sheet {
+  background: var(--portal-surface-elevated);
+}
+
+/* Self-drawn window controls (Windows/Linux/WSLg) paint over the sheet's top-right corner. The
+   sheet keeps its full height; only its top row moves down. 5px sheet inset + (34px bar + 11px)
+   padding puts the 30px × at y = 50px, i.e. 16px below the bar — the sheet's own 1rem rhythm. */
+:root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+  padding-block-start: calc(2.125rem + 0.6875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: 6px card inset + 48px chat bar = 54px; 5px sheet top + 65px padding puts
+     the × at y = 70px, exactly 16px (1rem) below the cluster. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.6875rem);
+  }
+}
+
+.agent-sheet-toprow {
+  display: flex;
+  height: 1.875rem;
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
+.agent-sheet-close {
+  display: grid;
+  width: 1.875rem;
+  height: 1.875rem;
+  place-items: center;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+}
+
+.agent-sheet-close:hover {
+  background: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+.agent-sheet-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-block: 0 2rem;
+  padding-inline: 1.5rem;
+}
+
+.agent-sheet-title {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-xl-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-display);
+  line-height: 1.1;
+}
+
+.agent-sheet-description {
+  margin: 0;
+  color: var(--portal-page-description-ink);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+}
+
+.agent-sheet-banner {
+  margin-inline: 1.5rem;
+}
+
+.agent-sheet-card {
+  overflow: clip;
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+}
+
+:root[data-shell='portal']:not(.dark) .agent-sheet-card {
+  background: var(--portal-surface-card);
+}
+
+.agent-sheet-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1rem;
+  overflow-y: auto;
+  padding-block-end: 3rem;
+  overscroll-behavior: contain;
+}
+
+.agent-choice-option {
+  display: flex;
+  min-height: 3.875rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1.5rem;
+  cursor: pointer;
+}
+
+.agent-choice-option + .agent-choice-option {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-choice-option[aria-hidden='true'] {
+  cursor: default;
+}
+
+.agent-choice-option:not([aria-hidden='true']):hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.agent-choice-option:has(> input:focus-visible) {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+.agent-choice-option:first-child {
+  border-start-start-radius: var(--portal-radius-frame);
+  border-start-end-radius: var(--portal-radius-frame);
+}
+
+.agent-choice-option:last-child {
+  border-end-start-radius: var(--portal-radius-frame);
+  border-end-end-radius: var(--portal-radius-frame);
+}
+
+.agent-choice-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.agent-choice-title {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+/* The sheets' quiet escape hatch: one text row under the card, never a second control cluster. */
+.agent-sheet-more {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-sheet-more:hover {
+  text-decoration: underline;
+}
+
+.agent-sheet-empty-block {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  padding: 1rem 0;
+}
+
+.agent-sheet-empty-block > p {
+  margin: 0;
+  color: var(--portal-text-secondary);
+}
+
+.agent-choice-description {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.34;
+}
+
+.agent-choice-radio {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  border: 1px solid var(--portal-stroke-strong);
+  border-radius: 50%;
+  color: var(--portal-text-on-brand);
+}
+
+.agent-choice-option[data-selected] .agent-choice-radio {
+  border-color: var(--portal-surface-brand);
+  background: var(--portal-surface-brand);
+}
+
+.agent-choice-option[data-selected] .agent-choice-radio .codicon {
+  font-size: var(--portal-type-meta-size);
+}
+
+.agent-name-color-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.75rem 1.5rem;
+}
+
+.agent-name-row {
+  display: flex;
+  min-height: 3.5rem;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.agent-sheet-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.agent-sheet-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+  cursor: pointer;
+}
+
+.agent-sheet-swatch[data-selected] {
+  outline: 2px solid var(--portal-text-primary);
+  outline-offset: 2px;
+}
+
+.agent-sheet-swatch:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* ── HADESK-380 · collection pages ───────────────────────────────────────────────────────── */
+.agent-collection {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-collection-config {
+  gap: 1.5rem;
+}
+
+.agent-collection-toolbar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.agent-collection-search {
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-collection-row {
+  display: flex;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
+  align-items: center;
+  gap: 0.75rem;
+  padding: var(--portal-settings-row-pad) 0;
+}
+
+.agent-collection-row + .agent-collection-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-collection-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.agent-collection-row-title {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+.agent-collection-row-description {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.34;
+}
+
+/* Set up stands where the switch goes: the 2rem (32px) secondary button. */
+.agent-collection-setup {
+  min-height: 2rem;
+}
+
+.agent-collection-empty,
+.agent-collection-note {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.agent-collection .conn-banner {
+  margin: 0;
+}
+
+.agent-collection > button {
+  align-self: flex-start;
+}
+
+.agent-collection-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.agent-instructions-page {
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-title-switch {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.agent-title-switch > span {
+  min-width: 0;
+  /* The H1's 1.1 display line is shorter than Oswald's glyph box, so the descenders of g, j, p, q
+     and y reach past it. Clip the inline axis only, as the H1 itself does: `hidden` would slice
+     their bottoms, while `clip` still draws the ellipsis for a long name. */
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-title-switch .codicon {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  color: var(--ui-text-secondary);
+}
+
+.agent-title-switch:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+  border-radius: var(--portal-radius-chip);
+}
+
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .agent-sheet {
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 100vw;
+    max-width: 100vw;
+    border: 0;
+    border-radius: 0;
+    padding: 1.25rem 1rem;
+  }
+
+  /* Compact is flush with the window top: 34px bar + 16px rhythm. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(2.125rem + 1rem);
+  }
+
+  .agent-sheet-header {
+    padding-inline: 0;
+  }
+
+  .agent-sheet-banner {
+    margin-inline: 0;
+  }
 }

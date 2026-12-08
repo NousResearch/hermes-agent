@@ -44,6 +44,8 @@
      see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
   --portal-raw-elevated-dark: #0d0d1e;
   --portal-raw-elevated-light: #ffffff;
+  /* Opaque navy-charcoal for model picker, filter, provider, effort, and benchmark help floating menus on dark. */
+  --portal-raw-floating-dark: #202033;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark
      (1089:8305). */
   --portal-raw-green: #00f279;
@@ -65,6 +67,17 @@
   --portal-raw-badge-neutral-ink: #e8e8f0;
   --portal-raw-badge-neutral-ink-strong: #3f3f46;
   --portal-raw-badge-neutral-tint: #ececef;
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668): the dark-mode solid pills. */
+  --portal-raw-msg-chip-good-fill: #005a2e;
+  --portal-raw-msg-chip-good-ink: #e2f5ea;
+  --portal-raw-msg-chip-warn-fill: #4d4a00;
+  --portal-raw-msg-chip-warn-ink: #faf6c8;
+  --portal-raw-msg-chip-attention-fill: #6b4000;
+  --portal-raw-msg-chip-attention-ink: #fdf0dc;
+  --portal-raw-msg-chip-danger-fill: #931a25;
+  --portal-raw-msg-chip-danger-ink: #fce7e8;
+  --portal-raw-msg-chip-neutral-fill: #4a4a55;
+  --portal-raw-msg-chip-neutral-ink: #ededf0;
   /* Figma secondary/orange: pending and warning. */
   --portal-raw-orange: #f27900;
   /* Danger fill and stroke (877:4212, 878:7066, 1038:7836) and its soft status text (877:4312). */
@@ -106,7 +119,15 @@
   --portal-raw-ink-22: color-mix(in srgb, var(--ui-base) 22%, transparent);
   --portal-raw-ink-28: color-mix(in srgb, var(--ui-base) 28%, transparent);
   --portal-raw-ink-40: color-mix(in srgb, var(--ui-base) 40%, transparent);
+  --portal-raw-ink-50: color-mix(in srgb, var(--ui-base) 50%, transparent);
   --portal-raw-ink-60: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* The simplified composer's waveform and its high-contrast CTA (HADESK-378): the dictation bars
+     rest at 60 and read 85 once hot; Talk / Stop fill with 90. */
+  --portal-raw-ink-85: color-mix(in srgb, var(--ui-base) 85%, transparent);
+  --portal-raw-ink-90: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* The Talk to Hermes avatar's halo (HADESK-378): the prototype's pink, at .28, blurred under the
+     face. The one literal the composer needed. */
+  --portal-raw-voice-halo: rgb(214 40 110 / 0.28);
   /* Brand tints, in the accent: row selection 8, info banner 10, light brand selection 12, dark brand
      selection 25, info banner stroke 60. */
   --portal-raw-brand-8: color-mix(in srgb, var(--portal-raw-accent) 8%, transparent);

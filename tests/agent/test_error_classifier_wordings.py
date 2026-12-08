@@ -97,3 +97,22 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+class TestOverflowByErrorCode:
+    """A gateway that hides the provider's wording still names the overflow in ``error.code``."""
+
+    @pytest.mark.parametrize("status", [400, None])
+    @pytest.mark.parametrize("code", ["context_length_exceeded", "context_window_exceeded"])
+    @pytest.mark.parametrize("message", ["request was rejected by the upstream gateway",
+                                         "INVALID_REQUEST_BODY: request rejected by upstream"])
+    def test_overflow_code_compresses_under_generic_message(self, status, code, message):
+        body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+        error = MockAPIError(message, status_code=status, body=body)
+        result = classify_api_error(error, provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.context_overflow, True)
+
+    def test_overflow_code_on_429_stays_a_rate_limit(self):
+        body = {"error": {"message": "slow down", "code": "context_length_exceeded"}}
+        result = classify_api_error(MockAPIError("slow down", status_code=429, body=body), provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.rate_limit, False)

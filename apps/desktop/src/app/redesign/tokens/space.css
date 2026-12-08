@@ -44,8 +44,9 @@
      breakpoint token: every redesign query repeats the literal (max-width: 639.98px / 1023.98px) with
      a comment naming the class. */
   /* Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving
-     a 56px strip of scrim to tap. */
-  --portal-sheet-width: min(var(--sessions-pane-width), 100vw - 3.5rem);
+     a 56px strip of scrim to tap. Divide (100vw - 3.5rem) by --browser-ui-scale so Webapp zoom > 100%
+     keeps the dismiss scrim at 56 screen px instead of clipping past the viewport edge or bloating it. */
+  --portal-sheet-width: min(var(--sessions-pane-width), calc((100vw - 3.5rem) / var(--browser-ui-scale, 1)));
   /* The sheet's panel past the rail: the whole sheet on medium (the rail stays in the layout), the
      sheet less the rail on compact (the rail rides the sheet). */
   --portal-sheet-panel-width: calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve));
@@ -54,10 +55,16 @@
   --portal-sheet-panel-max-width: calc(100vw - 3.5rem - var(--portal-rail-width));
   /* The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. */
   --portal-touch-target: 2.75rem;
+  /* The smallest hit area on a fine pointer (WCAG 2.5.8, HADESK-322): every icon and text control is at
+     least 24px square, however small its glyph; a dense row keeps its rhythm with negative block
+     margins rather than a shrunken target. */
+  --portal-target-min: 1.5rem;
   /* A phone's tighter rhythm (compact and short windows): the composer's padding and gaps, its dock's
      floor, and on touch its control rows, whose 44px targets overlap the padding. */
   --portal-space-compact: 0.75rem;
   --portal-space-tight: 0.5rem;
+  /* The simplified composer's resting row (HADESK-378). */
+  --portal-composer-single-row: 3.125rem;
   --portal-composer-row-touch: 1.75rem;
   /* The browser's safe area (notch, home indicator) once the page is laid out under it
      (viewport-fit=cover, app/redesign/browser-chrome.ts); zero on every other host. The app root is
@@ -135,16 +142,25 @@
   /* The space a page scroller keeps below its last row, under its bottom fade. */
   --portal-page-end-space: 2rem;
   /* The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so
-     its H1, description and tab bar sit at the same y on all of them: the column's top (856:2827 y 18),
-     a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one
+     its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a
+     title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one
      13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs
-     (877:4200) and the page rhythm of 32 between sections and after a heading with no tabs
-     (1036:7405). */
-  --portal-page-top: 1.125rem;
+     (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail
+     page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at
+     --portal-page-top-breadcrumb so the H1 never moves. */
+  --portal-page-top: 3rem;
   --portal-page-title-block: 4.25rem;
   --portal-page-header-gap: 1.5rem;
-  --portal-page-rhythm: 2rem;
+  --portal-page-rhythm: 1.5rem;
   --portal-page-tab-height: 2rem;
+  /* The breadcrumb's line and the gap under it: together the band a detail page's trail takes out of
+     the page top, so the H1 below it stays at --portal-page-top (0 on compact, where the page top is
+     the same 24 the trail needs). */
+  --portal-breadcrumb-line: 1rem;
+  --portal-breadcrumb-gap: 0.5rem;
+  --portal-page-top-breadcrumb: calc(
+    var(--portal-page-top) - var(--portal-breadcrumb-line) - var(--portal-breadcrumb-gap)
+  );
   /* A page's list panel (Agents, Routines) shares the chat sidebar's and the Settings column's header
      (Top 16292:15498, 16292:16360): its title 30px in and 30px down on a 36px line, its first control
      122px under the panel's top, where New chat and the Settings rows start. */
@@ -152,16 +168,16 @@
   --portal-panel-title-inset: 1.875rem;
   --portal-panel-title-line: 2.25rem;
   --portal-panel-first-row: 7.625rem;
-  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px
-     column centred in the stage, its header 104px under the stage's top; the header, section heads
-     and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. */
+  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared
+     page cards (HADESK-379): a 640px column centred in the stage, its header 48px under the stage's
+     top (HADESK-387: the same top as every page), or the page top less the breadcrumb band when a
+     subpage shows one; every card bleeds 24px (16px under 640px) past the text edge with 8px block
+     padding, and rows pad 12px top and bottom with no side padding so every page shares one text
+     edge. */
   --portal-settings-column: 40rem;
-  --portal-settings-top: 6.5rem;
-  /* A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one
-     eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings
-     page's does; below wide it is the page top, as Settings' is. */
-  --portal-page-eyebrow-top: max(var(--portal-page-top), calc(var(--portal-settings-top) - 1.25rem));
-  --portal-settings-inset: 2rem;
+  --portal-settings-top: 3rem;
+  --portal-settings-inset: 1.5rem;
+  --portal-card-pad-block: 0.5rem;
   --portal-settings-card-pad: 1rem;
   --portal-settings-row-pad: 0.75rem;
   /* The column's panel (Panel 16292:16359): the title on a 30px inset, 30px down, 20px over 40px rows
@@ -186,6 +202,10 @@
   /* Row heights: 30 chrome buttons (906:19469), 40 panel list rows (1038:7408). */
   --portal-row-chrome: 1.875rem;
   --portal-row-panel: 2.5rem;
+  /* What Compact spacing takes off each side of a list row whose height is its padding or its own
+     fixed floor (menus, page panel rows, side panel rows, Agents rows): nothing at the default, so
+     such a row subtracts it twice from its comfortable size and keeps that size exactly. */
+  --portal-row-trim: 0px;
 
   /* Shared icon glyph box and chat stage/composer/transcript spacing tokens. */
   --portal-icon-size: 1rem;
@@ -253,7 +273,7 @@
   :root[data-shell='portal'] {
     --portal-composer-inset: var(--portal-space-compact);
     --portal-rail-reserve: 0px;
-    --portal-page-top: 1rem;
+    --portal-page-top: 1.5rem;
     --portal-frame-inset: 1rem;
     --page-content-inset: 1rem;
     --portal-settings-inset: 1rem;
@@ -261,11 +281,15 @@
 }
 
 /* Compact spacing (Settings › Appearance › Spacing, store/portal-density.ts): shorter rows and
-   nothing else (the sidebar's rows: tokens/sidebar.css). An explicit Compact choice applies on
-   every pointer; the browser host's coarse-pointer block below still raises the chrome buttons
-   (`--portal-row-chrome`) that Compact leaves alone. */
+   nothing else (the sidebar's rows: tokens/sidebar.css). Every list takes 8px off a row: panel rows
+   40 → 32, the row pad of Settings, Routines, Library, Capabilities and Agents rows 12 → 8 a side,
+   and the trim the rest subtract. Shell chrome (rail, band, status bar) keeps its geometry. An
+   explicit Compact choice applies on every pointer; the browser host's coarse-pointer block below
+   still raises the chrome buttons (`--portal-row-chrome`) that Compact leaves alone. */
 :root[data-shell='portal'][data-portal-density='compact'] {
   --portal-row-panel: 2rem;
+  --portal-row-trim: 0.25rem;
+  --portal-settings-row-pad: 0.5rem;
   --portal-page-tab-height: var(--portal-row-chrome);
 }
 

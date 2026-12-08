@@ -672,7 +672,7 @@ class GatewayAgentCacheMixin:
         if source.platform != Platform.DISCORD:
             return None
         adapter = self._delivery_adapter_for(source)
-        guild_id = self._get_guild_id(event)
+        guild_id = self._voice_call_guild_for(event, source, adapter)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not (guild_id and adapter and hasattr(adapter, "get_voice_channel_context")):
             return None
         try:

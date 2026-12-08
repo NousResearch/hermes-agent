@@ -437,6 +437,14 @@ function contentRefusedMeta(
   return message.contentRefused ? { contentRefused: message.contentRefused } : {}
 }
 
+// The failure notice's original-prompt payload rides metadata.custom on the
+// system row (the inline retry owns the resend; the row stays the notice).
+function failedTurnRetryMeta(
+  message: ChatMessage
+): { failedTurnRetry: NonNullable<ChatMessage['failedTurnRetry']> } | Record<string, never> {
+  return message.failedTurnRetry ? { failedTurnRetry: message.failedTurnRetry } : {}
+}
+
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
@@ -484,7 +492,8 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
           ...pluginCardMeta(message),
-          ...contentRefusedMeta(message)
+          ...contentRefusedMeta(message),
+          ...failedTurnRetryMeta(message)
         }
       }
     } as ThreadMessage

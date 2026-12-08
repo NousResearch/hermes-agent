@@ -165,7 +165,7 @@ platforms:
 
 ### 脚本过滤与转换 {#script-filters-and-transforms}
 
-当声明式过滤器不够用时，使用 `script`。脚本必须位于当前 profile 的 `~/.hermes/scripts/` 目录下；相对路径在该目录内解析，且禁止路径穿越到目录之外。`.sh` 和 `.bash` 脚本用 bash 运行，其他扩展名用当前 Python 解释器运行。
+当声明式过滤器不够用时，使用 `script`。脚本必须位于当前智能体的 `~/.hermes/scripts/` 目录下；相对路径在该目录内解析，且禁止路径穿越到目录之外。`.sh` 和 `.bash` 脚本用 bash 运行，其他扩展名用当前 Python 解释器运行。
 
 路由 payload 以 JSON 形式发送到 stdin：
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const { prefetchQuery } = vi.hoisted(() => ({ prefetchQuery: vi.fn() }))

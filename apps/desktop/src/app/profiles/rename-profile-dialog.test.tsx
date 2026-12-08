@@ -3,7 +3,17 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { renameProfile } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
-import { retireLocalProfileGateways } from '@/store/gateway'
+import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
+import {
+  $portalNonExplicitShelfSessions,
+  $portalProjectSessions,
+  capturePortalSyncEpoch,
+  isPortalSyncCurrent,
+  portalProjectCacheKey,
+  setPortalNonExplicitShelfSessions,
+  setPortalProjectSessionsLoaded
+} from '@/store/portal-projects'
+import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { migrateTilesForProfile } from '@/store/session-states'
 
 import { RenameProfileDialog } from './rename-profile-dialog'
@@ -18,6 +28,8 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   $hiddenSidebarAgents.set([])
+  $portalNonExplicitShelfSessions.set({})
+  $portalProjectSessions.set({})
 })
 
 vi.mock('@/hermes', () => ({
@@ -25,9 +37,20 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 
-vi.mock('@/store/gateway', () => ({
-  retireLocalProfileGateways: vi.fn()
-}))
+vi.mock('@/store/gateway', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    activeGatewayConnectionId: vi.fn(() => 'local'),
+    gatewayRouteState: vi.fn(() => ({
+      gateway: { projectSessionsPaging: true, waitForCapabilities: async () => undefined },
+      open: true
+    })),
+    requestGatewayForAgent: vi.fn(),
+    retireLocalProfileGateways: vi.fn()
+  }
+})
 
 vi.mock('@/store/session-states', () => ({
   migrateTilesForProfile: vi.fn()
@@ -70,11 +93,35 @@ it('does not retire gateways when validation rejects the submit', async () => {
   expect(renameProfile).not.toHaveBeenCalled()
 })
 
-it('moves a remote hidden preference without changing the same-named local agent', async () => {
+it('moves a remote hidden preference and rekeys Portal project/shelf state without changing the same-named local agent', async () => {
   const remote = { connectionId: 'remote', profile: 'selena' }
   const local = { connectionId: null, profile: 'selena' }
+  const shelfRow = {
+    cwd: '/repo',
+    ended_at: null,
+    id: 'remote-shelf-1',
+    input_tokens: 0,
+    is_active: true,
+    last_active: 1_700_000_010,
+    message_count: 1,
+    model: 'test-model',
+    output_tokens: 0,
+    preview: 'preview',
+    source: 'desktop',
+    started_at: 1_700_000_010,
+    title: 'Remote active chat',
+    tool_call_count: 0
+  }
   setSidebarAgentHidden(remote, true)
   setSidebarAgentHidden(local, true)
+  setPortalNonExplicitShelfSessions(remote, [shelfRow])
+  setPortalProjectSessionsLoaded(remote, 'p_r', [], [], 5, {
+    hasMore: true,
+    nextCursor: 'c-1',
+    shelfSessions: [shelfRow]
+  })
+  const syncEpoch = capturePortalSyncEpoch(remote)
+
   render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open owner={remote} />)
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
@@ -86,16 +133,128 @@ it('moves a remote hidden preference without changing the same-named local agent
   )
   expect(retireLocalProfileGateways).not.toHaveBeenCalled()
   expect(migrateTilesForProfile).not.toHaveBeenCalled()
+  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remote)]).toBeUndefined()
+  expect($portalProjectSessions.get()[portalProjectCacheKey(remote, 'p_r')]).toBeUndefined()
+  expect($portalProjectSessions.get()[portalProjectCacheKey({ ...remote, profile: 'renamed' }, 'p_r')]).toBeUndefined()
+  expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
 })
 
 it('treats any scope as another gateway: nothing local retired, migrated or moved', async () => {
   const scope = { connectionId: 'local', profile: 'selena' }
-  setSidebarAgentHidden({ connectionId: 'local', profile: 'selena' }, true)
+  const localShelf = {
+    cwd: '/repo',
+    ended_at: null,
+    id: 'local-shelf-1',
+    input_tokens: 0,
+    is_active: true,
+    last_active: 1_700_000_010,
+    message_count: 1,
+    model: 'test-model',
+    output_tokens: 0,
+    preview: 'preview',
+    source: 'desktop',
+    started_at: 1_700_000_010,
+    title: 'Local shelf chat',
+    tool_call_count: 0
+  }
+  setSidebarAgentHidden(scope, true)
+  setPortalNonExplicitShelfSessions(scope, [localShelf])
   render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={scope} />)
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
   await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', scope))
   expect(retireLocalProfileGateways).not.toHaveBeenCalled()
   expect(migrateTilesForProfile).not.toHaveBeenCalled()
-  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey({ connectionId: 'local', profile: 'selena' })])
+  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey(scope)])
+  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(scope)]).toHaveLength(1)
+})
+
+it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {
+  const remoteScope = { connectionId: 'remote', profile: 'selena' }
+  const shelfRow = {
+    cwd: '/repo',
+    ended_at: null,
+    id: 'scope-shelf-1',
+    input_tokens: 0,
+    is_active: true,
+    last_active: 1_700_000_010,
+    message_count: 1,
+    model: 'test-model',
+    output_tokens: 0,
+    preview: 'preview',
+    source: 'desktop',
+    started_at: 1_700_000_010,
+    title: 'Remote scoped chat',
+    tool_call_count: 0
+  }
+  setPortalNonExplicitShelfSessions(remoteScope, [shelfRow])
+  setPortalProjectSessionsLoaded(remoteScope, 'p_scope', [shelfRow], ['scope-shelf-1'], 5, {
+    hasMore: true,
+    nextCursor: 'c-1',
+    shelfSessions: [shelfRow]
+  })
+
+  let resolveList!: (v: unknown) => void
+  let resolveTree!: (v: unknown) => void
+  let markListCalled!: () => void
+  let markTreeCalled!: () => void
+  const listCalled = new Promise<void>(r => {
+    markListCalled = r
+  })
+  const treeCalled = new Promise<void>(r => {
+    markTreeCalled = r
+  })
+
+  vi.mocked(gatewayRouteState).mockReturnValue({
+    gateway: { projectSessionsPaging: true, waitForCapabilities: async () => undefined } as never,
+    key: 'remote::selena',
+    open: true
+  })
+  vi.mocked(requestGatewayForAgent).mockImplementation((_conn, _prof, method) => {
+    if (method === 'projects.list') {
+      markListCalled()
+      return new Promise(resolve => {
+        resolveList = resolve
+      })
+    }
+    markTreeCalled()
+    return new Promise(resolve => {
+      resolveTree = resolve
+    })
+  })
+
+  const pendingSync = syncPortalAgentProjects(remoteScope)
+  await Promise.all([listCalled, treeCalled])
+
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={remoteScope} />)
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+  await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', remoteScope))
+
+  expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+  expect(migrateTilesForProfile).not.toHaveBeenCalled()
+  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
+  expect($portalProjectSessions.get()[portalProjectCacheKey(remoteScope, 'p_scope')]).toBeUndefined()
+
+  resolveList({ projects: [{ id: 'p_scope', name: 'Scoped' }] })
+  resolveTree({
+    projects: [
+      {
+        hasMore: true,
+        id: '__no_project__',
+        isNoProject: true,
+        label: 'Home',
+        nextCursor: 'c-late',
+        previewSessions: [],
+        repos: [],
+        sessionCount: 5,
+        sessionIds: ['scope-shelf-1'],
+        shelfSessions: [shelfRow]
+      }
+    ]
+  })
+  await pendingSync
+
+  // Late reply for the pre-rename remote scope must not repopulate the old profile's shelf cache.
+  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
 })

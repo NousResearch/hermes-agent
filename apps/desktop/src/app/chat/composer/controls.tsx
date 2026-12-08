@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
+import type { MutableRefObject } from 'react'
 import { useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -18,6 +19,11 @@ import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ComposerSignUpLink } from '../../discovery/sign-up-link'
 
+import {
+  type CompactControlsSheetState,
+  ComposerCompactControlsSheet,
+  ComposerCompactControlsTrigger
+} from './compact-controls-sheet'
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
 import type { ConversationStatus } from './hooks/use-voice-conversation'
 import { ModelPill } from './model-pill'
@@ -334,8 +340,12 @@ function ComposerPrimaryAction({
 
 interface ComposerModelRowProps {
   busy?: boolean
+  clearDraft?: () => void
+  compactSheet?: CompactControlsSheetState
   cwd?: null | string
   disabled: boolean
+  draftRef?: MutableRefObject<string>
+  guidedChat?: boolean
   model: ChatBarState['model']
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   profile?: null | string
@@ -344,11 +354,17 @@ interface ComposerModelRowProps {
 }
 
 /** The redesigned composer puts project/approval on the left and model/effort on the right above
- *  the editor. A visitor who must sign up has no model or workspace controls yet. */
+ *  the editor. On compact viewports (< 640px), those four nowrap pills fold into one slim summary
+ *  trigger opening the touch-friendly controls sheet. A visitor who must sign up has no model or
+ *  workspace controls yet. */
 export function ComposerModelRow({
   busy = false,
+  clearDraft,
+  compactSheet,
   cwd,
   disabled,
+  draftRef,
+  guidedChat = false,
   model,
   onChangeCwd,
   profile,
@@ -359,6 +375,37 @@ export function ComposerModelRow({
 
   if (!redesigned) {
     return null
+  }
+
+  if (compactSheet?.enabled && !signUpRequired) {
+    return (
+      <div className="flex min-w-0 items-center" data-slot="composer-model-row">
+        <ComposerCompactControlsTrigger
+          cwd={cwd}
+          disabled={disabled}
+          model={model}
+          onOpen={compactSheet.openSheet}
+          profile={profile}
+        />
+        <ComposerCompactControlsSheet
+          active={compactSheet.enabled}
+          busy={busy}
+          clearDraft={clearDraft}
+          cwd={cwd}
+          disabled={disabled}
+          draftRef={draftRef}
+          guidedChat={guidedChat}
+          model={model}
+          onChangeCwd={onChangeCwd}
+          onCloseAutoFocus={compactSheet.handleCloseAutoFocus}
+          onOpenChange={compactSheet.setOpen}
+          onRequestOpen={compactSheet.openSheet}
+          open={compactSheet.open}
+          profile={profile}
+          sessionId={sessionId}
+        />
+      </div>
+    )
   }
 
   return (

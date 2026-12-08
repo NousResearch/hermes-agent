@@ -44,6 +44,15 @@ import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { KEYBIND_ACTION_IDS, KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { readJson, writeJson } from '@/lib/storage'
 
+import {
+  activateConnectionScope,
+  flushConnectionDays,
+  noteConnectionInUse,
+  purgeConnectionMetrics,
+  releaseConnectionScope,
+  renameConnectionMetricsScope,
+  setConnectionMetricsPermit
+} from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
@@ -77,6 +86,12 @@ const SETTINGS_AREAS: Record<string, DesktopFeatureArea> = {
 
 export type DesktopFeatureArea =
   | 'agents'
+  | 'appearance_art_custom'
+  | 'appearance_art_default'
+  | 'appearance_art_none'
+  | 'appearance_mode_auto'
+  | 'appearance_mode_dark'
+  | 'appearance_mode_light'
   | 'artifacts'
   | 'bot_mode'
   | 'browser_pane'
@@ -88,6 +103,8 @@ export type DesktopFeatureArea =
   | 'extension_page'
   | 'file_pane'
   | 'find_in_page'
+  | 'interface_mode_advanced'
+  | 'interface_mode_simple'
   | 'kanban'
   | 'messaging'
   | 'model_picker'
@@ -124,6 +141,10 @@ export type DesktopFeatureArea =
   | 'terminal_pane'
   | 'voice_conversation'
   | 'voice_dictation'
+  | 'voice_read_aloud_on'
+  | 'voice_read_aloud_played'
+  | 'voice_wake_word_fired'
+  | 'voice_wake_word_on'
   | 'webhooks'
 
 /** First path segment of a full-page route (APP_ROUTES) → area. Chat paths carry session ids and map to nothing. */
@@ -258,6 +279,20 @@ export function slowFrameBucket(durationMs: number): SlowFrameBucket | null {
         : 'gte_5s'
 }
 
+/** The color mode in effect (themes/context.tsx `ThemeMode`) → its daily-unique state area. */
+export type AppearanceModeState = 'appearance_mode_auto' | 'appearance_mode_dark' | 'appearance_mode_light'
+
+export function appearanceModeState(mode: string): AppearanceModeState {
+  return mode === 'light' ? 'appearance_mode_light' : mode === 'dark' ? 'appearance_mode_dark' : 'appearance_mode_auto'
+}
+
+/** The interface mode this window shows (store/interface-mode.ts) → its daily-unique state area. */
+export type InterfaceModeState = 'interface_mode_advanced' | 'interface_mode_simple'
+
+export function interfaceModeState(mode: string): InterfaceModeState {
+  return mode === 'simple' ? 'interface_mode_simple' : 'interface_mode_advanced'
+}
+
 /** Long-animation-frame histogram buckets: the browser reports frames of 50 ms and up, so the first
  *  band sits below the 100 ms slow_frame threshold; the rest match slowFrameBucket. */
 export type LongFrameBucket = '50ms_to_100ms' | SlowFrameBucket
@@ -290,11 +325,16 @@ export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
  *  KEYBIND_ACTIONS id (lib/keybinds/actions.ts). */
 export const DESKTOP_BUTTON_ACTIONS = {
   composerAttach: 'composer.attach',
+  composerVoiceOptions: 'composer.voice_options',
   messageCopy: 'message.copy',
   messageRetry: 'message.retry',
   sidebarEnableSettings: 'sidebar.simplified.enable_settings',
   sidebarDisable: 'sidebar.simplified.disable',
-  viewPlans: 'view_plans'
+  viewPlans: 'view_plans',
+  voiceReadAloudOff: 'voice.read_aloud.off',
+  voiceReadAloudOn: 'voice.read_aloud.on',
+  voiceWakeWordOff: 'voice.wake_word.off',
+  voiceWakeWordOn: 'voice.wake_word.on'
 } as const
 
 export type DesktopActionVia = 'click' | 'menu' | 'palette' | 'shortcut' | 'state'
@@ -342,6 +382,8 @@ export type DesktopFeatureToggle =
   | 'tips'
   | 'tours'
   | 'vibe_hearts'
+  | 'read_aloud'
+  | 'wake_word'
 
 export type DesktopUndoTarget = 'closed_tab' | 'restored_draft'
 
@@ -1262,6 +1304,7 @@ export function noteInteraction(now = Date.now(), mode: DesktopMode = $workspace
   const gap = lastInteractionAt ? now - lastInteractionAt : 0
 
   lastInteractionAt = now
+  noteBoundConnection(now)
 
   void withState(current => {
     const entry = (current.today.modes[mode] ??= { activeMs: 0, messages: 0 })
@@ -1620,6 +1663,7 @@ export function flushDesktopMetrics(): void {
   }
 
   void flushPendingDays()
+  void flushConnectionDays(request, scope)
   void drainRendererCrashes()
 }
 
@@ -1651,11 +1695,22 @@ function forgetInMemory(): void {
   frameMetrics = null
 }
 
+// Connection counts ride the same consent permit as the frame collector.
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+
+/** The user worked in the bound scope today (only while its collection is on). */
+function noteBoundConnection(now?: number): void {
+  if (boundOwner !== null) {
+    void noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
+  }
+}
+
 function closeDesktopMetricsGate(decided: boolean): void {
   if (decided) {
     preConsent = null
   }
 
+  releaseConnectionScope('drop')
   $desktopMetricsGate.set('off')
   forgetInMemory()
   tellMain(false)
@@ -1677,6 +1732,8 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
 
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
+
+    void purgeConnectionMetrics(ownerScope)
 
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
@@ -1746,6 +1803,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
   $desktopMetricsGate.set(next)
 
   if (next !== 'on') {
+    releaseConnectionScope('drop')
     frameMetrics?.stop()
     frameMetrics = null
   }
@@ -1758,6 +1816,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
+    void activateConnectionScope(scope)
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1798,6 +1857,7 @@ $apiRequestScope.listen((next, previous) => {
 
   // Publication revokes this owner's authority immediately; keep its counters under its own key.
   void persistBufferedMetrics(true)
+  releaseConnectionScope('hold')
   boundOwner = null
   request = null
   preConsent = null
@@ -1820,6 +1880,7 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
   }
 }
@@ -1841,6 +1902,7 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
       $desktopMetricsGate.set(null)
     }
 
+    void renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
     await DesktopFrameMetrics.migrate(oldKey, newKey)
   }
 }
@@ -1857,6 +1919,10 @@ export function tickDesktopMetrics(): void {
 
   void persistBufferedMetrics(false)
   void flushPendingDays()
+
+  if (desktopMetricsEnabled() && request && frameMetrics?.isCurrent()) {
+    void flushConnectionDays(request, scope)
+  }
 }
 /** Test-only: write buffered counters locally without draining the outbox. */
 export function persistDesktopMetricsForTests(): void {

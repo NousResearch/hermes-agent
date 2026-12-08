@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { composerPlainText, insertComposerLineBreak, RICH_INPUT_SLOT, serializeTextBefore } from './rich-editor'

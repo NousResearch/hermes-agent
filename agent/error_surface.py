@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -250,6 +251,53 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         return None
 
 
+def _auth_error_in_chain(exc: BaseException) -> Optional[Any]:
+    """Return the first ``AuthError`` in ``exc``'s cause/context chain, or None."""
+    try:
+        from hermes_cli.auth_constants import AuthError
+    except ImportError:  # pragma: no cover — advisory only
+        return None
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, AuthError):
+            return cur
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) -> dict:
+    from hermes_cli.auth import is_rate_limited_auth_error
+
+    auth_code = str(getattr(auth_err, "code", "") or "").strip()
+    if auth_code == "invalid_provider":
+        surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
+        surface["message"] = message
+        return surface
+    err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
+    fallback_provider = (provider or "").strip().lower()
+    resolved = "" if auth_code == "no_provider_configured" else (
+        err_provider if err_provider not in ("", "auto") else fallback_provider
+    )
+    if resolved == "auto":
+        resolved = ""
+    if is_rate_limited_auth_error(auth_err):
+        surface = _surface(LAYER_PROVIDER, "rate_limit", True, resolved, model)
+        retry_after = getattr(auth_err, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and retry_after > 0:
+            surface["resets_at"] = time.time() + float(retry_after)
+        return surface
+    if auth_code == "temporarily_unavailable" or (
+        getattr(auth_err, "retryable", None) is True and not getattr(auth_err, "relogin_required", False)
+    ):
+        # Transient Portal outages / edge challenges on token refresh must stay retryable rather than
+        # inheriting non-retryable WAF codes like ``upstream_blocked`` (which hides Retry in Desktop).
+        code = "overloaded" if auth_code in ("", "temporarily_unavailable", "upstream_blocked") else auth_code
+        return _surface(LAYER_PROVIDER, code, True, resolved, model)
+    return _surface(LAYER_AUTH, "auth_permanent", False, resolved, model)
+
+
 def build_error_surface_from_exception(
     exc: BaseException, provider: str = "", model: str = "", api_key: Any = None,
 ) -> Optional[dict]:
@@ -262,6 +310,8 @@ def build_error_surface_from_exception(
         message = str(exc) or type(exc).__name__
         if _disk_full(exc):
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
+        if (auth_err := _auth_error_in_chain(exc)) is not None:
+            return _auth_error_surface(auth_err, message, provider, model)
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

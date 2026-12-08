@@ -14,6 +14,7 @@ import {
   type ComponentProps,
   type CSSProperties,
   Fragment,
+  memo,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -634,7 +635,7 @@ function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useW
   ) : null
 }
 
-export function TreeGroup({
+export const TreeGroup = memo(function TreeGroup({
   node,
   parentAxis,
   railSide = 'left',
@@ -1276,7 +1277,7 @@ export function TreeGroup({
       <ZoneDropOverlay node={node} />
     </div>
   )
-}
+})
 
 // ---------------------------------------------------------------------------
 // Tab-strip insertion caret

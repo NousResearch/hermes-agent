@@ -9,6 +9,7 @@
 import { useStore } from '@nanostores/react'
 import {
   type CSSProperties,
+  memo,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -138,7 +139,7 @@ function useSubtreeOverrides(paneIds: readonly string[]): TrackContext['override
   return useSyncExternalStore(cb => $paneStates.listen(cb), snapshot, snapshot)
 }
 
-export function TreeSplit({
+export const TreeSplit = memo(function TreeSplit({
   node,
   root,
   rootRow,
@@ -1005,7 +1006,7 @@ export function TreeSplit({
       })}
     </div>
   )
-}
+})
 
 /** The leading side's share of the split, in percent: the separator's value. Measured from the live
  *  wrappers and kept current by a ResizeObserver, so it follows drags, keys and window resizes. */

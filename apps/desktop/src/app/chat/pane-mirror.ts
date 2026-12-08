@@ -96,7 +96,18 @@ function sameDock(a: DockHint, b: DockHint) {
 export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
   const registered = new Map<
     string,
-    { collapsible?: boolean; dispose: () => void; dock: DockHint; title: string; width?: string }
+    {
+      collapsible?: boolean
+      dispose: () => void
+      dock: DockHint
+      /** The component identity handed to the registry. Kept across
+       *  chrome-only re-registers: `ContribRender` mounts it with
+       *  `createElement(render)`, so a new arrow is a new component TYPE and
+       *  remounts the whole pane body (webview reload, lost scroll/focus). */
+      render: () => ReactNode
+      title: string
+      width?: string
+    }
   >()
   // Retained tiles, oldest first (Set order = the order they were parked).
   const parked = new Set<string>()
@@ -166,6 +177,11 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
         continue
       }
 
+      // `cfg` is fixed for the life of this mirror, so the first wrapper is
+      // stable; reusing it across title/width/dock refreshes keeps the pane
+      // body mounted instead of remounting it under a new component type.
+      const render = current?.render ?? (() => cfg.render(key))
+
       const disposeRegistration = registry.register({
         id: paneId(key),
         area: 'panes',
@@ -184,10 +200,10 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
           placement: 'main',
           tabMenuPrefix: cfg.tabMenuPrefix?.(key)
         },
-        render: () => cfg.render(key)
+        render
       })
 
-      registered.set(key, { collapsible, dispose: disposeRegistration, dock, title, width })
+      registered.set(key, { collapsible, dispose: disposeRegistration, dock, render, title, width })
 
       if (!current) {
         registerPaneCloser(paneId(key), () => cfg.close(key))

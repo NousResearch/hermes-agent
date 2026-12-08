@@ -79,6 +79,7 @@ interface PortalAgentGroupsProps {
   allSessions: SessionInfo[]
   expanded: Record<string, boolean>
   filtering?: boolean
+  hideMessaging?: boolean
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
@@ -491,7 +492,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const chatCountOf = (agent: SimplifiedAgent) => {
     // While a search or filter narrows the list, the card states what matched — never the backend's
     // total for the profile, which would promise chats the list is not showing.
-    if (query || props.filtering) {
+    if (query || props.filtering || props.hideMessaging) {
       return { more: false, value: storedChatsOf(agent).length }
     }
 

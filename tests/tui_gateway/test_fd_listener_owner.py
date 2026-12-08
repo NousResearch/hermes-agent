@@ -128,6 +128,22 @@ def test_a_tripped_take_finishes_under_its_original_owner(mic, tmp_path):
     assert mic.listens[1]["home"] == b.home and not b.interrupted.is_set()
 
 
+def test_next_turn_in_same_session_gets_mic_after_inflight_take(mic, tmp_path):
+    turn = _session(tmp_path, "sid-a", "a")
+    key = server.stream_segments.SESSION_KEY
+    turn.record[key] = server.stream_segments.TurnSegments()
+    mic.transcribe_gate = threading.Event()
+    _arm_as(turn)
+    wait_until(mic.started.is_set)
+    mic.trip.set()
+    wait_until(turn.interrupted.is_set)
+    turn.record[key] = server.stream_segments.TurnSegments()  # next prompt on the same session
+    _arm_as(turn)
+    mic.transcribe_gate.set()
+    wait_until(lambda: len(mic.listens) == 2 or not server._fd_listener_active)
+    assert len(mic.listens) == 2
+
+
 def test_the_same_owner_rearming_keeps_one_listener(mic, tmp_path):
     a = _session(tmp_path, "sid-a", "a")
     _arm_as(a)

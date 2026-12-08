@@ -114,6 +114,24 @@ function clusterRows(cluster: PortalBranchCluster): SessionInfo[] {
   return cluster.branches.length ? [cluster.parent, ...cluster.branches] : [cluster.parent]
 }
 
+function isProvisionalCluster(cluster: PortalBranchCluster): boolean {
+  return Boolean(cluster.parent.provisional)
+}
+
+function storedClusterIndices(clusters: readonly PortalBranchCluster[]): Map<string, number> {
+  const indexOf = new Map<string, number>()
+  let storedIndex = 0
+
+  for (const cluster of clusters) {
+    if (!isProvisionalCluster(cluster)) {
+      indexOf.set(sessionRowKey(cluster.parent), storedIndex)
+      storedIndex += 1
+    }
+  }
+
+  return indexOf
+}
+
 function resolveSessionFold(
   ordered: PortalBranchCluster[],
   cap: SessionListCap | undefined,
@@ -134,11 +152,13 @@ function resolveSessionFold(
   const extra = cap.extra ?? 0
   const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep: softKeepCluster
+    softKeep: softKeepCluster,
+    uncounted: isProvisionalCluster
   })
   const baseFolded = capAgentChats(ordered, cap.limit, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep: softKeepCluster
+    softKeep: softKeepCluster,
+    uncounted: isProvisionalCluster
   })
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
@@ -942,11 +962,11 @@ export function SimplifiedSessionList({
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
   const opened = orderedClusters
-    .filter(cluster => clusterRows(cluster).some(isRowSelected))
+    .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
     .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
-    const indexOf = new Map(orderedClusters.map((cluster, index) => [sessionRowKey(cluster.parent), index]))
+    const indexOf = storedClusterIndices(orderedClusters)
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
     const held = visited.held.filter(key => opened.includes(key))

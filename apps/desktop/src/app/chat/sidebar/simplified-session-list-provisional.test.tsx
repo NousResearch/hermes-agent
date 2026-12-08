@@ -148,6 +148,93 @@ describe('the provisional new-chat row', () => {
     expect(screen.getByText('Untitled chat')).toBeTruthy()
   })
 
+  it('does not let provisional draft rows spend stored-chat cap slots or fold the third chat behind Show more', () => {
+    const draft = makeSessionInfo({
+      id: NEW_SESSION_DRAFT_ID,
+      profile: 'default',
+      provisional: true,
+      title: 'Untitled chat'
+    })
+    const secondDraft = makeSessionInfo({
+      id: 'draft-tab-2',
+      profile: 'default',
+      provisional: true,
+      title: 'Untitled chat'
+    })
+    const stored = [0, 1, 2].map(index =>
+      makeSessionInfo({
+        connection_id: 'local',
+        id: `stored-${index}`,
+        last_active: 100 - index,
+        profile: 'default',
+        title: `Stored chat ${index}`
+      })
+    )
+
+    mount([draft, secondDraft, ...stored], vi.fn(), { cap: { limit: 3, onToggle: noop, showAll: false } })
+
+    expect(screen.getAllByText('Untitled chat')).toHaveLength(2)
+    expect(screen.getByText('Stored chat 0')).toBeTruthy()
+    expect(screen.getByText('Stored chat 1')).toBeTruthy()
+    expect(screen.getByText('Stored chat 2')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
+  })
+
+  it('keeps folded visited-chat tracking aligned to stored chat indices when a provisional row leads the list', () => {
+    const draft = makeSessionInfo({
+      id: NEW_SESSION_DRAFT_ID,
+      profile: 'default',
+      provisional: true,
+      title: 'Untitled chat'
+    })
+    const stored = [0, 1, 2, 3, 4].map(index =>
+      makeSessionInfo({
+        connection_id: 'local',
+        id: `stored-${index}`,
+        last_active: 100 - index,
+        profile: 'default',
+        title: `Stored chat ${index}`
+      })
+    )
+    const cap: SessionListCap = { limit: 3, onToggle: noop, showAll: false }
+    const view = mount([draft, ...stored], vi.fn(), { activeSessionId: 'stored-3', cap })
+
+    // Open stored-4 (past fold), then stored-2 (inside the 3-chat cap), then return to stored-0.
+    // stored-2 sits inside the 3-chat cap and must not take one of the 2 folded-visited slots
+    // that keep stored-3 and stored-4 in reach.
+    const renderWith = (activeSessionId: null | string) => (
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <SimplifiedSessionList
+              activeSessionId={activeSessionId}
+              ambiguousIds={new Set()}
+              cap={cap}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={noop}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[draft, ...stored]}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    view.rerender(renderWith('stored-4'))
+    view.rerender(renderWith('stored-2'))
+    view.rerender(renderWith('stored-0'))
+
+    expect(screen.getByText('Untitled chat')).toBeTruthy()
+    expect(screen.getByText('Stored chat 0')).toBeTruthy()
+    expect(screen.getByText('Stored chat 1')).toBeTruthy()
+    expect(screen.getByText('Stored chat 2')).toBeTruthy()
+    expect(screen.getByText('Stored chat 3')).toBeTruthy()
+    expect(screen.getByText('Stored chat 4')).toBeTruthy()
+  })
+
   it('never lets a draft enter the persisted arrange order', () => {
     const first = makeSessionInfo({ id: 'real-1', last_active: 2, profile: 'research', title: 'First', started_at: 1 })
     const second = makeSessionInfo({ id: 'real-2', last_active: 1, profile: 'research', title: 'Second', started_at: 1 })

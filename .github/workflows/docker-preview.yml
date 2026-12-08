@@ -46,6 +46,11 @@ jobs:
           # The next step runs the PR's own scripts; leave no token behind for them.
           persist-credentials: false
 
+      # The same pinned Python as docker.yml's scripts, not the runner image's python3.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+
       # Names the tag after the PR head (not the merge commit) and its base release, and
       # the version the image's install stamp carries. The tag only names the artifacts.
       - name: Plan the preview tag and stamp version

@@ -170,26 +170,60 @@ def check_out(step, remote, workspace):
     git(workspace, "checkout", "--quiet", "--detach", "origin/pr")
 
 
+def pinned_setup_python():
+    """``docker.yml``'s setup-python step: the pin every job that runs repository Python copies."""
+    docker = YAML(typ="safe").load((ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8"))
+    return next(step for step in docker["jobs"]["build"]["steps"]
+                if str(step.get("uses", "")).startswith("actions/setup-python@"))
+
+
+def runner_bin(tmp_path):
+    """A runner's ``PATH`` before setup-python: its ``python3`` is the image's, whose version is
+    not pinned, so it refuses to run here."""
+    bin_dir = tmp_path / "runner-bin"
+    bin_dir.mkdir()
+    unpinned = bin_dir / "python3"
+    unpinned.write_text("#!/bin/sh\necho \"unpinned runner python3: no setup-python step ran\" >&2\nexit 97\n",
+                        encoding="utf-8")
+    unpinned.chmod(0o755)
+    return bin_dir
+
+
+def set_up_python(step, tmp_path):
+    """The directory setup-python puts first on ``PATH``, or None when ``step`` is not
+    ``docker.yml``'s exact pin (same action SHA, same version)."""
+    pin = pinned_setup_python()
+    if step.get("uses") != pin["uses"] or step.get("with") != pin.get("with"):
+        return None
+    pinned = tmp_path / "setup-python-bin"
+    pinned.mkdir(exist_ok=True)
+    if not (pinned / "python3").exists():
+        (pinned / "python3").symlink_to(sys.executable)
+    return pinned
+
+
 def run_steps(job, ctx, remote, tmp_path):
     """Run the job's checkout and ``run:`` steps, as a runner would, and return the ``steps`` context.
 
-    ``python3`` is this interpreter, and the scripts come from this checkout (``PYTHONPATH``)
-    while the git history is the fixture's.
+    ``python3`` is this interpreter once a step sets up ``docker.yml``'s pinned Python, and the
+    runner's unpinned one (which refuses) before that. The scripts come from this checkout
+    (``PYTHONPATH``) while the git history is the fixture's.
     """
     workspace = tmp_path / "workspace"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python3").symlink_to(sys.executable)
+    path = [str(runner_bin(tmp_path)), os.environ["PATH"]]
     steps = {}
     for index, step in enumerate(job["steps"]):
         if is_checkout(step):
             check_out(step, remote, workspace)
+        pinned = set_up_python(step, tmp_path)
+        if pinned is not None:
+            path.insert(0, str(pinned))
         if "run" not in step:
             continue
         output = tmp_path / f"output-{index}"
         output.touch()
         scope = {**ctx, "steps": steps}
-        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(ROOT),
+        env = {**os.environ, "PATH": os.pathsep.join(path), "PYTHONPATH": str(ROOT),
                "GITHUB_OUTPUT": str(output),
                **{name: gha.to_string(gha.render(value, scope)) for name, value in (step.get("env") or {}).items()}}
         ran = subprocess.run([shutil.which("bash"), "-e", "-c", gha.render(step["run"], scope)], cwd=workspace,

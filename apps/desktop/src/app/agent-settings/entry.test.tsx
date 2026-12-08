@@ -360,6 +360,29 @@ it('leaves without asking once the draft is typed back to the saved instructions
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+it.each([
+  ['a native window lets Reload and close through', 'native', false],
+  ['a browser tab keeps its leave prompt', 'browser', true]
+])('with a dirty draft, %s', async (_label, host, prompts) => {
+  if (host === 'browser') {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  }
+
+  try {
+    mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+      target: { value: 'Unsaved before unload' }
+    })
+
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    // Electron shows nothing for a refused unload: it would silently swallow Reload and close.
+    expect(unload.defaultPrevented).toBe(prompts)
+  } finally {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  }
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

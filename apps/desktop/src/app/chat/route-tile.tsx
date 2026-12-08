@@ -14,7 +14,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { LinkPaneContext } from '@/lib/external-link'
-import { $routeTiles, closeRouteTile, type RouteTile } from '@/store/route-tiles'
+import { $routeTiles, closeRouteTile, ROUTE_TILE_PREFIX, type RouteTile } from '@/store/route-tiles'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
 import { connectionsCopy } from '../capabilities/connectors/redesign/connections-copy'
@@ -177,7 +177,7 @@ export const watchRouteTiles = paneMirror<RouteTile>({
   // contribution's title once it lands, not keep the humanized-path fallback.
   also: [$routesVersion],
   key: t => t.path,
-  prefix: 'route-tile',
+  prefix: ROUTE_TILE_PREFIX,
   dir: t => t.dir,
   minWidth: '22rem',
   title: routeTitle,

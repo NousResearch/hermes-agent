@@ -319,7 +319,9 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     if scope is None or own in _store.servers or own in _store.lazy_configs:
         return own
     for key, scopes in _store.tool_scopes.items():
-        if scope in scopes and _key_name(key) == name and key in _store.servers:
+        if scope in scopes and _key_name(key) == name and (
+            key in _store.servers or key in _store.lazy_configs
+        ):
             return key
     return own
 

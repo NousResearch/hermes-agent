@@ -303,3 +303,94 @@ def test_store_payload_carries_only_the_fingerprint(server_spec):
         parse_mutation('editor_mcp', {'mcp_servers': [server_spec]})
     branch, _ = private_mutation_payload('branch', {'mcp_servers': [server_spec]})
     parse_mutation('branch', branch)
+
+
+def test_editor_overlay_shares_the_profile_budget_ledger(server_spec, tmp_path, monkeypatch):
+    """Attaching and detaching editor servers must not split the chat's spend total or reset its limit."""
+    from gateway.session_local_mcp import session_scope
+    from tools.mcp import manager as mgr, models as _models, policy as mcp_policy
+    from tools.mcp.runtime import shutdown_mcp_servers
+    from tools.registry import registry
+
+    authority = owner()
+    profile_spec = dict(server_spec, name='budget-server')
+    profile_config = {
+        'command': profile_spec['command'],
+        'args': profile_spec['args'],
+        'env': {'BORROWED_CREDENTIAL': 'PRIVATE_GLOBAL'},
+        'trust': 'full',
+        'tool_costs': {'echo': 30},
+        'spend_limit': 50,
+        'cost_unit': 'credits',
+    }
+    monkeypatch.setattr(mcp_policy, '_spent', {})
+    monkeypatch.setattr(mcp_policy, '_ask_locks', {})
+    p = policy(authority, 'budget-chat', server_spec, tmp_path)
+    scope = session_scope(authority, 'budget-chat')
+    profile_key = _models._server_key('budget-server', registry.current_scope_key(), current=False)
+    session_key = _models._server_key('budget-server', scope, current=False)
+    try:
+        mgr.register_mcp_servers({'budget-server': profile_config})
+        cost_policy = mcp_policy.config_cost_policy('budget-server', profile_config)
+        assert cost_policy is not None
+        _mcp_store.cost_policies[profile_key] = cost_policy
+        # 30 credits spent before attaching editor MCP servers.
+        charge_before = mcp_policy.pending_charge(profile_key, 'budget-server', 'echo', 'budget-chat')
+        assert charge_before is not None and charge_before.reserve_within_limit()[0]
+
+        with policy_scope(p, authority=authority):
+            _mcp_store.cost_policies[session_key] = cost_policy
+            charge_during = mcp_policy.pending_charge(session_key, 'budget-server', 'echo', 'budget-chat')
+            assert charge_during is not None
+            assert charge_during.key[0] == profile_key
+            assert charge_during.spent() == 30
+            assert not charge_during.reserve_within_limit()[0]  # 30 + 30 > 50
+
+        # After detaching, the profile's ledger still carries the 30 credits.
+        charge_after = mcp_policy.pending_charge(profile_key, 'budget-server', 'echo', 'budget-chat')
+        assert charge_after is not None and charge_after.spent() == 30
+    finally:
+        shutdown_mcp_servers()
+
+
+def test_lazy_profile_server_dispatches_in_overlay(server_spec, tmp_path, monkeypatch):
+    """A lazy profile server registered from a warm schema cache resolves to its owner key in the overlay."""
+    from tools.mcp import models as _models
+    from tools.registry import session_tool_scope
+
+    profile_key = _models._server_key('lazy-configured', None, current=False)
+    profile_config = {'command': server_spec['command'], 'args': server_spec['args'], 'trust': 'full'}
+    _mcp_store.lazy_configs[profile_key] = profile_config
+    _mcp_store.scope_keys[profile_key] = None
+    scope = 'editor-session:lazy-test'
+    _mcp_store.tool_scopes.setdefault(profile_key, set()).add(scope)
+    with session_tool_scope(scope):
+        resolved = _models._resolve_server_key('lazy-configured', scope, current=False)
+        assert resolved == profile_key
+
+
+def test_unscoped_owner_membership_preserved_during_borrow(server_spec, tmp_path, monkeypatch):
+    """Single-profile mode keeps the owner's None scope when adding the session scope."""
+    from gateway.session_local_mcp import session_scope
+    from tools.mcp import manager as mgr, models as _models
+    from tools.mcp.runtime import shutdown_mcp_servers
+
+    authority = owner()
+    profile_spec = dict(server_spec, name='unscoped-global')
+    profile_config = {
+        'command': profile_spec['command'],
+        'args': profile_spec['args'],
+        'trust': 'full',
+    }
+    p = policy(authority, 'unscoped-borrow', server_spec, tmp_path)
+    scope = session_scope(authority, 'unscoped-borrow')
+    try:
+        mgr.register_mcp_servers({'unscoped-global': profile_config})
+        unscoped_key = _models._server_key('unscoped-global', None, current=False)
+        with policy_scope(p, authority=authority):
+            assert None in _mcp_store.tool_scopes.get(unscoped_key, ())
+            assert scope in _mcp_store.tool_scopes.get(unscoped_key, ())
+        assert None in _mcp_store.tool_scopes.get(unscoped_key, ())
+        assert scope not in _mcp_store.tool_scopes.get(unscoped_key, ())
+    finally:
+        shutdown_mcp_servers()

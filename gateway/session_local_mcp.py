@@ -215,6 +215,11 @@ def _adopt_profile_connections(scope, held):
                 admitted = store.adopted_identities.get(key, {}).get(profile)
                 if admitted is not None:
                     store.adopted_identities.setdefault(key, {})[scope] = admitted
+            if _key_scope(key) is None and None not in store.tool_scopes.get(key, ()):
+                # Single-profile mode registers tools globally under None without recording it
+                # in tool_scopes. Preserve that owner membership so _deregister_mcp_tool_all_scopes
+                # still falls back to None when the server shuts down or lists tools_changed mid-borrow.
+                store.tool_scopes.setdefault(key, set()).add(None)
             store.tool_scopes.setdefault(key, set()).add(scope)
             held.adopted.add(key)
 

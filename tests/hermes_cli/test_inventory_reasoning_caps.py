@@ -156,3 +156,29 @@ def test_catalog_failure_never_breaks_the_picker(monkeypatch):
     caps = rows[0]["capabilities"]["deepseek/deepseek-v4-pro"]
     assert "supported_efforts" not in caps
     assert caps["reasoning"] is True
+
+
+def test_declared_model_levels_reach_the_picker_from_the_clamp_resolver(monkeypatch):
+    """A model's own ``reasoning_efforts`` declaration (#164122) is what the menus offer: the
+    payload carries exactly the levels the entry clamp accepts, and nothing for undeclared models."""
+    import os
+    from pathlib import Path
+
+    from agent.reasoning_effort import route_supported_efforts
+
+    monkeypatch.setattr(models_mod, "model_supports_fast_mode", lambda model: False)
+    base_url = "http://127.0.0.1:8080/v1"
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+        "providers:\n  qwen-local:\n"
+        f"    base_url: {base_url}\n"
+        "    models:\n"
+        "      Qwen4-35B-A3B:\n        reasoning_efforts: [low, high, xhigh]\n"
+        "      Other-Model:\n        context_length: 32768\n"
+    )
+    rows = [{"slug": "qwen-local", "api_url": base_url, "models": ["Qwen4-35B-A3B", "Other-Model"]}]
+    inv._apply_capabilities(rows)
+
+    caps = rows[0]["capabilities"]
+    assert caps["Qwen4-35B-A3B"]["reasoning_efforts"] == list(
+        route_supported_efforts("qwen-local", "Qwen4-35B-A3B", None, base_url)) == ["none", "low", "high", "xhigh"]
+    assert "reasoning_efforts" not in caps["Other-Model"]

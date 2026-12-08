@@ -127,9 +127,12 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
   if (readOnly) {return chips || null}
 
   return <>
-    {uploads && <><input hidden onChange={e => { const file = e.target.files?.[0]
+    {uploads && <><input hidden multiple onChange={e => {
+      // Snapshot before clearing the input: resetting `value` empties the live
+      // FileList that the async upload still reads.
+      const files = Array.from(e.target.files || [])
 
-      if (file) {void upload([file])}
+      if (files.length) {void upload(files)}
       e.currentTarget.value = '' }} ref={input} type="file" />
     <Tip label={labels.attachFiles}>
       <Button aria-label={labels.attachFiles} className={cn(GHOST_ICON_BTN, ROOM_COMPOSER_AREAS.button)} disabled={disabled || busy} onClick={() => input.current?.click()} size="icon" type="button" variant="ghost">

@@ -86,6 +86,12 @@ const SETTINGS_AREAS: Record<string, DesktopFeatureArea> = {
 
 export type DesktopFeatureArea =
   | 'agents'
+  | 'appearance_art_custom'
+  | 'appearance_art_default'
+  | 'appearance_art_none'
+  | 'appearance_mode_auto'
+  | 'appearance_mode_dark'
+  | 'appearance_mode_light'
   | 'artifacts'
   | 'bot_mode'
   | 'browser_pane'
@@ -97,6 +103,8 @@ export type DesktopFeatureArea =
   | 'extension_page'
   | 'file_pane'
   | 'find_in_page'
+  | 'interface_mode_advanced'
+  | 'interface_mode_simple'
   | 'kanban'
   | 'messaging'
   | 'model_picker'
@@ -269,6 +277,20 @@ export function slowFrameBucket(durationMs: number): SlowFrameBucket | null {
       : durationMs < 5000
         ? '1s_to_5s'
         : 'gte_5s'
+}
+
+/** The color mode in effect (themes/context.tsx `ThemeMode`) → its daily-unique state area. */
+export type AppearanceModeState = 'appearance_mode_auto' | 'appearance_mode_dark' | 'appearance_mode_light'
+
+export function appearanceModeState(mode: string): AppearanceModeState {
+  return mode === 'light' ? 'appearance_mode_light' : mode === 'dark' ? 'appearance_mode_dark' : 'appearance_mode_auto'
+}
+
+/** The interface mode this window shows (store/interface-mode.ts) → its daily-unique state area. */
+export type InterfaceModeState = 'interface_mode_advanced' | 'interface_mode_simple'
+
+export function interfaceModeState(mode: string): InterfaceModeState {
+  return mode === 'simple' ? 'interface_mode_simple' : 'interface_mode_advanced'
 }
 
 /** Long-animation-frame histogram buckets: the browser reports frames of 50 ms and up, so the first

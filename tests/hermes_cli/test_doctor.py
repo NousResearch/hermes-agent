@@ -1750,8 +1750,8 @@ _INLINE_KEY_CONFIG = (
         (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
         ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
         ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
-        ('{"model": {"provider": "gemini"}}', "GEMINI_API_KEY=AIza-real\n", False, True),
-        ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "xai"}}', "XAI_API_KEY=xai-real\n", False, True),
+        ('{"model": {"provider": "xai"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
         ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
         ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
         ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
@@ -1783,7 +1783,7 @@ def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
              "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
         configured = True
     monkeypatch.setenv("HERMES_HOME", str(home))
-    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
         if line and not line.startswith("#"):

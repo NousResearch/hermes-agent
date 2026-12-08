@@ -176,25 +176,33 @@ def test_every_lane_controlled_job_runs_exactly_when_the_lane_table_says(lanes, 
 
 def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publication():
     """canary-release.yml runs this same workflow: nothing to keep in sync. With the canary's lanes
-    (every lane but the signed-package upgrade arms) the canary runs exactly the jobs a stable
-    release with every lane runs, except those arms and the other policy's publication job."""
+    (every lane except the signed-package upgrade arms and opt-in Termux) the canary runs the same
+    jobs a stable release with those lanes runs, except the other policy's publication job."""
     jobs = workflow("stable-release.yml")["jobs"]
     # The canary app cannot upgrade a stable install; install-e2e tests old stable -> this commit.
-    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade"}
+    # Termux stays opt-in via --with termux, matching DEFAULT.
+    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux"}
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert set(canary) <= set(jobs)
     upgrade = {job for job, needs in lane_set.JOB_LANES.items() if "upgrade" in needs}
     assert upgrade == {"transitions-darwin-arm64", "transitions-win32",
                        "macos-packaged-arm64", "windows-packaged"}
+    termux_jobs = {"candidates-termux", "termux-checks"}
     stable_all = lane_set.jobs_to_run(lane_set.NAMES, "stable")
     policy_diff = {job for job, policies in lane_set.POLICY_JOBS.items()
                    if ("canary" in policies) != ("stable" in policies)}
-    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade
-    # Every other build and test job runs: Termux and diagnostic Linux included, which a default claim
-    # leaves out, and install-e2e, which updates released stable tags to the canary commit.
-    assert {job for job, runs in canary.items() if not runs} == {"publish-bundles", "publish-commit"} | upgrade
-    for opted_out in ("candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64"):
-        assert canary[opted_out] and not lane_set.jobs_to_run(lane_set.DEFAULT)[opted_out], opted_out
+    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade | termux_jobs
+    # Diagnostic Linux runs on canaries even though a default stable claim leaves it out, while
+    # Termux remains opt-in via --with termux.
+    assert {job for job, runs in canary.items() if not runs} == (
+        {"publish-bundles", "publish-commit"} | upgrade | termux_jobs
+    )
+    for linux_job in ("candidates-linux-x64", "candidates-linux-arm64"):
+        assert canary[linux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[linux_job], linux_job
+    canary_with_termux = lane_set.jobs_to_run(lane_set.select(policy="canary", with_=["termux"]), "canary")
+    for termux_job in termux_jobs:
+        assert not canary[termux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[termux_job], termux_job
+        assert canary_with_termux[termux_job], termux_job
     with pytest.raises(ValueError, match="policy"):
         lane_set.jobs_to_run(lane_set.CANARY, "preview")
     # The run is titled by policy; stable keeps the title the sequencer matches runs by.

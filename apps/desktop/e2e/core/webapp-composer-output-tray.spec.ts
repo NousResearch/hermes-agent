@@ -20,7 +20,8 @@ function readAdd(page: Page) {
   return page.evaluate(selector => {
     const button = window.document.querySelector<HTMLElement>(selector)!
     const glyph = button.querySelector<SVGElement | HTMLElement>('svg, i')!
-    const clip = button.closest<HTMLElement>('[data-slot="composer-fade"]')!.getBoundingClientRect()
+    const fade = button.closest<HTMLElement>('[data-slot="composer-fade"]')!
+    const clip = fade.getBoundingClientRect()
     const box = button.getBoundingClientRect()
     const style = getComputedStyle(button)
     const reach = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
@@ -28,6 +29,9 @@ function readAdd(page: Page) {
     return {
       // Relative to the card, so a page that is still settling cannot read as the `+` moving.
       box: [box.left - clip.left, box.top - clip.top, box.width, box.height].map(Math.round),
+      fadeOverflowStyle: getComputedStyle(fade).overflowY,
+      fadeOverflowY: Math.max(0, fade.scrollHeight - fade.clientHeight),
+      fadeScrollTop: fade.scrollTop,
       ringInsideClip:
         box.left - reach >= clip.left - 0.5 &&
         box.top - reach >= clip.top - 0.5 &&
@@ -118,11 +122,14 @@ for (const { floating, name, poppedOut } of MODES) {
       // it with a focus ring the card's clip does not cut down to one edge.
       const add = page.locator(ADD)
       const rest = await readAdd(page)
+      expect(rest.fadeOverflowStyle, 'composer-fade clips without becoming a scroll container').toBe('clip')
+      expect(rest.fadeOverflowY, 'composer-fade carries no hidden vertical overflow').toBe(0)
       await add.click()
       await expect(page.getByRole('menu')).toBeVisible()
       const open = await readAdd(page)
       expect(open.transform, 'the plus does not rotate while its menu is open').toBe('none')
       expect(open.box, 'the plus does not move while its menu is open').toEqual(rest.box)
+      expect(open.fadeScrollTop, 'opening the + menu does not scroll composer-fade').toBe(0)
       await page.keyboard.press('Escape')
       await expect(page.getByRole('menu')).toHaveCount(0)
       await expect(add).toBeFocused()
@@ -131,6 +138,9 @@ for (const { floating, name, poppedOut } of MODES) {
       await expect
         .poll(async () => (await readAdd(page)).ringInsideClip, { message: 'the whole focus ring is visible' })
         .toBe(true)
+      const closed = await readAdd(page)
+      expect(closed.box, 'the plus does not move after closing its menu').toEqual(rest.box)
+      expect(closed.fadeScrollTop, 'closing the + menu does not scroll composer-fade').toBe(0)
 
       // Output-only: the agent's files sit in a tray that shares the card's edges and its one divider.
       await send(page, 'U1-write make two pages')

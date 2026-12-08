@@ -277,6 +277,15 @@ describe('ConnectionsView directory', () => {
     expect(within(sectionFor('Reference')).getByRole('button', { name: 'Add' })).toBeTruthy()
   })
 
+  it('says a category whose apps all sit in Connected or Suggested is listed above', () => {
+    renderDirectory({ cards: [SLACK, NOTION] })
+
+    const work = sectionFor('Work & productivity')
+
+    expect(within(work).getByText('Already listed above')).toBeTruthy()
+    expect(within(work).getByRole('button', { name: 'See all 2' })).toBeTruthy()
+  })
+
   it('opens a category See-All page and returns to the directory', async () => {
     const onSubviewChange = vi.fn()
     renderDirectory({ onSubviewChange })

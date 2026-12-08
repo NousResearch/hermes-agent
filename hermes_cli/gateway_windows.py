@@ -907,6 +907,13 @@ def _stdin_console_mode_ok() -> bool | None:
     return bool(kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())))
 
 
+def _console_can_answer() -> bool:
+    """Someone at a console can answer a prompt or a UAC offer; never a captured or closed stdio."""
+    from hermes_cli.setup import is_interactive_stdin, is_noninteractive
+    return not is_noninteractive() and _stdout_isatty() and _stdin_is_interactive(
+        isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok())
+
+
 def _install_choice_from_env(name: str) -> bool | None:
     raw = os.environ.get(name)
     if raw is None:
@@ -1001,14 +1008,13 @@ def _offer_elevated_install(headline: str, force: bool, start_now: bool, start_o
     return False
 
 
-def install(
-    force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
-    elevated_handoff: bool = False,
-) -> None:
+def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
+            elevated_handoff: bool = False, offer_elevation: bool = True) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
     _assert_windows()
     start_now, start_on_login = _prompt_install_choices(start_now, start_on_login)
+    offer_elevation = offer_elevation and _console_can_answer()  # else non-admin: Startup, no UAC
 
     if not start_on_login:
         print("ℹ Skipped Windows login auto-start install.")
@@ -1042,7 +1048,7 @@ def install(
     # On locked-down accounts schtasks can sit for the full timeout before returning Access Denied.
     # All intent questions were asked above, so ask for UAC before touching schtasks.
     if not _is_running_as_admin() and not elevated_handoff:
-        if _offer_elevated_install(
+        if offer_elevation and _offer_elevated_install(
             "↻ Scheduled Task install may need administrator approval on this Windows account.",
             force, start_now, start_on_login,
         ):
@@ -1070,7 +1076,7 @@ def install(
         return
 
     # Prefer a real Scheduled Task over the Startup fallback when elevation is the only blocker.
-    if _is_access_denied(detail) and not _is_running_as_admin() and _offer_elevated_install(
+    if _is_access_denied(detail) and not _is_running_as_admin() and offer_elevation and _offer_elevated_install(
         f"↻ Scheduled Task install needs administrator approval ({detail.splitlines()[0]})",
         force, start_now, start_on_login,
     ):
@@ -1403,12 +1409,10 @@ def _print_next_steps() -> None:
     print(f"  type {_hermes_home()}\\logs\\gateway.log       # View logs")
 
 
-def uninstall() -> None:
-    """Remove both the Scheduled Task and the Startup-folder fallback, if present."""
+def uninstall() -> bool:
+    """Remove the Scheduled Task and Startup-folder fallback. False: the task stays registered."""
     _assert_windows()
-    task_name = get_task_name()
-    script_path = get_task_script_path()
-
+    task_name, script_path = get_task_name(), get_task_script_path()
     scheduled_task_removed = False
     if is_task_registered():
         code, _out, err = _exec_schtasks(["/Delete", "/F", "/TN", task_name])
@@ -1425,7 +1429,7 @@ def uninstall() -> None:
                 if _launch_elevated_gateway_command("uninstall"):
                     print("✓ Launched elevated Hermes gateway uninstall prompt.")
                     print("  Approve the Windows UAC prompt, then run: hermes gateway status")
-                    return
+                    return True
                 print("⚠ Elevated uninstall prompt was unavailable or cancelled.")
             else:
                 print("  Skipped elevation. Scheduled Task was not removed.")
@@ -1446,8 +1450,10 @@ def uninstall() -> None:
     from hermes_cli.gateway_windows_legacy import remove_legacy_launchers
     remove_legacy_launchers()
 
-    if is_task_registered() and not scheduled_task_removed:
+    lingering = not scheduled_task_removed and is_task_registered()
+    if lingering:  # login start is still on: `gateway uninstall` / --decline exit 1, full uninstall goes on
         print(f"⚠ Scheduled Task still registered: {task_name}")
+    return not lingering
 
 
 # ── Status / start / stop / restart
@@ -1799,15 +1805,9 @@ def start() -> None:
         # non-TTY default (#113977). Declining still starts the gateway; the command is ``start``.
         start_on_login = _install_choice_from_env("HERMES_GATEWAY_INSTALL_START_ON_LOGIN")
         if start_on_login is None:
-            from hermes_cli.setup import is_interactive_stdin, is_noninteractive, prompt_yes_no
-
+            from hermes_cli.setup import prompt_yes_no
             print("✗ Gateway service is not installed")
-            if is_noninteractive() or not _stdout_isatty() or not _stdin_is_interactive(
-                isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok()
-            ):
-                start_on_login = False
-            else:
-                start_on_login = prompt_yes_no("  Install it now so the gateway starts on login?", True)
+            start_on_login = _console_can_answer() and prompt_yes_no("  Install it now so the gateway starts on login?", True)
         if start_on_login:
             # install() starts the gateway itself (start_now) and reports the outcome — including a UAC
             # hand-off to an elevated child — so there is nothing left to spawn or to warn about here.

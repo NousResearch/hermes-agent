@@ -286,6 +286,9 @@
             "$ref": "#/$defs/feature_disabled_counter"
           },
           {
+            "$ref": "#/$defs/config_off_default_counter"
+          },
+          {
             "$ref": "#/$defs/install_run_counter"
           },
           {
@@ -4015,6 +4018,12 @@
             "area": {
               "enum": [
                 "agents",
+                "appearance_art_custom",
+                "appearance_art_default",
+                "appearance_art_none",
+                "appearance_mode_auto",
+                "appearance_mode_dark",
+                "appearance_mode_light",
                 "artifacts",
                 "bot_mode",
                 "browser_pane",
@@ -4026,6 +4035,8 @@
                 "extension_page",
                 "file_pane",
                 "find_in_page",
+                "interface_mode_advanced",
+                "interface_mode_simple",
                 "kanban",
                 "messaging",
                 "model_picker",
@@ -4423,6 +4434,8 @@
                 "ia.gateway.popover_open",
                 "ia.gateway.reconnect",
                 "ia.gateway.system",
+                "ia.interface_mode.advanced",
+                "ia.interface_mode.simple",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -4514,6 +4527,9 @@
                 "ia.starter_chips.shown_again",
                 "ia.sticking.first_routine",
                 "ia.sticking.first_skill",
+                "ia.theme_pick.art_custom",
+                "ia.theme_pick.art_default",
+                "ia.theme_pick.art_none",
                 "ia.theme_pick.color_blue",
                 "ia.theme_pick.color_cyan",
                 "ia.theme_pick.color_green",
@@ -4522,6 +4538,7 @@
                 "ia.theme_pick.color_red",
                 "ia.theme_pick.color_violet",
                 "ia.theme_pick.color_yellow",
+                "ia.theme_pick.mode_auto",
                 "ia.theme_pick.mode_dark",
                 "ia.theme_pick.mode_light",
                 "ia.transition.artifacts_to_capabilities",
@@ -5070,6 +5087,12 @@
               "enum": [
                 "agents",
                 "appearance.toggleMode",
+                "appearance_art_custom",
+                "appearance_art_default",
+                "appearance_art_none",
+                "appearance_mode_auto",
+                "appearance_mode_dark",
+                "appearance_mode_light",
                 "artifacts",
                 "backdrop",
                 "bot_activity_toasts",
@@ -5181,6 +5204,8 @@
                 "ia.gateway.popover_open",
                 "ia.gateway.reconnect",
                 "ia.gateway.system",
+                "ia.interface_mode.advanced",
+                "ia.interface_mode.simple",
                 "ia.new_session.agent_row",
                 "ia.new_session.command",
                 "ia.new_session.default",
@@ -5272,6 +5297,9 @@
                 "ia.starter_chips.shown_again",
                 "ia.sticking.first_routine",
                 "ia.sticking.first_skill",
+                "ia.theme_pick.art_custom",
+                "ia.theme_pick.art_default",
+                "ia.theme_pick.art_none",
                 "ia.theme_pick.color_blue",
                 "ia.theme_pick.color_cyan",
                 "ia.theme_pick.color_green",
@@ -5280,6 +5308,7 @@
                 "ia.theme_pick.color_red",
                 "ia.theme_pick.color_violet",
                 "ia.theme_pick.color_yellow",
+                "ia.theme_pick.mode_auto",
                 "ia.theme_pick.mode_dark",
                 "ia.theme_pick.mode_light",
                 "ia.transition.artifacts_to_capabilities",
@@ -5372,6 +5401,8 @@
                 "ia.view.plugin",
                 "ia.view.profiles",
                 "ia.view.settings",
+                "interface_mode_advanced",
+                "interface_mode_simple",
                 "intro_splash",
                 "kanban",
                 "keybind_capture",
@@ -5832,6 +5863,50 @@
             }
           },
           "description": "A user turned off something Hermes ships on (or removed a shipped skill), or turned it back on. name is a shipped toolset / bundled or catalog skill or plugin / DEFAULT_CONFIG key path (never a value), else custom. At most once per (kind, name, event) per day."
+        },
+        "value": {
+          "const": 1
+        }
+      }
+    },
+    "config_off_default_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.config.off_default"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "origin",
+            "setting"
+          ],
+          "properties": {
+            "origin": {
+              "enum": [
+                "custom",
+                "former_default"
+              ]
+            },
+            "setting": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[a-z0-9][a-z0-9._:/@+\\-]*$"
+            }
+          },
+          "description": "A shipped DEFAULT_CONFIG key path the profile's config.yaml sets to a non-default value (never the value), from the daily install snapshot. origin: former_default when the value is one Hermes itself once wrote there (an older build's dumped default, the install template), else custom. At most once per (origin, setting) per day."
         },
         "value": {
           "const": 1

@@ -186,8 +186,10 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 continue  # silent skip — no archive with a usable answer
             latest_output = _clip_to_context_budget(latest_output)
             if is_self:
+                from cron.delivery_outcome import previous_output_delivery_note
+                intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
                 prompt = _prepend_context_block(
-                    prompt, "Your previous run's output", _SELF_CONTEXT_INTRO, latest_output)
+                    prompt, "Your previous run's output", intro, latest_output)
             else:
                 prompt = _prepend_context_block(
                     prompt, f"Output from job '{source_job_id}'", _UPSTREAM_CONTEXT_INTRO,

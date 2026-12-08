@@ -206,26 +206,55 @@ describe('preprocessMarkdown', () => {
     expect(output).not.toContain('#media-image:')
   })
 
+  // Guards the quadratic image-bracket scan fixed in 74fcc37cf8bb. The bound is
+  // on how cost SCALES (n vs 4n), never on absolute ms: linear work grows ~4x,
+  // the old quadratic scan grows ~16x. Cost is this process's CPU time, not
+  // wall clock, so time spent descheduled on a loaded runner is not counted.
   it('scans adversarial lines with repeated image openers in linear time', () => {
-    const cases: [string, string][] = [
-      ['unmatched ![', '!['.repeat(25_000)],
-      ['unmatched ![ with trailing valid image', `${'!['.repeat(25_000)}](file:///tmp/ok.png)`],
-      ['multiline unmatched ![ with trailing valid image', `${'![\n'.repeat(60_000)}![ok](file:///tmp/ok.png)`],
-      ['unclosed bare paren', '![a](/tmp/('.repeat(15_000)],
-      ['unclosed angle bracket', `${'![a](<~/shot'.repeat(15_000)}>`],
-      ['unclosed title quote', '![a](/tmp/x "'.repeat(15_000)],
-      ['deeply nested parens with bad tail', `${'![a](/x('.repeat(5_000)}${')'.repeat(5_000)} bad)`]
+    const cases: [string, (n: number) => string][] = [
+      ['unmatched ![', n => '!['.repeat(5 * n)],
+      ['unmatched ![ with trailing valid image', n => `${'!['.repeat(5 * n)}](file:///tmp/ok.png)`],
+      ['multiline unmatched ![ with trailing valid image', n => `${'![\n'.repeat(12 * n)}![ok](file:///tmp/ok.png)`],
+      ['unclosed bare paren', n => '![a](/tmp/('.repeat(3 * n)],
+      ['unclosed angle bracket', n => `${'![a](<~/shot'.repeat(3 * n)}>`],
+      ['unclosed title quote', n => '![a](/tmp/x "'.repeat(3 * n)],
+      ['deeply nested parens with bad tail', n => `${'![a](/x('.repeat(n)}${')'.repeat(n)} bad)`]
     ]
 
-    for (const [label, input] of cases) {
-      const start = performance.now()
-      const output = preprocessMarkdown(input)
-      const elapsedMs = performance.now() - start
+    const cpuMs = (input: string): number => {
+      const start = process.cpuUsage()
+      preprocessMarkdown(input)
+      const used = process.cpuUsage(start)
 
-      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(250)
+      return (used.user + used.system) / 1000
+    }
 
-      if (input.endsWith('file:///tmp/ok.png)')) {
-        expect(output).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
+    // Best of several interleaved runs: the minimum discards GC pauses and
+    // cache-cold first passes, and interleaving exposes both sizes alike.
+    const bestOf = (small: string, large: string): [number, number] => {
+      let bestSmall = Infinity
+      let bestLarge = Infinity
+
+      for (let run = 0; run < 5; run += 1) {
+        bestSmall = Math.min(bestSmall, cpuMs(small))
+        bestLarge = Math.min(bestLarge, cpuMs(large))
+      }
+
+      return [bestSmall, bestLarge]
+    }
+
+    for (const [label, build] of cases) {
+      const small = build(1_250)
+      const large = build(5_000)
+      const [smallMs, largeMs] = bestOf(small, large)
+      // A 1 ms floor keeps timer resolution on a sub-ms small run from
+      // inflating the ratio; quadratic work at 4n still lands far above it.
+      const ratio = largeMs / Math.max(smallMs, 1)
+
+      expect(ratio, `${label}: n=${smallMs.toFixed(2)}ms 4n=${largeMs.toFixed(2)}ms`).toBeLessThan(10)
+
+      if (large.endsWith('file:///tmp/ok.png)')) {
+        expect(preprocessMarkdown(large)).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')
       }
     }
   })

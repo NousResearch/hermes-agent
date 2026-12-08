@@ -22,6 +22,7 @@ from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_reach as reach
 from hermes_cli.cloud_agents.passes import MachineAsleep, PassRefused
+from hermes_cli.cloud_agents.state import SIGN_IN_REFUSAL_CODES as _SIGN_IN_CODES
 from hermes_cli.gateway_connections_ssh_transport import SshReachError
 
 #: The socket that opens only with a ticket of its own (``web_session_sockets.HOST_TERMINAL_SOCKET``).
@@ -49,11 +50,6 @@ class SignInRequired(Unreachable):
     def __init__(self, message: str, reason: str = ""):
         super().__init__(message)
         self.reason = reason
-
-
-#: Portal refusal codes a new Nous sign-in answers (Desktop's ``MINT_REFUSALS`` sign-in set).
-_SIGN_IN_CODES = frozenset({"insufficient_scope", "cloud_scope_required", "portal_signin_required",
-                            "org_selection_required"})
 
 
 @dataclass(frozen=True)

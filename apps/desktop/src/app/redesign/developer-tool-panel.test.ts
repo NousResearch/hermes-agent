@@ -25,7 +25,7 @@ import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { closeOverviewPane } from '@/store/overview-pane'
-import { $paneStates, setPaneWidthOverride } from '@/store/panes'
+import { $paneStates, clearAllPaneSizeOverrides, clearPaneWidthOverride, setPaneWidthOverride } from '@/store/panes'
 import { closeRightRail } from '@/store/preview'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -144,6 +144,43 @@ it('folds a resize of whichever tool shows into the one width every tool panel s
   stop()
   setPaneWidthOverride('files', undefined)
   $developerToolPanelWidth.set(null)
+})
+
+it('resets the shared tool-panel width when a tool pane or all panes clear width overrides in Portal', () => {
+  $shellChoice.set(true)
+  const root = document.createElement('div')
+  const stop = installDeveloperToolPanelWidth(root)
+
+  try {
+    setPaneWidthOverride('portal-overview', 520)
+    expect($developerToolPanelWidth.get()).toBe(520)
+    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('520px')
+
+    // Clearing a non-tool pane keeps the shared tool-panel width intact.
+    clearPaneWidthOverride('sessions')
+    expect($developerToolPanelWidth.get()).toBe(520)
+
+    // Clearing a tool pane (e.g. sash double-click) resets back to token default.
+    clearPaneWidthOverride('portal-overview')
+    expect($developerToolPanelWidth.get()).toBeNull()
+    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('')
+
+    // Classic shell clearing a tool pane does not touch Portal's remembered width.
+    setPaneWidthOverride('files', 490)
+    expect($developerToolPanelWidth.get()).toBe(490)
+    $shellChoice.set(false)
+    clearPaneWidthOverride('files')
+    expect($developerToolPanelWidth.get()).toBe(490)
+
+    // Layout reset in Portal clears the shared tool-panel width as well.
+    $shellChoice.set(true)
+    clearAllPaneSizeOverrides()
+    expect($developerToolPanelWidth.get()).toBeNull()
+    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('')
+  } finally {
+    stop()
+    $developerToolPanelWidth.set(null)
+  }
 })
 
 it('hides store-bound tools through their stores, so a later Show brings them back', () => {

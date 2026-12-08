@@ -32,7 +32,11 @@ export function orderAgentChats(rows: SessionInfo[], order: AgentChatOrder | und
 }
 
 /** The arrangement a drag leaves: every chat of the agent in its new order, stamped no earlier than
- *  the latest of them was active (a gateway clock ahead of this one must not undo the drag). */
+ *  the latest of them was active (a gateway clock ahead of this one must not undo the drag).
+ *  A provisional draft is not a chat: persisting its synthetic id would make the order name a row
+ *  that vanishes on first send (and could reorder a later `__hermes-new-session-draft__` by it). */
 export function arrangeAgentChats(rows: readonly SessionInfo[], now = Date.now()): AgentChatOrder {
-  return { at: Math.max(now, ...rows.map(activity)), ids: rows.map(row => sessionPinId(row)) }
+  const chats = rows.filter(row => !row.provisional)
+
+  return { at: Math.max(now, ...chats.map(activity)), ids: chats.map(row => sessionPinId(row)) }
 }

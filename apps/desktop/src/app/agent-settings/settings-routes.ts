@@ -1,4 +1,4 @@
-import { CAPABILITIES_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { CAPABILITIES_ROUTE, CONNECTIONS_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { CONFIG_SUBPAGES } from '../settings/config-subpages'
 
 export const AGENT_SETTINGS_GROUPS = [
@@ -79,7 +79,11 @@ export function resolveAgentSettingsSection(params: URLSearchParams): AgentSetti
   }
 
   if (tab === 'keys') {
-    return params.get('kview') === 'settings' ? null : 'tools-advanced'
+    // Only the tool keys live on an agent's Tools page; the Settings and Custom sub-views are the
+    // global Tools & Keys page's (its "Applies to" picks the agent).
+    const kview = params.get('kview')
+
+    return kview && kview !== 'tools' ? null : 'tools-advanced'
   }
 
   if (tab === 'providers') {
@@ -114,6 +118,17 @@ export function agentCapabilityHref(tab: string, agent: AgentLinkOwner): string 
   }
 
   return `${CAPABILITIES_ROUTE}?${query}`
+}
+
+/** The Connectors page (the sidebar's Connections), opened on one agent. */
+export function agentConnectionsHref(agent: AgentLinkOwner): string {
+  const query = new URLSearchParams({ agentProfile: agent.profile })
+
+  if (agent.connectionId) {
+    query.set('connection', agent.connectionId)
+  }
+
+  return `${CONNECTIONS_ROUTE}?${query}`
 }
 
 function resolveConfigSettingsSection(section: string, page: string | null): AgentSettingsSection | null {

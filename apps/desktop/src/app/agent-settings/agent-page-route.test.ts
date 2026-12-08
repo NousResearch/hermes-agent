@@ -9,7 +9,7 @@ const page = (search: string) => agentSettingsPage(new URLSearchParams(search))
 
 describe('agent page routing (HADESK-380)', () => {
   it('opens the Overview with no parameters', () => {
-    expect(page('')).toEqual({ choice: null, kind: 'overview', routineSheet: false })
+    expect(page('')).toEqual({ choice: null, kind: 'overview' })
   })
 
   it('keeps a deep link to the full section when the escape hatch asks for it', () => {
@@ -37,7 +37,7 @@ describe('agent page routing (HADESK-380)', () => {
   })
 
   it('keeps every old settings link working', () => {
-    expect(page('panel=history')).toEqual({ kind: 'chats' })
+    expect(page('panel=history')).toEqual({ choice: null, kind: 'overview' })
     expect(page('panel=settings&tab=agent:instructions')).toEqual({ kind: 'instructions' })
     expect(page('panel=settings&tab=agent:general')).toEqual({ kind: 'legacy', section: 'general' })
     expect(page('panel=messaging')).toEqual({ kind: 'legacy', section: 'messaging' })
@@ -48,24 +48,22 @@ describe('agent page routing (HADESK-380)', () => {
   })
 
   it('opens the matching choice sheet for a choice section link', () => {
-    expect(page('panel=settings&tab=config:model')).toEqual({ choice: 'model', kind: 'overview', routineSheet: false })
-    expect(page('panel=settings&tab=config:chat')).toEqual({ choice: 'style', kind: 'overview', routineSheet: false })
-    expect(page('panel=settings&tab=config:voice')).toEqual({ choice: 'voice', kind: 'overview', routineSheet: false })
+    expect(page('panel=settings&tab=config:model')).toEqual({ choice: 'model', kind: 'overview' })
+    expect(page('panel=settings&tab=config:chat')).toEqual({ choice: 'style', kind: 'overview' })
+    expect(page('panel=settings&tab=config:voice')).toEqual({ kind: 'legacy', section: 'voice' })
     expect(page('panel=settings&tab=config:safety')).toEqual({
       choice: 'approvals',
       kind: 'overview',
-      routineSheet: false
     })
-    expect(page('panel=settings&tab=agent:name')).toEqual({ choice: 'name', kind: 'overview', routineSheet: false })
+    expect(page('panel=settings&tab=agent:name')).toEqual({ choice: 'name', kind: 'overview' })
   })
 
   it('opens collection pages for every collection link', () => {
     expect(page('panel=capabilities&tab=skills')).toEqual({ collection: 'skills', kind: 'collection' })
     expect(page('panel=capabilities&tab=toolsets')).toEqual({ collection: 'actions', kind: 'collection' })
-    expect(page('panel=capabilities&tab=plugins')).toEqual({ collection: 'addons', kind: 'collection' })
+    expect(page('panel=capabilities&tab=plugins')).toEqual({ collection: 'plugins', kind: 'collection' })
     expect(page('panel=settings&tab=config:memory')).toEqual({ collection: 'memory', kind: 'collection' })
     expect(page('panel=settings&tab=config:browser')).toEqual({ collection: 'browser', kind: 'collection' })
-    expect(page('panel=settings&tab=agent:apps')).toEqual({ collection: 'apps', kind: 'collection' })
   })
 
   it('keeps a deep link to a config field on the editor page', () => {
@@ -74,31 +72,29 @@ describe('agent page routing (HADESK-380)', () => {
     expect(page('panel=settings&tab=agent:tools-advanced')).toEqual({ kind: 'legacy', section: 'tools-advanced' })
   })
 
-  it('opens the routines summary sheet for its old section link', () => {
-    expect(page('panel=settings&tab=agent:schedules')).toEqual({
-      choice: null,
-      kind: 'overview',
-      routineSheet: true
-    })
+  it('sends the old routines section link to the Routines page', () => {
+    expect(page('panel=settings&tab=agent:schedules')).toEqual({ kind: 'routines' })
+    expect(agentPageHref(owner, { kind: 'routines' })).toBe('/cron')
+  })
+
+  it('sends the old Connected apps link to the Connections page for that agent', () => {
+    expect(page('panel=settings&tab=agent:apps')).toEqual({ kind: 'connections' })
+    expect(agentPageHref(owner, { kind: 'connections' })).toBe('/connections?agentProfile=default&connection=local')
   })
 
   it('writes links that resolve back to the page they name', () => {
     const routes: AgentPageRoute[] = [
-      { choice: null, kind: 'overview', routineSheet: false },
-      { choice: 'name', kind: 'overview', routineSheet: false },
-      { choice: 'style', kind: 'overview', routineSheet: false },
-      { choice: 'voice', kind: 'overview', routineSheet: false },
-      { choice: 'model', kind: 'overview', routineSheet: false },
-      { choice: 'approvals', kind: 'overview', routineSheet: false },
-      { choice: null, kind: 'overview', routineSheet: true },
-      { kind: 'chats' },
+      { choice: null, kind: 'overview' },
+      { choice: 'name', kind: 'overview' },
+      { choice: 'style', kind: 'overview' },
+      { choice: 'model', kind: 'overview' },
+      { choice: 'approvals', kind: 'overview' },
       { kind: 'instructions' },
       { collection: 'skills', kind: 'collection' },
       { collection: 'actions', kind: 'collection' },
-      { collection: 'addons', kind: 'collection' },
+      { collection: 'plugins', kind: 'collection' },
       { collection: 'memory', kind: 'collection' },
-      { collection: 'browser', kind: 'collection' },
-      { collection: 'apps', kind: 'collection' }
+      { collection: 'browser', kind: 'collection' }
     ]
 
     for (const route of routes) {

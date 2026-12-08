@@ -68,11 +68,13 @@ describe('collection reachability', () => {
     expect(screen.getByText('Tool API keys for default')).toBeTruthy()
   })
 
-  it('keeps the real browser profile and network settings on Website logins', () => {
-    mount(<BrowserCollection owner={{ connectionId: 'local', profile: 'default' }} />)
+  it('shows the real browser profile on Website logins, outside any Advanced fold', () => {
+    const view = mount(<BrowserCollection owner={{ connectionId: 'local', profile: 'default' }} />)
 
     expect(screen.getByTestId('vault-settings')).toBeTruthy()
     expect(screen.getByTestId('browser-real-profile')).toBeTruthy()
-    expect(screen.getByTestId('browser-network')).toBeTruthy()
+    // Private-URL network switches live in Settings > Network, not on an agent's logins page.
+    expect(screen.queryByTestId('browser-network')).toBeNull()
+    expect(view.container.querySelector('details')).toBeNull()
   })
 })

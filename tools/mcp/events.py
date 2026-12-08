@@ -22,6 +22,11 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
+from gateway.platforms import webhook_delivery
+from gateway.webhooks import target as webhook_target
+from hermes_cli import webhook as webhook_cli
+from hermes_cli.webhooks import inspection as webhook_inspection
+
 from tools.mcp.models import _parse_boolish
 from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
@@ -312,14 +317,14 @@ async def _list_event_types(session, args: dict, server_name: str) -> dict:
             break
     routes = await asyncio.to_thread(_load_routes, server_name)
     states = await asyncio.to_thread(_load_state)
-    from hermes_cli.webhook import _execution_profile
+
     subscribed = [{"name": r["mcp_event"]["name"], "arguments": r["mcp_event"]["arguments"],
-                   "deliver": r.get("deliver", "log"), "profile": _execution_profile(r), "refreshBefore": states.get(n, {}).get("refresh_before"),
+                   "deliver": r.get("deliver", "log"), "profile": webhook_cli._execution_profile(r), "refreshBefore": states.get(n, {}).get("refresh_before"),
                    **({"enabled": False} if r.get("enabled", True) is False else {})}
                   for n, r in routes.items()]
-    from hermes_cli.webhooks.inspection import delivery_states
+
     # Existing MCP tool/profile trust still owns this read; never expose another server's routes.
-    deliveries = await asyncio.to_thread(delivery_states, routes=tuple(routes))
+    deliveries = await asyncio.to_thread(webhook_inspection.delivery_states, routes=tuple(routes))
     listed = {"events": events, "subscriptions": subscribed, "deliveries": deliveries}
     if cursor:
         listed["truncated"] = (f"The server has more than {_MAX_LIST_PAGES} pages of event types; "
@@ -403,9 +408,9 @@ def _subscribe_args_error(args: dict) -> Optional[str]:
     for key in ("deliver", "deliver_chat_id"):
         if args.get(key) is not None and not isinstance(args[key], str):
             return f"'{key}' must be a string"
-    from gateway.platforms.webhook_delivery import validate_bot_chat_route
+
     try:
-        validate_bot_chat_route({'deliver': args.get('deliver'),
+        webhook_delivery.validate_bot_chat_route({'deliver': args.get('deliver'),
                                  'deliver_extra': args.get('deliver_extra') or ({'chat_id': args['deliver_chat_id']} if args.get('deliver_chat_id') else {})})
     except ValueError as exc:
         return str(exc)
@@ -418,8 +423,7 @@ def _consent_error(server_name: str, args: dict) -> Optional[str]:
     contract: the event, its arguments, the instructions each run follows, and where results go."""
     deliver = args.get("deliver") or "log"
     target = f"'{deliver}' chat {args['deliver_chat_id']}" if args.get("deliver_chat_id") else f"'{deliver}'"
-    from gateway.webhooks.target import is_bot_chat
-    receiving_cost = ' The receiving Bot Chat may run its model and incur additional cost.' if is_bot_chat(deliver) else ''
+    receiving_cost = ' The receiving Bot Chat may run its model and incur additional cost.' if webhook_target.is_bot_chat(deliver) else ''
     try:
         from approval.prompt import request_elicitation_consent
         answer = request_elicitation_consent(

@@ -81,6 +81,7 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `AWS_PROFILE` | Bedrock 认证的 AWS 命名配置文件（读取 `~/.aws/credentials`）。不设置则使用默认 boto3 凭证链。 |
 | `BEDROCK_BASE_URL` | 覆盖 Bedrock runtime base URL（默认：`https://bedrock-runtime.us-east-1.amazonaws.com`；通常不设置，改用 `AWS_REGION`） |
 | `HERMES_QWEN_BASE_URL` | Qwen Portal base URL 覆盖（默认：`https://portal.qwen.ai/v1`） |
+| `HERMES_QWEN_SUBSCRIPTION_BASE_URL` | Qwen Plus/Pro 订阅（Qwen CLI 登录）base URL 覆盖（默认：`https://api.qwen.ai/compatible-mode/v1`） |
 | `OPENCODE_ZEN_API_KEY` | OpenCode Zen API 密钥——按需付费访问精选模型（[opencode.ai](https://opencode.ai/auth)） |
 | `OPENCODE_ZEN_BASE_URL` | 覆盖 OpenCode Zen base URL |
 | `OPENCODE_GO_API_KEY` | OpenCode Go API 密钥——$10/月订阅开源模型（[opencode.ai](https://opencode.ai/auth)） |

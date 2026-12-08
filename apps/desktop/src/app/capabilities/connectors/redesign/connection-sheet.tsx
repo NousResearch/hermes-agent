@@ -10,7 +10,7 @@ import { useRootAttribute } from '@/lib/root-attribute'
 import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { $accountOperations, accountOperationFor } from '../data/account-operations'
+import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
 import { accountName, memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
@@ -68,6 +68,8 @@ export interface ConnectionSheetProps {
   onRemoveLocalServer: () => void
   onRenameAccount: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenameOpened?: () => void
+  /** Sends a failed sign-in's own request again, so the backend mints a fresh link on that operation. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   onToggleForMe?: (next: boolean) => void
   open?: boolean
@@ -95,6 +97,7 @@ export function ConnectionSheet({
   onRemoveLocalServer,
   onRenameAccount,
   onRenameOpened,
+  onRetry,
   onStopWaiting,
   onToggleForMe,
   open = true,
@@ -125,7 +128,12 @@ export function ConnectionSheet({
   )
   const localTools = useLocalTools(controller, card, localMode)
   const connected = hostedConnected || localInstalled
-  const waiting = !hostedConnected && (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled))
+  // A sign-in whose every app failed or expired waits on no browser: the account card shows why instead.
+  // Read `operation` before `retryable`: its type guard narrows `operation` to never on the false branch.
+  const waiting =
+    !hostedConnected &&
+    (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled)) &&
+    !retryable(operation)
 
   const [banner, setBanner] = useState<SheetBannerState | null>(null)
   const [busy, setBusy] = useState(false)
@@ -347,6 +355,7 @@ export function ConnectionSheet({
                 onRemove={account => void removeAccount(account)}
                 onRename={onRenameAccount}
                 onRenamed={alias => setBanner({ kind: 'success', text: copy.toast.renamed(alias) })}
+                onRetry={onRetry}
                 onStopWaiting={onStopWaiting}
                 operation={operation}
                 renameAccountId={renameAccountId}

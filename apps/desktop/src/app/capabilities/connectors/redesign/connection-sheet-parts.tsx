@@ -27,7 +27,7 @@ import { readableError } from '@/store/notifications'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
+import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
@@ -861,9 +861,12 @@ export function WaitingCard({
       <div>
         <h3 className={CARD_TITLE}>{copy.sheet.finishSignIn}</h3>
         <p className={CARD_BODY}>{copy.sheet.finishSignInBody(appName)}</p>
-        <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
-          {copy.sheet.reopenSignIn}
-        </Button>
+        {/* A tracked sign-in reopens only its own link; with none yet there is nothing to reopen. */}
+        {operation === null || link !== null ? (
+          <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
+            {copy.sheet.reopenSignIn}
+          </Button>
+        ) : null}
       </div>
       <div className="conn-sheet-actions">
         <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
@@ -874,6 +877,48 @@ export function WaitingCard({
             {copy.sheet.cancelConnection}
           </Button>
         ) : null}
+      </div>
+    </section>
+  )
+}
+
+/** The vendor's own reason a sign-in could not start, from the first failed app that gave one. */
+export function signInFailure(operation: AccountOperation): null | string {
+  return operation.targets.find(target => target.state === 'failed' && target.detail.trim())?.detail.trim() ?? null
+}
+
+/** A sign-in that could not start (or whose link expired): no browser is waiting, so the card says why. */
+export function SignInFailedCard({
+  appName,
+  busy,
+  onCancel,
+  onRetry,
+  operation
+}: {
+  appName: string
+  busy: boolean
+  onCancel: () => void
+  onRetry?: () => void
+  operation: AccountOperation
+}) {
+  const copy = useConnectionsCopy()
+  const { t } = useI18n()
+
+  return (
+    <section className={cn(CARD, 'conn-card-failed grid gap-3')} role="alert">
+      <div>
+        <h3 className={CARD_TITLE}>{copy.errors.connectTitle(appName)}</h3>
+        <p className={CARD_BODY}>{signInFailure(operation) ?? t.connectorsPage.dialog.connectEnded}</p>
+      </div>
+      <div className="conn-sheet-actions">
+        {onRetry ? (
+          <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled={busy} loading={busy} onClick={onRetry}>
+            {copy.errors.tryAgain}
+          </Button>
+        ) : null}
+        <Button onClick={onCancel} size="inline" variant="text">
+          {copy.sheet.cancelConnection}
+        </Button>
       </div>
     </section>
   )
@@ -938,6 +983,8 @@ export interface AccountSectionProps {
   onRemove: (account: AccountRow) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
+  /** Sends a failed sign-in's own request again; absent hides Try again. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
@@ -959,6 +1006,7 @@ export function AccountSection({
   onRemove,
   onRename,
   onRenamed,
+  onRetry,
   onStopWaiting,
   operation,
   renameAccountId,
@@ -994,6 +1042,21 @@ export function AccountSection({
 
   if (card.ways.hosted === null) {
     return localCard
+  }
+
+  if (retryable(operation)) {
+    return (
+      <>
+        {localCard}
+        <SignInFailedCard
+          appName={appName}
+          busy={busy}
+          onCancel={() => onGiveUp(operation.opId)}
+          onRetry={onRetry ? () => onRetry(operation) : undefined}
+          operation={operation}
+        />
+      </>
+    )
   }
 
   return (

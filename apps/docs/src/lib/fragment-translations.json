@@ -105,6 +105,7 @@
     "prompt-caching": "prompt-缓存",
     "quick-commands": "快速命令",
     "skill-settings": "技能设置",
+    "vercel-sandbox-backend": null,
     "webapp": null
   },
   "/user-guide/docker": {

@@ -22,7 +22,7 @@ from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_deps import late
-from hermes_cli.web_routers.files import _is_sensitive_path
+from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
     GitBranchSwitchBody,
@@ -179,10 +179,12 @@ def _within(target: Path, root: Path) -> bool:
 def _diff_target(file: str, cwd: str, request: Request) -> str:
     """A diff reads the file, so it follows the /api/fs read policy for credential paths and
     stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
-    resolves symlinks, so an in-repo link to a file outside the repository is refused too."""
+    resolves symlinks, so an in-repo link to a file outside the repository is refused too, and a
+    credential store relocated into the repository (``~/.ssh -> <repo>/keys``) is refused by where
+    it resolves, not only by name."""
     target = _fs_path(file, cwd=cwd)
     _hosted_fs_read_guard(target, request)
-    if _is_sensitive_path(target):
+    if _is_local_sensitive_path(target):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     root = Path(_web_git.repo_root(cwd) or cwd).resolve()
     if not _within(target, root):

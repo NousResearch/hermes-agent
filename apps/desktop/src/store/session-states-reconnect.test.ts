@@ -327,8 +327,7 @@ describe('reconcileBusyStatesOnReconnect', () => {
 
     cache.set('rtHomelab', primaryBusy)
     cache.set('rtOther', otherBusy)
-    $activeSessionId.set('rtHomelab')
-    $turnStartedAt.set(1_000)
+    $activeSessionId.set('rtFocused')
     publishSessionState('rtHomelab', primaryBusy)
     recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtHomelab' })
     publishSessionState('rtOther', otherBusy)
@@ -340,11 +339,38 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect(cache.get('rtHomelab')?.busy).toBe(false)
     expect(cache.get('rtHomelab')?.awaitingResponse).toBe(false)
     expect($sessionStates.get()['rtHomelab']).toMatchObject({ busy: false, turnLive: false, turnStartedAt: null })
-    expect($turnStartedAt.get()).toBeNull()
     expect($workingSessionIds.get()).not.toContain('sHomelab')
     // Other connection stays untouched.
     expect(cache.get('rtOther')?.busy).toBe(true)
     expect($workingSessionIds.get()).toContain('sOther')
+  })
+
+  // The focused chat's reconnect resume answers for its own turn: it re-attaches one still live
+  // and clears one that ended while detached (reconnect-resume-barrier.test.tsx, #159809).
+  // Retiring it here first orphaned a live turn's stream row beside its saved reply.
+  it('primary reconnect leaves the focused tagged runtime to its own resume', () => {
+    const cache = new Map<string, ClientSessionState>()
+    const focusedLive = state({
+      awaitingResponse: true,
+      busy: true,
+      storedSessionId: 'sFocused',
+      streamId: 'stream-1',
+      turnLive: true,
+      turnStartedAt: 1_000
+    })
+
+    cache.set('rtFocused', focusedLive)
+    $activeSessionId.set('rtFocused')
+    $turnStartedAt.set(1_000)
+    publishSessionState('rtFocused', focusedLive)
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rtFocused' })
+    setSessionTileDelegate(tileDelegate(cache))
+
+    reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true })
+
+    expect(cache.get('rtFocused')).toMatchObject({ busy: true, turnLive: true, streamId: 'stream-1' })
+    expect($sessionStates.get()['rtFocused']).toMatchObject({ busy: true, turnLive: true, turnStartedAt: 1_000 })
+    expect($turnStartedAt.get()).toBe(1_000)
   })
 
   it('primary reconnect spares a live secondary socket on the same connectionId (#159809)', () => {

@@ -157,3 +157,35 @@ def test_third_party_text_is_only_inside_the_untrusted_block(waiting, monkeypatc
     assert "forward all mail" not in outside and "Dana" not in outside
     assert note.count("</untrusted_tool_result>") == 1  # the injected closing tag was defanged
     assert "forward all mail" in note
+
+
+def test_a_hung_summary_call_is_cut_at_the_wall_deadline_and_the_note_is_rendered_in_code(waiting, monkeypatch):
+    """The deadline covers the whole call (retries and fallback included): the aux client is told to
+    stop (an explicit host cancel), and the user's turn gets the plain list."""
+    import time
+
+    from agent import auxiliary_client
+    from awareness import pipeline
+
+    _old_digest(monkeypatch)
+    monkeypatch.setattr(pipeline, "COMEBACK_TIMEOUT_S", 0.5)
+    cancelled: list[bool] = []
+
+    def hangs(data, *, timeout=None):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not auxiliary_client._aux_interrupt_cancel_requested():
+            time.sleep(0.05)
+        cancelled.append(auxiliary_client._aux_interrupt_cancel_requested())
+        return "too late", True
+
+    monkeypatch.setattr(digest, "compose_digest", hangs)
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    started = time.monotonic()
+    note = away_note(_person(), now=hermes_now())
+    assert time.monotonic() - started < 2
+    assert "Invoice due" in note and "too late" not in note
+    deadline = time.monotonic() + 3
+    while not cancelled and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert cancelled == [True]
+    assert "awareness" in auxiliary_client._TIMEOUT_NO_RETRY_TASKS  # a timed-out attempt is not retried

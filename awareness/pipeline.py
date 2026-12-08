@@ -16,6 +16,7 @@ What they say goes to the awareness session's Inbox item, or the job's output fo
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 import uuid
@@ -23,7 +24,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from awareness import queue
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
@@ -288,15 +289,45 @@ def compose_comeback(items: Sequence[QueuedChange], *, now: datetime) -> str:
     if _triage_calls_today(now) >= awareness_settings().max_triage_calls_per_day:
         return render_plain(data)
     queue.record_event("comeback_call", items=len(items), ref=uuid.uuid4().hex[:12])  # counted before it runs
-    store = open_store()
-    try:
-        session_id = ensure_session(store)
-        with _measured(store, session_id) as cost:
-            text, _composed = compose_digest(data, timeout=COMEBACK_TIMEOUT_S)
-        queue.record_event("comeback_cost", items=len(items), cost_usd=cost.usd)
-        return text
-    finally:
-        store.close()
+
+    def compose(cancel: threading.Event) -> str:
+        from agent.auxiliary_client import aux_interrupt_protection
+
+        store = open_store()
+        try:
+            session_id = ensure_session(store)
+            with _measured(store, session_id) as cost, aux_interrupt_protection(True, cancel_event=cancel):
+                text, _composed = compose_digest(data, timeout=COMEBACK_TIMEOUT_S)
+            queue.record_event("comeback_cost", items=len(items), cost_usd=cost.usd)
+            return text
+        finally:
+            store.close()
+
+    text = _within(COMEBACK_TIMEOUT_S, compose)
+    return text if text is not None else render_plain(data)
+
+
+def _within(seconds: float, work: Callable[[threading.Event], str]) -> Optional[str]:
+    """``work``'s result if it finishes within ``seconds`` of wall time, else None. The deadline is
+    the whole call, retries and fallback providers included: past it the cancel event is set, which
+    the aux client honours as an explicit host cancel (no further attempt or fallback)."""
+    cancel, box = threading.Event(), {}
+
+    def run() -> None:
+        try:
+            box["text"] = work(cancel)
+        except BaseException:  # health: allow BLE001 -- a cancelled or failed call leaves the code rendering
+            logger.debug("awareness: come-back summary did not finish", exc_info=True)
+
+    # copy_context: the worker keeps the turn's profile scope (and anything else bound to it).
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(run,), name="awareness-comeback", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        cancel.set()
+        logger.info("awareness: come-back summary took over %.0f s; using the plain list", seconds)
+        return None
+    return box.get("text")
 
 
 def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:

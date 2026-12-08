@@ -3263,13 +3263,13 @@ def _without_reasoning_fields(kwargs: dict) -> Optional[dict]:
 
 
 # Tasks on a user-visible critical path (compression blocks resuming an oversized session; vision
-# stalls the serialised turn queue). A same-provider retry after a full-budget timeout costs another
-# whole ``timeout`` window, so they skip straight to fallback; fast blips still retry.
-# Fast blips (a streaming-close or a 5xx) still retry, since those are cheap. See issue #54465 for the
-# compression case. Title generation joins them because its retries multiplied the user's
-# ``auxiliary.title_generation.timeout`` (~4x: three full windows plus backoff) on a slow local
-# model, and the auto-title thread outlived the deadline the user thought they had set (#89445, #66251).
-_TIMEOUT_NO_RETRY_TASKS = frozenset({"compression", "vision", "title_generation"})
+# stalls the serialised turn queue; awareness's come-back note holds a user's turn, and every awareness
+# call has a code fallback). A same-provider retry after a full-budget timeout costs another whole
+# ``timeout`` window, so they skip straight to fallback; fast blips (a streaming-close or a 5xx) still
+# retry, since those are cheap. See issue #54465 for compression. Title generation joins them because
+# its retries multiplied ``auxiliary.title_generation.timeout`` (~4x: three full windows plus backoff)
+# on a slow local model, outliving the deadline the user thought they had set (#89445, #66251).
+_TIMEOUT_NO_RETRY_TASKS = frozenset({"compression", "vision", "title_generation", "awareness"})
 
 
 def _should_skip_same_provider_retry(task: Optional[str], failure: aux_errors.Failure) -> bool:

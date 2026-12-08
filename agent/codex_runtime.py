@@ -1173,8 +1173,10 @@ class _CodexResponseAssembler:
             first_call = next((i for i, item in enumerate(output)
                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
             output.insert(first_call, message)
-        # No terminal frame AND no usable content = truncated / rejected stream.
-        if not self.saw_terminal and not output:
+        # No terminal frame AND no usable content = truncated / rejected stream. A function call is never
+        # usable without a terminal frame: executing it would run a tool the response never confirmed (#165823).
+        if not self.saw_terminal and (not output or any(
+                "function_call" in str(_event_field(item, "type", "")) for item in output)):
             raise RuntimeError("Codex Responses stream did not emit a terminal response")
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,

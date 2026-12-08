@@ -209,6 +209,21 @@ def test_no_terminal_frame_does_not_settle_pending_function_call():
         _consume_codex_event_stream(events, model="gpt-test")
 
 
+def test_no_terminal_frame_does_not_execute_a_done_function_call():
+    """A function call confirmed by ``.done`` but cut off before any terminal
+    frame is still an unconfirmed response: the stream must fail as truncated
+    rather than hand the call to the tool loop (#165823)."""
+    done_call = SimpleNamespace(
+        type="function_call", id="fc_1", call_id="call_1", name="read_file",
+        arguments='{"path": "notes.txt"}', status="completed",
+    )
+    events = _stream_completed_without_done()[:-1] + [
+        SimpleNamespace(type="response.output_item.done", output_index=0, item=done_call),
+    ]
+    with pytest.raises(RuntimeError, match="did not emit a terminal response"):
+        _consume_codex_event_stream(events, model="gpt-test")
+
+
 def test_zero_argument_call_settles_with_canonical_empty_object():
     """A call announced with zero argument deltas settles with ``{}`` instead
     of ``""`` — the argument parser rejects ``json.loads("")``, which would

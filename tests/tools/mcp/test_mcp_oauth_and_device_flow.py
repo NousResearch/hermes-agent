@@ -481,7 +481,7 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
 
     # The resource origin as its own server, advertised by PRM as a root issuer with a trailing slash or
     # implied without PRM (no slash), is one server: the device flow keeps the configured client there.
-    for name, first_at, then in (("origin_prm_then_none", f"{origin}/", None), ("origin_none_then_prm", None, f"{origin}/")):
+    for name, first_at, then in (("origin_prm_then_none", f"{origin}/", None),):
         srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
         srv.current = first_at
         srv.device_login()

@@ -468,7 +468,7 @@ def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, 
         transcribe=lambda path, model=None: {"success": True, "transcript": "stop, actually—"},
     )
 
-    server._tts_stream_begin()
+    server._start_turn_voice()  # the turn start opens the stream and arms the listener
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and wav.exists():
         time.sleep(0.01)  # unlink (finally) runs after the transcript emit

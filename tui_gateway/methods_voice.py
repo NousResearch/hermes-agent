@@ -191,7 +191,6 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
     global _tts_stream_state
     with _tts_stream_lock:
         _tts_stream_state = {"stop": stop, "done": done}
-    _arm_barge_listener_if_enabled()
     return text_queue
 
 
@@ -247,9 +246,14 @@ def _fd_owner_from_context() -> dict:
 
 
 def _fd_spawn_listener(owner: dict, gen: int) -> None:
-    # health: allow HX012 -- runs in the OWNER's captured context; a hand-off spawns from the old listener
-    threading.Thread(target=owner["ctx"].run, args=(_full_duplex_listener, gen, owner),
-                     daemon=True, name="voice-full-duplex").start()
+    try:
+        # health: allow HX012 -- runs in the OWNER's captured context; a hand-off spawns from the old listener
+        threading.Thread(target=owner["ctx"].run, args=(_full_duplex_listener, gen, owner),
+                         daemon=True, name="voice-full-duplex").start()
+    except RuntimeError:  # no worker will run _fd_listener_exit: run it here (release, or a newer claim's spawn)
+        logger.warning("full-duplex listener thread could not start; no barge-in for that turn",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                       exc_info=True)
+        _fd_listener_exit(gen)
 
 
 def _arm_full_duplex_listener(claim: bool = True) -> None:

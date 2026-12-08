@@ -19,9 +19,15 @@ def _latest_version() -> int:
 
 
 def test_worker_selection_creating_config_stamps_current_version(request, tmp_path, monkeypatch):
+    from hermes_cli.left_core_migration import claim_kept_notices
+
     client = request.getfixturevalue("client")
     home = tmp_path / "home"
     home.mkdir()
+    (home / ".env").write_text(
+        "AGENT_BROWSER_ENGINE=lightpanda\nAGENT_BROWSER_PROFILE=rel-profile\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("HERMES_HOME", str(home))
     _current_environment(tmp_path, monkeypatch, [])
 
@@ -32,6 +38,11 @@ def test_worker_selection_creating_config_stamps_current_version(request, tmp_pa
     doc = hermes_yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert doc["_config_version"] == _latest_version()
     assert doc["plugins"] == {"enabled": ["plain"], "disabled": []}
+    assert doc["browser"]["engine"] == "lightpanda"
+    assert "user_data_dir" in doc["browser"]
+    notices = claim_kept_notices()
+    assert len(notices) == 1
+    assert "browser.user_data_dir" in notices[0]
     assert check_config_version() == (_latest_version(), _latest_version())
     assert post_update.step_migrate_config() == {"ok": True, "skipped": "up-to-date"}
 
@@ -68,6 +79,37 @@ def test_admit_plugin_set_change_refusal_leaves_no_config_or_notices(request, tm
         admit_plugin_set_change({"plain"}, set(), active_plugins_dir=home / "plugins", expected_config="stale-digest")
 
     assert not (home / "config.yaml").exists()
+    assert not (home / "cache" / "left-core-notices.jsonl").exists()
+
+
+def test_admit_plugin_set_change_omitting_expected_config_races_cleanly_on_peer_create(
+    request, tmp_path, monkeypatch,
+):
+    from hermes_cli import config_version_stamp
+    from hermes_cli.plugins_admission import SelectionRaced
+
+    client = request.getfixturevalue("client")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("AGENT_BROWSER_PROFILE=rel-profile\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _current_environment(tmp_path, monkeypatch, [])
+    assert client is not None
+
+    real_stamp = config_version_stamp.stamp_new_config
+
+    def _race_peer_create(target_home, cfg, *, pinned_out=None):
+        result = real_stamp(target_home, cfg, pinned_out=pinned_out)
+        (home / "config.yaml").write_text("_config_version: 50\nmodel:\n  default: peer\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(config_version_stamp, "stamp_new_config", _race_peer_create)
+
+    with pytest.raises(SelectionRaced):
+        admit_plugin_set_change({"plain"}, set(), active_plugins_dir=home / "plugins")
+
+    doc = hermes_yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert doc == {"_config_version": 50, "model": {"default": "peer"}}
     assert not (home / "cache" / "left-core-notices.jsonl").exists()
 
 

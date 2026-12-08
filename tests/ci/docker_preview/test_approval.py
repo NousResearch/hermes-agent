@@ -64,3 +64,9 @@ def test_an_approval_for_another_environment_does_not_count():
 
     with pytest.raises(PublishRefused, match="nobody approved"):
         approve(api(reviews=reviews))
+
+
+@pytest.mark.parametrize("state", ["rejected", "pending"])
+def test_only_an_approved_review_counts(state):
+    with pytest.raises(PublishRefused, match="nobody approved"):
+        approve(api(reviews=[review("someone", state=state)]))

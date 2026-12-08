@@ -209,6 +209,12 @@ from tests._fixtures.child_lazy_install_fence import install as _install_child_l
 
 _install_child_lazy_install_fence()
 
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
+
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
 #: tests/test_log_isolation.py can assert the sandbox existed AT THAT MOMENT.
@@ -267,7 +273,7 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
 # conftest (that is the repo root), and pytest fails a run that loads a
 # non-root conftest carrying ``pytest_plugins`` after startup (e.g. ``pytest .``).
 # Fixtures imported here register exactly as if they were defined here.
-from tests._fixtures.env_filter import _HERMES_BEHAVIORAL_VARS, _looks_like_credential
+from tests._fixtures.env_filter import _BRIDGED_ENV_PREFIXES, _HERMES_BEHAVIORAL_VARS, _looks_like_credential
 from tests._fixtures.live_system_guard import (
     _GATEWAY_LOOKALIKE_MARK,
     _LIVE_SYSTEM_GUARD_BYPASS_MARK,
@@ -323,10 +329,11 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     datetime/locale-sensitive tests are deterministic.
     """
     # 1. Blank every credential-shaped env var that's currently set.
-    # Bridge ownership markers too: an earlier test's real config load leaves them in os.environ, and
-    # a later test's setenv of the same value would then read as the bridge's own leftover.
+    # Bridge ownership markers and bridged config families too (env_filter._BRIDGED_ENV_PREFIXES):
+    # an earlier test's real config load leaves them in os.environ, and a later test's setenv of
+    # the same value would then read as the bridge's own leftover.
     for name in list(os.environ.keys()):
-        if _looks_like_credential(name) or name.startswith("HERMES_BRIDGED_"):
+        if _looks_like_credential(name) or name.startswith(_BRIDGED_ENV_PREFIXES):
             monkeypatch.delenv(name, raising=False)
 
     # 2. Blank behavioral HERMES_* vars that could change test semantics.

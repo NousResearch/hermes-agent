@@ -530,7 +530,9 @@ def _extract_member_atomically(
     pre-replace ``fchmod`` nor the post-replace restore can re-elevate the
     target.
     """
-    owner, mode = _restored_file_metadata(target, new_file_mode)
+    info = zf.getinfo(member)
+    archive_mode = info.external_attr >> 16 if info.create_system == 3 else 0
+    owner, mode = _restored_file_metadata(target, new_file_mode, archive_mode)
     # Truncate the stem: mkstemp adds ~16 characters, and a member already near
     # NAME_MAX would otherwise fail here on a write that used to succeed.
     fd, tmp_name = mkstemp_beside(target, prefix=f".{target.name[:80]}.", suffix=".partial")
@@ -562,17 +564,25 @@ def _extract_member_atomically(
         raise
 
 
-def _restored_file_metadata(target: Path, new_file_mode: Optional[int]) -> tuple[Optional[tuple[int, int]], Optional[int]]:
+def _restored_file_metadata(
+    target: Path, new_file_mode: Optional[int], archive_mode: int = 0
+) -> tuple[Optional[tuple[int, int]], Optional[int]]:
     """The ``(owner, mode)`` a file restored onto *target* gets: the live file's owner and mode
-    (setuid/setgid dropped), or no owner and *new_file_mode* when there is no live file. Read it
-    before the replace."""
+    (setuid/setgid dropped), or no owner and *new_file_mode* plus the archive's execute bits when
+    there is no live file. Read it before the replace."""
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
     mode = preserve_file_mode(target)
     owner = preserve_file_owner(target)
     if mode is None:
-        return owner, new_file_mode
+        if new_file_mode is None:
+            return owner, None
+        # A fresh home would otherwise lose +x on every script (systemd units
+        # then fail 203/EXEC).  Only the execute bits come from the archive,
+        # and only where the umask lets the matching read bit through; never
+        # setuid/setgid/sticky, for the reason below.
+        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
     # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
     # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
     # bits, and the content replacing this file comes from the archive.

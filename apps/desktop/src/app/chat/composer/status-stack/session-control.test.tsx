@@ -128,7 +128,7 @@ const mockEntry = (overrides?: Partial<SessionControlEntry>): SessionControlEntr
 
 function renderStack(sessionId: null | string = SID, props: Record<string, unknown> = {}) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <I18nProvider configClient={null} initialLocale="en">
         <ComposerStatusStack queue={null} sessionId={sessionId} {...props} />
       </I18nProvider>

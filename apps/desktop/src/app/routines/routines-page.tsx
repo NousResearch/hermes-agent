@@ -49,15 +49,18 @@ function useShownRoutine(source: RoutineSource): CronJob | null {
 
 let pendingListReset: ReturnType<typeof setTimeout> | undefined
 
-/** Leaving Routines with a routine open lands the next visit on the list. The reset waits a tick
- *  and a mount cancels it: React's development remount check (mount, cleanup, mount) must not drop
- *  the routine a link opened on the way in. */
+/** Leaving Routines with a routine or sheet open lands the next visit cleanly on the list. The reset
+ *  waits a tick and a mount cancels it: React's development remount check (mount, cleanup, mount)
+ *  must not drop a routine or create sheet that a link opened on the way in. */
 function useListOnNextVisit() {
   useEffect(() => {
     clearTimeout(pendingListReset)
 
     return () => {
-      pendingListReset = setTimeout(() => selectRoutine(null))
+      pendingListReset = setTimeout(() => {
+        selectRoutine(null)
+        closeRoutineSheet()
+      })
     }
   }, [])
 }
@@ -75,9 +78,6 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   // A one-shot "open this routine" (a notification, a sidebar link), by id or name.
   useJobFocus(source.jobs, !source.loading, openJob)
 
-  // The sheet is store state, not page state: leaving Routines with one open must not leave an empty
-  // create/edit sheet waiting to pop back up on the next visit.
-  useEffect(() => () => closeRoutineSheet(), [])
   useListOnNextVisit()
 
   const create = () => openRoutineSheet({ mode: 'create', profile: null })

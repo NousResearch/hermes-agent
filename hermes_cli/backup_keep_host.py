@@ -707,36 +707,82 @@ def _pausable(cron_jobs: Any, job: dict[str, Any]) -> bool:
         cron_jobs.is_terminal_job(job) and not cron_jobs._is_recoverable_error_job(job))
 
 
+def _pause_store(stage: Path) -> list[str]:
+    """Pause every job that could fire in the cron store under *stage* (a home with
+    ``cron/jobs.json``) the way ``hermes cron pause`` writes it; the names it paused."""
+    from cron import jobs as cron_jobs
+    names = []
+    with cron_jobs.use_cron_store(stage):
+        # The repairs the receiver's due scan would make (an ``id`` older writers left out):
+        # pause_job resolves the store by ``id``.
+        rows = cron_jobs.load_jobs()
+        if cron_jobs._normalize_due_scan_records(rows):
+            cron_jobs.save_jobs(rows, replace=True)
+        for job in cron_jobs.list_jobs(include_disabled=True):
+            if _pausable(cron_jobs, job):
+                cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
+                                    skip_missed=True)
+                names.append(str(job.get("name") or job["id"]))
+    return names
+
+
+@contextmanager
+def paused_jobs_copy(jobs_file: Path, stage_parent: Path):
+    """``(path, names)``: a copy of *jobs_file* with every job that could fire paused, for an
+    archive that must never carry a runnable copy (``hermes backup --routines-paused``: a receiver
+    older than ``--routines-paused`` restores the jobs as they are). The live store is untouched;
+    the copy is removed on exit."""
+    import shutil
+    stage = stage_parent / f".routines-paused-{secrets.token_hex(4)}"
+    staged = stage / "cron" / "jobs.json"
+    try:
+        staged.parent.mkdir(parents=True)
+        shutil.copyfile(jobs_file, staged)
+        yield staged, _pause_store(stage)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def routine_stores(files: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """The ``cron/jobs.json`` of the root and of each profile among a backup's ``(path, rel)``."""
+    return [entry for entry in files if _home_parts(entry[1].parts) == ("cron", "jobs.json")]
+
+
+def write_paused_routines(zf: zipfile.ZipFile, jobs_files: list[tuple[Path, Path]], hermes_root: Path,
+                          errors: list[str]) -> int:
+    """``hermes backup --routines-paused``: archive each job store with every job that could fire
+    paused; how many it paused. The live stores keep running: only the archive's copies are paused."""
+    from hermes_cli.backup import _write_zip_file
+    paused = 0
+    for abs_path, rel_path in jobs_files:
+        try:
+            with paused_jobs_copy(abs_path, hermes_root / "backups") as (staged, names):
+                _write_zip_file(zf, staged, str(rel_path))
+                paused += len(names)
+        except (OSError, ValueError) as exc:
+            errors.append(f"{rel_path}: {exc}")
+    return paused
+
+
 def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
                   policy: KeepHostImport, label: str) -> None:
     """A home's ``cron/jobs.json`` with every job that could fire paused (``--routines-paused``),
     the way ``hermes cron pause`` writes it, in a staged store renamed into place afterwards: the
     home never holds a runnable copy, even for a tick from outside the gateway."""
     import shutil
-    from cron import jobs as cron_jobs
     from hermes_cli.backup_restore import (
         _apply_restored_file_metadata, _extract_member_atomically, _restored_file_metadata,
     )
     from utils import atomic_replace, restore_file_mode
     stage = target.parent.parent / f".keep-host-jobs-{secrets.token_hex(4)}"
-    staged, names = stage / "cron" / "jobs.json", []
+    staged = stage / "cron" / "jobs.json"
     # The owner and mode the restore gives this file without the pause (the store's writer re-creates
     # the staged file 0600 as this process's user).
     owner, file_mode = _restored_file_metadata(target, mode)
     try:
         staged.parent.mkdir(parents=True)
         _extract_member_atomically(zf, member, staged, mode)
-        with cron_jobs.use_cron_store(stage):
-            # The repairs the receiver's due scan would make (an ``id`` older writers left out):
-            # pause_job resolves the store by ``id``.
-            rows = cron_jobs.load_jobs()
-            if cron_jobs._normalize_due_scan_records(rows):
-                cron_jobs.save_jobs(rows, replace=True)
-            for job in cron_jobs.list_jobs(include_disabled=True):
-                if _pausable(cron_jobs, job):
-                    cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
-                                        skip_missed=True)
-                    names.append(str(job.get("name") or job["id"]))
+        names = _pause_store(stage)
         restore_file_mode(staged, file_mode)
         _apply_restored_file_metadata(Path(atomic_replace(staged, target)), owner, file_mode)
     finally:

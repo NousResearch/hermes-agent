@@ -193,7 +193,7 @@ def dir_hash(directory: Path, *, include_runtime_cache: bool = False) -> str:
     The legacy option is only for proving an exact pre-filter origin match.
     Keep the original path encoding so clean existing manifests remain valid.
     """
-    hasher = hashlib.md5()
+    hasher = hashlib.md5(usedforsecurity=False)
     with suppress(OSError):
         for fpath in sorted(directory.rglob("*")):
             if (include_runtime_cache or not _is_runtime_cache(fpath, directory)) and fpath.is_file():

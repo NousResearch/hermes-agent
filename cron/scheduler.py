@@ -2010,29 +2010,11 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     # The "⚠️ No reply" turn-completion explainer would be delivered as a cron warning; detect it
     # via the same formatter and treat as empty so cron stays silent on abnormal empty turns.
     if final_response.strip() and turn_exit_reason:
-        # Render every persistence-cause variant or cause-refined text slips through.
-        _explainer_variants = []
-        try:
-            from persistence.core.errors import PERSISTENCE_ERROR_CAUSES as _causes
-        except Exception:
-            _causes = ("locked", "disk", "unknown")
-        # The finalizer fills the model name into the explainer; render with the same name (and
-        # the bare form) or the comparison below misses and the warning is delivered.
-        _model = str(result.get("model") or "")
-        for _cause in (None, *_causes):
-            for _kwargs in ({"model": _model}, {}):
-                try:
-                    _variant = AIAgent._format_turn_completion_explanation(turn_exit_reason, _cause, **_kwargs)
-                except TypeError:
-                    try:
-                        _variant = AIAgent._format_turn_completion_explanation(turn_exit_reason)
-                    except Exception:
-                        _variant = ""
-                except Exception:
-                    _variant = ""
-                if _variant:
-                    _explainer_variants.append(_variant.strip())
-        if final_response.strip() in _explainer_variants:
+        # The finalizer fills the model name into the explainer; match with the same name and the bare form.
+        from agent.turn_explainers import is_turn_explainer_reply
+
+        if is_turn_explainer_reply(final_response, turn_exit_reason, model=str(result.get("model") or ""),
+                                   formatter=getattr(AIAgent, "_format_turn_completion_explanation", None)):
             logger.info(
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
@@ -2660,8 +2642,8 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-fire-claim-heartbeat",
-        lambda: logger.warning(
-            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=True))
+        lambda exc: logger.warning(
+            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=exc))
     if heartbeat_thread is None:
         _finish_unstarted("Fire claim heartbeat could not be started; execution was not run.")
         return True
@@ -3281,7 +3263,7 @@ def _run_one_job_body(
             return True
 
         from cron.scheduler_bookkeeping import finish_completed_run
-        return finish_completed_run(d, fire_owner, execution_id)
+        return finish_completed_run(d, fire_owner, execution_id, adapters=adapters, loop=loop)
 
     except BaseException as e:
         from cron.scheduler_authority import CronExecutionUnknown
@@ -3830,8 +3812,8 @@ def _notify_provider_jobs_changed() -> None:
     store mutation so an external provider can re-provision/cancel the one-shot; no-op for the
     built-in. Kept out of cron/jobs.py (import cycle). Never raises."""
     try:
-        from cron.scheduler_provider import resolve_cron_scheduler
-        resolve_cron_scheduler().on_jobs_changed()
+        from cron.scheduler_provider import effective_cron_scheduler
+        effective_cron_scheduler().on_jobs_changed()
     except Exception as e:
         logger.debug("on_jobs_changed notify failed: %s", e)
 
@@ -3870,13 +3852,13 @@ class CronSchedulerRegistrationError(RuntimeError):
 def create_job_with_scheduler_registration(**kwargs) -> dict:
     """Persist one job and register its first trigger with the active provider."""
     from cron.jobs import create_job
-    from cron.scheduler_provider import resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler
 
     job = create_job(**kwargs)
     if not job.get("enabled", True):
         return job
     try:
-        resolve_cron_scheduler().register_job(job)
+        effective_cron_scheduler().register_job(job)
     except Exception as exc:
         raise CronSchedulerRegistrationError(job, exc) from exc
     return job

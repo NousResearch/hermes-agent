@@ -93,19 +93,31 @@ def _replica_row_state(conn: sqlite3.Connection, room_id: str) -> tuple[sqlite3.
 
 
 def _store_replica(
-    conn: sqlite3.Connection, *, is_new: bool, room_id: str, room_name: str, members_json: str,
-    authority: dict[str, Any], new_last: int, latest_seq: int, added_bytes: int, now: float) -> None:
-    """INSERT the replica row for a new room, else UPDATE it (event_bytes accumulates)."""
-    values = (room_name, members_json, authority["gateway_id"], authority["epoch"], new_last, max(latest_seq, new_last))
-    if is_new:
+    conn: sqlite3.Connection, *, row: sqlite3.Row | None, room_id: str, room_name: str, members_json: str,
+    page: ReplicaPage, new_last: int, added_bytes: int, now: float) -> int:
+    """INSERT the replica row for a new room, else UPDATE it (event_bytes accumulates); returns the stored latest_seq.
+
+    The name and roster are a snapshot taken at the page's ``(authority_epoch, latest_seq)``: one no newer than the
+    stored snapshot (a retried or late page) keeps the stored name, roster and latest_seq, so it cannot rewind them.
+    """
+    page_latest = max(page.latest_seq if page.latest_seq is not None else new_last, new_last)
+    authority = (page.authority_gateway_id, page.authority_epoch)
+    if row is None:
         conn.execute("""INSERT INTO hosted_room_replicas (room_id, name, members_json,
                 authority_gateway_id, authority_epoch, last_seq, latest_seq, event_bytes,
                 created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (room_id, *values, added_bytes, now, now))
-    else:
-        conn.execute("""UPDATE hosted_room_replicas SET name=?, members_json=?, authority_gateway_id=?,
-                authority_epoch=?, last_seq=?, latest_seq=?, event_bytes=event_bytes+?,
-                updated_at=? WHERE room_id=?""", (*values, added_bytes, now, room_id))
+            (room_id, room_name, members_json, *authority, new_last, page_latest, added_bytes, now, now))
+        return page_latest
+    stored_latest = int(row["latest_seq"])
+    if (page.authority_epoch, page_latest) > (int(row["authority_epoch"]), stored_latest):
+        conn.execute("""UPDATE hosted_room_replicas SET name=?, members_json=?, latest_seq=? WHERE room_id=?""",
+            (room_name, members_json, page_latest, room_id))
+        stored_latest = page_latest
+    latest_seq = max(stored_latest, new_last)
+    conn.execute("""UPDATE hosted_room_replicas SET authority_gateway_id=?, authority_epoch=?, last_seq=?,
+            latest_seq=?, event_bytes=event_bytes+?, updated_at=? WHERE room_id=?""",
+        (*authority, new_last, latest_seq, added_bytes, now, room_id))
+    return latest_seq
 
 
 class SQLiteHostedRoomReplicaRepository:
@@ -146,16 +158,15 @@ class SQLiteHostedRoomReplicaRepository:
                         _as_float(event.get("created_at"), now)))
                 added_bytes += size
             new_last = _as_int(new_events[-1]["seq"]) if new_events else last_seq
-            latest_seq = page.latest_seq if page.latest_seq is not None else new_last
-            _store_replica(
-                conn, is_new=row is None, room_id=room_id, room_name=room_name, members_json=members_json,
-                authority=authority, new_last=new_last, latest_seq=latest_seq, added_bytes=added_bytes, now=now)
+            latest_seq = _store_replica(
+                conn, row=row, room_id=room_id, room_name=room_name, members_json=members_json, page=page,
+                new_last=new_last, added_bytes=added_bytes, now=now)
             return new_last, len(new_events), latest_seq
         with translated():
             new_last, ingested, latest_seq = self._files._hosted_write(placement, write, immediate=True)
         return {
             "room_id": room_id, "stored_seq": new_last, "ingested": ingested, "authority": authority,
-            "caught_up": new_last >= max(latest_seq, new_last)}
+            "caught_up": new_last >= latest_seq}
 
     # The caller validates the arguments first. Makes the replica a local room at the next epoch, logging the claim.
     def promote_replica(self, *, placement: HostedPlacement, room_id: str, local_gateway_id: str, reason: str = 'authority-unreachable', now: float | None = None) -> Mapping[str, JsonValue]:

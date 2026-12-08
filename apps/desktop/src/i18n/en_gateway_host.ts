@@ -59,5 +59,18 @@ export const enGatewayHost: GatewayHostTranslations = {
     multiAccount: providers =>
       `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
     multiAccountDocs: 'One owner per Hermes'
+  },
+  userDevice: {
+    section: 'Your computer',
+    title: 'Execution on this computer',
+    description:
+      'Let agents running elsewhere, such as on Hermes Cloud, run commands, read and edit files, and use apps on this computer. Hermes’s command approvals still apply.',
+    modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
+    computerUseOn: 'Computer use is available.',
+    computerUseOff: 'Computer use is not installed on this computer.',
+    failed: 'Could not change this setting'
   }
 }

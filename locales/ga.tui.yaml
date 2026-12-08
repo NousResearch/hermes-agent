@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "Athfhoclaigh é agus seol ar�
 userMessages.turn.code.contentPolicyBlocked.title: "Dhiúltaigh soláthraí na samhla don iarratas seo (polasaí inneachair)"
 userMessages.turn.code.contextOverflow.hint: "Rith /compress, ansin /retry."
 userMessages.turn.code.contextOverflow.title: "Tá an comhrá rófhada don tsamhail seo"
+userMessages.turn.code.dataPolicyDenied.hint: "Athraigh go samhail nach ndéanann traenáil le /model, nó tosaigh comhrá nua le /new."
+userMessages.turn.code.dataPolicyDenied.title: "D'fhéadfadh an tsamhail seo traenáil ar do shonraí, agus tá toradh ó aip cheangailte sa chomhrá seo"
 userMessages.turn.code.formatError.hint: "Bain triail as /retry; má leanann sé, athraigh le /model."
 userMessages.turn.code.formatError.hintNoRetry: "Roghnaigh samhail eile le /model; má leanann sé, athraigh le /model."
 userMessages.turn.code.formatError.title: "Dhiúltaigh soláthraí na samhla d'fhormáid an iarratais"

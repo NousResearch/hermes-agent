@@ -44,6 +44,8 @@ vi.mock('@/lib/storage', () => ({
 
 // Import-safety stubs: updates.ts pulls these modules in at load time.
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), dismissNotification: vi.fn() }))
+// The metrics pipeline reads the storage this file mocks; these tests are about version scope.
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: vi.fn() }))
 
 // The real connections store drags in the profile/gateway-switch graph.
 const { atom: registryAtom } = await import('nanostores')

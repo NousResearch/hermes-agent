@@ -186,7 +186,7 @@ test('onboarding (custom endpoint) then first chat renders exactly once', async 
     null,
     async ({ app, page, provider, ws }) => {
       await test.step('sessionless setup resumes and connects a custom endpoint', async () => {
-        const guide = page.getByRole('dialog', { name: 'Set up Hermes' })
+        const guide = page.getByRole('dialog', { name: 'Set up your agent' })
         await expect(guide).toBeVisible({ timeout: 180_000 })
         await guide.getByRole('button', { name: 'Continue', exact: true }).click()
         await expect(guide.getByRole('heading', { name: 'Choose a model' })).toBeVisible()
@@ -199,7 +199,6 @@ test('onboarding (custom endpoint) then first chat renders exactly once', async 
         await page.getByRole('button', { name: /custom endpoint/i }).click()
         await page.getByPlaceholder('http://127.0.0.1:8000/v1').fill(provider.url)
         await page.getByRole('button', { name: /^connect$/i }).click()
-        await page.getByRole('button', { name: 'Begin', exact: true }).click()
         await expect(guide.getByRole('button', { name: 'Finish setup' })).toBeEnabled()
         await guide.getByRole('button', { name: 'Finish setup' }).click()
         const splash = page.locator('[data-slot="discovery-splash-layer"] [data-splash="first-time"]')

@@ -76,8 +76,22 @@ def _hosted_tilde(path: str, task_id: str = "default") -> str:
     return _expand_sandbox_tilde(path, task_id) if path and hosted_scope() is not None else path
 
 
+def _device_route(task_id: str):
+    """The user's-computer route of a ``device`` task (its paths are that computer's), else None."""
+    from tools.user_device.binding import env_route_for_task  # health: allow PLC0415 -- lazy like every tools.* import here
+    return env_route_for_task(task_id)
+
+
+def _bound_env_type(task_id: str) -> str | None:
+    from tools.terminal_tool import resolve_task_overrides  # health: allow PLC0415 -- lazy like every tools.* import here
+    from terminal_backends.backends import bound_env_type  # health: allow PLC0415 -- backends imports the tools layer
+    return bound_env_type(resolve_task_overrides(task_id))
+
+
 def _terminal_env_type_for_task(task_id: str = "default") -> str:
     """Best-effort terminal backend type for path-resolution decisions."""
+    if bound := _bound_env_type(task_id):
+        return bound  # another machine's backend (``device``), whatever this host's config says
     try:
         from tools.terminal_tool import (
             _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
@@ -108,7 +122,8 @@ def _uses_container_paths(task_id: str = "default") -> bool:
     from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return True  # a hosted agent's paths name its sandbox: never anchored or dereferenced on this host
-    return _is_container_backend(_terminal_env_type_for_task(task_id))
+    # Another machine's paths (``device``) are never anchored or dereferenced here either.
+    return _bound_env_type(task_id) is not None or _is_container_backend(_terminal_env_type_for_task(task_id))
 
 
 def container_backend_for_task(task_id: str = "default") -> str | None:
@@ -365,6 +380,10 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
     (absolute inputs are returned resolved-but-unanchored)."""
     if _terminal_env_type_for_task(task_id) == "ssh":
         return _resolve_ssh_path(filepath, task_id)
+    if (route := _device_route(task_id)) is not None:
+        from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
+        from tools.user_device.paths import device_path  # health: allow PLC0415 -- lazy like every tools.* import here
+        return device_path(filepath, route.descriptor, tool_session_cwd(task_id))
     container_paths = _uses_container_paths(task_id)
     return _anchor(_host_text(filepath, container_paths, task_id),
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
@@ -387,6 +406,8 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
     ``None`` for absolute paths, an unknown root, or a path under the root.
     SSH compares in the remote namespace, as ``_resolve_path_for_task`` resolved it."""
     try:
+        if _device_route(task_id) is not None:
+            return None  # resolved against the device task's own directory, its only workspace
         if _terminal_env_type_for_task(task_id) == "ssh":
             if filepath.startswith("~") or posixpath.isabs(filepath):
                 return None

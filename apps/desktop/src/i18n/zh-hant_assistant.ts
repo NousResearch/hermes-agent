@@ -464,7 +464,8 @@ export const zhHantAssistant = {
       },
       cronRow: {
         running: '正在安排工作',
-        leftOut: '未選取',
+        leftOut: name => `未選取「${name}」`,
+        leftOutUnnamed: '未選取工作',
         done: {
           create: name => `已安排「${name}」`,
           update: name => `已更新「${name}」`,

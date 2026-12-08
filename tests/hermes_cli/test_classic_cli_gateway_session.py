@@ -149,3 +149,18 @@ def test_a_batched_schedule_card_sends_back_only_the_kept_jobs(gateway, monkeypa
     assert seen == {"kind": "schedule", "jobs": jobs}
     answer = next(params for method, params in client.calls if method == "approval.respond")
     assert answer["choice"] == "once" and answer["include"] == [2], answer
+
+
+def test_an_allow_without_ticks_still_names_every_job_it_showed(gateway, monkeypatch):
+    """A panel that answers a plain choice (no per-job ticks) keeps every job it listed, said
+    explicitly: the gateway refuses an allow of a job list that names none."""
+    from tools import terminal_tool
+    conn, client = gateway
+    monkeypatch.setattr(terminal_tool, "_get_approval_callback", lambda: lambda *_a, **_k: "once")
+    agent = GatewayAgent(connection=conn, session_id=SID)
+    jobs = [{"index": 1, "name": "Check-in", "summary": "a"}, {"index": 2, "name": "Pack", "summary": "b"}]
+    agent._on_approval({"prompt_id": "p2", "execution_generation": 7, "approval_kind": "schedule", "jobs": jobs,
+                        "command": "<cronjob_manage>", "description": "Schedule these 2 jobs",
+                        "choices": ["once", "deny"]}, None, None)
+    answer = next(params for method, params in client.calls if method == "approval.respond")
+    assert answer["choice"] == "once" and answer["include"] == [1, 2], answer

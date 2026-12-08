@@ -62,7 +62,7 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
 
   it('shows a job left out on a batched card neutrally: "Left out", no error mark', () => {
     const { container } = renderRow(path, { action: 'create', name: 'Pack' }, LEFT_OUT)
-    expect(screen.getByText('Left out')).toBeTruthy()
+    expect(screen.getByText('Left out "Pack"')).toBeTruthy()
     expect(screen.queryByLabelText('Error')).toBeNull()
     expect(container.querySelector('.text-destructive')).toBeNull()
   })

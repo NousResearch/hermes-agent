@@ -843,6 +843,7 @@ export const esRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'Configurando una rutina',
+        leftOutUnnamed: 'Rutina excluida',
         done: {
           create: name => `Configurada «${name}»`
         },

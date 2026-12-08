@@ -3815,7 +3815,8 @@ export const jaOverrides = {
       },
       cronRow: {
         running: 'ジョブを設定中',
-        leftOut: '対象外',
+        leftOut: name => `「${name}」は対象外`,
+        leftOutUnnamed: 'ジョブは対象外',
         done: {
           create: name => `「${name}」を設定しました`,
           update: name => `「${name}」を更新しました`,

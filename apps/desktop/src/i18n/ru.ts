@@ -3977,7 +3977,8 @@ export const ruOverrides = {
       },
       cronRow: {
         running: 'Планирую задачу',
-        leftOut: 'Не выбрано',
+        leftOut: name => `Не выбрано: «${name}»`,
+        leftOutUnnamed: 'Задача не выбрана',
         done: {
           create: name => `Запланировано: «${name}»`,
           update: name => `Обновлено: «${name}»`,

@@ -5533,7 +5533,8 @@ export const frOverrides = {
       },
       cronRow: {
         running: 'Planification d’une tâche',
-        leftOut: 'Écartée',
+        leftOut: name => `« ${name} » écartée`,
+        leftOutUnnamed: 'Tâche écartée',
         done: {
           create: name => `« ${name} » planifiée`,
           update: name => `« ${name} » modifiée`,

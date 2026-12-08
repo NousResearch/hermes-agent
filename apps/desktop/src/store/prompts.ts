@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
+import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
 import { setSessionsWaitingOnCard } from './session-card-wait'
@@ -550,15 +551,20 @@ function isRequestTimeoutError(error: unknown): boolean {
  *  allow of a batched schedule card keeps (absent = every job). */
 export async function answerApproval(
   gateway: ApprovalGateway | null,
-  request: Pick<ApprovalRequest, 'requestId' | 'serverRequestId' | 'sessionId'>,
+  request: Pick<ApprovalRequest, 'jobs' | 'requestId' | 'serverRequestId' | 'sessionId'>,
   choice: string,
   all = false,
   reason?: string,
   include?: number[]
 ): Promise<void> {
+  // A batched schedule card's allow always names the jobs it keeps, from the card's own selection
+  // when the caller passes none (a native notification's Allow): the gateway refuses an allow of a
+  // card that lists jobs without `include` rather than reading it as every job.
+  const kept = include ?? (request.jobs?.length ? scheduleSelection(request) : undefined)
+
   const why = {
     ...(reason?.trim() ? { reason: reason.trim() } : {}),
-    ...(include && choice !== 'deny' ? { include } : {})
+    ...(kept && choice !== 'deny' ? { include: kept } : {})
   }
 
   if (respondToServerRequest(request.serverRequestId, { choice, ...(all ? { all: true } : {}), ...why })) {

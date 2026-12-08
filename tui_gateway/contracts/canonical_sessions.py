@@ -347,7 +347,9 @@ class CanonicalCorrectionResult(RootModel):
 class CanonicalApprovalParams(CanonicalControlParams):
     prompt_id: str
     choice: str
-    include: list[int] | None = None  # sent only for a prompt that lists ``jobs``
+    # Only for a prompt that lists ``jobs``, and then required on an allow: without it the allow is
+    # refused (invalid_params), never read as every job.
+    include: list[int] | None = None
 
 
 class CanonicalEventsParams(CanonicalSessionParams):

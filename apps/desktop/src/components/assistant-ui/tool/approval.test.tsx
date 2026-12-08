@@ -7,6 +7,7 @@ import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
+import { respondToApprovalAction } from '@/store/native-notifications'
 import {
   $approvalRequest,
   APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
@@ -491,6 +492,58 @@ describe('schedule approval card', () => {
     await waitFor(() => {
       expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] })
     })
+  })
+
+  function setBatch(requestId = 'apr-remount') {
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (schedule "water")',
+      description: 'Schedule these 3 jobs:',
+      requestId,
+      serverRequestId: 'srq-approval',
+      sessionId: 'sess-1',
+      ...approvalKindFields({
+        kind: 'schedule',
+        jobs: [
+          { index: 1, name: 'water', summary: 'a' },
+          { index: 2, name: 'stretch', summary: 'b' },
+          { index: 3, name: 'report', summary: 'c' }
+        ]
+      })
+    })
+  }
+
+  const ticks = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-job-index]')].map(box => box.getAttribute('aria-checked'))
+
+  it('a card that remounts after an untick keeps the untick, and Allow sends the selection shown', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    setBatch()
+    const first = render(<PendingApprovalStack />)
+    fireEvent.click(first.container.querySelectorAll<HTMLButtonElement>('[data-job-index]')[1]!)
+    expect(ticks(first.container)).toEqual(['true', 'false', 'true'])
+
+    // A new approval event, a stack refresh or a route change paints the card again from scratch.
+    first.unmount()
+    const { container } = render(<PendingApprovalStack />)
+    expect(ticks(container)).toEqual(['true', 'false', 'true'])
+    expect(screen.getByText('2 of 3 selected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Allow/ }))
+
+    await waitFor(() => expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] }))
+  })
+
+  it("a native notification's Allow sends the card's selection, never an allow without include", async () => {
+    mockGateway()
+    const respond = liveApproval()
+    setBatch('apr-notify')
+    const { container } = render(<PendingApprovalStack />)
+    fireEvent.click(container.querySelectorAll<HTMLButtonElement>('[data-job-index]')[1]!)
+
+    await respondToApprovalAction('sess-1', 'approve:apr-notify')
+
+    expect(respond).toHaveBeenCalledWith({ choice: 'once', include: [1, 3] })
   })
 
   it('a batched card with every job unchecked offers no allow', () => {

@@ -691,6 +691,7 @@ export const jaRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'ルーティンを設定中',
+        leftOutUnnamed: 'ルーティンは対象外',
         unnamed: {
           create: 'ルーティンを設定しました',
           update: 'ルーティンを更新しました',

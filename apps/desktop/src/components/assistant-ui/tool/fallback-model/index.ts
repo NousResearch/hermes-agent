@@ -1411,10 +1411,6 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
     return { title: translateNow('assistant.tool.cronRow.running') }
   }
 
-  if (isLeftOut(part.result)) {
-    return { title: translateNow('assistant.tool.cronRow.leftOut') }
-  }
-
   const result = toolResultRecord(part)
 
   const name =
@@ -1422,6 +1418,14 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
     firstStringField(parseMaybeObject(result.job), ['name']) ||
     firstStringField(parseMaybeObject(result.removed_job), ['name']) ||
     firstStringField(args, ['name'])
+
+  if (isLeftOut(part.result)) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.leftOut', name)
+        : translateNow('assistant.tool.cronRow.leftOutUnnamed')
+    }
+  }
 
   return {
     title: name

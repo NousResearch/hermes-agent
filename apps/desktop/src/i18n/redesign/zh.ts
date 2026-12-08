@@ -903,6 +903,7 @@ export const zhRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: '正在设置例行任务',
+        leftOutUnnamed: '未选择例行任务',
         done: {
           create: name => `已设置“${name}”`,
           remove: name => `已删除“${name}”`

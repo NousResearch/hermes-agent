@@ -886,6 +886,7 @@ export const deRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'Richtet eine Routine ein',
+        leftOutUnnamed: 'Routine ausgelassen',
         done: {
           create: name => `„${name}“ eingerichtet`,
           remove: name => `„${name}“ gelöscht`

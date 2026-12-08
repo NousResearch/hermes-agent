@@ -5525,7 +5525,8 @@ export const deOverrides = {
       },
       cronRow: {
         running: 'Aufgabe wird geplant',
-        leftOut: 'Ausgelassen',
+        leftOut: name => `„${name}“ ausgelassen`,
+        leftOutUnnamed: 'Aufgabe ausgelassen',
         done: {
           create: name => `„${name}“ geplant`,
           update: name => `„${name}“ aktualisiert`,

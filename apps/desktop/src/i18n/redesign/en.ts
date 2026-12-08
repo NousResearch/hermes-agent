@@ -913,6 +913,7 @@ export const enRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'Setting up a routine',
+        leftOutUnnamed: 'Left out a routine',
         done: {
           create: name => `Set up "${name}"`
         },

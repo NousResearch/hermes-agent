@@ -118,6 +118,10 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
             assert [job['name'] for job in prompt['jobs']] == ['Check-in', 'Pack'], prompt
             replay = await viewer.dispatch({'id': 1, 'method': 'approval.pending', 'params': {'session_id': 's'}})
             assert replay['result']['approvals'][0]['jobs'] == prompt['jobs'], replay
+            # An allow that names no jobs is refused, not read as "every job": the card stays open.
+            bare = await viewer.dispatch({'id': 3, 'method': 'approval.respond', 'params': {
+                'session_id': 's', 'execution_generation': 1, 'prompt_id': prompt['prompt_id'], 'choice': 'once'}})
+            assert 'error' in bare and live.controls.snapshot('s', 1), bare
             answer = await viewer.dispatch({'id': 2, 'method': 'approval.respond', 'params': {
                 'session_id': 's', 'execution_generation': 1, 'prompt_id': prompt['prompt_id'],
                 'choice': 'once', 'include': [2]}})

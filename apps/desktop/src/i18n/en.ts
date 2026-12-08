@@ -4914,7 +4914,8 @@ export const en: Translations = {
       },
       cronRow: {
         running: 'Scheduling a job',
-        leftOut: 'Left out',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
         done: {
           create: name => `Scheduled "${name}"`,
           update: name => `Updated "${name}"`,

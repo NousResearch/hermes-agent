@@ -853,6 +853,7 @@ export const zhHantRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: '正在設定例行任務',
+        leftOutUnnamed: '未選取例行任務',
         done: {
           create: name => `已設定「${name}」`,
           remove: name => `已刪除「${name}」`

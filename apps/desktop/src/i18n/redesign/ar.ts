@@ -644,6 +644,7 @@ export const arRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'جار إعداد مهمة روتينية',
+        leftOutUnnamed: 'مهمة روتينية مستبعدة',
         done: {
           create: name => `تم إعداد "${name}"`,
           remove: name => `تم حذف "${name}"`

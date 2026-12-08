@@ -461,6 +461,7 @@
     "assistant.tool.cronRow.done.resume",
     "assistant.tool.cronRow.done.update",
     "assistant.tool.cronRow.leftOut",
+    "assistant.tool.cronRow.leftOutUnnamed",
     "assistant.tool.cronRow.running",
     "assistant.tool.cronRow.unnamed.create",
     "assistant.tool.cronRow.unnamed.pause",

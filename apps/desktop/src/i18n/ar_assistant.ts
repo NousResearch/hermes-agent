@@ -456,7 +456,8 @@ export const arAssistant = {
       },
       cronRow: {
         running: 'جارٍ جدولة مهمة',
-        leftOut: 'مستبعدة',
+        leftOut: name => `مستبعدة: "${name}"`,
+        leftOutUnnamed: 'مهمة مستبعدة',
         done: {
           create: name => `تمت جدولة "${name}"`,
           update: name => `تم تحديث "${name}"`,

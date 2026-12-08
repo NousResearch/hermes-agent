@@ -4810,7 +4810,8 @@ export const zhOverrides = {
       },
       cronRow: {
         running: '正在安排任务',
-        leftOut: '未选择',
+        leftOut: name => `未选择“${name}”`,
+        leftOutUnnamed: '未选择任务',
         done: {
           create: name => `已安排“${name}”`,
           update: name => `已更新“${name}”`,

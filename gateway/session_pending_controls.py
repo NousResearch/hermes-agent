@@ -122,10 +122,13 @@ class PendingControls:
 
 
 def _include(prompt, response):
-    """The 1-based jobs a batched schedule card's answer keeps, or None when the answer names none.
-    Only a prompt that lists ``jobs`` takes one, and every index must be one of its rows: a stray or
-    forged ``include`` is refused rather than read as "save every job"."""
+    """The 1-based jobs a batched schedule card's answer keeps, or None for a card without jobs (or a
+    deny). Only a prompt that lists ``jobs`` takes one, and every index must be one of its rows. An
+    allow of a card that lists jobs must name them: one without ``include`` is refused, never read as
+    "save every job" (a client that dropped the selection would otherwise save what the user left out)."""
     if not isinstance(response, dict) or 'include' not in response:
+        if prompt.get('jobs') and isinstance(response, dict) and response.get('choice') != 'deny':
+            raise AuthorityRefusal('invalid_params')
         return None
     include, indices = response['include'], {job['index'] for job in prompt.get('jobs') or ()}
     if (not indices or set(response) != {'choice', 'include'} or not isinstance(include, list) or not include

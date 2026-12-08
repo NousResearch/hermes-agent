@@ -937,6 +937,7 @@ export const frRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'Configuration d’une routine en cours',
+        leftOutUnnamed: 'Routine écartée',
         done: {
           create: name => `« ${name} » configurée`,
           update: name => `« ${name} » mise à jour`

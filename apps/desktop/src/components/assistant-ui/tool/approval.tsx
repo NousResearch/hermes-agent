@@ -55,6 +55,12 @@ import {
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import {
+  $scheduleSelections,
+  clearScheduleSelection,
+  scheduleSelection,
+  toggleScheduleJob
+} from '@/store/schedule-selection'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -210,6 +216,7 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
   await answerApproval(gateway, request, choice, false, reason, include)
   triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
   clearApprovalRequest(request.sessionId, request.requestId)
+  clearScheduleSelection(request)
   void replayPendingApproval(gateway, request.sessionId).catch(() => undefined)
 }
 
@@ -682,6 +689,19 @@ function ScheduleJobChecklist({
   )
 }
 
+/** A batched card's ticks, read from the store under its request; `keptNow` reads the store at the
+ *  moment Allow is pressed, so the answer carries the selection on screen. None for a card without jobs. */
+function useScheduleTicks(request: ApprovalRequest, jobs: ApprovalRequest['jobs']) {
+  const selections = useStore($scheduleSelections)
+  const include = jobs ? scheduleSelection(request, selections) : undefined
+
+  return {
+    include,
+    kept: new Set(include) as ReadonlySet<number>,
+    keptNow: () => (jobs ? scheduleSelection(request) : undefined)
+  }
+}
+
 const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
@@ -691,23 +711,14 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
   // "Always allow" persists to config.yaml permanently, so it goes through a confirm step rather
   // than firing straight from the menu.
   const [confirmAlways, setConfirmAlways] = useState(false)
-  // A batched schedule card starts with every job kept; an allow sends only the checked ones.
+  // A batched schedule card starts with every job kept. The ticks live in the store under this
+  // request (store/schedule-selection.ts), so a remount keeps them, and Allow reads the store when
+  // it is pressed: the selection sent is the one on screen.
   const jobs = kind === 'schedule' ? request.jobs : undefined
-  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs?.map(job => job.index)))
-  const include = jobs?.map(job => job.index).filter(index => kept.has(index))
+  const { include, kept, keptNow } = useScheduleTicks(request, jobs)
+  const toggleJob = (index: number) => toggleScheduleJob(request, index)
 
-  const toggleJob = (index: number) =>
-    setKept(prev => {
-      const next = new Set(prev)
-
-      if (!next.delete(index)) {
-        next.add(index)
-      }
-
-      return next
-    })
-
-  const allow = (choice: Exclude<ApprovalChoice, 'deny'>) => void respond(choice, undefined, include)
+  const allow = (choice: Exclude<ApprovalChoice, 'deny'>) => void respond(choice, undefined, keptNow())
 
   const present = stack.active
   const busy = submitting !== null || !present || stack.busy

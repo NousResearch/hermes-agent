@@ -782,6 +782,7 @@ export const ruRedesign: RedesignOverlay = {
     tool: {
       cronRow: {
         running: 'Настраиваю регулярную задачу',
+        leftOutUnnamed: 'Регулярная задача не выбрана',
         done: {
           create: name => `Настроено: «${name}»`
         },

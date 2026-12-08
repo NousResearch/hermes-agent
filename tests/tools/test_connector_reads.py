@@ -232,3 +232,34 @@ def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeyp
                         lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     assert connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True)) == {"response": []}
     assert dispatched == ["mcp__inbox__list_messages"]
+
+
+def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monkeypatch):
+    """The SDK answers a crashed tool with only "Error executing tool X" and logs the exception to the
+    server's stderr: the read's error (the watcher's broken-account Details) quotes that line, redacted
+    as log lines are."""
+    from tools.mcp.transport import _get_mcp_stderr_log
+
+    secret = "ghp_" + "a" * 36
+    traceback = ("2026-12-08 05:14:11,530 ╰──────────────╯\n"
+                 "2026-12-08 05:14:11,530 RuntimeError: 401 Unauthorized: the account's sign-in\n"
+                 f"2026-12-08 05:14:11,530 expired (token {secret}).\n"
+                 "2026-12-08 05:14:11,530 \n"
+                 "2026-12-08 05:14:11,530 UnexpectedToolError: Error executing\n"
+                 "2026-12-08 05:14:11,530 tool GMAIL_GET_PROFILE\n")
+
+    def handle(_name, *_a, **_k):
+        log = _get_mcp_stderr_log()
+        log.write(traceback)
+        log.flush()
+        return json.dumps({"error": "Error executing tool GMAIL_GET_PROFILE"})
+
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
+    message = str(raised.value)
+    assert message.startswith("Error executing tool GMAIL_GET_PROFILE: RuntimeError: 401 Unauthorized: "
+                              "the account's sign-in expired")
+    assert secret not in message

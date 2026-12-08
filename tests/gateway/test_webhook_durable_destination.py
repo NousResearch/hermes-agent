@@ -58,6 +58,8 @@ async def test_destination_commits_with_input_and_survives_adapter_restart():
 @pytest.mark.asyncio
 async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path, monkeypatch):
     """A profile-bound route lives only in the shared listener's store (#142889)."""
+    import asyncio
+    from contextlib import suppress
     from gateway.config import GatewayConfig, Platform
     from gateway.run import GatewayRunner
     from gateway.run_runtime import _build_profile_authority
@@ -81,6 +83,7 @@ async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path
     runner._primary_profile_name = "default"
     runner.session_authorities = SessionAuthorities(owner, multiplexed=True)
     runner.session_runtime_descriptor = {"instance_id": "webhook-route-test", "parked_profiles": {}}
+    adapter = None
     try:
         primary = await _build_profile_authority(runner, "default", owner, register=True)
         routed = await _build_profile_authority(runner, "worker", worker, register=False)
@@ -108,6 +111,11 @@ async def test_profile_bound_dynamic_webhook_admits_from_listener_store(tmp_path
         assert [row["request_id"] for row in rows] == ["profile-bound-dynamic"]
         assert not raw_holder(primary.persistence)._read_all("SELECT request_id FROM session_admissions")
     finally:
+        if adapter is not None:
+            for task in list(adapter._background_tasks):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         for authority in runner.session_authorities:
             authority.persistence.close()
         close_stores_under(owner)

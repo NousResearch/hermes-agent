@@ -540,11 +540,11 @@ See the MCP guide for the practical setup:
 
 - [Use MCP with Hermes](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Bot Desktop screen
+## Agent Screen {#bot-desktop-screen}
 
-On a gateway with the [Bot Desktop screen](bot-screen.md) running, the bot's
+On a machine with the [Agent Screen](bot-screen.md) running, the agent's
 browser and the dock's **Browser** icon are the same headed Chromium with one
-persistent profile per bot, so you can take over, sign in to a site, and hand
+persistent browser profile per agent, so you can take over, sign in to a site, and hand
 the session back to the agent. See that page for the profile location and how
 `browser.executable_path` / `browser.user_data_dir` apply there.
 
@@ -632,10 +632,10 @@ hermes tools disable browser --platform telegram  # one gateway platform
 
 Camofox moved to a plugin: `hermes plugins install camofox`. Existing Camofox
 setups (`CAMOFOX_URL` set, or `browser.cloud_provider: camofox`) are migrated automatically on
-update: the plugin is installed and the core `browser` toolset is turned off in that profile. A
-profile that had disabled `browser` everywhere (`agent.disabled_toolsets`) gets `camofox` disabled
+update: the plugin is installed and the core `browser` toolset is turned off in that agent. An
+agent that had disabled `browser` everywhere (`agent.disabled_toolsets`) gets `camofox` disabled
 too, so browsing stays off.
-A `browser.camofox` block with no `CAMOFOX_URL` is not a Camofox setup. A profile that sets up the
+A `browser.camofox` block with no `CAMOFOX_URL` is not a Camofox setup. An agent that sets up the
 plugin after the update keeps `browser_exec` alongside it.
 
 ## Practical examples

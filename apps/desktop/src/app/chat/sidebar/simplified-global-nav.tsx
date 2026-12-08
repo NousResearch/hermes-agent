@@ -17,13 +17,6 @@ import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
@@ -54,7 +47,6 @@ import {
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
-import { openRouteTile } from '@/store/route-tiles'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -64,6 +56,7 @@ import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
 import { PortalSettingsMenu } from '../../redesign/portal-settings-menu'
+import { PortalUpdateRow } from '../../redesign/portal-update-row'
 import {
   appViewForPath,
   ARTIFACTS_ROUTE,
@@ -82,7 +75,6 @@ import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
-import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -188,8 +180,12 @@ function RailButton({
       aria-expanded={panel ? panel.shown : undefined}
       aria-label={label}
       className="portal-nav-row"
+      // Rail destinations have no right-click menu: skip the app-wide fallback
+      // menu, and keep the browser's own menu off in the Webapp too.
+      data-context-menu-skip=""
       data-nav-spot={spot === null ? undefined : (spot ?? area)}
       onClick={handleClick}
+      onContextMenu={event => event.preventDefault()}
       onFocus={() => preloadRailPage(area)}
       onPointerEnter={() => preloadRailPage(area)}
       type="button"
@@ -218,54 +214,54 @@ function RailButton({
   )
 }
 
-/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column). */
-function GlobalNavWingBadge() {
-  return (
-    <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
-      <span
-        className="portal-nav-wing-glyph"
-        style={{
-          WebkitMaskImage: `url(${catalogWingRetro})`,
-          maskImage: `url(${catalogWingRetro})`
-        }}
-      />
-    </span>
+/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column).
+ *  It doubles as the rail's collapse/expand control — except in compact, where the rail is always
+ *  the icon strip and the badge is decoration, not a control. */
+function GlobalNavWingBadge({
+  collapsed,
+  compact,
+  navId,
+  onToggle
+}: {
+  collapsed: boolean
+  compact: boolean
+  navId: string
+  onToggle: () => void
+}) {
+  const { t } = useI18n()
+  const glyph = (
+    <span
+      aria-hidden
+      className="portal-nav-wing-glyph"
+      style={{
+        WebkitMaskImage: `url(${catalogWingRetro})`,
+        maskImage: `url(${catalogWingRetro})`
+      }}
+    />
   )
-}
 
-interface RailSplitMenuProps {
-  children: ReactNode
-  label: string
-  openInSplitLabel: string
-  splitRoute: string
-  settingsAction?: { label: string; onSelect: () => void }
-}
+  if (compact) {
+    return (
+      <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
+        {glyph}
+      </span>
+    )
+  }
 
-/** Right-click menu on route-backed rail buttons: opens any page in a split tile (Classic parity),
- *  and retains a plugin page's own Settings shortcut when present. */
-function RailSplitMenu({ children, label, openInSplitLabel, settingsAction, splitRoute }: RailSplitMenuProps) {
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <span className="contents">{children}</span>
-      </ContextMenuTrigger>
-      <ContextMenuContent aria-label={label}>
-        {settingsAction ? (
-          <>
-            <ContextMenuItem onSelect={settingsAction.onSelect}>
-              <Codicon name="settings-gear" />
-              {settingsAction.label}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
-        <SplitSubmenu
-          kit={CONTEXT_SPLIT_KIT}
-          label={openInSplitLabel}
-          onSplit={dir => openRouteTile(splitRoute, dir)}
-        />
-      </ContextMenuContent>
-    </ContextMenu>
+    <Tip label={collapsed ? t.titlebar.showSidebar : t.titlebar.hideSidebar} placement="left-rail">
+      <button
+        aria-controls={navId}
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        className="portal-nav-wing-badge"
+        data-slot="global-nav-badge"
+        onClick={onToggle}
+        type="button"
+      >
+        {glyph}
+      </button>
+    </Tip>
   )
 }
 
@@ -500,12 +496,18 @@ function useGlobalNavResize() {
   )
 
   const toggleNav = useCallback(() => {
+    // Compact lays the rail out at its icon width; there is no remembered width to open here, and
+    // toggling would only rewrite the stored preference a wide window should keep.
+    if (compact) {
+      return
+    }
+
     if (globalNavProgress($globalNavEffectiveWidth.get()) === 0) {
       startSnap(false, $globalNavWidth.get())
     } else {
       startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH)
     }
-  }, [startSnap])
+  }, [compact, startSnap])
 
   useEffect(() => {
     return () => {
@@ -801,6 +803,7 @@ function useGlobalNavResize() {
     ariaValueText,
     collapsed: progress === 0,
     collapsingPreview,
+    compact,
     direction,
     dragging,
     effectiveWidth,
@@ -816,7 +819,8 @@ function useGlobalNavResize() {
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   }
 }
 
@@ -837,6 +841,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     ariaValueText,
     collapsed,
     collapsingPreview,
+    compact,
     direction,
     dragging,
     effectiveWidth,
@@ -852,7 +857,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -980,51 +986,25 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const primaryItems = items.slice(0, pluginSplit)
   const pluginItems = items.slice(pluginSplit)
 
-  const renderRailItem = (item: (typeof items)[number]) => {
-    const button = (
-      <RailButton
-        active={item.active}
-        alert={item.area === 'cron' ? routinesAlert : undefined}
-        area={item.area}
-        collapsed={collapsed}
-        key={item.id}
-        label={item.label}
-        metric={item.metric}
-        onNavigate={() => {
-          RAIL_LANDINGS[item.area]?.()
-          onNavigate(item)
-        }}
-        panel={panelFor(item.area, item.active)}
-        spot={item.spot}
-      >
-        <item.icon />
-      </RailButton>
-    )
-
-    if (item.area === 'chat') {
-      return button
-    }
-    const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
-
-    return (
-      <RailSplitMenu
-        key={item.id}
-        label={item.label}
-        openInSplitLabel={t.sidebar.row.openInSplit}
-        settingsAction={
-          settingsRoute
-            ? {
-                label: t.skills.plugins.settingsToggle(item.label),
-                onSelect: () => onNavigate({ ...item, route: settingsRoute })
-              }
-            : undefined
-        }
-        splitRoute={item.route}
-      >
-        {button}
-      </RailSplitMenu>
-    )
-  }
+  const renderRailItem = (item: (typeof items)[number]) => (
+    <RailButton
+      active={item.active}
+      alert={item.area === 'cron' ? routinesAlert : undefined}
+      area={item.area}
+      collapsed={collapsed}
+      key={item.id}
+      label={item.label}
+      metric={item.metric}
+      onNavigate={() => {
+        RAIL_LANDINGS[item.area]?.()
+        onNavigate(item)
+      }}
+      panel={panelFor(item.area, item.active)}
+      spot={item.spot}
+    >
+      <item.icon />
+    </RailButton>
+  )
 
   return (
     <nav
@@ -1041,7 +1021,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
-        <GlobalNavWingBadge />
+        <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>
           <Button
@@ -1077,6 +1057,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       )}
       <div className="portal-rail-group portal-rail-foot">
         {footer}
+        <PortalUpdateRow />
         <PortalSettingsMenu active={view === 'settings'} />
       </div>
       {collapsingPreview && (

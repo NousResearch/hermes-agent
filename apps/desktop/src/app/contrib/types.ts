@@ -40,6 +40,7 @@ export type ChatActions = Pick<
   | 'onEdit'
   | 'onPasteClipboardImage'
   | 'onPickFiles'
+  | 'onPickFilesOrPhotos'
   | 'onPickFolders'
   | 'onPickImages'
   | 'onReload'

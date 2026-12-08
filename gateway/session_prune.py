@@ -71,10 +71,22 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
     def prune_sessions():
         bounds = {key: filters[key] for key in ('older_than_days', 'source') if key in filters}
         criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
-        outcome = store.maintenance.prune_sessions(
-            **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
-        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
-                               sessions_dir=sessions_dir)
+        def _run_cleanup(ids):
+            try:
+                after_sessions_removed(store, store.scope.profile_dir, ids, reason='prune',
+                                       sessions_dir=sessions_dir)
+            except Exception as cleanup_exc:
+                cleanup_exc.__dict__['committed_ids'] = ids
+                raise
+
+        try:
+            outcome = store.maintenance.prune_sessions(
+                **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
+        except Exception as exc:
+            if committed := getattr(exc, 'committed_ids', None):
+                _run_cleanup(committed)
+            raise
+        _run_cleanup(outcome.deleted_ids)
         return outcome
 
     def delete_named(named_ids):  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
@@ -104,7 +116,13 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
         result = {'deleted': outcome.sessions_deleted, 'routing_deleted': outcome.routing_entries_deleted,
                   'skipped': outcome.sessions_skipped}
     else:
-        outcome = await asyncio.to_thread(prune_sessions)
+        try:
+            outcome = await asyncio.to_thread(prune_sessions)
+        except Exception as exc:
+            committed = getattr(exc, 'committed_ids', None)
+            if committed:
+                retire_live_sessions(authority, list(committed))
+            raise
         result = {'deleted': outcome.count}
     retire_live_sessions(authority, list(outcome.deleted_ids))
     return result

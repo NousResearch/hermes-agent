@@ -197,6 +197,8 @@ def build_identify_payload() -> dict[str, Any]:
         **{k: record.get(k) for k in ("kind", "pid", "start_time", "hermes_home")},
         "profile": _profile_label_for_home(record.get("hermes_home") or ""),
         "supervisor": supervisor, "launch_supervisor": supervisor, **_get_code_identity_fields()}
+    from gateway.run_sessions_only import identity_fields
+    payload.update(identity_fields())  # ``sessions_only: true`` only on such a gateway
     with contextlib.suppress(Exception):
         # served_profiles (multiplex mode) is stamped into runtime status by the runner.
         served = (read_runtime_status() or {}).get("served_profiles")
@@ -208,8 +210,9 @@ def build_identify_payload() -> dict[str, Any]:
 def build_status_payload() -> dict[str, Any]:
     """Default ``status`` answer — current runtime status, answered live."""
     from gateway.status import read_runtime_status
+    from gateway.run_sessions_only import identity_fields
     return {**(read_runtime_status() or {}), "protocol": CONTROL_PROTOCOL_VERSION,
-            "answered_at": time.time(), "answering_pid": os.getpid()}
+            "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
 
 
 class GatewayControlServer:
@@ -623,7 +626,8 @@ def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) ->
 
 
 def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT,
-                             force: bool = False) -> Optional[dict[str, Any]]:
+                             force: bool = False,
+                             only_if_draining: bool = False) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to restart for an update. Returns the ACK ``{"pausing",
     "already_stopping", "pid", "drain_timeout", "force", "waiting_on"}`` or None when no gateway
     answers (old gateway without the verb, no/dead socket) — the caller then uses the legacy
@@ -633,8 +637,19 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
     stops live work now; a gateway that predates it answers without ``"force": true``.
     Step 2 of the socket migration (#92091).
     """
-    return query_gateway_control(home, "pause-for-update", params={"force": True} if force else None,
+    params: dict[str, Any] = {}
+    if force:
+        params["force"] = True
+    if only_if_draining:
+        params["only_if_draining"] = True
+    return query_gateway_control(home, "pause-for-update", params=params or None,
                                  timeout=timeout)
+
+
+def cancel_gateway_update_pause(home: Path, *,
+                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
+    return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
 
 
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:

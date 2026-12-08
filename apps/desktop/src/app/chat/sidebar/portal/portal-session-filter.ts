@@ -26,6 +26,13 @@ export function isPortalFilterViewCustomized(
 ): boolean {
   return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
 }
+function effectiveDotState(
+  row: SessionInfo,
+  dotStates: Readonly<Record<string, SessionDotState>>
+): SessionDotState | undefined {
+  return dotStates[row.id] ?? (row.is_active ? 'working' : undefined)
+}
+
 /** Narrow sessions to those matching any selected status bucket (no-op when empty). */
 export function filterPortalSessions(
   rows: readonly SessionInfo[],
@@ -36,7 +43,7 @@ export function filterPortalSessions(
     return [...rows]
   }
 
-  return rows.filter(row => statusFilter.includes(sessionStatusBucket(dotStates[row.id])))
+  return rows.filter(row => statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates))))
 }
 
 function sortKeyOf(
@@ -51,7 +58,7 @@ function sortKeyOf(
       return row => -(row.started_at ?? 0)
 
     case 'status':
-      return row => sessionStatusRank(dotStates[row.id])
+      return row => sessionStatusRank(effectiveDotState(row, dotStates))
 
     case 'tokens':
       return row => -((row.input_tokens ?? 0) + (row.output_tokens ?? 0))

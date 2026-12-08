@@ -197,7 +197,7 @@ def _jobs(names: list[str], base: str | None, head: str | None,
             argv += ["--head", head] if head else []
             jobs[name] = _Job(argv, root, env)
         elif name == "ruff":
-            jobs[name] = _Job([*resolve_ruff(root), "check", "."], root, env)
+            jobs[name] = _Job([*resolve_ruff(root), "check", "--config", str(root / "ruff.toml"), "."], root, env)
         else:
             # The ratchet reads both sides from git. It runs from `root` like every other job, so
             # in a snapshot its engine, rules and policy files (profile_scope_patterns.json, the

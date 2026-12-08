@@ -13,6 +13,7 @@ import {
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
 
+import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
 import { shellMessages } from './shell-wording'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
@@ -704,11 +705,10 @@ async function resolveDirectoryForIpc(
   return { realPath, resolvedPath, stat }
 }
 
-async function resolveReadableFileForIpc(
-  filePath,
+async function validateReadableResolvedPathForIpc(
+  resolvedPath: string,
   options: {
     purpose?: string
-    baseDir?: fs.PathOrFileDescriptor
     fs?: typeof fs
     blockSensitive?: boolean
     maxBytes?: number
@@ -716,7 +716,6 @@ async function resolveReadableFileForIpc(
 ) {
   const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
 
   if (options.blockSensitive !== false) {
     rejectSensitiveFilePath(resolvedPath, purpose)
@@ -753,6 +752,22 @@ async function resolveReadableFileForIpc(
   return { realPath, resolvedPath, stat }
 }
 
+async function resolveReadableFileForIpc(
+  filePath,
+  options: {
+    purpose?: string
+    baseDir?: fs.PathOrFileDescriptor
+    fs?: typeof fs
+    blockSensitive?: boolean
+    maxBytes?: number
+  } = {}
+) {
+  const purpose = String(options.purpose || 'File read')
+  const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+
+  return validateReadableResolvedPathForIpc(resolvedPath, options)
+}
+
 async function readFileDataUrlForIpc(
   filePath,
   options: {
@@ -764,9 +779,27 @@ async function readFileDataUrlForIpc(
     mimeType: string
   }
 ): Promise<string> {
+  const purpose = String(options.purpose || 'File read')
   const fsImpl = options.fs || fs
-  const { resolvedPath } = await resolveReadableFileForIpc(filePath, options)
-  const data = await fsImpl.promises.readFile(resolvedPath)
+  const initialResolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
+  let resolved: { realPath: string; resolvedPath: string; stat: fs.Stats }
+
+  try {
+    resolved = await validateReadableResolvedPathForIpc(initialResolvedPath, options)
+  } catch (error) {
+    const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+    const decoded =
+      code === 'ENOENT' ? percentDecodedResolvedPathCandidate(filePath, initialResolvedPath, options.baseDir) : null
+
+    if (!decoded) {
+      throw error
+    }
+
+    rejectUnsafePathSyntax(decoded, purpose)
+    resolved = await validateReadableResolvedPathForIpc(decoded, options)
+  }
+
+  const data = await fsImpl.promises.readFile(resolved.resolvedPath)
 
   return `data:${options.mimeType};base64,${data.toString('base64')}`
 }

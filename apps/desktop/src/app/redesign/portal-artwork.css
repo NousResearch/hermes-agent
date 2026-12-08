@@ -89,6 +89,12 @@
   --artwork-h: 880;
 }
 
+/* Custom skins own their surfaces: drop Portal's blue-gray Figma grain PNGs so pure-neutral and third-party skins stay true to their palette. */
+:root[data-shell='portal'][data-custom-skin] {
+  --artwork-panel-noise: linear-gradient(transparent);
+  --artwork-stage-noise: linear-gradient(transparent);
+}
+
 :root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='none'] {
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
 }
@@ -323,7 +329,8 @@
 }
 
 /* A new chat's stage and a page body take the lighter veil (02 · Composer, 06 · Settings/Account). */
-:root[data-shell='portal'] [data-tree-group][data-window-top]:is([data-zone-page], :has([data-chat-landing='true'])),
+:root[data-shell='portal']
+  [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], :has([data-chat-landing='true'])),
 :root[data-shell='portal'] [data-chat-surface][data-chat-landing='true'],
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
   --artwork-veil: var(--portal-surface-stage-veil);
@@ -331,8 +338,8 @@
 
 /* Side tool panes (Files, Review, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
 :root[data-shell='portal']
-  [data-tree-group][data-window-top]:is(
-    [data-zoned-pane='files'],
+  [data-tree-group]:not([data-pane-host], [data-composer-owner]):is(
+    [data-zone-pane='files'],
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   ) {
@@ -360,6 +367,6 @@
   background: var(--artwork-panel-noise), var(--portal-sidebar-background);
 }
 /* The stage's own layers leave the panel's paint showing. */
-:root[data-shell='portal'] [data-tree-group][data-window-top] :is([data-chat-surface], [data-slot='composer-bounds']) {
+:root[data-shell='portal'] [data-tree-group] :is([data-chat-surface], [data-slot='composer-bounds']) {
   background-color: transparent;
 }

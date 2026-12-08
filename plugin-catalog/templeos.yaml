@@ -36,8 +36,8 @@ description: >-
   Temple of Hermes HBBS/1 BBS is off by default and has no built-in host:
   nothing connects until a human sets a TLS endpoint in bbs.json /
   TOH_BBS_ENDPOINT or presses the pane's Use community server opt-in. The
-  destination is the allow-list name bbs and the endpoint comes only from host
-  config or that pane button, never from guest or model text (loopback or
+  destination is the allow-list name bbs and the endpoint comes from host
+  config or that pane button, never from guest text; bbs.json sits in plugin data, which Hermes' own file tools can also write (loopback or
   private LAN allowed only because the operator set them; metadata and
   link-local are refused). Joining the BBS is a human action from the pane's
   Join BBS button; the model has no join tool, and the default account name is

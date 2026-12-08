@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { ALL_PARTS, turnWorkFold, turnWorkRow } from './turn-work-fold'
+import { ALL_PARTS, turnWorkFold, turnWorkRow, workFolded } from './turn-work-fold'
 
 const thought = { type: 'reasoning' }
 const said = { type: 'text' }
@@ -59,6 +59,27 @@ describe('turnWorkFold', () => {
     expect(fold?.durationS).toBe(20)
     // A late thought alone is still no tool work, so nothing folds.
     expect(turnWorkFold([turnWorkRow('answer', [answer]), turnWorkRow('late', [thought])], 100)).toBeNull()
+  })
+
+  it("folds a late call that shares the answer's bubble, the answer text still showing", () => {
+    const answer = { text: 'All set.', type: 'text' }
+    const foldedParts = (fold: ReturnType<typeof turnWorkFold>, count: number) =>
+      fold && Array.from({ length: count }, (_, index) => workFolded(fold, 'a', index))
+
+    // History appends a settled late call to the answer's bubble: [answer, call].
+    const alone = turnWorkFold([turnWorkRow('a', [answer, ran(120)])], 100)
+
+    expect(foldedParts(alone, 2)).toEqual([false, true])
+    expect(alone?.durationS).toBe(20)
+    // With work before the answer too: [call, answer, call, thought].
+    expect(foldedParts(turnWorkFold([turnWorkRow('a', [ran(110), answer, ran(130), thought])], 100), 4)).toEqual([
+      true,
+      false,
+      true,
+      true
+    ])
+    // A late thought alone is still no tool work, so nothing folds.
+    expect(turnWorkFold([turnWorkRow('a', [answer, thought])], 100)).toBeNull()
   })
 
   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {

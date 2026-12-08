@@ -18,7 +18,9 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * bubble the turn spans (the live view spreads one turn over several bubbles,
  * history folds it into one, and both have to agree). The prose after that is
  * the answer and stays put. A thought or call that lands after the answer (a
- * late reasoning or tool event) folds too, but never takes the answer with it.
+ * late reasoning or tool event) folds too, but never takes the answer with it,
+ * whether it arrives in a bubble of its own or history appends it to the
+ * answer's bubble.
  */
 
 /** One message of a response, as the fold needs it. */
@@ -47,6 +49,8 @@ export const ALL_PARTS = Number.MAX_SAFE_INTEGER
 export interface TurnWorkFold {
   /** Per message id: parts at or below this index are work, the rest are the answer. */
   cutoffs: Readonly<Record<string, number>>
+  /** Per answer message id holding late work after its text: parts past this index (the answer text) fold too. */
+  lateAfter: Readonly<Record<string, number>>
   durationS?: number
   userDevice: boolean
 }
@@ -78,10 +82,15 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 
   // A bubble of work after the answer bubble (a late thought or call) folds whole.
   const isLateWork = (row: TurnWorkRow, index: number) => answer >= 0 && index > answer && row.lastWorkIndex >= 0
+  // History appends a settled late call to the answer's own bubble: what follows its text folds.
+  const lateAfter: Record<string, number> =
+    answerRow && answerRow.lastWorkIndex > answerRow.lastTextIndex ? { [answerRow.id]: answerRow.lastTextIndex } : {}
 
   // Late work is foldable even when nothing came before the answer (a text-only
-  // answer followed by the turn's first call in a bubble of its own).
-  if ((boundary < 0 && !rows.some(isLateWork)) || !rows.some(row => row.tools > 0)) {
+  // answer followed by the turn's first call, in its own bubble or the answer's).
+  const lateWork = rows.some(isLateWork) || Object.keys(lateAfter).length > 0
+
+  if ((boundary < 0 && !lateWork) || !rows.some(row => row.tools > 0)) {
     return null
   }
 
@@ -112,6 +121,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 
   return {
     cutoffs,
+    lateAfter,
     userDevice: rows.some(row => row.userDevice),
     ...(durationS !== undefined ? { durationS: Math.round(durationS) } : {})
   }
@@ -227,8 +237,9 @@ export function formatWorkDuration(seconds: number): string {
   return m ? `${Math.floor(total / 3600)}h ${m}m` : `${Math.floor(total / 3600)}h`
 }
 
-interface FoldState {
-  cutoffs: Readonly<Record<string, number>>
+type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
+
+interface FoldState extends FoldParts {
   folded: boolean
 }
 
@@ -238,9 +249,22 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
   return fold?.folded ? (fold.cutoffs[messageId] ?? -1) : -1
 }
 
+/**
+ * Whether the fold takes the part (or part group) starting at `index`: work up
+ * to the cutoff, and late work after the answer text in the answer's bubble. A
+ * part with no index (`Infinity`) is never work.
+ */
+export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
+  const answerAt = fold.lateAfter[messageId]
+
+  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+}
+
 /** Whether the part (or part group) starting at `index` is folded away right now. */
 export function useWorkFolded(messageId: string, index: number): boolean {
-  return index <= cutoffFor(use(TurnWorkFoldContext), messageId)
+  const fold = use(TurnWorkFoldContext)
+
+  return fold?.folded ? workFolded(fold, messageId, index) : false
 }
 
 /**

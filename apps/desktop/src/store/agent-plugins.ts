@@ -97,8 +97,8 @@ export const normalizeAgentPluginRow = (row: AgentPluginRow): AgentPluginRow => 
   servers: row.servers ?? []
 })
 
-/** A `--ref` pin is a full 40-hex commit SHA; branches and tags are refused server-side. */
-export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
+/** A `--ref` pin is a full 40- or 64-hex commit SHA; branches and tags are refused server-side. */
+export const COMMIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 
 export type AgentPluginsStatus = 'idle' | 'loading' | 'ready' | 'error'
 

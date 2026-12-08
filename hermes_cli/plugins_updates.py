@@ -17,7 +17,6 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import os
-import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +24,7 @@ from typing import Any, Callable, Optional
 
 from packaging.version import InvalidVersion, Version
 
+from hermes_cli.plugins_cmd_git import _EXACT_COMMIT_RE as _FULL_GIT_SHA_RE
 from hermes_cli.plugins_provenance import (
     Provenance,
     ProvenanceClass,
@@ -33,7 +33,6 @@ from hermes_cli.plugins_provenance import (
 
 _FETCH_TIMEOUT = 10.0
 _MAX_FEED_BYTES = 1 * 1024 * 1024
-_FULL_GIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 def _version_is_newer(latest: str, current: str) -> Optional[bool]:

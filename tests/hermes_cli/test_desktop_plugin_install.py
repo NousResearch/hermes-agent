@@ -342,3 +342,18 @@ def test_windows_force_replaces_and_removes_a_plugin_holding_read_only_git_objec
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root deletes from read-only folders")
 def test_posix_force_replaces_and_removes_a_plugin_holding_read_only_git_objects(home, repo):
     _replace_then_remove_a_plugin_holding_read_only_git_objects(home, repo)
+
+
+def test_sha256_git_repo_install_succeeds(home, tmp_path):
+    sha256_repo = tmp_path / "gizmo-sha256"
+    sha256_repo.mkdir()
+    _git(sha256_repo, "init", "-q", "--object-format=sha256", "-b", "main")
+    sha = _commit(sha256_repo, {"plugin.js": "export default { id: 'gizmo-sha256' }\n"})
+    assert len(sha) == 64
+
+    result = install.install_desktop_plugin(sha256_repo.as_uri(), ref=sha)
+
+    assert result["ok"] is True, result
+    assert (result["plugin_name"], result["sha"]) == ("gizmo-sha256", sha)
+    assert (_root(home) / "gizmo-sha256" / "plugin.js").is_file()
+

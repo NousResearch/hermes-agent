@@ -248,7 +248,7 @@ describe('probePluginRepo', () => {
     })
     expect(await probePluginRepo('git', identifier, { ref: 'main' })).toMatchObject({
       ok: false,
-      error: 'A pinned revision must be a full 40-character commit SHA.'
+      error: 'A pinned revision must be a full commit SHA (40-character SHA-1 or 64-character SHA-256).'
     })
     const missing = await probePluginRepo('git', identifier, { ref: 'f'.repeat(40) })
     expect(missing.ok).toBe(false)
@@ -641,5 +641,33 @@ describe('installDesktopPluginFromGit', () => {
     const installed = await installDesktopPluginFromGit(null, pathToFileURL(repo).href, appRoot)
 
     expect(installed).toMatchObject({ ok: false, error: 'git is not available' })
+  })
+
+  it('probes and installs a SHA-256 Git repository at the 64-character reviewed commit', async () => {
+    const repo = mkdtemp('hermes-plugin-sha256-')
+    roots.push(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()
+    fs.mkdirSync(path.join(repo, 'desktop'), { recursive: true })
+    fs.writeFileSync(path.join(repo, 'desktop', 'plugin.js'), 'export function register() {}\n')
+    fs.writeFileSync(path.join(repo, 'desktop', 'panel.js'), 'sha256\n')
+    git('init', '-q', '--object-format=sha256')
+    git('add', '.')
+    git('-c', 'user.email=fixture@example.com', '-c', 'user.name=Fixture', 'commit', '-qm', 'init')
+
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const url = pathToFileURL(repo).href
+
+    const probe = await probePluginRepo('git', url)
+    expect(probe.ok).toBe(true)
+    expect(probe.sha).toHaveLength(64)
+    expect(probe.sha).toBe(git('rev-parse', 'HEAD'))
+
+    const refProbe = await probePluginRepo('git', url, { ref: probe.sha!.toUpperCase() })
+    expect(refProbe).toMatchObject({ ok: true, desktop: true, sha: probe.sha })
+
+    const installed = await installDesktopPluginFromGit('git', url, appRoot, { sha: probe.sha })
+    expect(installed).toMatchObject({ ok: true })
+    expect(fs.readFileSync(path.join(appRoot, installed.pluginName!, 'panel.js'), 'utf8')).toBe('sha256\n')
   })
 })

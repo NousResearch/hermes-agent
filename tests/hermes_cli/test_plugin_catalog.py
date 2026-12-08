@@ -509,3 +509,14 @@ def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypa
     os.utime(cache, (expired, expired))
     assert pc.load_catalog_cached() is None
     assert pc.live_cache_signature() is None
+
+
+def test_entry_from_mapping_accepts_sha256_and_rejects_wrong_hex_lengths():
+    sha256 = "A" * 64
+    entry = pc.entry_from_mapping(_entry("sha256-plugin", sha=sha256), "sha256#0")
+    assert entry is not None
+    assert entry.sha == "a" * 64
+
+    for bad_sha in ("a" * 39, "a" * 41, "a" * 63, "a" * 65, "g" * 64):
+        assert pc.entry_from_mapping(_entry("bad-sha", sha=bad_sha), "bad#0") is None
+

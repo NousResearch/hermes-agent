@@ -109,7 +109,11 @@ export interface CatalogInstallHandlers {
   /** It settled, either way. */
   onInstallEnd: (row: MessagingCatalogPlatform) => void
   /** It succeeded under `profile`; `platformIds` are the ids the plugin registered. */
-  onInstalled: (row: MessagingCatalogPlatform, platformIds: string[], profile: ProfileScope | undefined) => Promise<void>
+  onInstalled: (
+    row: MessagingCatalogPlatform,
+    platformIds: string[],
+    profile: ProfileScope | undefined
+  ) => Promise<void>
 }
 
 /** A catalog platform's pane: what it is, then Install, or why it cannot install
@@ -244,12 +248,7 @@ export function CatalogPlatformDetail({
               {t.common.cancel}
             </button>
             {row.blocked ? null : (
-              <button
-                className="msg-sheet-save"
-                disabled={installing}
-                onClick={() => void install()}
-                type="button"
-              >
+              <button className="msg-sheet-save" disabled={installing} onClick={() => void install()} type="button">
                 {installing ? c.installing : c.install}
               </button>
             )}

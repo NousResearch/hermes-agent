@@ -548,27 +548,30 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     [false, 0],
     [true, 0],
     [true, 6_000]
-  ])('a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)', async (duringPlayback, gapMs) => {
-    playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+  ])(
+    'a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)',
+    async (duringPlayback, gapMs) => {
+      playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
 
-    const said = 'the build failed because of a missing dependency'
-    const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
+      const said = 'the build failed because of a missing dependency'
+      const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
 
-    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
-    act(() => playSentence(firstSentence))
-    vi.setSystemTime(Date.now() + gapMs)
+      await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+      act(() => playSentence(firstSentence))
+      vi.setSystemTime(Date.now() + gapMs)
 
-    const monitor = monitorCalls.at(-1)
+      const monitor = monitorCalls.at(-1)
 
-    act(() => {
-      monitor?.onSpeech(duringPlayback)
-    })
-    await act(async () => {
-      monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
-    })
-    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
-  })
+      act(() => {
+        monitor?.onSpeech(duringPlayback)
+      })
+      await act(async () => {
+        monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
+      })
+      await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
+    }
+  )
 
   // HADESK-565 review: the post-playback window is measured from when speech
   // was captured, not when the mic opened. The mic re-opens right after the
@@ -611,7 +614,6 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     }
   })
 })
-
 
 // #44263 — the "Read replies aloud" toggle ($autoSpeakReplies, the store the
 // settings toggle writes, seeded once from voice.auto_tts) must govern the

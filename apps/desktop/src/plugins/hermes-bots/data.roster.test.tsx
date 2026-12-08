@@ -789,25 +789,18 @@ describe('a launch that never opens the Bots pane', () => {
 
 describe('remote active gateway keeps explicit connection ownership when union fails or omits it', () => {
   it('stamps connectionId, sourceScoped, and route onto remote profiles when host.agents() fails', async () => {
-    const rows = await mergedRoster(
-      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
-      null,
-      'remote-b'
-    )
+    const rows = await mergedRoster({ profiles: [{ name: 'default' }, { name: 'agent-a' }] }, null, 'remote-b')
 
-    expect(rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)).toEqual([
-      'remote-b:default:true:remote-b',
-      'remote-b:agent-a:true:remote-b'
-    ])
+    expect(
+      rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)
+    ).toEqual(['remote-b:default:true:remote-b', 'remote-b:agent-a:true:remote-b'])
   })
 
   it('stamps connectionId and route onto remote active profiles missing from a partial union', async () => {
     const rows = await mergedRoster(
       { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
       {
-        agents: [
-          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }
-        ],
+        agents: [{ connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }],
         primaryConnectionId: 'local'
       },
       'remote-b'
@@ -821,11 +814,7 @@ describe('remote active gateway keeps explicit connection ownership when union f
   })
 
   it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
-    const rows = await mergedRoster(
-      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
-      null,
-      'local'
-    )
+    const rows = await mergedRoster({ profiles: [{ name: 'default' }, { name: 'local-only' }] }, null, 'local')
 
     expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
       'local:default:local',

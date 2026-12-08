@@ -49,12 +49,18 @@ beforeEach(() => {
 it('turns it on for a bot that has it off, and off again from what is stored', async () => {
   await toggleBotScreenAutoOpen(parker)
   expect(calls.save).toHaveBeenLastCalledWith(parker, { screenAutoOpen: true })
-  expect(calls.notify).toHaveBeenLastCalledWith({ kind: 'info', message: botsText().screen.autoOpenOnToast(displayName(parker, null)) })
+  expect(calls.notify).toHaveBeenLastCalledWith({
+    kind: 'info',
+    message: botsText().screen.autoOpenOnToast(displayName(parker, null))
+  })
 
   calls.stored = { screenAutoOpen: true }
   await toggleBotScreenAutoOpen(parker)
   expect(calls.save).toHaveBeenLastCalledWith(parker, { screenAutoOpen: false })
-  expect(calls.notify).toHaveBeenLastCalledWith({ kind: 'info', message: botsText().screen.autoOpenOffToast(displayName(parker, null)) })
+  expect(calls.notify).toHaveBeenLastCalledWith({
+    kind: 'info',
+    message: botsText().screen.autoOpenOffToast(displayName(parker, null))
+  })
 })
 
 it('changes nothing when the bot’s stored settings cannot be read, and says so', async () => {

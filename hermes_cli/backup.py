@@ -723,7 +723,7 @@ def run_import(args) -> Optional[int]:
             with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
                 hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
-                    zf, members, prefix, hermes_root, file_count, keep_host)
+                    zf, members, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
@@ -818,7 +818,7 @@ def run_import(args) -> Optional[int]:
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -839,7 +839,7 @@ def _import_members(
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count)
+        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records)
 
 
 def _import_external_member(
@@ -870,7 +870,7 @@ def _import_external_member(
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
@@ -888,7 +888,7 @@ def _import_members_exclusive(
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
-    live_here = _records_of_live_profiles(members, prefix, hermes_root)  # read before any member lands
+    live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
         # External memory-provider state captured under the reserved

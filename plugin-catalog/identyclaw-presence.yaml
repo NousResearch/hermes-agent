@@ -1,9 +1,9 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: b70064d74d4bdd718d1a75032a77bf48744ac938
+sha: b840cf901b117714debe1fddac8148cc87c1a5db
 subdir: packages/presence
-version: "0.1.2"
+version: "0.1.3"
 description: >-
   Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
   Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane
@@ -24,7 +24,7 @@ readme: true
 platforms: []
 known_issues:
   - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation / meeting join only.
-  - Worker control-plane HTTP + Recall channel are landed; agent-hola QR swap on livekitworker-idc item 14 is still open. Reachability may need a private path (allowlist or SSH tunnel) to worker :8787.
+  - Worker control-plane HTTP, Recall, and agent-hola QR (pushed hola/qrUrl) are landed; verify-wall smoke still open. Reachability may need a private path (allowlist or SSH tunnel) to worker :8787.
 optional_env:
   - IDENTYCLAW_PRESENCE_CONTROL_URL
   - IDENTYCLAW_PRESENCE_CONTROL_TOKEN

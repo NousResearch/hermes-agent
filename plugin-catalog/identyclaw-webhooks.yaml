@@ -1,7 +1,7 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks + Passport A2A
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: b70064d74d4bdd718d1a75032a77bf48744ac938
+sha: b840cf901b117714debe1fddac8148cc87c1a5db
 subdir: packages/webhooks
 version: "0.3.1"
 description: >-

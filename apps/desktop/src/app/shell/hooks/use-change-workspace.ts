@@ -31,7 +31,12 @@ export function useChangeWorkspaceItem(
   const targetId = primaryFocused ? undefined : focusedRuntimeId || null
 
   const changeWorkspace = useCallback(async () => {
-    const [dir] = await selectDesktopPaths({ defaultPath: currentCwd, directories: true, multiple: false, title })
+    const [dir] = await selectDesktopPaths({
+      defaultPath: currentCwd || undefined,
+      directories: true,
+      multiple: false,
+      title
+    })
 
     if (dir) {
       await changeSessionCwd(dir, targetId ?? undefined)
@@ -45,7 +50,7 @@ export function useChangeWorkspaceItem(
       id: 'change-workspace-path',
       label: title,
       onSelect: () => void changeWorkspace(),
-      title: displayPath(currentCwd)
+      title: currentCwd ? displayPath(currentCwd) : undefined
     }),
     [busy, changeWorkspace, currentCwd, focusedRowConnectionId, targetId, title]
   )

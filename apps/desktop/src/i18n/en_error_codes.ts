@@ -152,7 +152,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   free_tier_rate_limited: {
     title: 'Free allowance used up',
-    body: "It refreshes shortly. Sign in with a Nous account for a bigger allowance, it's free."
+    body: 'Sign in or sign up for Nous Portal to keep going, or connect a different provider.'
   },
   free_tier_at_capacity: {
     title: 'Free tier is busy',

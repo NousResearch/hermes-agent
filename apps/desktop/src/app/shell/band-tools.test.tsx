@@ -6,11 +6,15 @@ import { $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $interfaceMode, type InterfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { setSidebarOpen } from '@/store/layout'
 import { $shellChoice } from '@/store/shell-variant'
-import { titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
+import {
+  setTitlebarAppActionsSide,
+  TITLEBAR_APP_ACTIONS_DEFAULT,
+  titlebarAppActionsClusterCounts
+} from '@/store/titlebar-app-actions'
 
 import { $widthClass } from '../redesign/breakpoints'
 
-import { useBandHiddenTools } from './band-tools'
+import { useBandHiddenTools, useTitlebarClusterCounts } from './band-tools'
 
 let previousMode: InterfaceMode
 
@@ -28,6 +32,7 @@ afterEach(() => {
   $widthClass.set('wide')
   $narrowViewport.set(false)
   $shellChoice.set(null)
+  setTitlebarAppActionsSide(TITLEBAR_APP_ACTIONS_DEFAULT)
 })
 
 // --titlebar-controls-width comes from this count; a slot for a tool the band hides offsets
@@ -47,6 +52,21 @@ it('reserves the left cluster only for the band tools the window shows', () => {
     $narrowViewport.set(true)
   })
   expect(result.current.left).toBe(1)
+})
+
+// A stored 'left' app-action preference is a classic-only arrangement. The portal band
+// never draws that row, so it must not skew the width reservation on either side.
+it('reserves no app-action slots in the portal band, whichever side is stored', () => {
+  const { result } = renderHook(() => useTitlebarClusterCounts(0, 'advanced'))
+
+  act(() => setTitlebarAppActionsSide('right'))
+  const right = result.current
+
+  // Selected sessions are open, so the sidebar reveal button is not in the band.
+  expect(right.left).toBe(2)
+
+  act(() => setTitlebarAppActionsSide('left'))
+  expect(result.current).toEqual(right)
 })
 
 // The layout editor holds the Simple/Advanced picker, so Simple must keep it.

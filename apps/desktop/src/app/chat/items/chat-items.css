@@ -4,9 +4,12 @@
 .chat-items-pane {
   display: flex;
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
   flex-direction: column;
   gap: 0.75rem;
+  overflow-x: hidden;
   padding: 1.25rem 1.25rem 0;
   color: var(--portal-text-primary);
 }
@@ -48,9 +51,9 @@
 .chat-items-section-head h3 span {
   margin-inline-start: 0.375rem;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-body {
@@ -124,7 +127,8 @@
   min-width: 0;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem;
+  /* 8px a side; Compact spacing trims the block side (tokens/space.css). */
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.5rem;
   border-radius: var(--portal-radius-control);
   color: inherit;
   text-align: start;
@@ -180,8 +184,9 @@
 
 .chat-items-meta {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-trailing {

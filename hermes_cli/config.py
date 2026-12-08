@@ -25,7 +25,7 @@ import tempfile
 import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Any, Literal, Optional, List, Tuple, Set
+from typing import Any, Dict, List, Literal, MutableMapping, Optional, Set, Tuple
 
 import hermes_yaml as yaml
 
@@ -1925,7 +1925,7 @@ def _is_ssh_remote_tilde_cwd(backend: str, cwd: str) -> bool:
 
 def apply_terminal_config_to_env(
     *, env: Optional[dict[str, str]] = None, config: Optional[dict[str, Any]] = None,
-    override: Optional[bool] = None) -> dict[str, str]:
+    override: Optional[bool] = None) -> MutableMapping[str, str]:
     """Bridge ``terminal.*`` config into the env vars terminal tools read.
     ``tools.terminal_tool`` is environment-driven because it also runs in child processes (TUI,
     dashboard PTY, gateway workers); this gives those launch paths the same bridge as the CLI
@@ -2045,12 +2045,9 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     managed_config = managed_scope.load_managed_config()
     if not managed_config:
         return expanded, managed_config
-    # Same canonicalization as the user config BEFORE merging (parity with
-    # managed_scope.apply_managed_overlay) so the merged result never exposes a nested dict.
-    managed_normalized = _normalize_root_model_keys(managed_config)
-    if isinstance(managed_normalized.get("model"), str):
-        managed_normalized = dict(managed_normalized)
-        managed_normalized["model"] = {"default": managed_normalized["model"]}
+    # The same bare-model rule as managed_scope.apply_managed_overlay.
+    expanded, managed_normalized = managed_scope.promote_bare_models(
+        expanded, _normalize_root_model_keys(managed_config))
     return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
 
 
@@ -3209,7 +3206,7 @@ def set_config_value(key: str, value: str, force: bool = False):
         _set_nested(user_config, key, value)
     except ValueError as e:
         _exit_invalid(f"✗ {e}")
-    from tools.mcp.common import drop_legacy_disabled_for_key
+    from tools.mcp.models import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
     # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).

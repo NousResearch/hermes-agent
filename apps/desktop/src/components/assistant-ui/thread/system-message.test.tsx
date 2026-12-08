@@ -3,10 +3,12 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $displayTimestamps } from '@/store/display-timestamps'
+import { $cronRunReadOnlyVerdicts, readOnlyRuntimeIdFor, recordCronRunVerdict } from '@/store/read-only-transcript'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { stubThreadEnvironment } from '../test-utils'
 
@@ -40,6 +42,72 @@ function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) 
   )
 }
 
+const FAILED_TURN_NOTICE =
+  'Your request was not processed. Send it again if you still want me to carry it out.'
+
+const noticeMessage = (): ThreadMessage =>
+  ({
+    id: 'notice-1',
+    role: 'system',
+    content: [{ type: 'text', text: FAILED_TURN_NOTICE }],
+    createdAt: timestamp,
+    metadata: {
+      custom: {
+        failedTurnRetry: { prompt: 'do the thing', attachmentRefs: ['@file:/tmp/brief.pdf'] }
+      }
+    }
+  }) as unknown as ThreadMessage
+
+function RetryHarness({
+  extraMessages = [],
+  isDisabled = false,
+  isRunning = false,
+  notice = noticeMessage(),
+  onRetryFailedTurn
+}: {
+  extraMessages?: ThreadMessage[]
+  isDisabled?: boolean
+  isRunning?: boolean
+  notice?: ThreadMessage
+  onRetryFailedTurn: (parentId: string | null) => Promise<void> | void
+}) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: [notice, ...extraMessages],
+    isDisabled,
+    isRunning,
+    onNew: async () => {},
+    onReload: async parentId => {
+      await onRetryFailedTurn(parentId)
+    }
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread onRetryFailedTurn={onRetryFailedTurn} />
+    </AssistantRuntimeProvider>
+  )
+}
+
+function laterTurnMessages(): ThreadMessage[] {
+  return [
+    {
+      id: 'user-2',
+      role: 'user',
+      content: [{ type: 'text', text: 'a newer prompt' }],
+      createdAt: timestamp,
+      metadata: { custom: { attachmentRefs: [] } }
+    } as unknown as ThreadMessage,
+    {
+      id: 'assistant-2',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'a newer reply' }],
+      createdAt: timestamp,
+      status: { type: 'complete', reason: 'stop' },
+      metadata: { custom: {} }
+    } as unknown as ThreadMessage
+  ]
+}
+
 function expectTimestampSeparated(container: HTMLElement, precedingText: string) {
   const row = container.querySelector('[data-role="system"]')
   const stamp = row?.querySelector('[data-slot="timeline-timestamp"]')?.textContent
@@ -48,7 +116,12 @@ function expectTimestampSeparated(container: HTMLElement, precedingText: string)
   expect(row?.textContent).toContain(`${precedingText} ${stamp}`)
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $cronRunReadOnlyVerdicts.set(new Map())
+})
 
 describe('background report inline code', () => {
   // The report body is the same `aui-md prose` markdown renderer the
@@ -93,6 +166,42 @@ describe('background report disclosure', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(container.textContent).not.toContain('blockers')
   })
+
+  // HADESK-575: a cron job's delivered output used to live in a `max-h-80`
+  // inner scroller, so long reports could only be paged by scrolling inside a
+  // little box. Opening the row is now the only height decision.
+  it('renders a short cron report whole, without an inner scroll box', () => {
+    const { container, getByRole } = render(
+      <Harness asyncResult="Daily brief: all clear." text="Cron job Morning brief finished" />
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Cron job Morning brief finished' }))
+
+    const report = container.querySelector('[data-slot="aui_background-report"]')
+    expect(report).toBeTruthy()
+    expect(report!.className).not.toContain('max-h-')
+    expect(report!.className).not.toContain('overflow-auto')
+  })
+
+  it('renders a long cron report at full height instead of trapping it in a scroll box', () => {
+    const report = Array.from({ length: 120 }, (_, index) => `report line ${index + 1}`).join('\n')
+    const { container, getByRole } = render(<Harness asyncResult={report} text="Cron job Nightly digest" />)
+    const toggle = getByRole('button', { name: 'Cron job Nightly digest' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+    const body = container.querySelector('[data-slot="aui_background-report"]')
+    expect(body).toBeTruthy()
+    expect(body!.textContent).toContain('report line 120')
+    expect(body!.className).not.toContain('max-h-')
+    expect(body!.className).not.toContain('overflow-auto')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('report line 120')
+  })
 })
 
 describe('system message timestamp text separation', () => {
@@ -132,5 +241,81 @@ describe('slash output face', () => {
     const { container } = render(<Harness text={`slash:/usage\n${output}`} />)
 
     expect(body(container)?.className).toContain('font-mono')
+  })
+})
+
+describe('failed-turn retry notice', () => {
+  it('makes only the resend phrase an underlined inline button and retries once', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { getByRole, container } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
+
+    const button = getByRole('button', { name: 'Send it again' })
+
+    expect(button.getAttribute('type')).toBe('button')
+    expect(button.className).toContain('underline')
+    expect(button.className).toContain('text-[length:inherit]')
+    expect(button.className).not.toContain('text-[0.6875rem]')
+    expect(button.className).toContain('focus-visible:ring-ring/50')
+    expect(container.querySelector('[data-role="system"]')?.textContent).toContain(
+      'Your request was not processed. Send it again if you still want me to carry it out.'
+    )
+
+    fireEvent.click(button)
+    fireEvent.click(button)
+
+    expect(onRetryFailedTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves an older failed notice as plain informational text', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(
+      <RetryHarness extraMessages={laterTurnMessages()} onRetryFailedTurn={onRetryFailedTurn} />
+    )
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('leaves a read-only chat notice as plain text', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(<RetryHarness isDisabled onRetryFailedTurn={onRetryFailedTurn} />)
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('keeps a running thread notice as plain text instead of a disabled button', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(<RetryHarness isRunning onRetryFailedTurn={onRetryFailedTurn} />)
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('leaves a notice without prompt payload as plain text', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const empty = { ...noticeMessage(), metadata: { custom: {} } } as unknown as ThreadMessage
+    const { queryByRole } = render(
+      <RetryHarness notice={empty} onRetryFailedTurn={onRetryFailedTurn} />
+    )
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('drops the offer when a cron run is resolved read-only after mount', () => {
+    $selectedStoredSessionId.set('cron-run-1')
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
+
+    expect(queryByRole('button', { name: 'Send it again' })).not.toBeNull()
+
+    act(() => recordCronRunVerdict('cron-run-1', true))
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('leaves a read-only runtime notice as plain text', () => {
+    $activeSessionId.set(readOnlyRuntimeIdFor('legacy-2'))
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })
 })

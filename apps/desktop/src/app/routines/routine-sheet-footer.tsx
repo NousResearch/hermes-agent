@@ -38,7 +38,7 @@ export function RoutineSheetFooter(props: RoutineSheetFooterProps) {
   const floor = useToastFloor<HTMLDivElement>()
 
   return (
-    <div className="routines-sheet-floor" ref={floor}>
+    <div className="routines-sheet-floor" data-sheet-footer="" ref={floor}>
       {props.confirmingDelete ? (
         <DeleteConfirmation onCancel={() => props.onConfirmDelete(false)} onDelete={props.onDelete} />
       ) : props.job ? (

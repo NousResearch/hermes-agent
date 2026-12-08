@@ -49,7 +49,11 @@ TYPESCRIPT_SDK_PKG = "typescript@6.0.3"
 # ``bin`` in ``<HERMES_HOME>/lsp/bin/`` first, then on PATH.  ``extra_pkgs``
 # are sibling npm packages a server needs in the same node_modules tree.
 INSTALL_RECIPES: dict[str, dict[str, Any]] = {
+    # Python recipes follow the Python dependency release-age rule (pinned releases older than 3 days).
+    "ty": _recipe("pip", "ty==0.0.112", "ty"),
     "pyright": _npm("pyright@1.1.414", "pyright-langserver"),
+    # The launcher execs the @tsrs/<platform> binary npm installs beside it (servers._tsrs_native).
+    "tsrs": _npm("tsrs@7.1.0-beta.tsrs3", "tsrs"),
     # tsserver must be importable from the same node_modules tree or
     # initialize() fails with "Could not find a valid TypeScript installation".
     "typescript-language-server": _npm("typescript-language-server@6.0.2", "typescript-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),

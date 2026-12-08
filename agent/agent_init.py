@@ -825,14 +825,11 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
         # Explicit non-OpenRouter provider with no creds and no usable fallback: fail fast.
         from agent.auxiliary_unavailable import ProviderNotConfiguredError, missing_provider_credentials_message
         raise ProviderNotConfiguredError(missing_provider_credentials_message(_explicit))
-    from hermes_constants import profile_cli_selector
-    from agent.auxiliary_unavailable import ProviderNotConfiguredError
-    _sel = profile_cli_selector()
-    raise ProviderNotConfiguredError(
+    from agent.auxiliary_unavailable import ProviderNotConfiguredError, no_provider_message_for_profile
+    raise ProviderNotConfiguredError(no_provider_message_for_profile() or (
         "No LLM provider configured. Run `hermes model` to "
         "select a provider, or run `hermes setup` for first-time "
-        "configuration."
-    )
+        "configuration."))
 
 
 def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:

@@ -5,6 +5,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
@@ -21,12 +22,13 @@ import {
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
 import { useFirstTimeCopy } from './first-time-copy'
-const MODES = ['light', 'dark'] as const
+// Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
+const MODES = ['system', 'light', 'dark'] as const
 
 /**
- * "Make it yours" (Figma 18695:18059): eight colours, light or dark, comfortable or compact
- * spacing, and the artworks (including a plain no-background option). Shared across first-time
- * onboarding, returning-user splash, and Settings › Appearance.
+ * "Make it yours" (Figma 18695:18059): eight colours, automatic / light / dark, comfortable or
+ * compact spacing, and the artworks (including a plain no-background option). Shared across
+ * first-time onboarding, returning-user splash, and Settings › Appearance.
  */
 export function MakeItYours() {
   const { locale, t } = useI18n()
@@ -36,7 +38,7 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { defaultThemeName, renderedMode, setMode, themeName } = useTheme()
+  const { defaultThemeName, mode, renderedMode, setMode, themeName } = useTheme()
   const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
@@ -82,34 +84,10 @@ export function MakeItYours() {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
     observer?.observe(el)
 
-    // Native non-passive wheel listener forwards vertical wheel movement horizontally across the
-    // artwork track while it has room, then lets vertical page scrolling resume at either edge.
-    const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        return
-      }
-
-      const maxScroll = el.scrollWidth - el.clientWidth
-
-      if (maxScroll <= 1) {
-        return
-      }
-
-      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
-
-      if (next !== el.scrollLeft) {
-        event.preventDefault()
-        el.scrollLeft = next
-        syncScrollEdges()
-      }
-    }
-
-    el.addEventListener('wheel', onWheel, { passive: false })
-
-    return () => {
-      observer?.disconnect()
-      el.removeEventListener('wheel', onWheel)
-    }
+    // No wheel handler: vertical wheel input belongs to the page. The strip
+    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
+    // from the previous/next buttons; onScroll keeps those buttons current.
+    return () => observer?.disconnect()
   }, [orderedItems, ownsArtwork, syncScrollEdges])
 
   const scrollTrack = (direction: -1 | 1) => {
@@ -146,22 +124,25 @@ export function MakeItYours() {
             ))}
           </fieldset>
           <fieldset className="discovery-theme-modes">
-            <legend className="sr-only">{copy.mode}</legend>
-            {MODES.map(mode => (
-              <label className="discovery-theme-mode" key={mode}>
+            <legend className="sr-only">{t.settings.appearance.colorMode}</legend>
+            {MODES.map(option => (
+              <label className="discovery-theme-mode" key={option}>
                 <input
-                  checked={renderedMode === mode}
+                  checked={mode === option}
                   className="sr-only"
                   name={`${group}-mode`}
                   onChange={() => {
                     triggerHaptic('crisp')
-                    setMode(mode)
-                    recordIaAction(`ia.theme_pick.mode_${mode}`)
+                    setMode(option)
+                    const pick = themeModePick(option)
+                    if (pick) {
+                      recordIaAction(pick)
+                    }
                   }}
                   type="radio"
-                  value={mode}
+                  value={option}
                 />
-                <span>{copy[mode]}</span>
+                <span>{t.settings.modeOptions[option].label}</span>
               </label>
             ))}
           </fieldset>
@@ -206,6 +187,7 @@ export function MakeItYours() {
                         onChange={() => {
                           triggerHaptic('crisp')
                           setArtworkShown(false)
+                          recordIaAction('ia.theme_pick.art_none')
                         }}
                         type="radio"
                         value={NO_ARTWORK}
@@ -234,6 +216,7 @@ export function MakeItYours() {
                       onChange={() => {
                         triggerHaptic('crisp')
                         chooseArtwork(entry)
+                        recordIaAction('ia.theme_pick.art_custom')
                       }}
                       type="radio"
                       value={entry}

@@ -25,7 +25,7 @@ def test_receipt_reads_the_admission_off_the_event_loop(monkeypatch):
     authority = types.SimpleNamespace(
         authorize=lambda *args: None,
         persistence=types.SimpleNamespace(admissions=_Admissions()),
-        sessions={'s1': types.SimpleNamespace(settling={},
+        sessions={'s1': types.SimpleNamespace(settling={}, shown={},
                                               event_stream=types.SimpleNamespace(lock=threading.Lock()))},
         _receipt=lambda row: row)
     # Patch the bindings the method body reads, keeping the test about thread affinity.

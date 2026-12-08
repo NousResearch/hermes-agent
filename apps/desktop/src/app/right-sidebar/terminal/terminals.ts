@@ -4,6 +4,7 @@ import type { Terminal } from '@xterm/xterm'
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
+import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
 import { notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
 
@@ -280,6 +281,18 @@ export const $activeTerminalId = atom<string | null>(restored.activeTerminalId)
 $terminals.subscribe(list => persistTerminals(list, $activeTerminalId.get()))
 $activeTerminalId.subscribe(active => persistTerminals($terminals.get(), active))
 
+// Closing a just-opened tab returns to the tab it was opened from (lib/tab-opener.ts); fronting
+// any other tab forgets that.
+let terminalOpener: null | TabOpener = null
+$activeTerminalId.subscribe(active => (terminalOpener = keepOpener(terminalOpener, active)))
+
+/** Front a tab just appended to the strip, remembering the tab it was opened from. */
+function frontNewTerminal(id: string): void {
+  const opener = $activeTerminalId.get()
+  $activeTerminalId.set(id)
+  terminalOpener = openedFrom(id, opener)
+}
+
 export const $activeTerminal = computed(
   [$terminals, $activeTerminalId],
   (list, id) => list.find(term => term.id === id) ?? null
@@ -302,7 +315,7 @@ export function createTerminal(cwd: string = $currentCwd.get(), gateway?: Termin
   const id = newId()
   const owner = gateway ?? $defaultGateway.get()
   $terminals.set([...$terminals.get(), { id, title: 'Terminal', auto: true, cwd, kind: 'user', ...owner }])
-  $activeTerminalId.set(id)
+  frontNewTerminal(id)
 
   return id
 }
@@ -367,14 +380,16 @@ export function ensureAgentTerminal(procId: string, title: string): string | nul
 export function openAgentTerminal(procId: string, title: string): void {
   surfacedProcs.add(procId)
   seedAgentTerminalCommand(procId, title)
-  let id = findByProc(procId)?.id
+  const id = findByProc(procId)?.id
 
-  if (!id) {
-    id = newId()
-    $terminals.set([...$terminals.get(), { id, title: title || 'agent', auto: false, cwd: '', kind: 'agent', procId }])
+  if (id) {
+    $activeTerminalId.set(id)
+  } else {
+    const created = newId()
+    $terminals.set([...$terminals.get(), { id: created, title: title || 'agent', auto: false, cwd: '', kind: 'agent', procId }])
+    frontNewTerminal(created)
   }
 
-  $activeTerminalId.set(id)
   setTerminalTakeover(true)
 }
 
@@ -477,7 +492,8 @@ export function cycleTerminal(direction: 1 | -1): void {
 
 const closingTerminals = new Set<string>()
 
-/** Drop a terminal. Focus slides to the neighbor that fills its slot; closing
+/** Drop a terminal. Focus returns to the tab it was opened from when it is the
+ *  tab just opened, else slides to the neighbor that fills its slot; closing
  *  the last one closes the whole pane. */
 export function closeTerminal(id: string): void {
   const entry = $terminals.get().find(term => term.id === id)
@@ -510,7 +526,8 @@ export function removeExitedTerminal(id: string): void {
   $terminals.set(next)
 
   if ($activeTerminalId.get() === id) {
-    $activeTerminalId.set((next[index] ?? next[index - 1])?.id ?? null)
+    const slot = (next[index] ?? next[index - 1])?.id ?? null
+    $activeTerminalId.set(closeTarget(terminalOpener, id, next.map(term => term.id), slot))
   }
 
   if (!next.length) {

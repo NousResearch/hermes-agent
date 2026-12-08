@@ -136,6 +136,9 @@ const ActiveThreadTimeline: FC = () => {
   const root = useRef<HTMLDivElement>(null)
   const jumpFrame = useRef(0)
   const pending = useRef<AbortController | null>(null)
+  // The viewport the pending jump marked. An unmount clears `root` before the
+  // cleanup runs, and ownViewport(null) would then name another pane's viewport.
+  const marked = useRef<HTMLElement | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [loadingId, setLoadingId] = useState<string | null>(null)
 
@@ -143,6 +146,8 @@ const ActiveThreadTimeline: FC = () => {
     pending.current?.abort()
     pending.current = null
     cancelAnimationFrame(jumpFrame.current)
+    delete marked.current?.dataset.timelineJumping
+    marked.current = null
     setLoadingId(null)
   }, [])
 
@@ -166,6 +171,18 @@ const ActiveThreadTimeline: FC = () => {
 
       const controller = new AbortController()
       pending.current = controller
+      marked.current = viewport
+      viewport.dataset.timelineJumping = 'true'
+
+      // A replaced jump resumes after its successor marked the viewport, and
+      // cancelJump already cleared the marker for it: only the jump that still
+      // owns `pending` may release it.
+      const releaseMarker = () => {
+        if (pending.current === controller) {
+          delete viewport.dataset.timelineJumping
+        }
+      }
+
       setLoadingId(id)
       triggerHaptic('selection')
 
@@ -199,12 +216,16 @@ const ActiveThreadTimeline: FC = () => {
         })
 
         if (!revealed || controller.signal.aborted) {
+          releaseMarker()
+
           return
         }
 
         const node = viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(revealed)}"]`)
 
         if (!node) {
+          releaseMarker()
+
           return
         }
 
@@ -229,6 +250,11 @@ const ActiveThreadTimeline: FC = () => {
 
           if (progress < 1) {
             jumpFrame.current = requestAnimationFrame(step)
+          } else {
+            // Keep the marker across one animation frame so the browser's async
+            // `scroll` event for the final scrollTop write still sees it and
+            // does not auto-page Show earlier on landing at scrollTop 0.
+            jumpFrame.current = requestAnimationFrame(releaseMarker)
           }
         }
 

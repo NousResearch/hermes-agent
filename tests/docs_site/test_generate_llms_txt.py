@@ -317,7 +317,7 @@ def test_llms_full_rewrites_links_whose_text_wraps_a_line(mini_docs, tmp_path):
     )
     full = mini_docs.emit_llms_full()
 
-    assert "[multi-gateway\nguide](https://hermes-agent.nousresearch.com/docs/user-guide/other#setup)" in full
+    assert "[multi-gateway\nguide](https://hermesagent.com/docs/user-guide/other#setup)" in full
     assert "./other.md" not in full
 
 
@@ -380,7 +380,7 @@ def test_llms_full_leaves_indented_code_blocks_alone(mini_docs, tmp_path):
     assert "    :::tip[Example]\n    [x](./installation.md)\n    :::" in full
     assert "**Tip — Example**" not in full
     assert "**Tip — Real one**" in full
-    assert "an indented [continuation](https://hermes-agent.nousresearch.com/docs/user-guide/other)" in full
+    assert "an indented [continuation](https://hermesagent.com/docs/user-guide/other)" in full
 
 
 def test_llms_full_leaves_inline_code_link_examples_alone(mini_docs, tmp_path):

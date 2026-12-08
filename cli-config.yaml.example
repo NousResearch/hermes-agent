@@ -1815,6 +1815,9 @@ stt:
   #   # pin 1.0 only if a rollback is needed.
   #   model: "grok-voice-transcribe-2.0"  # or grok-voice-transcribe-1.0
   #   # language: ""             # blank = stt.language > HERMES_LOCAL_STT_LANGUAGE > auto-detect
+  # elevenlabs:
+  #   # File transcription only; append [?] to words with logprob below this number.
+  #   flag_below_logprob: null  # off by default; e.g. -1.0 to flag uncertain words
   # deepinfra:
   #   # Model id is discovered live from the DeepInfra catalog filtered
   #   # by the `stt` surface tag — leave `model` blank to take the first

@@ -1,12 +1,12 @@
 ---
 sidebar_position: 4
 title: "Memory Providers"
-description: "外部记忆提供者插件 — Honcho、OpenViking、Mem0、Hindsight、Holographic、RetainDB、ByteRover、Supermemory"
+description: "外部记忆提供者插件 — Honcho、OpenViking、Mem0、Hindsight、Holographic、Supermemory、ByteRover、RetainDB"
 ---
 
 # Memory Providers
 
-Hermes Agent 内置 8 个外部记忆提供者插件，为 Agent 提供跨会话的持久化知识，超越内置的 MEMORY.md 和 USER.md。同一时间只能激活**一个**外部提供者——内置记忆始终与其并行工作。
+外部记忆提供者插件，为 Agent 提供跨会话的持久化知识，超越内置的 MEMORY.md 和 USER.md。同一时间只能激活**一个**外部提供者——内置记忆始终与其并行工作。
 
 ## 快速开始
 
@@ -22,7 +22,7 @@ hermes memory off        # 禁用外部提供者
 
 ```yaml
 memory:
-  provider: openviking   # 或 honcho, mem0, hindsight, holographic, retaindb, byterover, supermemory
+  provider: openviking   # 或 honcho, mem0, hindsight, holographic, supermemory, byterover, retaindb
 ```
 
 ## 工作原理
@@ -42,12 +42,16 @@ memory:
 
 ### Honcho
 
+:::info 插件目录
+Honcho 由 [Plastic Labs](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho) 维护，从[插件目录](./plugins.md)安装，不再随 Hermes 内置。它就是之前内置的同一个提供者：工具、配置文件和 `hermes honcho` 命令都没有变化。
+:::
+
 AI 原生的跨会话用户建模，具备辩证推理、会话范围上下文注入、语义搜索和持久化结论。基础上下文现在包含会话摘要以及用户表示和 peer card，使 Agent 能感知已讨论的内容。
 
 | | |
 |---|---|
 | **适合场景** | 具有跨会话上下文的多 Agent 系统、用户-Agent 对齐 |
-| **依赖** | `pip install honcho-ai` + [API key](https://app.honcho.dev) 或自托管实例 |
+| **依赖** | `hermes plugins install honcho`（同时安装 `honcho-ai` SDK）；[API key](https://app.honcho.dev) 或自托管实例 |
 | **数据存储** | Honcho Cloud 或自托管 |
 | **费用** | Honcho 定价（云端）/ 免费（自托管） |
 
@@ -68,7 +72,7 @@ hermes memory setup        # 选择 "honcho" — 运行 Honcho 专属的安装�
 
 旧版 `hermes honcho setup` 命令仍然有效（现在会重定向到 `hermes memory setup`），但只有在 Honcho 被选为激活记忆提供者后才会注册。
 
-**配置：** `$HERMES_HOME/honcho.json`（profile 本地）或 `~/.honcho/config.json`（全局）。解析顺序：`$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`。参见[配置参考](https://github.com/hermes-ai/hermes-agent/blob/main/plugins/memory/honcho/README.md)和 [Honcho 集成指南](https://docs.honcho.dev/v3/guides/integrations/hermes)。
+**配置：** `$HERMES_HOME/honcho.json`（智能体本地）或 `~/.honcho/config.json`（全局）。解析顺序：`$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`。参见[插件 README](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho)和 [Honcho 集成指南](https://docs.honcho.dev/v3/guides/integrations/hermes)。
 
 <details>
 <summary>完整配置参考</summary>
@@ -78,7 +82,7 @@ hermes memory setup        # 选择 "honcho" — 运行 Honcho 专属的安装�
 | `apiKey` | -- | 来自 [app.honcho.dev](https://app.honcho.dev) 的 API key |
 | `baseUrl` | -- | 自托管 Honcho 的 Base URL |
 | `peerName` | -- | 用户 peer 身份 |
-| `aiPeer` | host key | AI peer 身份（每个 profile 一个） |
+| `aiPeer` | host key | AI peer 身份（每个智能体一个） |
 | `workspace` | host key | 共享 workspace ID |
 | `contextTokens` | `null`（无上限） | 每轮自动注入上下文的 token 预算。按词边界截断 |
 | `contextCadence` | `1` | `context()` API 调用之间的最小轮数（基础层刷新） |
@@ -142,18 +146,18 @@ hermes memory setup        # 选择 "honcho" — 运行 Honcho 专属的安装�
 
 **多 peer 配置：**
 
-Honcho 将对话建模为 peer 之间的消息交换——每个 Hermes profile 对应一个用户 peer 加一个 AI peer，共享同一个 workspace。workspace 是共享环境：用户 peer 在各 profile 间全局共享，每个 AI peer 拥有独立身份。每个 AI peer 从自身的观察中独立构建表示/card，因此 `coder` profile 保持代码导向，而 `writer` profile 针对同一用户保持编辑导向。
+Honcho 将对话建模为 peer 之间的消息交换——每个 Hermes 智能体对应一个用户 peer 加一个 AI peer，共享同一个 workspace。workspace 是共享环境：用户 peer 在各智能体间全局共享，每个 AI peer 拥有独立身份。每个 AI peer 从自身的观察中独立构建表示/card，因此 `coder` 智能体保持代码导向，而 `writer` 智能体针对同一用户保持编辑导向。
 
 映射关系：
 
 | 概念 | 含义 |
 |---------|-----------|
-| **Workspace** | 共享环境。同一 workspace 下的所有 Hermes profile 共享同一用户身份。 |
-| **用户 peer**（`peerName`） | 人类用户。在 workspace 内跨 profile 共享。 |
-| **AI peer**（`aiPeer`） | 每个 Hermes profile 一个。host key `hermes` → 默认；其他 profile 使用 `hermes.<profile>`。 |
+| **Workspace** | 共享环境。同一 workspace 下的所有 Hermes 智能体共享同一用户身份。 |
+| **用户 peer**（`peerName`） | 人类用户。在 workspace 内跨智能体共享。 |
+| **AI peer**（`aiPeer`） | 每个 Hermes 智能体一个。host key `hermes` → 默认；其他智能体使用 `hermes.<profile>`。 |
 | **Observation** | 每个 peer 的开关，控制 Honcho 从哪些消息中建模。`directional`（默认，全部开启）或 `unified`（单一观察者池）。 |
 
-### 新建 profile，创建新 Honcho peer
+### 新建智能体，创建新 Honcho peer {#新建-profile创建新-honcho-peer}
 
 ```bash
 hermes profile create coder --clone
@@ -161,17 +165,17 @@ hermes profile create coder --clone
 
 `--clone` 在 `honcho.json` 中创建一个 `hermes.coder` host 块，包含 `aiPeer: "coder"`、共享的 `workspace`、继承的 `peerName`、`recallMode`、`writeFrequency`、`observation` 等。AI peer 会在 Honcho 中提前创建，确保在第一条消息之前就已存在。
 
-### 为现有 profile 补充 Honcho peer
+### 为现有智能体补充 Honcho peer {#为现有-profile-补充-honcho-peer}
 
 ```bash
 hermes honcho sync
 ```
 
-扫描所有 Hermes profile，为没有 host 块的 profile 创建 host 块，从默认 `hermes` 块继承设置，并提前创建新的 AI peer。幂等操作——跳过已有 host 块的 profile。
+扫描所有 Hermes 智能体，为没有 host 块的智能体创建 host 块，从默认 `hermes` 块继承设置，并提前创建新的 AI peer。幂等操作——跳过已有 host 块的智能体。
 
-### 每个 profile 的 observation 配置
+### 每个智能体的 observation 配置 {#每个-profile-的-observation-配置}
 
-每个 host 块可以独立覆盖 observation 配置。示例：一个以代码为中心的 profile，AI peer 观察用户但不自我建模：
+每个 host 块可以独立覆盖 observation 配置。示例：一个以代码为中心的智能体，AI peer 观察用户但不自我建模：
 
 ```json
 "hermes.coder": {
@@ -197,10 +201,10 @@ hermes honcho sync
 
 通过 [Honcho 控制台](https://app.honcho.dev) 设置的服务端开关优先于本地默认值——在会话初始化时同步回来。
 
-参见 [Honcho 页面](./honcho.md#observation-directional-vs-unified) 获取完整的 observation 参考。
+参见 [Honcho 页面](./honcho.md#观察模式定向-vs-统一) 获取完整的 observation 参考。
 
 <details>
-<summary>完整 honcho.json 示例（多 profile）</summary>
+<summary>完整 honcho.json 示例（多智能体）</summary>
 
 ```json
 {
@@ -255,7 +259,11 @@ hermes honcho sync
 
 </details>
 
-参见[配置参考](https://github.com/hermes-ai/hermes-agent/blob/main/plugins/memory/honcho/README.md)和 [Honcho 集成指南](https://docs.honcho.dev/v3/guides/integrations/hermes)。
+参见[插件 README](https://github.com/plastic-labs/honcho/tree/main/hermes-plugin-honcho)和 [Honcho 集成指南](https://docs.honcho.dev/v3/guides/integrations/hermes)。
+
+#### 从内置 Honcho 升级
+
+早期 Hermes 版本内置了 Honcho。如果某个智能体仍配置 `memory.provider: honcho`，Hermes 会在下次启动或运行 `hermes update` 时自动安装插件目录中的插件——你的 `~/.honcho/config.json`（或 `$HERMES_HOME/honcho.json`）、host 块、peer 和会话映射都按原样读取，记忆不会丢失。如需手动安装，或启动时机器无法联网，请运行 `hermes plugins install honcho`。
 
 
 ---
@@ -267,7 +275,7 @@ hermes honcho sync
 | | |
 |---|---|
 | **适合场景** | 具有结构化浏览功能的自托管知识管理 |
-| **依赖** | `pip install openviking` + 运行中的服务器 |
+| **依赖** | 独立部署的 OpenViking 服务器；通过 `hermes memory setup` 准备 Hermes 端依赖 |
 | **数据存储** | 自托管（本地或云端） |
 | **费用** | 免费（开源，AGPL-3.0） |
 
@@ -275,8 +283,9 @@ hermes honcho sync
 
 **安装：**
 ```bash
-# 先启动 OpenViking 服务器
-pip install openviking
+# 使用独立部署的 OpenViking 服务器，不要安装到 Hermes 的依赖环境
+openviking-server init
+openviking-server doctor
 openviking-server
 
 # 然后配置 Hermes
@@ -285,6 +294,8 @@ hermes memory setup    # 选择 "openviking"
 hermes config set memory.provider openviking
 echo "OPENVIKING_ENDPOINT=http://localhost:1933" >> ~/.hermes/.env
 ```
+
+当端点为本地地址且没有进程在监听时，Hermes 会在后台启动 `openviking-server`。该服务器会获得你的模型提供商密钥（供其嵌入和 VLM 模型使用）、你的 `HOME` 与 `OPENVIKING_CONFIG_FILE`，但绝不会获得机器人、网关或中继令牌，也不会获得 Hermes 的 `PYTHONPATH`。服务器需要的其他设置请写入 `ov.conf`。
 
 **主要特性：**
 - 分层上下文加载：L0（约 100 tokens）→ L1（约 2k）→ L2（完整）
@@ -300,7 +311,7 @@ echo "OPENVIKING_ENDPOINT=http://localhost:1933" >> ~/.hermes/.env
 | | |
 |---|---|
 | **适合场景** | 免维护的记忆管理——Mem0 自动处理提取 |
-| **依赖** | `pip install mem0ai` + API key |
+| **依赖** | `hermes memory setup` 通过 PM 准备 Mem0 SDK；API key 或自托管/OSS 服务配置 |
 | **数据存储** | Mem0 Cloud |
 | **费用** | Mem0 定价 |
 
@@ -352,7 +363,7 @@ echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes/.env
 
 | 键 | 默认值 | 描述 |
 |-----|---------|-------------|
-| `mode` | `cloud` | `cloud` 或 `local` |
+| `mode` | `cloud` | `cloud`、`local_embedded` 或 `local_external` |
 | `bank_id` | `hermes` | 记忆库标识符 |
 | `recall_budget` | `mid` | 召回彻底程度：`low` / `mid` / `high` |
 | `memory_mode` | `hybrid` | `hybrid`（上下文 + 工具）、`context`（仅自动注入）、`tools`（仅工具） |
@@ -406,68 +417,38 @@ hermes config set memory.provider holographic
 
 ---
 
-### RetainDB
+### ByteRover 与 RetainDB（Hermes Labs）
 
-云端记忆 API，具备混合搜索（向量 + BM25 + 重排序）、7 种记忆类型和增量压缩。
+:::caution Hermes Labs 插件：不提供支持
+ByteRover 和 RetainDB 曾内置于 Hermes，现在作为 [Hermes Labs](https://github.com/NousResearch/hermes-labs-plugins) 插件从插件目录安装：由 Nous Research 构建，**不提供支持**，今后很可能不再维护，欢迎社区修复。已配置 `memory.provider: byterover` 或 `retaindb` 的智能体会自动安装该插件，并收到一次性提示。
+:::
 
-| | |
-|---|---|
-| **适合场景** | 已使用 RetainDB 基础设施的团队 |
-| **依赖** | RetainDB 账号 + API key |
-| **数据存储** | RetainDB Cloud |
-| **费用** | $20/月 |
+**ByteRover**：通过外部 `brv` CLI 实现持久化记忆（分层知识树 + 分层检索），本地优先，可选云端同步（`BRV_API_KEY`）。工具：`brv_query`、`brv_curate`、`brv_status`。
 
-**工具：** `retaindb_profile`（用户 profile）、`retaindb_search`（语义搜索）、`retaindb_context`（任务相关上下文）、`retaindb_remember`（带类型和重要性的存储）、`retaindb_forget`（删除记忆）
-
-**安装：**
 ```bash
-hermes memory setup    # 选择 "retaindb"
-# 或手动配置：
+npm install -g byterover-cli          # brv CLI（需单独安装）
+hermes plugins install byterover
+hermes config set memory.provider byterover
+```
+
+**RetainDB**：云端记忆 API（付费 RetainDB 账号，`RETAINDB_API_KEY`；自托管实例用 `RETAINDB_BASE_URL`），混合搜索覆盖 7 种记忆类型。
+
+```bash
+hermes plugins install retaindb
 hermes config set memory.provider retaindb
 echo "RETAINDB_API_KEY=your-key" >> ~/.hermes/.env
 ```
 
 ---
 
-### ByteRover
-
-通过 `brv` CLI 实现持久化记忆——具备分层知识树和分层检索（模糊文本 → LLM 驱动搜索）。本地优先，可选云端同步。
-
-| | |
-|---|---|
-| **适合场景** | 希望使用可移植、本地优先记忆和 CLI 的开发者 |
-| **依赖** | ByteRover CLI（`npm install -g byterover-cli` 或[安装脚本](https://byterover.dev)） |
-| **数据存储** | 本地（默认）或 ByteRover Cloud（可选同步） |
-| **费用** | 免费（本地）或 ByteRover 定价（云端） |
-
-**工具：** `brv_query`（搜索知识树）、`brv_curate`（存储事实/决策/模式）、`brv_status`（CLI 版本 + 树状统计）
-
-**安装：**
-```bash
-# 先安装 CLI
-curl -fsSL https://byterover.dev/install.sh | sh
-
-# 然后配置 Hermes
-hermes memory setup    # 选择 "byterover"
-# 或手动配置：
-hermes config set memory.provider byterover
-```
-
-**主要特性：**
-- 自动预压缩提取（在上下文压缩丢弃内容前保存洞察）
-- 知识树存储于 `$HERMES_HOME/byterover/`（profile 范围隔离）
-- SOC2 Type II 认证的云端同步（可选）
-
----
-
 ### Supermemory
 
-语义长期记忆，具备 profile 召回、语义搜索、显式记忆工具，以及通过 Supermemory graph API 进行会话结束时的对话导入。
+语义长期记忆，具备 profile 召回、语义搜索、显式记忆工具，以及逐轮对话捕获（每个会话每 4 小时一个文档）。
 
 | | |
 |---|---|
 | **适合场景** | 带用户 profile 和会话级图谱构建的语义召回 |
-| **依赖** | `pip install supermemory` + [云端 API key](http://app.supermemory.ai/integrations?connect=hermes)，或[自托管服务器](https://supermemory.ai/docs/self-hosting/overview) |
+| **依赖** | `hermes memory setup` 通过 PM 准备 Supermemory SDK；[云端 API key](http://app.supermemory.ai/integrations?connect=hermes)，或[自托管服务器](https://supermemory.ai/docs/self-hosting/overview) |
 | **数据存储** | Supermemory 云端或自托管 |
 | **费用** | 云端按 Supermemory 定价 / 自托管免费 |
 
@@ -503,26 +484,26 @@ npx supermemory local
 | 键 | 默认值 | 描述 |
 |-----|---------|-------------|
 | `base_url` | `https://api.supermemory.ai` | 托管或自托管 Supermemory 的 API 端点。优先级高于 `SUPERMEMORY_BASE_URL`。 |
-| `container_tag` | `hermes` | 用于搜索和写入的容器标签。支持 `{identity}` 模板用于 profile 范围隔离。 |
+| `container_tag` | `hermes` | 用于搜索和写入的容器标签。支持 `{identity}` 模板用于智能体范围隔离。 |
 | `auto_recall` | `true` | 在每轮对话前注入相关记忆上下文 |
 | `auto_capture` | `true` | 每次响应后存储清理过的用户-助手轮次 |
 | `max_recall_results` | `10` | 格式化为上下文的最大召回条目数 |
 | `profile_frequency` | `50` | 在第一轮及每 N 轮包含 profile 事实 |
 | `capture_mode` | `all` | 默认跳过过短或无意义的轮次 |
 | `search_mode` | `hybrid` | 搜索模式：`hybrid`、`memories` 或 `documents` |
-| `api_timeout` | `5.0` | SDK 和导入请求的超时时间 |
+| `api_timeout` | `5.0` | SDK 请求的超时时间 |
 
 **环境变量：** `SUPERMEMORY_API_KEY`（必填）、`SUPERMEMORY_BASE_URL`（未配置 `base_url` 时的兼容回退）、`SUPERMEMORY_CONTAINER_TAG`（覆盖配置）。
 
-Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https://api.supermemory.ai`。SDK 操作、安装/状态探测和会话导入都会使用解析后的同一端点。
+Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https://api.supermemory.ai`。SDK 操作和安装/状态探测都会使用解析后的同一端点。
 
 **主要特性：**
 - 自动上下文隔离——从捕获的轮次中剥离已召回的记忆，防止递归记忆污染
-- 在会话边界时将整个会话**一次性导入**
-- 会话结束时同时导入到对话端点（`/v4/conversations`），用于 Supermemory 的 profile 和图谱构建
-- 端到端自托管路由——SDK、探测和会话导入请求使用同一配置端点
+- 逐轮捕获——每轮完成后立即写入，每个会话每 4 小时一个文档
+- 失败的轮次写入会重试（至少一次语义）：下一轮、会话结束、`/reset` 或关闭时
+- 端到端自托管路由——SDK 和探测请求使用同一配置端点
 - 在第一轮及可配置间隔注入 profile 事实
-- **Profile 范围容器**——在 `container_tag` 中使用 `{identity}`（例如 `hermes-{identity}` → `hermes-coder`），按 Hermes profile 隔离记忆
+- **智能体范围容器**——在 `container_tag` 中使用 `{identity}`（例如 `hermes-{identity}` → `hermes-coder`），按 Hermes 智能体隔离记忆
 - **多容器模式**——启用 `enable_custom_container_tags` 并配置 `custom_containers` 列表，让 Agent 跨命名容器读写。自动操作（同步、预取）保持在主容器上。
 
 <details>
@@ -552,19 +533,21 @@ Base URL 优先级为 `supermemory.json` → `SUPERMEMORY_BASE_URL` → `https:/
 | **Mem0** | 云端 | 付费 | 3 | `mem0ai` | 服务端 LLM 提取 |
 | **Hindsight** | 云端/本地 | 免费/付费 | 3 | `hindsight-client` | 知识图谱 + reflect 合成 |
 | **Holographic** | 本地 | 免费 | 2 | 无 | HRR 代数 + 信任评分 |
-| **RetainDB** | 云端 | $20/月 | 5 | `requests` | 增量压缩 |
-| **ByteRover** | 本地/云端 | 免费/付费 | 3 | `brv` CLI | 预压缩提取 |
 | **Supermemory** | 云端/自托管 | 免费/付费 | 4 | `supermemory` | 上下文隔离 + 会话图谱导入 + 多容器 |
+| **ByteRover**（Hermes Labs，不提供支持） | 本地/云端 | 免费/付费 | 3 | `hermes plugins install byterover` + `brv` CLI | 预压缩提取 |
+| **RetainDB**（Hermes Labs，不提供支持） | 云端 | 付费 | 10 | `hermes plugins install retaindb` | 增量压缩 |
 
-## Profile 隔离
+## 智能体隔离 {#profile-隔离}
 
-每个提供者的数据按 [profile](/user-guide/profiles) 隔离：
+每个提供者的数据按 [智能体](../profiles.md) 隔离：
 
-- **本地存储提供者**（Holographic、ByteRover）使用 `$HERMES_HOME/` 路径，各 profile 路径不同
-- **配置文件提供者**（Honcho、Mem0、Hindsight、Supermemory）将配置存储在 `$HERMES_HOME/` 中，每个 profile 拥有独立凭证
-- **云端提供者**（RetainDB）自动派生 profile 范围的项目名称
-- **环境变量提供者**（OpenViking）通过每个 profile 的 `.env` 文件配置
+- **本地存储提供者**（Holographic、ByteRover）使用 `$HERMES_HOME/` 路径，各智能体路径不同
+- **配置文件提供者**（Honcho、Mem0、Hindsight、Supermemory）将配置存储在 `$HERMES_HOME/` 中，每个智能体拥有独立凭证
+- **云端提供者**（RetainDB）自动派生智能体范围的项目名称
+- **环境变量提供者**（OpenViking）通过每个智能体的 `.env` 文件配置
+
+ByteRover 和 RetainDB 没有找到维护者，因此移入 [Hermes Labs](https://github.com/NousResearch/hermes-labs-plugins) 仓库（由 Nous Research 构建，不提供支持）。`hermes update` 或下一次 Agent 启动会为配置了它们的智能体安装插件目录中的插件，并提示一次它现在是不受支持的 Hermes Labs 插件。你的配置、数据目录和密钥保持不变。
 
 ## 构建记忆提供者
 
-参见[开发者指南：Memory Provider 插件](/developer-guide/memory-provider-plugin)了解如何创建自己的提供者。
+参见[开发者指南：Memory Provider 插件](../../developer-guide/memory-provider-plugin.md)了解如何创建自己的提供者。

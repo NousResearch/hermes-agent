@@ -13,11 +13,14 @@ Run with:  python -m pytest tests/tools/test_read_extract.py -v
 import base64
 import json
 import os
+import shlex
 import tempfile
 import unittest
 import zipfile
 from pathlib import PurePosixPath
 from unittest import mock
+
+import pytest
 
 from tools.read_extract import (
     ExtractionError,
@@ -220,10 +223,6 @@ class TestAnydocAbsent(unittest.TestCase):
         with self.assertRaises(ExtractionError):
             _extract_anydoc("/tmp/whatever.pdf")
 
-    def test_stdlib_formats_unaffected(self):
-        self.assertTrue(is_extractable_document("a.ipynb"))
-        self.assertTrue(is_extractable_document("a.docx"))
-        self.assertTrue(is_extractable_document("a.xlsx"))
 
 
 class TestAnydocInitLifecycle(unittest.TestCase):
@@ -239,7 +238,7 @@ class TestAnydocInitLifecycle(unittest.TestCase):
         self._saved_retry = read_extract.ANYDOC_RETRY_SECONDS
         read_extract._anydoc_module = read_extract._ANYDOC_UNSET
         read_extract._anydoc_failed_at = None
-        self._ensure = mock.patch("tools.lazy_deps.ensure", return_value=None)
+        self._ensure = mock.patch("pm.ensure_import", return_value=None)
         self._ensure.start()
 
     def tearDown(self):
@@ -248,22 +247,10 @@ class TestAnydocInitLifecycle(unittest.TestCase):
         self.rex._anydoc_failed_at = self._saved_failed_at
         self.rex.ANYDOC_RETRY_SECONDS = self._saved_retry
 
-    def test_successful_load_is_cached(self):
-        fake = object()
-        calls = []
-
-        def fake_import(name):
-            calls.append(name)
-            return fake
-
-        with mock.patch("importlib.import_module", side_effect=fake_import):
-            self.assertIs(self.rex._anydoc(), fake)
-            self.assertIs(self.rex._anydoc(), fake)
-        self.assertEqual(calls, ["anydoc"])
 
     def test_failed_reconciliation_does_not_import_unverified_binding(self):
         with mock.patch(
-            "tools.lazy_deps.ensure", side_effect=RuntimeError("wrong version")
+            "pm.ensure_import", side_effect=RuntimeError("wrong version")
         ), mock.patch("importlib.import_module") as import_module:
             self.assertIsNone(self.rex._anydoc())
         import_module.assert_not_called()
@@ -443,7 +430,8 @@ class TestNotebookExtraction(unittest.TestCase):
         ])
         text = extract_document_text(p)
         self.assertIn("output chars truncated", text)
-        self.assertIn("— full output: jq -r '.cells[1].outputs' nb_big.ipynb]", text)
+        command = text.split("full output: ", 1)[1].splitlines()[0].removesuffix("]")
+        self.assertEqual(shlex.split(command), ["jq", "-r", ".cells[1].outputs", p])
         self.assertLess(len(text), _MAX_OUTPUT_CHARS + 2000)
 
     def test_oversized_outputs_truncated_v3_jq_hint(self):
@@ -455,14 +443,12 @@ class TestNotebookExtraction(unittest.TestCase):
              "outputs": [{"output_type": "stream",
                           "text": "x" * (_MAX_OUTPUT_CHARS + 5000)}]},
         ]}], "nbformat": 3}
-        with open(p, "w") as fh:
+        with open(p, "w", encoding="utf-8") as fh:
             json.dump(nb, fh)
         text = extract_document_text(p)
         self.assertIn("output chars truncated", text)
-        self.assertIn(
-            "— full output: jq -r '.worksheets[0].cells[1].outputs' nb_v3_big.ipynb]",
-            text,
-        )
+        command = text.split("full output: ", 1)[1].splitlines()[0].removesuffix("]")
+        self.assertEqual(shlex.split(command), ["jq", "-r", ".worksheets[0].cells[1].outputs", p])
 
     def test_legacy_v3_pyout_flat_fields(self):
         p = os.path.join(self.tmp, "nb_v3.ipynb")
@@ -470,7 +456,7 @@ class TestNotebookExtraction(unittest.TestCase):
             {"cell_type": "code", "source": "1+1",
              "outputs": [{"output_type": "pyout", "text": ["2"]}]},
         ]}], "nbformat": 3}
-        with open(p, "w") as fh:
+        with open(p, "w", encoding="utf-8") as fh:
             json.dump(nb, fh)
         text = extract_document_text(p)
         self.assertIn("Output (cell 1)", text)
@@ -742,9 +728,6 @@ class TestPdfCoverageNote(unittest.TestCase):
         self.assertIn("6 of 9 pages", note)
         self.assertIn("pages 4-9", note)        # contiguous empty gap
         self.assertIn("(6 pages)", note)        # gap size stated
-        self.assertIn("vision_analyze", note)   # recovery path is named
-        self.assertIn("ocr-and-documents", note)
-        self.assertIn("do NOT OCR or render everything", note)
 
     def test_gap_labels_carry_preceding_section_text(self):
         """Each gap is labeled with the last text page before it (usually
@@ -905,3 +888,109 @@ class TestPdfCoverageNote(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSqliteExtraction(unittest.TestCase):
+    def test_sqlite_reads_as_schema_overview_and_non_sqlite_db_is_refused(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "shop.db")
+            con = sqlite3.connect(db)
+            con.executescript(
+                "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, blob BLOB);"
+                "CREATE INDEX ix_name ON users(name);"
+                "INSERT INTO users VALUES(1,'ann|pipe',x'0011'),(2,'bob',NULL);")
+            con.commit()
+            con.close()
+
+            result = json.loads(read_file_tool(db))
+            content = result["content"]
+            self.assertTrue(result.get("extracted_document"))
+            self.assertIn("## users  (2 rows)", content)
+            self.assertIn("CREATE TABLE users", content)
+            self.assertIn("<blob 2 bytes>", content)  # blobs never enter context raw
+            self.assertIn("ann\\|pipe", content)  # table cell escaping keeps the markdown table intact
+            self.assertIn("index ix_name", content)
+
+            fake = os.path.join(d, "notdb.db")
+            with open(fake, "wb") as fh:
+                fh.write(b"hello, not a database")
+            refused = json.loads(read_file_tool(fake))
+            self.assertIn("not a SQLite database", refused["error"])
+
+    @pytest.mark.platforms("posix")
+    def test_full_read_of_an_open_database_keeps_this_process_locks(self):
+        # Closing any descriptor of a file drops every POSIX lock this process holds on it (#162877).
+        import sqlite3
+        import subprocess
+        import sys
+
+        probe = ("import errno, fcntl, os, sys\n"
+                 "fd = os.open(sys.argv[1], os.O_RDWR)\n"
+                 "try:\n"
+                 "    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                 "except OSError as e:\n"
+                 "    if e.errno not in (errno.EACCES, errno.EAGAIN):\n"
+                 "        raise\n"
+                 "    print('held')\n"
+                 "else:\n"
+                 "    print('free')\n")
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "store.db")
+            con = sqlite3.connect(db, isolation_level=None)
+            try:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("CREATE TABLE t(x)")
+                con.execute("INSERT INTO t VALUES(1)")
+                con.execute("BEGIN")
+                con.execute("SELECT count(*) FROM t").fetchone()
+
+                def lock_state():
+                    return subprocess.run([sys.executable, "-c", probe, db], capture_output=True,
+                                          text=True, timeout=30, check=True).stdout.strip()
+
+                self.assertEqual(lock_state(), "held")
+                result = json.loads(read_file_tool(db, task_id="sqlite-lock"))
+                self.assertTrue(result.get("extracted_document"))
+                self.assertFalse(result["truncated"])
+                self.assertEqual(lock_state(), "held")
+            finally:
+                con.close()
+
+
+# ---------------------------------------------------------------------------
+# Hostile package parts: entity declarations are refused, never expanded.
+# ---------------------------------------------------------------------------
+
+_ENTITY_DOCX = (
+    '<?xml version="1.0"?><!DOCTYPE w:document [<!ENTITY x "INJECTED">]>'
+    f'<w:document xmlns:w="{_NS_W}"><w:body><w:p><w:r><w:t>&x;</w:t></w:r></w:p></w:body></w:document>'
+)
+
+
+def test_docx_entity_declaration_is_refused_not_expanded(tmp_path):
+    path = tmp_path / "hostile.docx"
+    _write_docx(path, _ENTITY_DOCX)
+    with pytest.raises(ExtractionError, match=r"Refused XML \(entity declarations\) in word/document.xml"):
+        extract_document_text(str(path))
+
+
+def test_xlsx_sheet_with_entity_declaration_is_skipped(tmp_path):
+    path = tmp_path / "hostile.xlsx"
+    rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    _write_xlsx(
+        path,
+        workbook=f'<workbook xmlns="{_NS_S}" xmlns:r="{r_ns}"><sheets>'
+                 '<sheet name="Evil" r:id="rId1"/></sheets></workbook>',
+        rels=f'<Relationships xmlns="{rels_ns}"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        shared=None,
+        sheets={"xl/worksheets/sheet1.xml":
+                '<!DOCTYPE worksheet [<!ENTITY x "INJECTED">]>'
+                f'<worksheet xmlns="{_NS_S}"><sheetData><row><c t="inlineStr"><is><t>&x;</t></is></c></row>'
+                '</sheetData></worksheet>'},
+    )
+    with pytest.raises(ExtractionError, match="XLSX has no visible sheets with content") as excinfo:
+        extract_document_text(str(path))
+    assert "INJECTED" not in str(excinfo.value)

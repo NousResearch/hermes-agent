@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,7 +24,6 @@ def _clear_auth_env(monkeypatch) -> None:
         "MATTERMOST_ALLOWED_USERS",
         "MATRIX_ALLOWED_USERS",
         "DINGTALK_ALLOWED_USERS", "FEISHU_ALLOWED_USERS", "WECOM_ALLOWED_USERS",
-        "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS",
         "GATEWAY_ALLOWED_USERS",
         "TELEGRAM_ALLOW_ALL_USERS",
         "DISCORD_ALLOW_ALL_USERS",
@@ -35,7 +35,6 @@ def _clear_auth_env(monkeypatch) -> None:
         "MATTERMOST_ALLOW_ALL_USERS",
         "MATRIX_ALLOW_ALL_USERS",
         "DINGTALK_ALLOW_ALL_USERS", "FEISHU_ALLOW_ALL_USERS", "WECOM_ALLOW_ALL_USERS",
-        "QQ_ALLOW_ALL_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -76,7 +75,6 @@ def _make_runner(platform: Platform, config: GatewayConfig):
     runner.pairing_store._is_rate_limited.return_value = False
     # Attributes required by _handle_message for the authorized-user path
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._update_prompts = {}
     runner.hooks = SimpleNamespace(dispatch=AsyncMock(return_value=None))
     runner._sessions = {}
@@ -119,16 +117,22 @@ def test_whatsapp_lid_user_matches_phone_allowlist_via_modern_session_mapping(
     assert runner._is_user_authorized(source) is True
 
 
-def test_simplex_allowlist_accepts_display_name(monkeypatch):
-    """SIMPLEX_ALLOWED_USERS should match the contact's display name as well
-    as the numeric contactId. The SimpleX UI surfaces only display names, so
-    operators naturally put those in the env var — and the adapter sets
-    user_id=contactId for stability. Both forms must work. (#TBD)"""
+@pytest.mark.parametrize(
+    "allowlist, expected",
+    [
+        # Display names are attacker-controlled: another contact can take the
+        # same name, so matching user_name would bypass the allowlist (#44729).
+        ("hujikuji", False),
+        # The stable numeric contactId is the one form a contact cannot forge.
+        ("4", True),
+    ],
+)
+def test_simplex_allowlist_matches_contact_id_not_display_name(monkeypatch, allowlist, expected):
+    """SIMPLEX_ALLOWED_USERS matches only the numeric contactId (user_id),
+    never the contact's display name (user_name)."""
     _clear_auth_env(monkeypatch)
-    monkeypatch.delenv("SIMPLEX_ALLOWED_USERS", raising=False)
-    monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", "hujikuji")
+    monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", allowlist)
 
-    # Register the simplex plugin so the env-var lookup resolves.
     from gateway.platform_registry import platform_registry, PlatformEntry
     platform_registry.register(PlatformEntry(
         name="simplex",
@@ -145,8 +149,6 @@ def test_simplex_allowlist_accepts_display_name(monkeypatch):
         GatewayConfig(platforms={simplex: PlatformConfig(enabled=True)}),
     )
 
-    # contactId in the allowlist would still work — but the operator chose
-    # the display name. Verify the gateway honors it.
     source = SessionSource(
         platform=simplex,
         user_id="4",            # adapter sets this to the numeric contactId
@@ -154,7 +156,7 @@ def test_simplex_allowlist_accepts_display_name(monkeypatch):
         user_name="hujikuji",   # adapter sets this to displayName
         chat_type="dm",
     )
-    assert runner._is_user_authorized(source) is True
+    assert runner._is_user_authorized(source) is expected
 
 
 def test_telegram_group_users_legacy_chat_ids_still_authorize(monkeypatch):
@@ -395,21 +397,73 @@ def test_get_unauthorized_dm_behavior_email_no_allowlist_returns_ignore(monkeypa
     assert behavior == "ignore"
 
 
-def test_qqbot_with_allowlist_ignores_unauthorized_dm(monkeypatch):
-    """QQBOT is included in the allowlist-aware default (QQ_ALLOWED_USERS).
+# ---------------------------------------------------------------------------
+# "decline" behavior: one-time polite decline instead of a pairing code (#88028)
+# ---------------------------------------------------------------------------
 
-    Regression guard: the initial #9337 fix omitted QQBOT from the env map
-    inside _get_unauthorized_dm_behavior, even though _is_user_authorized
-    mapped it to QQ_ALLOWED_USERS.  Without QQBOT here, a QQ operator with a
-    strict user allowlist would still get pairing codes sent to strangers.
-    """
+@pytest.mark.asyncio
+async def test_unauthorized_dm_decline_sends_once_then_stays_silent(monkeypatch):
+    """First DM: stamp recorded BEFORE the send, custom text delivered, no pairing code. A sender
+    with a recent stamp gets nothing."""
     _clear_auth_env(monkeypatch)
-    monkeypatch.setenv("QQ_ALLOWED_USERS", "allowed-openid-1")
-
     config = GatewayConfig(
-        platforms={Platform.QQBOT: PlatformConfig(enabled=True)},
+        platforms={Platform.WHATSAPP: PlatformConfig(enabled=True, extra={"unauthorized_dm_behavior": "decline"})},
     )
-    runner, _adapter = _make_runner(Platform.QQBOT, config)
+    config.unauthorized_dm_decline_message = "Sorry, this assistant is private."
+    runner, adapter = _make_runner(Platform.WHATSAPP, config)
+    jid = "15551234567@s.whatsapp.net"
+    runner.pairing_store.has_recent_decline.return_value = False
 
-    behavior = runner._get_unauthorized_dm_behavior(Platform.QQBOT)
-    assert behavior == "ignore"
+    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+
+    runner.pairing_store.generate_code.assert_not_called()
+    runner.pairing_store.record_decline.assert_called_once_with("whatsapp", jid)
+    adapter.send.assert_awaited_once_with(jid, "Sorry, this assistant is private.")
+
+    runner.pairing_store.has_recent_decline.return_value = True
+    adapter.send.reset_mock()
+    runner.pairing_store.record_decline.reset_mock()
+
+    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+
+    runner.pairing_store.record_decline.assert_not_called()
+    adapter.send.assert_not_awaited()
+
+
+def test_decline_config_and_stamp_roundtrip(monkeypatch, tmp_path):
+    """The real startup path (config.yaml -> load_gateway_config) keeps 'decline' (case-insensitive)
+    at top level and as a platform override, and carries the custom text; a real PairingStore
+    persists the stamp, scopes it per sender, and expires it after the window."""
+    from unittest.mock import patch as _patch
+
+    import gateway.pairing as pairing_mod
+    from gateway.config import load_gateway_config
+
+    _clear_auth_env(monkeypatch)
+    (tmp_path / "config.yaml").write_text(
+        "unauthorized_dm_behavior: DECLINE\n"
+        "unauthorized_dm_decline_message: '  custom text  '\n"
+        "platforms:\n"
+        "  telegram:\n"
+        "    unauthorized_dm_behavior: pair\n"
+        "  whatsapp:\n"
+        "    unauthorized_dm_behavior: decline\n",
+        encoding="utf-8",
+    )
+    with _patch("gateway.config.get_hermes_home", return_value=tmp_path):
+        config = load_gateway_config()
+    assert config.unauthorized_dm_behavior == "decline"
+    assert config.unauthorized_dm_decline_message == "custom text"
+    assert config.get_unauthorized_dm_behavior(Platform.TELEGRAM) == "pair"
+    assert config.get_unauthorized_dm_behavior(Platform.WHATSAPP) == "decline"
+    assert config.get_unauthorized_dm_behavior(Platform.DISCORD) == "decline"
+    assert GatewayConfig.from_dict(config.to_dict()).unauthorized_dm_decline_message == "custom text"
+
+    with _patch("gateway.pairing.PAIRING_DIR", tmp_path):
+        store = pairing_mod.PairingStore()
+        assert store.has_recent_decline("telegram", "12345") is False
+        store.record_decline("telegram", "12345")
+        assert store.has_recent_decline("telegram", "12345") is True
+        assert store.has_recent_decline("telegram", "67890") is False
+        with _patch("gateway.pairing.time.time", return_value=time.time() + pairing_mod.DECLINE_DEDUPE_SECONDS + 1):
+            assert store.has_recent_decline("telegram", "12345") is False

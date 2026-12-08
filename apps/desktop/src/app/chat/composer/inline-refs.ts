@@ -1,6 +1,7 @@
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { translateNow } from '@/i18n'
 import { contextPath } from '@/lib/chat-runtime'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
 
 import type { DroppedFile } from '../hooks/use-composer-actions'
 
@@ -19,6 +20,9 @@ export type InlineRefInput = string | { kind: string; label?: string; value: str
  *  (session-drag.ts); sessions never ride native DnD. */
 export interface SessionDragPayload {
   id: string
+  /** The session's exact owner, when the drag source knows one: routes the split's tile to the
+   *  backend that owns the chat. Absent on classic callers. */
+  ownerRoute?: SessionOwnerRoute
   profile: string
   title: string
 }
@@ -38,11 +42,15 @@ export function dragHasAttachments(transfer: DataTransfer | null, pathsMime: str
     return false
   }
 
-  if (Array.from(transfer.types || []).includes(pathsMime)) {
+  const types = Array.from(transfer.types || [])
+
+  // A browser link drag carries `text/uri-list` (on Windows also a virtual
+  // shortcut File); accept it so the link lands as an `@url:` chip.
+  if (types.includes(pathsMime) || types.includes('text/uri-list')) {
     return true
   }
 
-  if (Array.from(transfer.types || []).includes('Files')) {
+  if (types.includes('Files')) {
     return true
   }
 
@@ -50,6 +58,10 @@ export function dragHasAttachments(transfer: DataTransfer | null, pathsMime: str
 }
 
 export function droppedFileInlineRef(candidate: DroppedFile, cwd: string | null | undefined) {
+  if (candidate.url) {
+    return `@url:${formatRefValue(candidate.url)}`
+  }
+
   if (!candidate.path) {
     return null
   }

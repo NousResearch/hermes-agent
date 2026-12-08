@@ -125,7 +125,7 @@ delegate_task(
 
 当顶层智能体提供 `tasks` 数组时，Hermes 会返回一个后台句柄，并行运行所有子智能体，并在每个子智能体完成后发送一条汇总结果。编排者子智能体则会在当前轮次中等待批处理完成，以便综合结果。
 
-- **最大并发数：** 默认 3 个任务（可通过 `delegation.max_concurrent_children` 或环境变量 `DELEGATION_MAX_CONCURRENT_CHILDREN` 配置；最低为 1，无硬性上限）。超出限制的批次会返回工具错误，而不是被静默截断。
+- **最大并发数：** 默认 10 个任务（可通过 `delegation.max_concurrent_children` 配置；最低为 1，无硬性上限）。超出限制的批次会返回工具错误，而不是被静默截断。
 - **线程池：** 使用 `ThreadPoolExecutor`，以配置的并发限制作为最大工作线程数
 - **进度显示：** 在 CLI 模式下，树形视图会实时显示每个子智能体的工具调用，并附带每个任务的完成行。在 gateway 模式下，进度会被批量汇总并转发给父智能体的进度回调
 - **结果排序：** 结果按任务索引排序，与输入顺序一致，不受完成顺序影响
@@ -135,9 +135,9 @@ delegate_task(
 
 ### 持久化后台完成事件
 
-后台委派完成后，Hermes 会先把完成事件写入当前 profile 的 `state.db`，再发布到正常的新轮次队列。如果 Hermes 在完成后、交付前重启，待处理事件会被恢复，并继续经过相同的所有权检查。多个消费者通过持久化 claim 竞争；只有成功接收合成轮次的消费者会确认交付，失败尝试会释放 claim 以便重试。
+后台委派完成后，Hermes 会先把完成事件写入当前智能体的 `state.db`，再发布到正常的新轮次队列。如果 Hermes 在完成后、交付前重启，待处理事件会被恢复，并继续经过相同的所有权检查。多个消费者通过持久化 claim 竞争；只有成功接收合成轮次的消费者会确认交付，失败尝试会释放 claim 以便重试。
 
-这不会在崩溃后恢复子智能体执行。如果委派仍在运行时其所有者进程消失，Hermes 会将其记录为 `unknown`，因为无法证明外部副作用是否已经发生。待处理和已交付记录都有界，并按 profile 隔离。
+这不会在崩溃后恢复子智能体执行。如果委派仍在运行时其所有者进程消失，Hermes 会将其记录为 `unknown`，因为无法证明外部副作用是否已经发生。待处理和已交付记录都有界，并按智能体隔离。
 
 ## 模型覆盖
 
@@ -215,14 +215,14 @@ auxiliary:
 
 ## 最大迭代次数
 
-每个子智能体都有迭代次数限制（默认：50），控制其可进行的工具调用轮次：
+子智能体**默认没有迭代次数限制**，与主 agent 的 `agent.max_turns` 相同：子智能体会一直运行到任务完成。卡住的子智能体由不活动保护（心跳停滞监视器，以及可选的 `child_timeout_seconds`）终止。
 
-```python
-delegate_task(
-    goal="Quick file check",
-    context="Check if /etc/nginx/nginx.conf exists and print its first 10 lines",
-    max_iterations=10  # Simple task, don't need many turns
-)
+如需为每个子智能体设置上限，请在 `config.yaml` 中设置 `delegation.max_iterations`。它接受与 `agent.max_turns` 相同的值：正整数即为上限，`null`、`"unlimited"`、`"none"`、`"inf"`、`0` 或 `-1` 表示不限制。它不是 `delegate_task` 的单次调用参数：
+
+```yaml
+# In ~/.hermes/config.yaml
+delegation:
+  max_iterations: 60   # 可选上限，例如为大量简单任务控制成本
 ```
 
 ## 子智能体超时
@@ -231,15 +231,15 @@ delegate_task(
 
 真正卡死的子智能体仍会被检测到：当子智能体没有任何进展（无 API 调用、无工具启动）时，心跳陈旧度监控会停止刷新父智能体的活动状态，从而让网关的不活动超时机制对真正卡死的工作进程生效。
 
-如果仍需要硬性上限（例如对无人值守的 cron 驱动委派进行成本控制），可按安装实例选择启用：
+如果仍需要上限（例如对无人值守的 cron 驱动委派进行成本控制），可按安装实例选择启用：
 
 ```yaml
 delegation:
   child_timeout_seconds: 0     # 默认：0 = 无超时
-  # child_timeout_seconds: 1800  # 选择启用的硬性上限（下限 30 秒）
+  # child_timeout_seconds: 1800  # 选择启用的「无进展」上限（下限 30 秒）
 ```
 
-正值会对每个子智能体强制执行挂钟时间硬限制；`0` 或负值表示禁用。
+正值限制的是**无进展时间，而不是总运行时长**：它是子智能体在完全没有进展（没有完成的 API 调用、没有工具切换、活动时钟没有跳动）的情况下可以持续的最长时间，超过后才被放弃。任何进展迹象都会重新开始计时，因此正在等待耗时数分钟的补全任务的子智能体不会因为「耗时长」被终止（过去正是这种情况丢掉了已完成的工作）；而真正停止推进的子智能体仍会被捕获（且进行中的请求本身还受单次调用 stale 看门狗约束）。`0` 或负值表示禁用；无论是否配置，下述心跳陈旧度监控始终生效。
 
 :::tip 零调用超时时的诊断转储
 在配置了硬性上限的情况下，如果子智能体在**零次** API 调用的情况下超时（通常原因：provider 不可达、认证失败或工具 schema 被拒绝），`delegate_task` 会将结构化诊断信息写入 `~/.hermes/logs/subagent-timeout-<session>-<timestamp>.log`，其中包含子智能体的配置快照、凭据解析追踪以及早期错误消息。比之前的静默超时行为更易于定位根因。
@@ -264,7 +264,7 @@ TUI 提供 `/agents` 浮层（别名 `/tasks`），将递归 `delegate_task` 扇
 
 在经典 CLI 和 TUI 中按 **F7**，可将实时栏折叠为单行摘要，再按一次恢复多行预览。单行保留运行数量和展开/恢复提示，空间允许时显示活动。输入和发送不受影响；关闭监视器后保留草稿及光标位置。此选项不写入配置。
 
-经典 CLI 的 `/agents` 和 `/tasks` 仍打印文本摘要；父智能体忙碌时可直接按 **F6** 打开交互式监视器。参见 [TUI — 斜杠命令](/user-guide/tui#slash-commands)。
+经典 CLI 的 `/agents` 和 `/tasks` 仍打印文本摘要；父智能体忙碌时可直接按 **F6** 打开交互式监视器。参见 [TUI — 斜杠命令](../tui.md#slash-commands)。
 
 ## 深度限制与嵌套编排 {#depth-limit-and-nested-orchestration}
 
@@ -332,7 +332,7 @@ delegate_task(
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
+  # max_iterations: null                    # Max turns per child (default: null = unlimited; a positive int caps)
   # max_concurrent_children: 3              # Parallel children per batch (default: 3)
   # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
   # orchestrator_enabled: true              # Disable to force all children to leaf role.

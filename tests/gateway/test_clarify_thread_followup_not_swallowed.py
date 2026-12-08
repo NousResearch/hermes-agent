@@ -7,7 +7,7 @@ consume ANY non-command message in the session as the clarify answer —
 arbitrary prose vanished into clarify resolution and the agent appeared to
 ignore the user's thread messages.
 
-After the fix (``tools/clarify_gateway._coerce_text_response`` rejects
+After the fix (``approval/clarify_gateway._coerce_text_response_detailed`` rejects
 arbitrary prose for native multi-choice prompts):
 
   * numeric selections ("2") and exact choice labels still resolve, and
@@ -52,6 +52,17 @@ class _StubAdapter(BasePlatformAdapter):
         return {"id": chat_id, "type": "im"}
 
 
+class _CardAdapter(_StubAdapter):
+    """Adapter with a persistent native card: records the gateway's retire callback."""
+
+    def __init__(self):
+        super().__init__()
+        self.retired: list[tuple[str, str]] = []
+
+    async def retire_clarify_card(self, clarify_id: str, notice: str) -> None:
+        self.retired.append((clarify_id, notice))
+
+
 class _FellThroughIntercept(Exception):
     """Sentinel: _handle_message got PAST the clarify text-intercept."""
 
@@ -72,12 +83,11 @@ def _event(text):
 
 
 def _clear_clarify_state():
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     with cm._lock:
         cm._entries.clear()
         cm._session_index.clear()
-        cm._notify_cbs.clear()
 
 
 def _make_runner(adapter):
@@ -88,8 +98,7 @@ def _make_runner(adapter):
     runner._scale_to_zero_note_real_inbound = lambda: None
     runner._is_user_authorized = lambda source: True
     runner._session_key_for_source = lambda source: SESSION_KEY
-    runner._adapter_for_source = lambda source: adapter
-    runner._update_prompt_pending = {}
+    runner._delivery_adapter_for = lambda source: adapter
     return runner
 
 
@@ -97,7 +106,7 @@ async def _dispatch(runner, event):
     """Run _handle_message with a tripwire installed AFTER the clarify
     intercept (the slash-confirm pending lookup is the next statement), so a
     raised ``_FellThroughIntercept`` proves the message was NOT swallowed."""
-    import tools.slash_confirm as slash_confirm_mod
+    import approval.slash_confirm as slash_confirm_mod
 
     def _tripwire(_key):
         raise _FellThroughIntercept()
@@ -111,7 +120,7 @@ async def _dispatch(runner, event):
 async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
     """Arbitrary prose during a pending button-clarify continues as a normal turn."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -128,7 +137,42 @@ async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
         entry = cm._entries.get("cl-native")
     assert entry is not None
     assert entry.event.is_set()
-    assert entry.response == ""
+    assert entry.response == cm.CANCELLED
+    _clear_clarify_state()
+
+
+@pytest.mark.asyncio
+async def test_thread_prose_retires_the_native_card_before_falling_through():
+    """The card adapter gets one retire call (cancel notice) while the prose still falls through."""
+    _clear_clarify_state()
+    from approval import clarify_gateway as cm
+
+    adapter = _CardAdapter()
+    runner = _make_runner(adapter)
+    cm.register("cl-slack-card", SESSION_KEY, "Pick a UI variant", ["buttons", "dropdown"])
+
+    with pytest.raises(_FellThroughIntercept):
+        await _dispatch(runner, _event("just checking the visual UI, no need to pass any data"))
+
+    assert [cid for cid, _ in adapter.retired] == ["cl-slack-card"]
+    assert "cancelled" in adapter.retired[0][1].lower()
+    _clear_clarify_state()
+
+
+@pytest.mark.asyncio
+async def test_typed_selection_retires_the_native_card_with_the_answer():
+    """A numeric pick typed into the thread resolves the clarify AND rewrites the card."""
+    _clear_clarify_state()
+    from approval import clarify_gateway as cm
+
+    adapter = _CardAdapter()
+    runner = _make_runner(adapter)
+    entry = cm.register("cl-typed-card", SESSION_KEY, "Pick a UI variant", ["buttons", "dropdown"])
+
+    assert await _dispatch(runner, _event("2")) == ""
+
+    assert entry.response == "dropdown"
+    assert adapter.retired == [("cl-typed-card", "✅ answered: dropdown")]
     _clear_clarify_state()
 
 
@@ -136,7 +180,7 @@ async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
 async def test_thread_prose_does_not_overwrite_concurrent_button_choice():
     """A button result that wins the race remains the clarify response."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -160,7 +204,7 @@ async def test_thread_prose_does_not_overwrite_concurrent_button_choice():
 async def test_native_multi_select_out_of_range_keeps_clarify_pending():
     """Out-of-range multi-select numbers must not cancel the pending prompt."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -188,7 +232,7 @@ async def test_native_multi_select_out_of_range_keeps_clarify_pending():
 async def test_native_multi_select_bad_comma_list_keeps_clarify_pending():
     """Unrecognised comma-lists are retryable selection attempts, not prose."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -216,7 +260,7 @@ async def test_native_multi_select_bad_comma_list_keeps_clarify_pending():
 async def test_native_multi_select_prose_releases_clarify_before_routing():
     """Free prose on multi-select still breaks the redirect/steer deadlock."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -238,7 +282,7 @@ async def test_native_multi_select_prose_releases_clarify_before_routing():
         entry = cm._entries.get("cl-ms-prose")
     assert entry is not None
     assert entry.event.is_set()
-    assert entry.response == ""
+    assert entry.response == cm.CANCELLED
     _clear_clarify_state()
 
 
@@ -246,7 +290,7 @@ async def test_native_multi_select_prose_releases_clarify_before_routing():
 async def test_prose_still_accepted_after_other_flips_text_capture():
     """After the user taps 'Other', free text IS the answer — must resolve."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -262,4 +306,3 @@ async def test_prose_still_accepted_after_other_flips_text_capture():
     assert entry.event.is_set()
     assert entry.response == "a carousel actually"
     _clear_clarify_state()
-

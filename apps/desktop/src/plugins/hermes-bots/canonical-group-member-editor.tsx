@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { type GroupMethods, groupSeatableProfiles } from './canonical-group-capabilities'
 import { agentMemberName } from './canonical-group-names'
-import { type CanonicalGroupBinding, canonicalGroupRequest, canonicalLocalGroupMember, type CanonicalRoom, type CanonicalRoomMember, onCanonicalConnection } from './canonical-groups'
+import { type CanonicalGroupBinding, canonicalGroupRequest, canonicalLocalGroupMember, type CanonicalRoom, type CanonicalRoomMember, onCanonicalRosterConnection } from './canonical-groups'
 import { $botMeta, $lastRoster } from './data'
 import { GROUP_CHAT_MAX_MEMBERS } from './group-chat'
 import { groupReasonText } from './group-reason-text'
@@ -104,7 +104,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
   const { canonical, group } = useBots()
   // Add candidates follow the live roster: a restored room can open the dialog before the Bots load.
   const roster = useValue($lastRoster)
-  const bots = roster.filter(bot => !bot.ghost && onCanonicalConnection(binding, bot))
+  const bots = roster.filter(bot => !bot.ghost && onCanonicalRosterConnection(binding, bot))
   const meta = useValue($botMeta)
   const [seatable, setSeatable] = useState<Set<string> | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)

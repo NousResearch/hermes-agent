@@ -13,7 +13,7 @@ import type { ClipboardEvent, Ref, RefObject } from 'react'
 import { useId, useImperativeHandle, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
-import { $botMeta, botHandle, botMentionTag } from './data'
+import { $botMeta, botHandle, botMentionTag, mentionNameForms } from './data'
 import { appendGroupChatEntry } from './group-chat'
 import { groupMemberKey } from './group-membership'
 import { answerGroupClarify, touchGroupClarify } from './group-turns'
@@ -187,6 +187,11 @@ export function focusComposerEnd(input: RefObject<HTMLTextAreaElement | null>) {
   })
 }
 
+function matchesMentionQuery(query: string, tag: string, handle: string, display: string, includeAliases: boolean) {
+  return !query || [tag, handle, display].some(value => value.toLowerCase().startsWith(query)) ||
+    (includeAliases && mentionNameForms(display).some(alias => alias.startsWith(query)))
+}
+
 /** Mention-aware composer input for group rooms. The core composer's
  *  @-completion area doesn't mount inside workspace tiles (#89049), so this
  *  wraps the plain SDK Input with a member-scoped popover: @everyone/@all
@@ -224,12 +229,7 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
         continue
       }
 
-      if (
-        token.query &&
-        !tag.toLowerCase().startsWith(token.query) &&
-        !(handle && handle.toLowerCase().startsWith(token.query)) &&
-        !display.toLowerCase().startsWith(token.query)
-      ) {
+      if (!matchesMentionQuery(token.query, tag, handle, display, Boolean(labelFor))) {
         continue
       }
 

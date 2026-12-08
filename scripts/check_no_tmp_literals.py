@@ -164,18 +164,27 @@ def _skip_file(path: Path) -> bool:
     return any(p.search(path.name) for p in SKIP_FILE_PATTERNS)
 
 
+def _git_z_paths(root: Path, *args: str) -> list[str] | None:
+    """Paths from a NUL-delimited git listing, or None when git fails. Read as bytes: text mode
+    applies universal newlines even to ``-z`` output, rewriting a CR inside a filename."""
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return [r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r]
+
+
 def _git_ignored(root: Path) -> set[Path]:
     """Ignored/untracked-by-.gitignore paths (runner artifacts such as ``test_durations.json``)
     are build products, not sources; a scan that reads them fails on whatever the last test
     run wrote. Empty when *root* is not a git checkout."""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
-            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
+        rels = _git_z_paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    except OSError:
         return set()
-    return {root / rel for rel in out.split("\0") if rel}
+    return {root / rel for rel in rels or ()}
 
 
 def iter_files(root: Path | None = None):
@@ -194,14 +203,46 @@ def iter_files(root: Path | None = None):
                 yield path
 
 
+def _is_excluded_rel(rel: Path) -> bool:
+    parts = rel.parts
+    if not parts:
+        return True
+    if parts[0] in ROOT_SKIP_DIRS:
+        return True
+    if any(part in SKIP_DIRS for part in parts[:-1]):
+        return True
+    for skip in SKIP_REL_DIRS:
+        if rel == skip or skip in rel.parents:
+            return True
+    return False
+
+
+def _changed_files(root: Path, base: str) -> list[Path] | None:
+    """Added/modified/renamed/type-changed files relative to *base*, or None to fail open."""
+    rels = _git_z_paths(root, "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD")
+    if rels is None:
+        return None
+    if "scripts/check_no_tmp_literals.py" in rels:
+        return None
+    selected: list[Path] = []
+    for rel_str in rels:
+        rel = Path(rel_str)
+        if _is_excluded_rel(rel):
+            continue
+        full = root / rel
+        if full.is_file() and not full.is_symlink() and not _skip_file(full):
+            selected.append(full)
+    return selected
+
+
 def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]]]:
     """Repo-relative POSIX path -> [(lineno, line)] for every file with at least one hit."""
     root = (root or ROOT).resolve()
     hits: dict[str, list[tuple[int, str]]] = {}
-    files = list(paths) if paths else list(iter_files(root))
+    files = list(paths) if paths is not None else list(iter_files(root))
     for path in files:
         path = Path(path).resolve()
-        if paths and _skip_file(path):
+        if paths is not None and _skip_file(path):
             continue
         try:
             text = path.read_text(encoding="utf-8-sig", errors="ignore")
@@ -233,12 +274,19 @@ def _format_baseline(hits: dict[str, list]) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("paths", nargs="*", help="files to check (default: whole repo)")
+    ap.add_argument("--base", help="only check files added/modified since this git revision (fails open on guard edits)")
     ap.add_argument("--all", action="store_true", help="ignore _BASELINE; report every hit")
     ap.add_argument("--print-baseline", action="store_true", help="print a _BASELINE for the current tree")
     ap.add_argument("--strict-baseline", action="store_true", help="also fail when _BASELINE overstates a file")
     args = ap.parse_args(argv)
 
-    hits = scan(args.paths or None)
+    scoped_paths: list[Path] | None = None
+    if args.paths:
+        scoped_paths = [Path(p) for p in args.paths]
+    elif args.base:
+        scoped_paths = _changed_files(ROOT.resolve(), args.base)
+
+    hits = scan(scoped_paths)
     if args.print_baseline:
         print(_format_baseline(hits))
         return 0
@@ -257,9 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         for lineno, line in found:
             total += 1
             problems.append(f"{rel}:{lineno}: {line.strip()[:160]}")
-    for rel in sorted(baseline):
-        if rel not in hits:
-            advisories.append(f"{rel}: listed in _BASELINE but clean (or gone)")
+    if scoped_paths is None:
+        for rel in sorted(baseline):
+            if rel not in hits:
+                advisories.append(f"{rel}: listed in _BASELINE but clean (or gone)")
     if advisories:
         print("advisory — _BASELINE in scripts/check_no_tmp_literals.py is stale; regenerate it with "
               "--print-baseline (fewer hits than listed is progress, not a failure):")

@@ -48,6 +48,8 @@ interface OverlayNavItemProps {
   // Renders as an indented child of another nav item: smaller icon and a
   // lighter active state so it never competes with the boxed parent item.
   nested?: boolean
+  /** The first row rides up under the classic overlay's titlebar drag band. */
+  carveBand?: boolean
   /** Presentational only (e.g. `CheckboxMark`); the row stays the one control. */
   leading?: ReactNode
   /** Toggle rows (multi-select facets) announce their state. */
@@ -60,10 +62,9 @@ export function OverlaySplitLayout({ children, className }: OverlaySplitLayoutPr
   return (
     <div
       className={cn(
-        // Narrow: one column, and pin rows to [nav-bar auto | main 1fr] — without
-        // an explicit template the grid's default align-content:stretch splits the
-        // height evenly across the two rows, shoving the content to mid-screen.
-        'grid h-full min-h-0 flex-1 grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:grid-cols-1 max-[47.5rem]:grid-rows-[auto_minmax(0,1fr)]',
+        // Full-width single column when no OverlayNav is mounted (HADESK-265 Settings);
+        // two columns on wide viewports when Classic/CommandCenter mounts [data-tour="overlay-nav"].
+        'grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] min-[47.5rem]:has-[>[data-tour="overlay-nav"]]:grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:grid-rows-[auto_minmax(0,1fr)]',
         className
       )}
       data-slot="overlay-split"
@@ -122,6 +123,7 @@ export const OverlayNavItem = memo(function OverlayNavItem({
   active,
   current = active,
   icon: Icon,
+  carveBand = false,
   id,
   label,
   nested,
@@ -140,6 +142,9 @@ export const OverlayNavItem = memo(function OverlayNavItem({
         'row-hover flex w-full shrink-0 items-center justify-start gap-2 rounded-md border px-2 text-left text-[length:var(--conversation-text-font-size)] font-normal transition-colors',
         // Classic rows are main's fixed 28px; the redesign's grow with its row token and text size.
         !redesign ? 'h-7' : nested ? 'min-h-7' : 'min-h-(--page-nav-row-height,1.75rem)',
+        // The first row is the only one that overlaps the classic band at rest;
+        // carving every row would leak its rect over that band once scrolled.
+        carveBand && !redesign && '[-webkit-app-region:no-drag]',
         nested
           ? active
             ? current
@@ -192,6 +197,10 @@ export interface OverlayNavGroup extends OverlayNavLink {
   /** Visual break before this group — a spacer on the rail, a separator in
    *  the dropdown. */
   gapBefore?: boolean
+  /** True when `onSelect` opens the group's own overview page rather than its
+   *  first child (e.g. Settings ▸ Plugins). Absent/false means `onSelect` lands
+   *  on `children[0]`, so clicking the group crumb from that child is a no-op. */
+  hasOverview?: boolean
 }
 
 // Data-driven pane nav: one model renders a persistent left rail on wide
@@ -238,7 +247,7 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
 
   const rows = (
     <>
-      {groups.map(group => {
+      {groups.map((group, index) => {
         const hasChildren = Boolean(group.children?.length)
         const expanded = disclosures[group.id] ?? group.active
         const childrenId = `${navId}-${group.id}`
@@ -249,6 +258,7 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
             <div className="relative">
               <OverlayNavItem
                 active={group.active}
+                carveBand={index === 0}
                 current={group.active && !group.children?.some(child => child.active)}
                 icon={group.icon}
                 id={group.id}
@@ -276,7 +286,10 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
                   aria-controls={childrenId}
                   aria-expanded={expanded}
                   aria-label={`${expanded ? t.common.collapse : t.common.expand}: ${group.label}`}
-                  className="absolute right-0.5 top-1/2 -translate-y-1/2"
+                  className={cn(
+                    'absolute right-0.5 top-1/2 -translate-y-1/2',
+                    index === 0 && '[-webkit-app-region:no-drag]'
+                  )}
                   data-tour={`nav-toggle-${group.id}`}
                   onClick={() => setDisclosures(previous => ({ ...previous, [group.id]: !expanded }))}
                   size="icon-xs"
@@ -349,11 +362,12 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
       {/* Narrow: ride the OverlayView titlebar strip so the dropdown shares the
           close button's row instead of taking its own. The bar is
           pointer-events-none (children opt back in) so the floating X underneath
-          stays clickable; pr clears it, no-drag beats the strip's drag region,
-          and the height matches the strip so the trigger lines up with the X. */}
+          stays clickable; pr clears it (and the native caption buttons it now
+          keeps clear of), no-drag beats the strip's drag region, and the height
+          matches the strip so the trigger lines up with the X. */}
       <div
         className={cn(
-          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(var(--titlebar-tools-right,0.75rem)+2.25rem)]',
+          'pointer-events-none relative z-20 h-[calc(var(--titlebar-height)+0.1875rem)] items-center justify-between gap-2 pl-3 pr-[calc(max(var(--titlebar-tools-right,0.75rem),var(--window-controls-right,0px))+2.25rem)]',
           BAR_HIDDEN
         )}
         data-slot="overlay-nav-bar"

@@ -153,7 +153,7 @@ GitHub Copilot 提供商（`copilot` 对应 Copilot API，`copilot-acp` 对应�
 hermes plugins install github-copilot
 ```
 
-已在使用 `copilot` 或 `copilot-acp` 的 profile（主模型、回退、辅助任务、委托、MoA 或 cron）会在 `hermes update` 或下一次启动 agent 或网关时自动安装该插件。
+已在使用 `copilot` 或 `copilot-acp` 的智能体（主模型、回退、辅助任务、委托、MoA 或 cron）会在 `hermes update` 或下一次启动 agent 或网关时自动安装该插件。
 
 使用 `hermes auth add copilot`（设备码登录）登录，或设置 `COPILOT_GITHUB_TOKEN`、`GH_TOKEN` 或 `GITHUB_TOKEN`。插件不再读取 `gh` CLI 或 Copilot CLI 的登录信息：如果你此前依赖它们，请运行 `hermes auth add copilot`。
 

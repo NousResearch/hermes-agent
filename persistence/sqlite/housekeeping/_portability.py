@@ -12,8 +12,10 @@ import json
 import math
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, SessionId
 from persistence.housekeeping.maintenance import (
     IMPORT_MAX_MESSAGES_PER_SESSION, IMPORT_MAX_SESSION_BYTES, IMPORT_MAX_SESSIONS, IMPORT_MAX_TOTAL_BYTES,
@@ -23,7 +25,7 @@ from persistence.housekeeping.maintenance import (
 from session_rules.session_ids import new_session_id
 from utils import safe_json_loads
 
-from .._backend import translated
+from .._backend import SQLiteStore, translated
 from ..conversation._store.compression import get_compression_lineage
 from ..conversation._store.messages import (
     _active_clause, _insert_message_rows, _prune_shadowed_checkpoints, _row_to_message_dict, get_messages,
@@ -38,6 +40,7 @@ from ..conversation.messages import _transcript_row
 _IMPORT_SESSION_TEXT_FIELDS = (
     "source", "user_id", "model", "system_prompt", "end_reason", "cwd", "git_branch", "git_repo_root",
     "billing_provider", "billing_base_url", "billing_mode", "cost_status", "cost_source", "pricing_version", "title",
+    "project_id",
 )
 # ``role`` is validated separately (non-empty string).
 _IMPORT_MESSAGE_TEXT_FIELDS = (
@@ -56,7 +59,8 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            cwd, git_branch, git_repo_root,
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
-                           pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden
+                           pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
+                           project_id
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -67,7 +71,8 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :billing_provider, :billing_base_url, :billing_mode,
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
-                           :api_call_count, :archived, :auto_archived, :pinned, :hidden
+                           :api_call_count, :archived, :auto_archived, :pinned, :hidden,
+                           :project_id
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -280,7 +285,7 @@ def _normalize_import_session(raw: dict[str, Any], session_id: str, messages: li
     return {"session": clean_session, "messages": clean_messages}
 
 
-def _validate_import_payload(sessions: list[dict[str, Any]]) -> tuple:
+def _validate_import_payload(sessions: Sequence[Mapping[str, Any]]) -> tuple:
     """Size/shape/type validation of the whole payload; returns ``(normalized_items,
     errors)``. Every rejected entry is reported."""
     normalized: list[dict[str, Any]] = []
@@ -337,19 +342,37 @@ def _validate_import_session(raw: Any, session_id: str, seen_ids: set, totals: d
     return item
 
 
-def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[str, Any]], session_id: str) -> None:
-    """INSERT one normalized session + its messages; counts fixed up after."""
+def _import_project_id(value: Optional[str], profile_dir: Path) -> Optional[str]:
+    """The membership an imported row keeps here: an explicit detach (``""``), or a project id while it names an
+    active project in THIS profile's ``projects.db``, the check every membership writer makes. Anything else
+    (archived here, another profile's project on adoption, an uploaded file's stray id) imports as auto."""
+    if value == "":
+        return ""
+    return value if value and is_active_project_id(profile_dir, value) else None
+
+
+def _import_memberships(sessions: Sequence[Any], profile_dir: Path) -> dict[str, Optional[str]]:
+    """Each payload session id's membership here (``_import_project_id``). Both importers resolve these before their
+    write transaction: each check opens projects.db, and state.db's write lock should not wait on another database."""
+    return {str(raw.get("id") or "").strip(): _import_project_id(raw.get("project_id"), profile_dir)
+            for raw in sessions if isinstance(raw, dict)}
+
+
+def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[str, Any]], session_id: str, *,
+                        project_id: Optional[str] = None) -> None:
+    """INSERT one normalized session + its messages; counts fixed up after. ``project_id`` is the membership
+    the caller resolved for this profile (``_import_project_id``), never the payload's own."""
     started_at = coerce_epoch(raw.get("started_at"), session_id=session_id, field="started_at")
-    params = {
+    params: dict[str, Any] = {
         "id": session_id, "source": str(raw.get("source") or "import"),
         "system_prompt_hash": holder._store_system_prompt(conn, raw.get("system_prompt")),
-        "started_at": time.time() if started_at is None else started_at,
+        "started_at": time.time() if started_at is None else started_at, "project_id": project_id,
         **{col: 1 if _coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS},
         **{col: raw.get(col) for col in _IMPORT_PASSTHROUGH_COLS},
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},
         **{col: _import_int_or_bounded(raw.get(col), col, 0) for col in _IMPORT_INT_COLS},
     }
-    params["auto_archived"] &= params["archived"]  # only the sweep sets it, and only on rows it archives
+    params["auto_archived"] = int(bool(params["auto_archived"]) and bool(params["archived"]))  # only the sweep sets it, and only on rows it archives
     conn.execute(_IMPORT_SESSION_INSERT_SQL, params)
     def _json_value(value: Any) -> Any:
         return safe_json_loads(value, default=value) if isinstance(value, str) else value
@@ -415,6 +438,8 @@ def _attach_import_parents(conn, parent_updates: list[tuple]) -> int:
 class SessionPortability:
     """Export, import and foreign-import verbs; mixed into the SQLite SessionMaintenance, which sets ``_store``."""
 
+    _store: SQLiteStore
+
     @staticmethod
     def _with_messages(holder, session: dict[str, Any], include_compacted: bool = False,
                        include_inactive: bool = False) -> SessionExport:
@@ -440,7 +465,7 @@ class SessionPortability:
             lineage_ids = get_compression_lineage(holder, session_id)
             if not lineage_ids:
                 return None
-            segments = tuple(seg for seg in (self._export_session(holder, sid, include_compacted, include_inactive)
+            segments = tuple(seg for seg in (self._export_session(holder, SessionId(sid), include_compacted, include_inactive)
                                              for sid in lineage_ids) if seg)
         if not segments:
             return None
@@ -487,6 +512,7 @@ class SessionPortability:
         if errors:
             return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=tuple(errors))
         holder = self._store.holder()
+        memberships = _import_memberships([item["session"] for item in normalized], self._store.scope.profile_dir)
 
         def _do(conn):
             # A user-deleted id stays fenced for good: its row restored beside the fence would list
@@ -504,7 +530,8 @@ class SessionPortability:
                 if conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone():
                     skipped_ids.append(SessionId(session_id))
                     continue
-                _import_session_row(holder, conn, raw, item["messages"], session_id)
+                _import_session_row(holder, conn, raw, item["messages"], session_id,
+                                    project_id=memberships[session_id])
                 parent_id = str(raw.get("parent_session_id") or "").strip()
                 if parent_id:
                     parent_updates.append((session_id, parent_id))

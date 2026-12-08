@@ -98,7 +98,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'On this agent',
       onAgentDesc: 'This agent’s copy of each plugin. Removing one here doesn’t affect other agents.',
       inApp: 'Runs in the app',
-      inAppDesc: 'Desktop plugins work for every agent at once, so there’s nothing to change here.'
+      inAppDesc: 'Desktop plugins work for every agent at once. Switching or removing one here applies to all of them.'
     }
   },
   fr: {
@@ -148,7 +148,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Sur cet agent',
       onAgentDesc: 'La copie de chaque plugin pour cet agent. En retirer un n’affecte pas les autres agents.',
       inApp: 'Dans l’application',
-      inAppDesc: 'Les plugins de bureau valent pour tous les agents, il n’y a donc rien à changer ici.'
+      inAppDesc: 'Les plugins de bureau valent pour tous les agents à la fois. Activé ou retiré ici, le changement s’applique à tous.'
     }
   },
   de: {
@@ -197,7 +197,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'Bei diesem Agenten',
       onAgentDesc: 'Die Kopie jedes Plugins für diesen Agenten. Entfernen betrifft keine anderen Agenten.',
       inApp: 'Läuft in der App',
-      inAppDesc: 'Desktop-Plugins gelten für alle Agenten zugleich, hier gibt es nichts zu ändern.'
+      inAppDesc: 'Desktop-Plugins gelten für alle Agenten zugleich. Was hier umgeschaltet oder entfernt wird, gilt für alle.'
     }
   },
   es: {
@@ -246,7 +246,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'En este agente',
       onAgentDesc: 'La copia de cada plugin para este agente. Quitar uno no afecta a otros agentes.',
       inApp: 'Se ejecutan en la app',
-      inAppDesc: 'Los plugins de escritorio valen para todos los agentes, así que aquí no hay nada que cambiar.'
+      inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
   ja: {
@@ -295,7 +295,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'このエージェント',
       onAgentDesc: '各プラグインのこのエージェント用コピー。削除しても他のエージェントには影響しません。',
       inApp: 'アプリで動作',
-      inAppDesc: 'デスクトッププラグインはすべてのエージェントに共通のため、ここで変更するものはありません。'
+      inAppDesc: 'デスクトッププラグインはすべてのエージェントに共通です。ここでの切り替えや削除はすべてに反映されます。'
     }
   },
   zh: {
@@ -343,7 +343,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: '此智能体上的插件',
       onAgentDesc: '每个插件在此智能体上的副本。在这里移除不会影响其他智能体。',
       inApp: '在应用中运行',
-      inAppDesc: '桌面插件同时作用于所有智能体，因此这里无需更改。'
+      inAppDesc: '桌面插件同时作用于所有智能体。在此切换或移除会直接影响全部智能体。'
     }
   },
   'zh-hant': {
@@ -391,7 +391,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: '此智慧體上的外掛',
       onAgentDesc: '每個外掛在此智慧體上的副本。在這裡移除不會影響其他智慧體。',
       inApp: '在應用程式中執行',
-      inAppDesc: '桌面外掛同時作用於所有智慧體，因此這裡無需變更。'
+      inAppDesc: '桌面外掛同時作用於所有智慧體。在此切換或移除會直接影響全部智慧體。'
     }
   },
   ru: {
@@ -440,7 +440,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'У этого агента',
       onAgentDesc: 'Копия каждого плагина для этого агента. Удаление здесь не затронет других агентов.',
       inApp: 'Работают в приложении',
-      inAppDesc: 'Плагины рабочего стола действуют для всех агентов сразу, здесь нечего менять.'
+      inAppDesc: 'Плагины рабочего стола действуют для всех агентов сразу. Переключение или удаление здесь затрагивает всех.'
     }
   },
   ar: {
@@ -489,7 +489,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       onAgent: 'لدى هذا الوكيل',
       onAgentDesc: 'نسخة هذا الوكيل من كل إضافة. إزالة إحداها هنا لا تؤثر في الوكلاء الآخرين.',
       inApp: 'تعمل في التطبيق',
-      inAppDesc: 'تعمل إضافات سطح المكتب لكل الوكلاء معًا، فلا شيء لتغييره هنا.'
+      inAppDesc: 'تعمل إضافات سطح المكتب لكل الوكلاء معًا. التبديل أو الإزالة من هنا يؤثر على الجميع.'
     }
   }
 }

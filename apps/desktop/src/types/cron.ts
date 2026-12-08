@@ -11,6 +11,9 @@ export interface CronJob {
   last_delivery_error?: null | string
   last_error?: null | string
   last_run_at?: null | string
+  /** The newest run produced nothing to show (`[SILENT]`, a monitor `no_change`, an empty/gated
+   *  script). Absent on runs recorded before the flag existed. */
+  last_run_silent?: boolean | null
   last_status?: null | string
   /** The job's newest ledger attempt (``cron.jobs.list_jobs``); claimed/running = a run in flight. */
   latest_execution?: CronJobExecution | null

@@ -34,6 +34,8 @@ export interface ChatBarState {
     supportsReasoning?: boolean
     supportsFast?: boolean
     supportsUltrafast?: boolean
+    /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
+    contextWindow?: null | number
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }
@@ -65,6 +67,7 @@ export interface ChatBarProps {
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void

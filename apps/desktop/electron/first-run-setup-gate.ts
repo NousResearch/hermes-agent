@@ -1,9 +1,11 @@
+export type LocalSetupKind = 'none' | 'installed' | 'bundled'
+
 interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string
   /** What the local setup card represents: 'none' = installer offer, the rest = use existing. */
-  local?: 'none' | 'installed' | 'bundled'
+  local?: LocalSetupKind
 }
 
 interface FirstRunSetupGateOptions {
@@ -152,6 +154,8 @@ export function createFirstRunSetupGate({
     localGatewayWasReady = true
   }
 
+  const wasLocalGatewayReady = () => localGatewayWasReady
+
   return {
     abandonForRemoteApply,
     continueLocal,
@@ -161,6 +165,7 @@ export function createFirstRunSetupGate({
     refuseReinstallAfterReady,
     resetForRepair,
     resetForRetry,
-    wait
+    wait,
+    wasLocalGatewayReady
   }
 }

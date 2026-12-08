@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { useNativeWindowControlsReserve } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
@@ -103,7 +104,10 @@ function ClassicOverlayTitlebar({
   titlebarActions?: ReactNode
 }) {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]">
+    <div
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]"
+      data-window-drag=""
+    >
       {headerContent && (
         <div className="pointer-events-auto absolute left-1/2 top-[calc(0.5rem+var(--titlebar-height)/2)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
           {headerContent}
@@ -147,7 +151,7 @@ function PortalOverlayChrome({
   return (
     <>
       <ShellSheetScrim />
-      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag]">
+      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag] rtl:start-[max(var(--portal-space-tight),var(--window-controls-right,0px))]">
         <Button
           aria-expanded={sheetOpen}
           aria-label={sheetOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
@@ -162,7 +166,13 @@ function PortalOverlayChrome({
         </Button>
       </div>
       {(titlebarActions || !hideClose) && (
-        <div className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--titlebar-tools-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+        // The close rides the window's end edge, where Windows/Linux paint their native caption
+        // buttons: clear their real footprint (--window-controls-right) rather than sitting on the
+        // native X. They stay on the physical right in RTL, so the end edge only needs it in LTR.
+        <div
+          className="pointer-events-auto absolute end-[var(--portal-space-tight)] sm:end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
+          data-slot="overlay-chrome-end"
+        >
           {titlebarActions}
           {!hideClose && (
             <Button
@@ -200,6 +210,11 @@ export function OverlayView({
   const inTile = useContext(RouteTileContext)
   const titlebarHeight = useTitlebarHeight()
   const surfaceRef = usePageOverlayFocus(page && !inTile)
+  // The shell publishes the native caption buttons' footprint only to its own subtree, and an
+  // overlay renders beside that subtree, not inside it — so a page that runs flush to the window's
+  // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
+  // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
+  const nativeControlsReserve = useNativeWindowControlsReserve()
 
   const closeOverlay = () => {
     triggerHaptic('close')
@@ -270,7 +285,16 @@ export function OverlayView({
       // so a fixed overlay mounted inside a zone would read 0 and bleed to
       // the edges. Re-pin the real height at the overlay root.
       // Classic's card insets from its compact band on every host, as on main.
-      style={inTile ? undefined : ({ '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px` } as CSSProperties)}
+      // --window-controls-right is the native caption buttons' footprint for the
+      // redesign page, whose card runs flush to the window's end.
+      style={
+        inTile
+          ? undefined
+          : ({
+              '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px`,
+              ...(page ? { '--window-controls-right': nativeControlsReserve } : null)
+            } as CSSProperties)
+      }
       // A redesign page's container is programmatically focused (usePageOverlayFocus) so Tab enters
       // the page; it is not a control, so it stays out of the tab order and draws no focus ring.
       tabIndex={page && !inTile ? -1 : undefined}
@@ -306,7 +330,10 @@ export function OverlayView({
             (rounded corners), and the badge deliberately straddles the top
             border — half above, half below. */}
         {!page && !inTile && edgeBadge && (
-          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2">{edgeBadge}</div>
+          // Straddles the card's top border, so it overlaps the drag band above.
+          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
+            {edgeBadge}
+          </div>
         )}
 
         {/* The redesign page has no band: its own header scrolls with the content. A quiet close

@@ -206,13 +206,29 @@ The pool handles different errors differently:
 
 | Error | Behavior | Cooldown |
 |-------|----------|----------|
-| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | 1 hour, or the provider's reset |
+| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | By kind: the provider's reset, 1 hour for a spent allowance, 30s–5 min for a throttle (see below) |
 | **402 Billing/Quota** | Immediately rotate to next key | 1 hour |
 | **401 Auth Expired** | Try refreshing the OAuth token first. Rotate only if refresh fails | 5 minutes |
-| **400 Codex model entitlement** (`The '<model>' model is not supported when using Codex with a ChatGPT account.`) | Bench this key for the rejected model only and rotate to the next key; other models keep using the key. Other 400s never rotate | Until `hermes auth reset` (per model; an entitlement is a plan property, not a window) |
+| **400 Codex model entitlement** (`The '<model>' model is not supported when using Codex with a ChatGPT account.`) | Bench this key for the rejected model only and rotate to the next key; other models keep using the key. Other 400s never rotate | Until `hermes auth reset` or a re-login with a new token (per model; an entitlement is a plan property, not a window). A caller that names no model still sees the key as available |
 | **All keys exhausted** | Fall through to `fallback_model` if configured | — |
 
-Provider-supplied `reset_at` timestamps override these default cooldowns.
+### How long a rate-limited key sits out
+
+Every rate limit that benches a key is sorted into one of three kinds, from the response itself
+(headers, body fields and the error text), and the kind is saved with the cooldown in `auth.json` so
+a restart or another Hermes process keeps the same timer:
+
+| Kind | What the provider said | Cooldown |
+|------|------------------------|----------|
+| **Reset given** | A time the limit reopens: a `Retry-After`, `x-ratelimit-reset*` or `anthropic-ratelimit-*-reset` header, a body field (`resets_at`, `resets_in_seconds`, OpenRouter's `metadata.headers.X-RateLimit-Reset`), or text such as `resets in 8 hours`, `try again in 2h 13m`, `Please retry in 33.5s`, `reset after 3s`, `resets at 3:00 PM` | Until that time |
+| **Allowance spent** | Usage, credit, quota or spend wording (`usage limit reached`, `You exceeded your current quota`, a `402`) and no time | 1 hour |
+| **Throttle** | A plain `429` (`Rate limit exceeded`, `Too many requests`) with no allowance wording and no time, an overload (`Overloaded`) when one benches the key, and a Claude 429 whose `anthropic-ratelimit-unified-status` is `allowed` | 30 seconds, then 2 minutes, then 5 minutes for each repeat on the same key; a key with no throttle for 15 minutes starts over at 30 seconds |
+
+A short burst therefore no longer drains a multi-key pool for an hour, while a key whose allowance is
+really spent stays out until it resets. A pool's only key never sits out a throttle for more than 60
+seconds, since there is nothing to rotate to.
+
+Provider-supplied `reset_at` timestamps override these default cooldowns; a per-model 429 cooldown never runs longer than 8 days, and a per-model usage allowance no longer than 32 days. `hermes auth list` prints every active per-model cooldown under its credential.
 
 The `has_retried_429` flag resets on every successful API call, so a single transient 429 doesn't trigger rotation.
 
@@ -235,7 +251,7 @@ benches that model only.
 
 **A dead OAuth login is reported, not benched.** When a refresh token is rejected for good
 (`invalid_grant`, `invalid_token`, `refresh_token_reused` — the token was revoked, or another program
-holding the same login rotated it first — or, for Nous, the profile holds no Portal login or token
+holding the same login rotated it first — or, for Nous, the agent holds no Portal login or token
 pair to refresh with), the pool logs one WARNING naming the entry and the repair
 command (`hermes auth add <provider>`), and the credential leaves rotation — marked `dead`, or dropped
 when it only mirrored a token file the pool has just cleared — until you sign in again. This applies to Anthropic, Codex, xAI
@@ -246,19 +262,19 @@ shows up once in the log instead of failing quietly every hour.
 imports the Codex CLI's `~/.codex/auth.json` automatically only to *repair a login it already has*
 — when its own refresh of the `openai-codex` entry fails and `auth.adopt_external_logins` is on
 (see [Borrowed CLI logins](../security.md#borrowed-cli-logins)). A pool whose Codex entries are
-all `dead` (or removed) has nothing left to repair, so a headless gateway or cron profile stays
+all `dead` (or removed) has nothing left to repair, so a headless gateway or cron agent stays
 without a Codex credential until you run `hermes auth add openai-codex` in *that* home
-(`hermes -p <profile> auth add openai-codex` for a named profile), which offers the Codex CLI import
-interactively. Profiles that should share one login can point at the same `HERMES_HOME` instead of
+(`hermes -p <profile> auth add openai-codex` for a named agent), which offers the Codex CLI import
+interactively. Agents that should share one login can point at the same `HERMES_HOME` instead of
 each holding a copy of a single-use refresh token.
 
-**A cooling-down or dead credential is not a blank install.** When a configured profile starts the
+**A cooling-down or dead credential is not a blank install.** When a configured agent starts the
 CLI while its only credential is benched or quarantined, startup prints the failure and, for a bench,
 the remaining cooldown (or the `hermes auth add <provider>` re-login for a dead one) — the first-run
 "No inference provider is configured yet" wizard is offered only when the resolver finds nothing
 configured at all.
 
-## Agent-CLI providers (several logins in one profile)
+## Agent-CLI providers (several logins in one agent) {#agent-cli-providers-several-logins-in-one-profile}
 
 A provider plugin that runs an agent CLI (for example the Claude Subscription DirectSDK plugin, which runs Claude Code) can pool that CLI's logins the same way: `hermes auth add <provider>` stores one row per login (the plugin decides what a row is: a CLI config directory, or a long-lived token), and every request, auxiliary call and rotation hands the selected row to the CLI. A usage-limit error benches that login until its reset time and the next request uses the next login; a signed-out login shows as `signed out (left rotation; sign in again)` in `hermes auth list` and is skipped. `credential_pool_strategies` applies to them like any pool: the pick moves on each runtime resolution, not each turn (a chat keeps the login it started on until that login is benched; a one-shot run can resolve more than once), and every resolution is saved, so `least_used` and `round_robin` balance across sessions, one-shot runs and processes. Keep the default `fill_first` for these: every switch to another account starts with a cold prompt cache there. When every login is cooling down or signed out, the turn is refused with the soonest reset instead of running the CLI on its default login; an auxiliary task (titles, compression) with a `fallback_chain` uses that backup instead. A signed-out login stays in the pool (it is not pruned after a day like a dead API key), so the profile keeps refusing until you sign it in again or `hermes auth remove` it. These logins belong to the profile that added them: unlike API keys, a named profile never falls back to the root profile's rows, so its own login (and the plugin's profile-isolation setting) still applies.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionsRegistry } from '@/global'
+import { defaultAgentDisplayName } from '@/store/profile'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups } from './gateway-group-model'
@@ -43,7 +44,7 @@ describe('buildGatewaySessionGroups', () => {
   it('leaves legacy rows without a connection unassigned instead of guessing a gateway', () => {
     const legacy = buildGatewaySessionGroups(rows, registry, {}).find(group => group.connectionId === null)!
 
-    expect(legacy.label).toBe(legacy.profile)
+    expect(legacy.label).toBe('Hermes')
     expect(registry.connections.some(connection => legacy.label.includes(connection.label))).toBe(false)
   })
 })
@@ -56,7 +57,7 @@ describe('scopeGatewaySessionGroups', () => {
 
     expect(mixed.map(group => group.id).filter(id => recents.some(group => group.id === id))).toEqual([])
     expect(new Set(mixed.map(group => group.label)).size).toBe(mixed.length)
-    expect(single[0].label).toBe(single[0].profile)
+    expect(single[0].label).toBe(defaultAgentDisplayName(single[0].profile!))
     expect(mixed.map(group => group.sessions)).toEqual(recents.map(group => group.sessions))
   })
 })

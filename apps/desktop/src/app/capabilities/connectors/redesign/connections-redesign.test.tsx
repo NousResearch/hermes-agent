@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,10 +14,10 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, type AccountOperation } from '../data/account-operations'
 import { EMPTY_POLICY, joinHostedConnectors } from '../data/join'
-import { type WriteOutcome } from '../data/mutations'
+import { useConnectConnector, type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
-import { asConnectorError } from '../data/rpc'
+import { asConnectorError, removeConnectorAccount } from '../data/rpc'
 import { cardKey, deriveCards } from '../derive'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
@@ -75,6 +75,8 @@ vi.mock('../data/rpc', async importOriginal => {
 
   return {
     ...actual,
+    removeConnectorAccount: vi.fn(async () => ({})),
+    respondToAccountOperation: vi.fn(async () => ({})),
     setConnectorPolicy: (scope: unknown, change: unknown, expected: unknown) => SAVE_POLICY(scope, change, expected)
   }
 })
@@ -798,6 +800,56 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByText('The shop revoked access')).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
     expect(screen.getByText('Old shop')).toBeTruthy()
+  })
+
+  it('keeps a named expired account and its controls under a failed Reconnect of that account', () => {
+    const stale = shopifyAccount({ active: false, alias: 'Original', status: 'expired' })
+    const operation = shopifyOperation('expired', { detail: 'The authorization window expired' })
+    operation.targets[0].connectionId = stale.connection_id
+    renderShopify(
+      { ...operation, request: { connectionId: stale.connection_id, reconnect: true } },
+      {
+        card: joinedShopify([stale]),
+        hosted: hostedView({ accounts: [stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.getByText('Original')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+  })
+
+  it.each(['expired', 'failed'] as const)(
+    'cancels a Reconnect whose sign-in %s without removing the account it was repairing',
+    async state => {
+      const operation = shopifyOperation(state)
+      operation.targets[0].connectionId = 'ca_shop_1'
+      $accountOperations.set({ op_shop: { ...operation, request: { connectionId: 'ca_shop_1', reconnect: true } } })
+      const { result } = renderHook(() => useConnectConnector('default'))
+
+      await act(async () => {
+        await result.current.giveUp('op_shop')
+      })
+
+      expect(vi.mocked(removeConnectorAccount)).not.toHaveBeenCalled()
+      expect($accountOperations.get().op_shop).toBeUndefined()
+    }
+  )
+
+  it('cancels a failed new sign-in by removing its provisional pending account', async () => {
+    const operation = shopifyOperation('expired')
+    operation.targets[0].connectionId = 'ca_shop_new'
+    $accountOperations.set({ op_shop: operation })
+    const { result } = renderHook(() => useConnectConnector('default'))
+
+    await act(async () => {
+      await result.current.giveUp('op_shop')
+    })
+
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledWith('default', 'ca_shop_new')
   })
 
   it('keeps Try again disabled while its retry is in flight, so a second click sends nothing', async () => {

@@ -1044,13 +1044,16 @@ export function AccountSection({
 
   if (hostedConnected) {
     // A started sign-in lists its pending account at once, so a failed or expired first sign-in still marks the
-    // app connected. With no working account the failure replaces the account list; otherwise it sits above it.
+    // app connected. When that provisional row is all the app has, the failure replaces the account list; a failed
+    // reconnect repairs an account the user already has, so the failure sits above the list and its controls.
     const hasActiveAccount =
       accounts.length > 0
         ? accounts.some(account => account.status === 'active')
         : card.ways.hosted?.state === 'connected' || card.ways.hosted?.state === 'off'
 
-    if (failedCard && !hasActiveAccount) {
+    const firstSignIn = !hasActiveAccount && accounts.length <= 1 && operation?.request.reconnect !== true
+
+    if (failedCard && firstSignIn) {
       return (
         <>
           {localCard}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Optional
 
 from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
@@ -30,14 +31,25 @@ class VercelAuthStatus:
     gateway_unknown: str = ""
 
 
+def _home_as_default_root_spells_it(home: Path, default_root: Path) -> Path:
+    """*home*, spelled as the default root when it is that directory under another spelling (case on a
+    case-insensitive volume): ``profile_name_for_home`` and ``hermes_home_key`` compare spellings, so every
+    comparison below must see one. Any other home, and an unreadable path, is returned unchanged."""
+    try:
+        return default_root if os.path.samefile(home, default_root) else home
+    except OSError:
+        return home
+
+
 def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     """The triple names the backend's routed create finds unset for this profile when the default profile's
     multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
     serve it (single-profile; a profile the live gateway's record omits; or, with no live record, one
     ``profiles_to_serve`` leaves out: ``gateway.standalone: true``, parked, or run elsewhere by a plugin) and
     the session's own resolution applies. Raises the read or parse error of the config or folder it reads."""
-    home = get_hermes_home()
-    recorded = recorded_served_profiles(get_default_hermes_root())
+    default_root = get_default_hermes_root()
+    home = _home_as_default_root_spells_it(get_hermes_home(), default_root)
+    recorded = recorded_served_profiles(default_root)
     if recorded is not None:
         # A live default gateway recorded who it serves: that, not the roster it could serve, decides.
         served = profile_name_for_home(home) in recorded

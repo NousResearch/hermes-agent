@@ -498,6 +498,52 @@ describe('Portal sidebar', () => {
     expect(pinned.queryByText('Stale copy')).toBeNull()
   })
 
+  // The one pin left must open: the click guard refuses a copy on another route than the open tile,
+  // and a signed-out connection answers its list but cannot open the chat.
+  it.each([
+    {
+      name: 'the route its open tile uses',
+      owner: 'lan-direct',
+      sources: { 'lan-direct': {}, 'lan-ssh': {} },
+      openOn: 'lan-ssh'
+    },
+    {
+      name: 'a signed-in route over a signed-out one',
+      owner: 'cloud',
+      sources: { cloud: { needsSignIn: true }, 'lan-ssh': {} },
+      openOn: undefined
+    }
+  ])('keeps the pinned copy that opens: $name', ({ owner, sources, openOn }) => {
+    $apiRequestScope.set({ connectionId: owner, profile: null })
+    $fleetRoster.set({
+      sources: Object.entries(sources).map(([connectionId, extra]) => ({
+        connectionId,
+        installId: 'gw-lan',
+        kind: 'remote',
+        label: connectionId,
+        reachable: true,
+        ...extra
+      })),
+      agents: []
+    })
+    $sessions.set(
+      Object.keys(sources).map(connection_id =>
+        makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title: `Plan via ${connection_id}` })
+      )
+    )
+
+    if (openOn) {
+      $sessionTiles.set([{ storedSessionId: 'shared-id', ownerRoute: { connectionId: openOn, profile: 'default' } }])
+    }
+
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    fireEvent.click(pinned.getByText('Plan via lan-ssh'))
+    expect(pinned.queryByText(/Plan via (lan-direct|cloud)/)).toBeNull()
+    expect(resume).toHaveBeenCalledWith('shared-id', expect.objectContaining({ connection_id: 'lan-ssh' }))
+  })
+
   it('hides only the chosen machine’s agent, preserves its chats in search, and restores it after remount', async () => {
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
     $sessions.set([

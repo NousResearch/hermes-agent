@@ -24,6 +24,32 @@ def _launch(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _launch_legacy(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    return subprocess.run(
+        [
+            sys.executable,
+            str(_ROOT / "run_agent.py"),
+            "--query",
+            "test",
+            "--max-turns",
+            "0",
+            "--api-key",
+            "test-key",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            *args,
+        ],
+        cwd=_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
 def _write_config(home: Path, toolsets: list[str]) -> None:
     home.mkdir()
     (home / "config.yaml").write_text(
@@ -67,3 +93,46 @@ def test_real_cli_normal_profile_retains_terminal_compatibility(tmp_path):
 
     assert result.returncode == 0
     assert "* terminal" in result.stdout
+
+
+def test_legacy_launcher_cannot_override_coordinator_isolation(tmp_path):
+    home = tmp_path / "coordinator"
+    _write_config(home, ["coordinator_dispatch"])
+
+    result = _launch_legacy(
+        home, "--enabled-toolsets", "terminal,code_execution,cronjob,file,generic_shell"
+    )
+
+    assert result.returncode == 0, result.stderr
+    loaded_line = next(
+        line for line in result.stdout.splitlines() if "Loaded " in line and " tools:" in line
+    )
+    assert "coordinator_dispatch" in loaded_line
+    assert not {
+        "terminal",
+        "execute_code",
+        "cronjob_manage",
+        "read_file",
+        "write_file",
+        "generic_shell",
+    } & set(loaded_line.rsplit(":", 1)[-1].replace(",", " ").split())
+
+
+def test_direct_agent_keeps_normal_profile_tool_selection(tmp_path):
+    home = tmp_path / "normal"
+    _write_config(home, ["terminal"])
+    script = """
+from run_agent import AIAgent
+agent = AIAgent(api_key='test-key', base_url='http://127.0.0.1:9/v1', provider='custom',
+                enabled_toolsets=['terminal'], quiet_mode=True, skip_memory=True)
+print(','.join(sorted(agent.valid_tool_names)))
+"""
+    env = os.environ.copy()
+    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=_ROOT, env=env, text=True,
+        capture_output=True, timeout=30, check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "terminal" in result.stdout.splitlines()[-1].split(",")

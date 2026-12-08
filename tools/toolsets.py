@@ -1064,6 +1064,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
 
 _COORDINATOR_PROFILE_DENIALS = ("terminal", "code_execution", "cronjob")
+_COORDINATOR_ONLY_TOOLSETS = ["coordinator_dispatch"]
 
 
 def coordinator_profile_denials(config: dict, platform: str = "cli") -> tuple[str, ...]:
@@ -1073,6 +1074,17 @@ def coordinator_profile_denials(config: dict, platform: str = "cli") -> tuple[st
         return ()
     selected = parse_platform_toolsets_value(rows.get(platform))
     return _COORDINATOR_PROFILE_DENIALS if selected == ["coordinator_dispatch"] else ()
+
+
+def enforce_coordinator_isolation(
+    config: dict,
+    enabled_toolsets: list[str] | None,
+    disabled_toolsets: list[str] | None,
+) -> tuple[list[str] | None, list[str] | None]:
+    """Apply the coordinator profile's exact tool surface after launcher overrides."""
+    if not coordinator_profile_denials(config):
+        return enabled_toolsets, disabled_toolsets
+    return list(_COORDINATOR_ONLY_TOOLSETS), list(_COORDINATOR_PROFILE_DENIALS)
 
 
 def effective_disabled_toolsets(config: dict, platform: str = "cli") -> list[str] | None:

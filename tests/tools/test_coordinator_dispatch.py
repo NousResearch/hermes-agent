@@ -4,9 +4,14 @@ import json
 import multiprocessing
 import os
 import stat
+import subprocess
 from pathlib import Path
 
+import pytest
+
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+pytestmark = pytest.mark.platforms("linux")
 
 
 def _write_route_config(home: Path, executable: Path, *, allowed_args=None) -> None:
@@ -165,6 +170,60 @@ def test_same_route_processes_are_serialized(tmp_path):
     payloads = [results.get(timeout=2) for _ in processes]
     assert sorted(item["success"] for item in payloads) == [False, True]
     assert (tmp_path / "slow-helper.log").read_text(encoding="utf-8").splitlines() == [
+        "started",
+        "finished",
+    ]
+
+
+def test_same_launcher_is_serialized_across_profiles(tmp_path):
+    root = tmp_path / "hermes"
+    helper = _helper(tmp_path / "shared-helper", "1")
+    homes = [root / "profiles" / name for name in ("alpha", "beta")]
+    for home in homes:
+        home.mkdir(parents=True)
+        _write_route_config(home, helper)
+    ctx = multiprocessing.get_context("fork")
+    ready, results = ctx.Barrier(2), ctx.Queue()
+    processes = [
+        ctx.Process(target=_dispatch_worker, args=(str(home), ready, results))
+        for home in homes
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(15)
+    payloads = [results.get(timeout=2) for _ in processes]
+    assert sorted(item["success"] for item in payloads) == [False, True]
+    assert (tmp_path / "shared-helper.log").read_text(encoding="utf-8").splitlines() == [
+        "started",
+        "finished",
+    ]
+
+
+def test_dispatch_executes_validated_inode_when_path_is_swapped(tmp_path, monkeypatch):
+    from tools import coordinator_dispatch as dispatch_module
+
+    helper = _helper(tmp_path / "helper")
+    replacement = tmp_path / "replacement"
+    replacement.write_text("#!/bin/sh\nprintf 'replacement'\n", encoding="utf-8")
+    replacement.chmod(replacement.stat().st_mode | stat.S_IXUSR)
+    _write_route_config(tmp_path, helper)
+    real_run = subprocess.run
+
+    def swap_then_run(*args, **kwargs):
+        replacement.replace(helper)
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module.subprocess, "run", swap_then_run)
+    token = set_hermes_home_override(tmp_path)
+    try:
+        result = json.loads(dispatch_module.coordinator_dispatch("bigflow"))
+    finally:
+        reset_hermes_home_override(token)
+
+    assert result["success"] is True
+    assert result["stdout"] == ""
+    assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == [
         "started",
         "finished",
     ]

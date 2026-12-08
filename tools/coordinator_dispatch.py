@@ -1,15 +1,17 @@
 """Fail-closed, profile-local dispatch for operator-configured coordinators."""
 
+import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_default_hermes_root, get_hermes_home
 from hermes_cli.config import load_config_readonly
 from tools.registry import registry
 
@@ -29,7 +31,7 @@ def _safe_token(value: Any, label: str) -> str:
     return value
 
 
-def _route_config(route_name: str) -> tuple[list[str], list[str], float, tuple[int, int, int, int]]:
+def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
     if not isinstance(route_name, str) or not _ROUTE_NAME.fullmatch(route_name):
         raise _DispatchConfigError("route must be a safe configured route name")
     try:
@@ -63,13 +65,7 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float, tuple[i
         raise _DispatchConfigError(
             f"route {route_name!r} executable must be an absolute executable"
         )
-    try:
-        executable_stat = executable.stat(follow_symlinks=False)
-    except OSError as exc:
-        raise _DispatchConfigError(
-            f"route {route_name!r} executable must be an absolute executable"
-        ) from exc
-    if not stat.S_ISREG(executable_stat.st_mode) or executable.is_symlink() or not os.access(executable, os.X_OK):
+    if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
         raise _DispatchConfigError(
             f"route {route_name!r} executable must be a regular, non-symlink executable"
         )
@@ -93,23 +89,41 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float, tuple[i
         raise _DispatchConfigError(
             f"route {route_name!r}.timeout_seconds must be between 0 and 300"
         )
-    identity = (executable_stat.st_dev, executable_stat.st_ino, executable_stat.st_size, executable_stat.st_mtime_ns)
-    return argv, allowed_args, timeout, identity
-
-
-def _revalidate_executable(path: str, expected: tuple[int, int, int, int]) -> None:
-    """Narrow the config-read-to-exec replacement window immediately before spawn."""
-    current = Path(path).stat(follow_symlinks=False)
-    identity = (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
-    if not stat.S_ISREG(current.st_mode) or identity != expected:
-        raise _DispatchConfigError("configured coordinator executable changed before launch")
+    return argv, allowed_args, timeout
 
 
 @contextmanager
-def _route_lock(route_name: str) -> Iterator[None]:
-    lock_dir = get_hermes_home() / "cache" / "coordinator_dispatch"
+def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
+    """Open and validate the inode that the child will execute, or refuse the host."""
+    if not sys.platform.startswith("linux") or not Path("/proc/self/fd").is_dir():
+        raise _DispatchConfigError(
+            "this platform cannot bind coordinator validation to the executed inode"
+        )
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise _DispatchConfigError(
+            "configured coordinator executable could not be opened safely"
+        ) from exc
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o111 == 0:
+            raise _DispatchConfigError(
+                "configured coordinator executable must be a regular, executable file"
+            )
+        yield f"/proc/self/fd/{descriptor}", descriptor
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def _route_lock(executable: str) -> Iterator[None]:
+    canonical = str(Path(executable).resolve(strict=True))
+    lock_name = hashlib.sha256(os.fsencode(canonical)).hexdigest()
+    lock_dir = get_default_hermes_root(home=get_hermes_home()) / "cache" / "coordinator_dispatch"
     lock_dir.mkdir(parents=True, exist_ok=True)
-    with (lock_dir / f"{route_name}.lock").open("a+") as handle:
+    with (lock_dir / f"{lock_name}.lock").open("a+") as handle:
         try:
             import fcntl
 
@@ -122,12 +136,12 @@ def _route_lock(route_name: str) -> Iterator[None]:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
                 raise _DispatchConfigError(
-                    f"coordinator route {route_name!r} is busy"
+                    f"coordinator launcher {canonical!r} is busy"
                 ) from exc
             unlock = lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         except BlockingIOError as exc:
             raise _DispatchConfigError(
-                f"coordinator route {route_name!r} is busy"
+                f"coordinator launcher {canonical!r} is busy"
             ) from exc
         try:
             yield
@@ -138,7 +152,7 @@ def _route_lock(route_name: str) -> Iterator[None]:
 def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
     """Run one configured route with optional arguments explicitly allowed by that route."""
     try:
-        argv, allowed_args, timeout, executable_identity = _route_config(route)
+        argv, allowed_args, timeout = _route_config(route)
         supplied = [] if args is None else args
         if not isinstance(supplied, list) or any(
             not isinstance(value, str) for value in supplied
@@ -148,10 +162,11 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
             raise _DispatchConfigError(
                 "one or more args are not allowed by the configured route"
             )
-        with _route_lock(route):
-            _revalidate_executable(argv[0], executable_identity)
+        with _route_lock(argv[0]), _bound_executable(argv[0]) as (executable, descriptor):
             result = subprocess.run(
                 [*argv, *supplied],
+                executable=executable,
+                pass_fds=(descriptor,),
                 shell=False,
                 check=False,
                 capture_output=True,

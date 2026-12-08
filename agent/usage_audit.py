@@ -75,7 +75,7 @@ def _lock_usage_audit(lock_fd: int) -> None:
         if os.fstat(lock_fd).st_size == 0:
             os.write(lock_fd, b"\0")
         os.lseek(lock_fd, 0, os.SEEK_SET)
-        getattr(msvcrt, "locking")(lock_fd, getattr(msvcrt, "LK_LOCK"), 1)
+        msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
         return
     raise RuntimeError("usage_audit interprocess locking is unavailable")
 
@@ -86,7 +86,7 @@ def _unlock_usage_audit(lock_fd: int) -> None:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
     elif msvcrt is not None:
         os.lseek(lock_fd, 0, os.SEEK_SET)
-        getattr(msvcrt, "locking")(lock_fd, getattr(msvcrt, "LK_UNLCK"), 1)
+        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
 
 
 def append_usage_audit(path: Path, record: dict) -> None:

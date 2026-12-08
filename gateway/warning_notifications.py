@@ -1,5 +1,7 @@
 """Delivery policy for engine diagnostics, never assistant or command responses."""
 
+from typing import Any, Self
+
 from gateway.display_config import resolve_display_setting
 
 
@@ -10,11 +12,14 @@ class DiagnosticText(str):
     Durable carriers must serialize their own category, not this in-memory marker.
     """
 
-    def __new__(cls, value=""):
+    i18n_key: str | None
+    i18n_kwargs: dict[str, Any]
+
+    def __new__(cls, value: str = "") -> Self:
         text = super().__new__(cls, value)
         # Keep a LocalizedText's catalog key so the presentation sink can still localize it.
-        if getattr(value, "i18n_key", None):
-            text.i18n_key, text.i18n_kwargs = value.i18n_key, value.i18n_kwargs
+        text.i18n_key = getattr(value, "i18n_key", None)
+        text.i18n_kwargs = getattr(value, "i18n_kwargs", {})
         return text
 
 

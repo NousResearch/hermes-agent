@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "استغرق {label} في التفكير وقتًا طويلًا حتى انتهت مهلة الاتصال قبل أن يكتب أي شيء (أمر شائع لدى نماذج الاستدلال خلف البوابات السحابية مثل NVIDIA NIM وOpenAI وAnthropic وDeepSeek). أسهل الحلول: `/reasoning low`، أو التبديل إلى نموذج أسرع عبر /model. للمتقدمين: اضبط `providers.{provider}.models.{model}.stale_timeout_seconds: 900` في `{home}/config.yaml` للسماح بانتظار أطول."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ خطأ لا تفيد معه إعادة المحاولة (HTTP {status_code}) — جارٍ تجربة البديل الاحتياطي..."
       nonretryable_fallback_content_policy_blocked: "⚠️ رفض مرشّح الأمان لدى المزوّد هذا الطلب — جارٍ تجربة البديل الاحتياطي..."
       nonretryable_fallback_upstream_blocked: "⚠️ حظر جدار حماية/CDN أمام المزوّد هذا الطلب — جارٍ تجربة البديل الاحتياطي..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ النموذج المجاني مشغول. انتظار {wait}ث (المحاولة {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ النموذج المجاني مشغول. إعادة التعيين بعد {reset}. انتظار {wait}ث (المحاولة {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ جارٍ ضغط السياق — أُلخّص المحادثة السابقة كي أتمكن من المتابعة..."
       heartbeat: "🗜️ جارٍ ضغط السياق — ما زلت أُلخّص المحادثة السابقة كي أتمكن من المتابعة..."
       done: "✓ اكتمل ضغط السياق — متابعة الدور..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … و{count} أخرى"
     the_model: "النموذج"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "أصبحت هذه المحادثة أطول من أن يقرأها {model}، ولم يتمكن Hermes من تقليصها بما يكفي تلقائيًا. ابدأ جلسة جديدة عبر /new (يبقى سجلّك محفوظًا)، أو جرّب /compress مرة أخرى. ويفيد أيضًا التبديل إلى نموذج بنافذة سياق أكبر."
     truncated: "انقطع رد النموذج قبل أن يكتمل (بلغ حدّ طول المخرجات)، لذا لم يُنفّذ Hermes الإجراء غير المكتمل. لم يتغيّر شيء. أرسل `continue`، أو اطلب العمل على خطوات أصغر، أو ارفع max_tokens لهذا النموذج."
     invalid_response: "أعاد {label} ردًا فارغًا أو تالفًا في كل مرة (عدد المرات: {attempts}) — على الأرجح أنه مُحمَّل فوق طاقته أو يقيّد معدّل طلباتك. انتظر دقيقة ثم أرسل /retry، أو بدّل النموذج عبر /model.\n\nالتفاصيل: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} لتجنّب هذا مستقبلًا، أضف مزوّدًا احتياطيًا عبر `hermes fallback add`.\n\nردّ المزوّد: {summary}"
     stream_lifetime_exhausted: "كان الرد لا يزال يتدفق في جميع المحاولات البالغ عددها {attempts} عندما قطعه agent.stream_max_lifetime ({cap} ث). ارفع قيمة agent.stream_max_lifetime أو اضبطها على 0 لتعطيل الحد إذا كان هذا النموذج يحتاج فعلًا إلى كل هذا الوقت."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "النموذج '{model}' غير متاح لدى {label}. اختر نموذجًا آخر عبر /model (أو `hermes model` في الطرفية).{prefix_hint}"
       format_error: "رفض {label} هذا الطلب لأنه مشوّه الصيغة، فلم يُجب النموذج. ابدأ جلسة نظيفة عبر /new أو بدّل النموذج عبر /model؛ وإن تكرر ذلك، شغّل `hermes doctor`."
       role_alternation: "يشترط {label} أن تتناوب أدوار المستخدم والمساعد بدقة، وقد رفض بنية هذه المحادثة. ابدأ جلسة نظيفة عبر /new أو بدّل النموذج عبر /model."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "رفض {label} هذا الطلب بسبب سياسة مطبّقة على حسابك (إعدادات البيانات/الخصوصية لديه، أو حظر فرضه المزوّد الأصلي للنموذج على الحساب)، فلم يُجب النموذج ولن تفيد إعادة المحاولة. تحقّق من الحساب لدى المزوّد، أو بدّل النموذج عبر /model."
       upstream_blocked: "حظر جدار حماية/CDN أمام {label} الطلب قبل أن يصل إلى النموذج، لذا فمفتاحك سليم على الأرجح. اضبط User-Agent مخصصًا عبر extra_headers الخاصة بالمزوّد، أو راجع قواعد الوكيل/WAF، أو بدّل المزوّد عبر /model."
       default: "رفض {label} الطلب ولن تفيد إعادة المحاولة. اختر نموذجًا آخر عبر /model، أو راجع التفاصيل في `{home}/logs/agent.log`."
-      data_policy_denied: "تحتوي هذه المحادثة على نتيجة من تطبيق متصل لا يجوز إرسالها إلا إلى نموذج لا يتدرب على بياناتك، ولا يستطيع '{model}' لدى {label} ضمان ذلك. بدّل النموذج عبر /model، أو استخدم /compress لاستبدال النتيجة بملخص، أو ابدأ من جديد عبر /new. لا يمكن لأي نموذج مجاني استقبال هذا المحتوى: انتقل إلى خطة مدفوعة، أو استخدم /compress أو /new."
+      data_policy_denied: "تحتوي هذه المحادثة على نتيجة من تطبيق متصل. يرسلها Hermes فقط إلى نماذج لا تستخدم بياناتك للتدريب. قد يستخدم '{model}' لدى {label} بياناتك للتدريب، لذلك لم يُرسل شيء. اختر نموذجًا لا يتدرب على بياناتك باستخدام /model أو ابدأ محادثة جديدة باستخدام /new؛ ستُرفض إعادة المحاولة هنا أيضًا."
     auth_oauth: "رفض {label} تسجيل دخولك، لذا يتعذّر الوصول إلى النموذج. سجّل الدخول مجددًا: `{relogin}`."
     auth_api_key: "رفض {label} مفتاح API الخاص بك، لذا يتعذّر الوصول إلى النموذج. حدّثه من الإعدادات → المزوّدون، أو شغّل `hermes setup` في الطرفية."
     model_prefix_hint: " إن كتبت الاسم بنفسك فربما تنقصه بادئة المورّد — هل تقصد '{suggestion}'؟"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ رفض النموذج الرد (رفض لدواعٍ أمنية) — جارٍ تجربة البديل الاحتياطي..."
       refusal: "⚠️ رفض النموذج الرد على هذا الطلب (رفض لدواعٍ أمنية)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "لم تستجب خدمة نموذج الذكاء الاصطناعي في الوقت المحدد"
     rate_limit: "قيّدت خدمة نموذج الذكاء الاصطناعي معدّل الطلبات (طلبات كثيرة جدًا)"
     overloaded: "خدمة نموذج الذكاء الاصطناعي مُحمَّلة فوق طاقتها حاليًا"

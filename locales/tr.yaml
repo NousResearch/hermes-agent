@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "{label} o kadar uzun düşündü ki bir şey yazamadan bağlantı zaman aşımına uğradı (bulut ağ geçitlerinin arkasındaki akıl yürütme modellerinde yaygındır: NVIDIA NIM, OpenAI, Anthropic, DeepSeek gibi). En kolay çözümler: `/reasoning low` ya da /model ile daha hızlı bir modele geçmek. İleri düzey: daha uzun beklemeye izin vermek için `{home}/config.yaml` içinde `providers.{provider}.models.{model}.stale_timeout_seconds: 900` ayarlayın."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ Yeniden denenemeyecek hata (HTTP {status_code}) — yedek deneniyor..."
       nonretryable_fallback_content_policy_blocked: "⚠️ Sağlayıcının güvenlik filtresi bu isteği reddetti — yedek deneniyor..."
       nonretryable_fallback_upstream_blocked: "⚠️ Sağlayıcının önündeki bir güvenlik duvarı/CDN bu isteği engelledi — yedek deneniyor..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ Ücretsiz model meşgul. {wait}s bekleniyor (deneme {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ Ücretsiz model meşgul. Sıfırlanma: {reset}. {wait}s bekleniyor (deneme {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ Bağlam sıkıştırılıyor — devam edebilmem için önceki konuşma özetleniyor..."
       heartbeat: "🗜️ Bağlam sıkıştırılıyor — devam edebilmem için önceki konuşma hâlâ özetleniyor..."
       done: "✓ Bağlam sıkıştırma tamamlandı — tura devam ediliyor..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … ve {count} tane daha"
     the_model: "Model"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "Bu konuşma, {model} modelinin okuyabileceğinden fazla uzadı ve Hermes onu otomatik olarak yeterince kısaltamadı. /new ile yeni bir oturum başlatın (geçmişiniz korunur) veya /compress komutunu bir kez daha deneyin. Daha büyük bağlam penceresine sahip bir modele geçmek de işe yarar."
     truncated: "Modelin yanıtı bitmeden kesildi (çıktı uzunluğu sınırına ulaştı), bu yüzden Hermes yarım kalan eylemi çalıştırmadı. Hiçbir şey değiştirilmedi. `continue` gönderin, işi daha küçük adımlarla isteyin veya bu model için max_tokens değerini yükseltin."
     invalid_response: "{label} {attempts} kez boş veya bozuk bir yanıt döndürdü — büyük olasılıkla aşırı yüklü ya da size hız sınırı uyguluyor. Bir dakika bekleyip /retry gönderin veya /model ile model değiştirin.\n\nAyrıntılar: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} Bunun ileride yaşanmaması için `hermes fallback add` ile bir yedek sağlayıcı ekleyin.\n\nSağlayıcının yanıtı: {summary}"
     stream_lifetime_exhausted: "Yanıt, {attempts} denemenin tümünde agent.stream_max_lifetime ({cap}s) tarafından kesildiğinde hâlâ akıyordu. Bu model gerçekten bu kadar süre gerektiriyorsa agent.stream_max_lifetime değerini artırın veya sınırı kapatmak için 0 yapın."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "'{model}' modeli {label} üzerinde kullanılamıyor. /model ile (veya terminalde `hermes model` ile) farklı bir model seçin.{prefix_hint}"
       format_error: "{label} bu isteği hatalı biçimli bularak reddetti, bu yüzden model yanıt vermedi. /new ile temiz bir oturum başlatın veya /model ile model değiştirin; sorun sürerse `hermes doctor` çalıştırın."
       role_alternation: "{label}, kullanıcı ve asistan turlarının sıkı biçimde sırayla gelmesini istiyor ve bu konuşmanın yapısını reddetti. /new ile temiz bir oturum başlatın veya /model ile model değiştirin."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "{label}, hesabınızdaki bir politika nedeniyle bu isteği reddetti (veri/gizlilik ayarları ya da modelin üst sağlayıcısının hesaba koyduğu bir engel); bu yüzden model yanıt vermedi ve yeniden denemek işe yaramaz. Hesabı sağlayıcıyla birlikte kontrol edin veya /model ile model değiştirin."
       upstream_blocked: "{label} önündeki bir güvenlik duvarı/CDN isteği modele ulaşmadan engelledi; yani anahtarınız büyük olasılıkla sorunsuz. Sağlayıcının extra_headers ayarıyla özel bir User-Agent belirleyin, proxy/WAF kurallarını kontrol edin veya /model ile sağlayıcı değiştirin."
       default: "{label} isteği reddetti ve yeniden denemek işe yaramaz. /model ile başka bir model seçin veya ayrıntılar için `{home}/logs/agent.log` dosyasına bakın."
-      data_policy_denied: "Bu konuşma, yalnızca verilerinizle eğitim yapmayan bir modele gönderilebilen bağlı uygulama sonucu içeriyor; {label} üzerindeki '{model}' bunu garanti edemiyor. /model ile model değiştirin, /compress ile sonucu bir özetle değiştirin veya /new ile yeniden başlayın. Hiçbir ücretsiz model bu içeriği alamaz: ücretli plana geçin ya da /compress veya /new kullanın."
+      data_policy_denied: "Bu sohbette bağlı bir uygulamadan gelen bir sonuç var. Hermes bunu yalnızca verilerinizi eğitim için kullanmayan modellere gönderir. {label} üzerindeki '{model}' bunları eğitimde kullanabilir, bu nedenle hiçbir şey gönderilmedi. /model ile verilerinizi eğitimde kullanmayan bir model seçin veya /new ile yeni sohbet başlatın; burada yeniden denemek de reddedilir."
     auth_oauth: "{label} oturum açma bilgilerinizi reddetti, bu yüzden modele ulaşılamıyor. Yeniden oturum açın: `{relogin}`."
     auth_api_key: "{label} API anahtarınızı reddetti, bu yüzden modele ulaşılamıyor. Ayarlar → Sağlayıcılar bölümünden güncelleyin veya terminalde `hermes setup` çalıştırın."
     model_prefix_hint: " Adı kendiniz yazdıysanız üretici öneki eksik olabilir — '{suggestion}' mi demek istediniz?"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ Model yanıt vermeyi reddetti (güvenlik reddi) — yedek deneniyor..."
       refusal: "⚠️ Model bu isteğe yanıt vermeyi reddetti (güvenlik reddi)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "yapay zekâ model servisi zamanında yanıt vermedi"
     rate_limit: "yapay zekâ model servisi hız sınırı uyguladı (çok fazla istek)"
     overloaded: "yapay zekâ model servisi şu anda aşırı yüklü"

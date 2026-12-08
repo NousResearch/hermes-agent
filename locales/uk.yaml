@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "Модель {label} міркувала так довго, що з'єднання обірвалося через тайм-аут, перш ніж вона щось написала (звична річ для моделей із міркуваннями за хмарними шлюзами на кшталт NVIDIA NIM, OpenAI, Anthropic, DeepSeek). Найпростіше: `/reasoning low` або швидша модель через /model. Для досвідчених: задайте `providers.{provider}.models.{model}.stale_timeout_seconds: 900` у `{home}/config.yaml`, щоб дозволити довше очікування."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ Помилка HTTP {status_code}, повтор не допоможе — пробуємо резервний варіант..."
       nonretryable_fallback_content_policy_blocked: "⚠️ Фільтр безпеки провайдера відхилив цей запит — пробуємо резервний варіант..."
       nonretryable_fallback_upstream_blocked: "⚠️ Файрвол/CDN перед провайдером заблокував цей запит — пробуємо резервний варіант..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ Безкоштовна модель зайнята. Очікування {wait} с (спроба {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ Безкоштовна модель зайнята. Скидання через {reset}. Очікування {wait} с (спроба {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ Стискаю контекст — підсумовую попередню частину розмови, щоб продовжити..."
       heartbeat: "🗜️ Стискаю контекст — усе ще підсумовую попередню частину розмови, щоб продовжити..."
       done: "✓ Стиснення контексту завершено — продовжую хід..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … і ще {count}"
     the_model: "Модель"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "Ця розмова стала надто довгою для {model}, і Hermes не зміг автоматично скоротити її достатньою мірою. Почніть новий сеанс командою /new (історія збережеться) або спробуйте /compress ще раз. Також допоможе перехід на модель із більшим контекстним вікном."
     truncated: "Відповідь моделі обірвалася, не завершившись (модель уперлася в ліміт довжини виводу), тому Hermes не виконав незавершену дію. Нічого не змінено. Надішліть `continue`, попросіть виконати роботу дрібнішими кроками або збільште max_tokens для цієї моделі."
     invalid_response: "{label} повертав порожню або пошкоджену відповідь (спроб: {attempts}) — імовірно, сервіс перевантажений або обмежує частоту ваших запитів. Зачекайте хвилину й надішліть /retry або змініть модель через /model.\n\nПодробиці: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} Щоб уникнути цього надалі, додайте резервного провайдера командою `hermes fallback add`.\n\nВідповідь провайдера: {summary}"
     stream_lifetime_exhausted: "На всіх {attempts} спробах відповідь ще надходила, коли agent.stream_max_lifetime ({cap} с) перервав потік. Збільште agent.stream_max_lifetime або задайте 0, щоб вимкнути обмеження, якщо цій моделі справді потрібно стільки часу."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "Модель '{model}' недоступна в {label}. Виберіть іншу модель командою /model (або `hermes model` у терміналі).{prefix_hint}"
       format_error: "{label} відхилив цей запит як некоректний, тому модель не відповіла. Почніть чистий сеанс командою /new або змініть модель через /model; якщо це повторюється, виконайте `hermes doctor`."
       role_alternation: "{label} вимагає суворого чергування ходів користувача й асистента та відхилив структуру цієї розмови. Почніть чистий сеанс командою /new або змініть модель через /model."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "{label} відхилив цей запит через політику вашого облікового запису (його налаштування даних і конфіденційності або блокування, яке накладив на обліковий запис вищий провайдер моделі), тому модель не відповіла, і повтор не допоможе. Перевірте обліковий запис у провайдера або змініть модель через /model."
       upstream_blocked: "Файрвол/CDN перед {label} заблокував запит, перш ніж той дійшов до моделі, тож із вашим ключем, найімовірніше, усе гаразд. Задайте власний User-Agent через extra_headers провайдера, перевірте правила проксі/WAF або змініть провайдера через /model."
       default: "{label} відхилив запит, і повтор не допоможе. Виберіть іншу модель через /model або перегляньте подробиці в `{home}/logs/agent.log`."
-      data_policy_denied: "Ця розмова містить результат підключеного застосунку, який можна надсилати лише моделі, що не навчається на ваших даних, а '{model}' у {label} цього не гарантує. Змініть модель через /model, виконайте /compress, щоб замінити результат стислим викладом, або почніть заново через /new. На безкоштовному тарифі жодна безкоштовна модель не може прийняти ці дані: перейдіть на платний тариф або скористайтеся /compress чи /new."
+      data_policy_denied: "У цьому чаті є результат підключеного застосунку. Hermes надсилає такі дані лише моделям, які не навчаються на ваших даних. '{model}' у {label} може використовувати їх для навчання, тому нічого не надіслано. Виберіть модель без навчання на даних через /model або почніть новий чат через /new; повтор тут також буде відхилено."
     auth_oauth: "{label} відхилив ваш вхід, тому модель недоступна. Увійдіть знову: `{relogin}`."
     auth_api_key: "{label} відхилив ваш API-ключ, тому модель недоступна. Оновіть його в розділі «Налаштування → Провайдери» або виконайте `hermes setup` у терміналі."
     model_prefix_hint: " Якщо ви вводили назву самі, можливо, у ній бракує префікса виробника — ви мали на увазі '{suggestion}'?"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ Модель відмовилася відповідати (відмова з міркувань безпеки) — пробуємо резервний варіант..."
       refusal: "⚠️ Модель відмовилася відповідати на цей запит (відмова з міркувань безпеки)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "сервіс AI-моделі не відповів вчасно"
     rate_limit: "сервіс AI-моделі обмежив частоту запитів (забагато запитів)"
     overloaded: "сервіс AI-моделі зараз перевантажений"

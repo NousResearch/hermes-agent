@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "{label}이(가) 너무 오래 생각하느라 아무것도 쓰기 전에 연결 시간이 초과됐어요(NVIDIA NIM, OpenAI, Anthropic, DeepSeek 같은 클라우드 게이트웨이 뒤의 추론 모델에서 흔히 생겨요). 가장 쉬운 해결 방법: `/reasoning low`를 쓰거나 /model로 더 빠른 모델로 바꾸세요. 고급: `{home}/config.yaml`에서 `providers.{provider}.models.{model}.stale_timeout_seconds: 900`을 설정하면 더 오래 기다릴 수 있어요."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ 재시도할 수 없는 오류(HTTP {status_code}) — 폴백을 시도하는 중..."
       nonretryable_fallback_content_policy_blocked: "⚠️ 제공자의 안전 필터가 이 요청을 거부했어요 — 폴백을 시도하는 중..."
       nonretryable_fallback_upstream_blocked: "⚠️ 제공자 앞단의 방화벽/CDN이 이 요청을 차단했어요 — 폴백을 시도하는 중..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ 무료 모델이 혼잡합니다. {wait}초 대기 (시도 {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ 무료 모델이 혼잡합니다. {reset} 후 초기화됩니다. {wait}초 대기 (시도 {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ 컨텍스트 압축 중 — 계속 진행할 수 있도록 이전 대화를 요약하는 중..."
       heartbeat: "🗜️ 컨텍스트 압축 중 — 아직 이전 대화를 요약하는 중..."
       done: "✓ 컨텍스트 압축 완료 — 턴을 계속 진행해요..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … 외 {count}개 더"
     the_model: "모델"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "이 대화가 너무 길어져서 {model}이(가) 읽을 수 없고, Hermes도 자동으로 충분히 줄이지 못했어요. /new로 새 세션을 시작하거나(기록은 유지돼요) /compress를 한 번 더 시도해 보세요. 컨텍스트 창이 더 큰 모델로 바꾸는 것도 방법이에요."
     truncated: "모델의 답변이 끝나기 전에 잘려서(출력 길이 한도에 도달) Hermes가 미완성 작업을 실행하지 않았어요. 아무것도 변경되지 않았어요. `continue`를 보내거나, 작업을 더 작은 단계로 나눠 요청하거나, 이 모델의 max_tokens를 늘려 보세요."
     invalid_response: "{label}이(가) 빈 답변이나 깨진 답변을 {attempts}번 보냈어요 — 과부하 상태이거나 요청을 제한하고 있을 가능성이 커요. 1분 정도 기다린 뒤 /retry를 보내거나 /model로 모델을 바꿔 보세요.\n\n세부 정보: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} 앞으로 이런 일을 피하려면 `hermes fallback add`로 백업 제공자를 추가하세요.\n\n제공자 응답: {summary}"
     stream_lifetime_exhausted: "총 {attempts}번의 시도에서 응답이 계속 스트리밍되는 중에 agent.stream_max_lifetime({cap}초)이 중단했어요. 이 모델에 실제로 이만큼 시간이 필요하다면 agent.stream_max_lifetime을 늘리거나 0으로 설정해 제한을 끄세요."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "모델 '{model}'은(는) {label}에서 사용할 수 없어요. /model(터미널에서는 `hermes model`)로 다른 모델을 선택하세요.{prefix_hint}"
       format_error: "{label}이(가) 이 요청을 잘못된 형식으로 판단해 거부해서 모델이 답변하지 않았어요. /new로 깨끗한 세션을 시작하거나 /model로 모델을 바꿔 보세요. 계속 발생하면 `hermes doctor`를 실행하세요."
       role_alternation: "{label}은(는) 사용자와 어시스턴트의 턴이 엄격하게 번갈아 나와야 해서 이 대화의 구조를 거부했어요. /new로 깨끗한 세션을 시작하거나 /model로 모델을 바꿔 보세요."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "{label}이(가) 계정에 적용된 정책(데이터/개인정보 설정 또는 모델의 상위 제공자가 계정에 건 차단) 때문에 이 요청을 거부해서 모델이 답변하지 않았고, 재시도해도 소용없어요. 제공자에서 계정을 확인하거나 /model로 모델을 바꿔 보세요."
       upstream_blocked: "{label} 앞단의 방화벽/CDN이 요청이 모델에 닿기 전에 차단했어요. 따라서 키에는 문제가 없을 가능성이 커요. 제공자의 extra_headers로 사용자 지정 User-Agent를 설정하거나, 프록시/WAF 규칙을 확인하거나, /model로 제공자를 바꿔 보세요."
       default: "{label}이(가) 요청을 거부했고 재시도해도 소용없어요. /model로 다른 모델을 선택하거나 `{home}/logs/agent.log`에서 세부 정보를 확인하세요."
-      data_policy_denied: "이 대화에는 데이터를 학습에 사용하지 않는 모델에만 전송할 수 있는 연결된 앱의 결과가 있으며, {label}의 '{model}'는 이를 보장하지 못합니다. /model로 모델을 바꾸거나, /compress로 결과를 요약으로 대체하거나, /new로 새로 시작하세요. 무료 모델은 이 콘텐츠를 받을 수 없습니다. 유료 요금제로 전환하거나 /compress 또는 /new를 사용하세요."
+      data_policy_denied: "이 대화에는 연결된 앱의 결과가 있습니다. Hermes는 데이터를 학습에 사용하지 않는 모델에만 이를 보냅니다. {label}의 '{model}'은 학습에 사용할 수 있으므로 아무것도 보내지 않았습니다. /model로 데이터를 학습에 사용하지 않는 모델을 선택하거나 /new로 새 대화를 시작하세요. 여기서 다시 시도해도 같은 이유로 거부됩니다."
     auth_oauth: "{label}이(가) 로그인을 거부해서 모델에 연결할 수 없어요. 다시 로그인하세요: `{relogin}`."
     auth_api_key: "{label}이(가) API 키를 거부해서 모델에 연결할 수 없어요. 설정 → 제공자에서 키를 업데이트하거나 터미널에서 `hermes setup`을 실행하세요."
     model_prefix_hint: " 이름을 직접 입력했다면 공급업체 접두사가 빠졌을 수 있어요 — '{suggestion}'을(를) 입력하려던 건가요?"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ 모델이 응답을 거부했어요(안전 거부) — 폴백을 시도하는 중..."
       refusal: "⚠️ 모델이 이 요청에 대한 응답을 거부했어요(안전 거부)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "AI 모델 서비스가 제때 응답하지 않았어요"
     rate_limit: "AI 모델 서비스가 요청을 제한했어요(요청이 너무 많음)"
     overloaded: "AI 모델 서비스가 지금 과부하 상태예요"

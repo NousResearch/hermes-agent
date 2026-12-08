@@ -86,13 +86,15 @@ class _StatusTemplate(str):
     constant's own rendering (byte-identical for the matchers); the catalog entry is this text without format specs,
     filled with the spec-formatted values, so emit sites that only call ``.format()`` reach the chat localized."""
 
+    key: str
+
     def __new__(cls, key: str, text: str) -> _StatusTemplate:
         template = super().__new__(cls, text)
         template.key = key
         return template
 
     def format(self, *args: Any, **kwargs: Any) -> LocalizedText:
-        specs = {name: spec for _, name, spec, _ in string.Formatter().parse(self) if name}
+        specs = {name: spec or "" for _, name, spec, _ in string.Formatter().parse(self) if name}
         return LocalizedText(str.format(self, *args, **kwargs), self.key,
                              {name: format(kwargs[name], spec) for name, spec in specs.items()})
 

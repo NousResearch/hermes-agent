@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "Bhí {label} ag smaoineamh chomh fada sin gur chuaigh an ceangal thar am sular scríobh sé aon rud (rud coitianta do shamhlacha réasúnaíochta taobh thiar de gateways néil ar nós NVIDIA NIM, OpenAI, Anthropic, DeepSeek). Na réitigh is éasca: `/reasoning low`, nó athraigh go samhail níos tapúla le /model. Ardleibhéal: socraigh `providers.{provider}.models.{model}.stale_timeout_seconds: 900` in `{home}/config.yaml` chun fanacht níos faide a cheadú."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ Earráid nach féidir a atriail (HTTP {status_code}) — ag triail an chúltaca..."
       nonretryable_fallback_content_policy_blocked: "⚠️ Dhiúltaigh scagaire sábháilteachta an tsoláthraí don iarratas seo — ag triail an chúltaca..."
       nonretryable_fallback_upstream_blocked: "⚠️ Chuir balla dóiteáin/CDN os comhair an tsoláthraí bac ar an iarratas seo — ag triail an chúltaca..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ Tá an tsamhail saor in aisce gnóthach. Ag fanacht {wait}s (iarracht {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ Tá an tsamhail saor in aisce gnóthach. Athshocrú i gceann {reset}. Ag fanacht {wait}s (iarracht {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ Ag dlúthú an chomhthéacs — ag déanamh achoimre ar an gcomhrá níos luaithe ionas gur féidir liom leanúint ar aghaidh..."
       heartbeat: "🗜️ Ag dlúthú an chomhthéacs — fós ag déanamh achoimre ar an gcomhrá níos luaithe ionas gur féidir liom leanúint ar aghaidh..."
       done: "✓ Dlúthú an chomhthéacs críochnaithe — ag leanúint leis an seal..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … agus {count} eile"
     the_model: "An tsamhail"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "Tá an comhrá seo rófhada anois le go léifeadh {model} é, agus níorbh fhéidir le Hermes é a laghdú go leor go huathoibríoch. Tosaigh seisiún nua le /new (coinnítear do stair), nó bain triail eile as /compress. Oibríonn sé freisin aistriú chuig samhail a bhfuil fuinneog chomhthéacs níos mó aici."
     truncated: "Gearradh freagra na samhla sular críochnaíodh é (sroicheadh a teorainn faid aschuir), mar sin níor rith Hermes an gníomh neamhiomlán. Níor athraíodh aon rud. Seol `continue`, iarr an obair i gcéimeanna níos lú, nó ardaigh max_tokens don tsamhail seo."
     invalid_response: "Sheol {label} freagra folamh nó briste ar ais {attempts} uair — is dócha go bhfuil sé ró-ualaithe nó ag cur teorannú ráta ort. Fan nóiméad agus seol /retry, nó athraigh an tsamhail le /model.\n\nSonraí: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} Chun é seo a sheachaint amach anseo, cuir soláthraí cúltaca leis le `hermes fallback add`.\n\nDúirt an soláthraí: {summary}"
     stream_lifetime_exhausted: "Bhí an freagra fós á shruthú i ngach ceann de na {attempts} iarracht nuair a ghearr agent.stream_max_lifetime ({cap}s) é. Méadaigh agent.stream_max_lifetime, nó socraigh 0 chun an teorainn a mhúchadh, má bhíonn an oiread sin ama de dhíth ar an tsamhail seo."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "Níl an tsamhail '{model}' ar fáil ar {label}. Roghnaigh samhail eile le /model (nó `hermes model` i dteirminéal).{prefix_hint}"
       format_error: "Dhiúltaigh {label} don iarratas seo mar iarratas míchumtha, mar sin níor fhreagair an tsamhail. Tosaigh seisiún glan le /new nó athraigh an tsamhail le /model; má leanann sé ag tarlú, rith `hermes doctor`."
       role_alternation: "Éilíonn {label} go mbeadh sealanna an úsáideora agus an chúntóra ag malartú go docht, agus dhiúltaigh sé do struchtúr an chomhrá seo. Tosaigh seisiún glan le /new nó athraigh an tsamhail le /model."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "Dhiúltaigh {label} don iarratas seo mar gheall ar pholasaí ar do chuntas (a shocruithe sonraí/príobháideachais, nó bac a chuir soláthraí bunaidh na samhla ar an gcuntas), mar sin níor fhreagair an tsamhail agus ní chabhróidh triail eile. Seiceáil an cuntas leis an soláthraí, nó athraigh an tsamhail le /model."
       upstream_blocked: "Chuir balla dóiteáin/CDN os comhair {label} bac ar an iarratas sular shroich sé an tsamhail, mar sin is dócha go bhfuil d'eochair ceart go leor. Socraigh User-Agent saincheaptha trí extra_headers an tsoláthraí, seiceáil rialacha an tseachfhreastalaí/WAF, nó athraigh an soláthraí le /model."
       default: "Dhiúltaigh {label} don iarratas agus ní chabhróidh triail eile. Roghnaigh samhail eile le /model, nó seiceáil na sonraí in `{home}/logs/agent.log`."
-      data_policy_denied: "Tá toradh ó aip nasctha sa chomhrá seo nach féidir a sheoladh ach chuig samhail nach n-oiltear ar do chuid sonraí, agus ní ráthaíonn '{model}' ar {label} é sin. Athraigh samhail le /model, úsáid /compress chun achoimre a chur in áit an toraidh, nó tosaigh as an nua le /new. Ní féidir le haon samhail saor in aisce an t-ábhar seo a ghlacadh: uasghrádaigh, nó úsáid /compress nó /new."
+      data_policy_denied: "Tá toradh ó aip nasctha sa chomhrá seo. Ní sheolann Hermes é ach chuig samhlacha nach n-úsáideann do chuid sonraí le haghaidh oiliúna. D'fhéadfadh '{model}' ar {label} iad a úsáid, mar sin níor seoladh aon rud. Roghnaigh samhail nach n-úsáideann do shonraí le haghaidh oiliúna le /model, nó tosaigh comhrá nua le /new; diúltófar d'iarracht eile anseo freisin."
     auth_oauth: "Dhiúltaigh {label} do do shíniú isteach, mar sin ní féidir an tsamhail a shroicheadh. Sínigh isteach arís: `{relogin}`."
     auth_api_key: "Dhiúltaigh {label} d'eochair API, mar sin ní féidir an tsamhail a shroicheadh. Nuashonraigh í in Settings → Providers, nó rith `hermes setup` i dteirminéal."
     model_prefix_hint: " Má chlóscríobh tú féin an t-ainm, b'fhéidir go bhfuil réimír an díoltóra in easnamh air — an é '{suggestion}' a bhí i gceist agat?"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ Dhiúltaigh an tsamhail freagra a thabhairt (diúltú sábháilteachta) — ag triail an chúltaca..."
       refusal: "⚠️ Dhiúltaigh an tsamhail freagra a thabhairt ar an iarratas seo (diúltú sábháilteachta)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "níor fhreagair seirbhís na samhla AI in am"
     rate_limit: "chuir seirbhís na samhla AI teorannú ráta i bhfeidhm (an iomarca iarratas)"
     overloaded: "tá seirbhís na samhla AI ró-ualaithe faoi láthair"

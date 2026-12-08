@@ -11,7 +11,7 @@ should_compress() / compress() -> on_session_end() at real session boundaries on
 import copy
 import json
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Self
 
 from agent.compression_marker import elide_middle
 from agent.redact import redact_sensitive_text
@@ -38,10 +38,13 @@ class CompactionProgressText(str):
     lives on the object, so classify before ``str()``/``strip()``/formatting drop it.
     """
 
-    def __new__(cls, value=""):
+    i18n_key: str | None
+    i18n_kwargs: dict[str, Any]
+
+    def __new__(cls, value: str = "") -> Self:
         text = super().__new__(cls, value)
-        if getattr(value, "i18n_key", None):
-            text.i18n_key, text.i18n_kwargs = value.i18n_key, value.i18n_kwargs
+        text.i18n_key = getattr(value, "i18n_key", None)
+        text.i18n_kwargs = getattr(value, "i18n_kwargs", {})
         return text
 
 

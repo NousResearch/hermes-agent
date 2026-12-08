@@ -55,3 +55,11 @@ def test_localized_compression_refusal_keeps_the_privacy_guidance(monkeypatch):
     assert "подключённого приложения" in shown and "без обучения" in shown
     for text in (str(warning), shown):
         assert "auxiliary.compression.model" in text and "/new" in text and "/compress" not in text
+
+
+@pytest.mark.parametrize("lang", i18n.SUPPORTED_LANGUAGES)
+def test_every_bundled_privacy_refusal_offers_only_supported_remedies(lang):
+    verdict = SimpleNamespace(reason=FailoverReason.data_policy_denied)
+    shown = nonretryable_copy(verdict, provider="nous", model="some/model", summary="policy", lang=lang)
+    assert "some/model" in shown and "/model" in shown and "/new" in shown
+    assert "/compress" not in shown

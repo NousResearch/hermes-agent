@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "{label} 思考时间过长，在写出任何内容之前连接就超时了（这在 NVIDIA NIM、OpenAI、Anthropic、DeepSeek 等云网关后面的推理模型中很常见）。最简单的解决方法：`/reasoning low`，或用 /model 换用更快的模型。进阶：在 `{home}/config.yaml` 中设置 `providers.{provider}.models.{model}.stale_timeout_seconds: 900`，以允许更长的等待时间。"
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ 不可重试的错误（HTTP {status_code}）——正在尝试备用提供方..."
       nonretryable_fallback_content_policy_blocked: "⚠️ 提供方的安全过滤器拒绝了此请求——正在尝试备用提供方..."
       nonretryable_fallback_upstream_blocked: "⚠️ 提供方前端的防火墙/CDN 拦截了此请求——正在尝试备用提供方..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ 免费模型繁忙。等待 {wait}秒（尝试 {attempt}/{max}）..."
       free_busy_wait_reset: "⏱️ 免费模型繁忙。{reset} 后重置。等待 {wait}秒（尝试 {attempt}/{max}）..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ 正在压缩上下文——总结之前的对话以便继续..."
       heartbeat: "🗜️ 正在压缩上下文——仍在总结之前的对话以便继续..."
       done: "✓ 上下文压缩完成——继续本回合..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • ……还有 {count} 项"
     the_model: "模型"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "这段对话已经太长，{model} 无法读取，Hermes 也无法自动将其压缩到足够小。请用 /new 开始新会话（历史记录会保留），或再试一次 /compress。换用上下文窗口更大的模型也可以。"
     truncated: "模型的回复在完成前被截断（达到了输出长度上限），因此 Hermes 没有执行这个不完整的操作。没有做任何更改。请发送 `continue`，把工作拆成更小的步骤，或调高该模型的 max_tokens。"
     invalid_response: "{label} 已有 {attempts} 次返回空的或损坏的回复——它可能过载了，或正在对你限流。请等一分钟后发送 /retry，或用 /model 切换模型。\n\n详情：{detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead}——{situation}为避免以后再出现这种情况，请用 `hermes fallback add` 添加备用提供方。\n\n提供方返回：{summary}"
     stream_lifetime_exhausted: "全部 {attempts} 次尝试中，响应仍在流式传输时就被 agent.stream_max_lifetime（{cap} 秒）中断。如果该模型确实需要这么长时间，请增大 agent.stream_max_lifetime，或将其设为 0 以关闭限制。"
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "{label} 上没有模型“{model}”。请用 /model（或在终端中用 `hermes model`）选择其他模型。{prefix_hint}"
       format_error: "{label} 认为这个请求格式错误并拒绝了它，因此模型没有回答。请用 /new 开始一个干净的会话，或用 /model 切换模型；如果持续发生，请运行 `hermes doctor`。"
       role_alternation: "{label} 要求用户和助手的发言严格交替，因此拒绝了这段对话的结构。请用 /new 开始一个干净的会话，或用 /model 切换模型。"
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "{label} 因你账户上的某项策略（其数据/隐私设置，或模型上游提供方对该账户的封禁）拒绝了这个请求，因此模型没有回答，重试也无济于事。请向提供方核实账户情况，或用 /model 切换模型。"
       upstream_blocked: "{label} 前端的防火墙/CDN 在请求到达模型之前就拦截了它，所以你的密钥很可能没有问题。请通过该提供方的 extra_headers 设置自定义 User-Agent，检查代理/WAF 规则，或用 /model 切换提供方。"
       default: "{label} 拒绝了该请求，重试也无济于事。请用 /model 选择其他模型，或查看 `{home}/logs/agent.log` 中的详情。"
-      data_policy_denied: "此对话包含来自已连接应用的结果，只能发送给不使用您的数据训练的模型，而 {label} 的 '{model}' 无法保证这一点。请用 /model 切换模型，用 /compress 将结果替换为摘要，或用 /new 重新开始。免费模型均无法接收此内容：请升级套餐，或使用 /compress 或 /new。"
+      data_policy_denied: "此对话包含已连接应用的结果。Hermes 仅将这些数据发送给不会用其训练的模型。{label} 上的 '{model}' 可能会用这些数据训练，因此未发送任何内容。请用 /model 切换到不使用你的数据训练的模型，或用 /new 开始新对话；在此重试仍会被拒绝。"
     auth_oauth: "{label} 拒绝了你的登录，因此无法访问模型。请重新登录：`{relogin}`。"
     auth_api_key: "{label} 拒绝了你的 API 密钥，因此无法访问模型。请在“设置 → 提供方”中更新，或在终端中运行 `hermes setup`。"
     model_prefix_hint: " 如果名称是你手动输入的，可能缺少厂商前缀——你是想输入“{suggestion}”吗？"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ 模型拒绝回应（安全拒绝）——正在尝试备用提供方..."
       refusal: "⚠️ 模型拒绝回应此请求（安全拒绝）。"
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "AI 模型服务未能及时响应"
     rate_limit: "AI 模型服务触发了限流（请求过多）"
     overloaded: "AI 模型服务当前过载"

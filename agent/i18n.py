@@ -280,6 +280,9 @@ class LocalizedText(str):
     active language. Wrappers that rebuild the string (``DiagnosticText``) copy ``i18n_key``/``i18n_kwargs``.
     """
 
+    i18n_key: str
+    i18n_kwargs: dict[str, Any]
+
     def __new__(cls, english: str, key: str, format_kwargs: dict[str, Any] | None = None) -> LocalizedText:
         text = super().__new__(cls, english)
         text.i18n_key, text.i18n_kwargs = key, format_kwargs or {}

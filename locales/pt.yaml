@@ -3639,6 +3639,12 @@ display:
     thinking_timeout_guidance: "{label} ficou pensando por tanto tempo que a conexão expirou antes de escrever qualquer coisa (comum em modelos de raciocínio atrás de gateways em nuvem como NVIDIA NIM, OpenAI, Anthropic, DeepSeek). Soluções mais fáceis: `/reasoning low` ou troque para um modelo mais rápido com /model. Avançado: defina `providers.{provider}.models.{model}.stale_timeout_seconds: 900` em `{home}/config.yaml` para permitir uma espera maior."
   status:
     turn:
+      nonretryable_failed_guardrail_blocked: "❌ The provider's prompt-injection guardrail rejected this request: {summary}"
+      nonretryable_failed_reasoning_configuration: "❌ Reasoning configuration rejected; configure an available reasoning effort: {summary}"
+      nonretryable_failed_region_blocked: "❌ The provider does not serve requests from your region: {summary}"
+      nonretryable_fallback_guardrail_blocked: "⚠️ The provider's prompt-injection guardrail rejected this request — trying fallback..."
+      nonretryable_fallback_reasoning_configuration: "⚠️ Reasoning configuration rejected; configure an available reasoning effort — trying fallback..."
+      nonretryable_fallback_region_blocked: "⚠️ The provider does not serve requests from your region — trying fallback..."
       nonretryable_fallback: "⚠️ Erro sem nova tentativa possível (HTTP {status_code}) — tentando a reserva..."
       nonretryable_fallback_content_policy_blocked: "⚠️ O filtro de segurança do fornecedor recusou esta solicitação — tentando a reserva..."
       nonretryable_fallback_upstream_blocked: "⚠️ Um firewall/CDN na frente do fornecedor bloqueou esta solicitação — tentando a reserva..."
@@ -3697,6 +3703,7 @@ display:
       free_busy_wait: "⏱️ O modelo gratuito está ocupado. Aguardando {wait}s (tentativa {attempt}/{max})..."
       free_busy_wait_reset: "⏱️ O modelo gratuito está ocupado. Reinicia em {reset}. Aguardando {wait}s (tentativa {attempt}/{max})..."
     compress:
+      data_policy_skipped: "⚠ Compression skipped. The compression model may train on your data, and this chat holds a connected-app result, so nothing was summarized. Set a no-training model for compression (auxiliary.compression.model), or start a new chat with /new. No messages were dropped."
       compacting: "🗜️ Compactando o contexto — resumindo a conversa anterior para poder continuar..."
       heartbeat: "🗜️ Compactando o contexto — ainda resumindo a conversa anterior para poder continuar..."
       done: "✓ Compactação do contexto concluída — continuando o turno..."
@@ -3808,6 +3815,7 @@ explainer:
     and_more: "  • … e {count} mais"
     the_model: "O modelo"
   failure:
+    auth_discontinued: "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
     context_overflow: "Esta conversa ficou longa demais para {model} ler, e o Hermes não conseguiu reduzi-la o suficiente automaticamente. Inicie uma nova sessão com /new (seu histórico é mantido) ou tente /compress mais uma vez. Trocar para um modelo com uma janela de contexto maior também resolve."
     truncated: "A resposta do modelo foi cortada antes de terminar (atingiu o limite de tamanho de saída), então o Hermes não executou a ação incompleta. Nada foi alterado. Envie `continue`, peça o trabalho em etapas menores ou aumente max_tokens para este modelo."
     invalid_response: "{label} devolveu uma resposta vazia ou corrompida {attempts} vezes — provavelmente está sobrecarregado ou limitando sua taxa de requisições. Aguarde um minuto e envie /retry, ou troque de modelo com /model.\n\nDetalhes: {detail}"
@@ -3834,6 +3842,10 @@ explainer:
     exhausted: "{lead} — {situation} Para evitar isso no futuro, adicione um fornecedor de reserva com `hermes fallback add`.\n\nO fornecedor disse: {summary}"
     stream_lifetime_exhausted: "Nas {attempts} tentativas, a resposta ainda estava sendo transmitida quando agent.stream_max_lifetime ({cap}s) interrompeu o fluxo. Aumente agent.stream_max_lifetime ou defina 0 para desativar o limite se este modelo realmente precisar desse tempo."
     nonretryable:
+      data_policy_free_model: "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
+      guardrail_blocked: "{label}'s prompt-injection guardrail rejected this request before it reached any model, so the key is fine — a scanner judged the request payload (tool output is scanned too, not just what you type), and retrying won't help. On OpenRouter: Workspaces → Guardrails → set Prompt injection detection to Redact or Flag, or allowlist the phrase under Settings → Privacy; the matched pattern names are in the error details."
+      reasoning_configuration: "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+      region_blocked: "{label} doesn't serve requests from the region this one came from, so '{model}' can't be reached from here; your key is fine. Switch to a provider that serves your region with /model (or route through one that does)."
       model_not_found: "O modelo '{model}' não está disponível em {label}. Escolha outro modelo com /model (ou `hermes model` em um terminal).{prefix_hint}"
       format_error: "{label} rejeitou esta solicitação como malformada, então o modelo não respondeu. Inicie uma sessão limpa com /new ou troque de modelo com /model; se continuar acontecendo, execute `hermes doctor`."
       role_alternation: "{label} exige que os turnos do usuário e do assistente se alternem estritamente e rejeitou o formato desta conversa. Inicie uma sessão limpa com /new ou troque de modelo com /model."
@@ -3841,7 +3853,7 @@ explainer:
       provider_policy_blocked: "{label} recusou esta solicitação por causa de uma política da sua conta (as configurações de dados/privacidade dela, ou um bloqueio que o fornecedor de origem do modelo aplicou à conta), então o modelo não respondeu e tentar de novo não vai adiantar. Verifique a conta com o fornecedor ou troque de modelo com /model."
       upstream_blocked: "Um firewall/CDN na frente de {label} bloqueou a solicitação antes que ela chegasse ao modelo, então sua chave provavelmente está correta. Defina um User-Agent personalizado via extra_headers do fornecedor, verifique as regras do proxy/WAF ou troque de fornecedor com /model."
       default: "{label} rejeitou a solicitação e tentar de novo não vai adiantar. Escolha outro modelo com /model ou veja os detalhes em `{home}/logs/agent.log`."
-      data_policy_denied: "Esta conversa contém um resultado de uma aplicação conectada que só pode ser enviado a um modelo que não treine com seus dados, e '{model}' em {label} não garante isso. Troque de modelo com /model, use /compress para substituir o resultado por um resumo ou comece de novo com /new. Nenhum modelo gratuito pode receber este conteúdo: mude para um plano pago ou use /compress ou /new."
+      data_policy_denied: "Esta conversa contém um resultado de uma aplicação ligada. O Hermes só o envia a modelos que não treinam com os seus dados. '{model}' em {label} pode usá-los para treino, por isso nada foi enviado. Escolha um modelo sem treino com os seus dados através de /model ou inicie uma nova conversa com /new; tentar novamente aqui também será recusado."
     auth_oauth: "{label} rejeitou seu login, então não é possível acessar o modelo. Faça login novamente: `{relogin}`."
     auth_api_key: "{label} rejeitou sua chave de API, então não é possível acessar o modelo. Atualize-a em Settings → Providers ou execute `hermes setup` em um terminal."
     model_prefix_hint: " Se você digitou o nome por conta própria, talvez esteja faltando o prefixo do fabricante — você quis dizer '{suggestion}'?"
@@ -3866,6 +3878,9 @@ explainer:
       refusal_trying_fallback: "⚠️ O modelo se recusou a responder (recusa por segurança) — tentando a reserva..."
       refusal: "⚠️ O modelo se recusou a responder a esta solicitação (recusa por segurança)."
   cause:
+    guardrail_blocked: "the AI model service's prompt-injection guardrail rejected the request"
+    reasoning_configuration: "the AI model service does not allow the configured reasoning level for this model"
+    region_blocked: "the AI model service does not serve requests from this region"
     timeout: "o serviço do modelo de IA não respondeu a tempo"
     rate_limit: "o serviço do modelo de IA limitou a taxa de requisições (requisições demais)"
     overloaded: "o serviço do modelo de IA está sobrecarregado no momento"

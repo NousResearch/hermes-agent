@@ -20,6 +20,7 @@ import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
+import { createTouchImeBreak, type TouchImeBreak } from './touch-ime-break'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
@@ -291,10 +292,10 @@ function useEditorBlurComposition({
   composingRef,
   flushEditorToDraft,
   inputDisabled,
-  pendingTouchBreakRef,
   recordUndoPoint,
   scheduleFlushEditorToDraft,
   setComposing,
+  touchImeBreak,
   voiceConversationActive
 }: {
   activeQueueSessionKey: string | null
@@ -305,7 +306,7 @@ function useEditorBlurComposition({
   inputDisabled: boolean
   /** A touch Return that arrived while the IME still held a word: the break lands
    *  on compositionend, once the buffer is empty, so it cannot split the word. */
-  pendingTouchBreakRef: { current: boolean }
+  touchImeBreak: TouchImeBreak
   recordUndoPoint: () => void
   scheduleFlushEditorToDraft: (target: HTMLDivElement) => void
   setComposing: (next: boolean) => void
@@ -347,7 +348,7 @@ function useEditorBlurComposition({
       // guard forever (#44135). Clear unconditionally: by the time blur
       // runs there is nothing left composing in this editor.
       clearComposing()
-      pendingTouchBreakRef.current = false
+      touchImeBreak.cancel()
 
       if (blurCloseTimer.current !== null) {
         window.clearTimeout(blurCloseTimer.current)
@@ -372,11 +373,12 @@ function useEditorBlurComposition({
 
       // The ↵ that committed this composition asked for a line break too; the
       // buffer is empty now, so it can land without splitting a word.
-      if (pendingTouchBreakRef.current) {
-        pendingTouchBreakRef.current = false
-        recordUndoPoint()
-        insertComposerLineBreak(event.currentTarget)
-        scheduleFlushEditorToDraft(event.currentTarget)
+      if (touchImeBreak.pending > 0) {
+        touchImeBreak.flush(() => {
+          recordUndoPoint()
+          insertComposerLineBreak(event.currentTarget)
+          scheduleFlushEditorToDraft(event.currentTarget)
+        })
       }
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
@@ -513,9 +515,15 @@ export function ChatBar({
   // A phone keyboard's ↵ is also the IME's commit key: pressed while a word is
   // still in the composition buffer, it commits and the break we want would be
   // swallowed — the first press read as inert and only a second (empty-buffer)
-  // press opened the line. Remember the intent and land the break on
-  // compositionend instead.
-  const pendingTouchBreakRef = useRef(false)
+  // press opened the line. `touchImeBreak` remembers the intent, compositionend
+  // lands it, and its fallback covers IMEs that never close the buffer.
+  const touchImeBreakRef = useRef<TouchImeBreak | null>(null)
+
+  if (touchImeBreakRef.current === null) {
+    touchImeBreakRef.current = createTouchImeBreak()
+  }
+
+  const touchImeBreak = touchImeBreakRef.current
   // Reactive mirror of `composingRef`: the Portal placeholder is a React
   // overlay, so only a state update can take it down.
   const [composing, setComposing] = useState(false)
@@ -980,29 +988,22 @@ export function ChatBar({
       touchPointer &&
       (composingRef.current || event.nativeEvent.isComposing)
     ) {
-      pendingTouchBreakRef.current = true
-
       // Gboard can keep the composition open indefinitely, so waiting for
-      // compositionend alone left the key looking dead. Land the break anyway
-      // shortly after, unless compositionend already did.
-      window.setTimeout(() => {
-        if (!pendingTouchBreakRef.current) {
-          return
-        }
-
-        pendingTouchBreakRef.current = false
-
+      // compositionend alone left the key looking dead: the fallback inside
+      // `note` lands the break anyway. It does NOT touch `composingRef` — the
+      // buffer may still be open, and clearing the guard would let the next
+      // `input` of that same preedit flush half a word into the draft.
+      touchImeBreak.note(() => {
         const editor = editorRef.current
 
         if (!editor) {
           return
         }
 
-        composingRef.current = false
         recordUndoPoint()
         insertComposerLineBreak(editor)
         scheduleFlushEditorToDraft(editor)
-      }, 220)
+      })
 
       return
     }
@@ -1544,7 +1545,7 @@ export function ChatBar({
     composingRef,
     flushEditorToDraft,
     inputDisabled,
-    pendingTouchBreakRef,
+    touchImeBreak,
     recordUndoPoint,
     scheduleFlushEditorToDraft,
     setComposing,
@@ -1731,7 +1732,7 @@ export function ChatBar({
 
               if (composingRef.current) {
                 composingRef.current = false
-                pendingTouchBreakRef.current = false
+                touchImeBreak.cancel()
               }
 
               // The send clears the text an open completion list was built

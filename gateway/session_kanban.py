@@ -412,13 +412,18 @@ def _stored_conversation(agent):
     return [message.as_openai_message() for message in store.messages.read_conversation(agent.session_id)]
 
 
+def _holds_steer(result):
+    """True when *result* hands back a /steer; after ``_run_card_turn`` the claim closed under it."""
+    return isinstance(result, dict) and bool(str(result.get('pending_steer') or '').strip())
+
+
 def _run_card_turn(agent, context, prompt, history, **author):
     """One card turn, then each /steer it handed back (``pending_steer``) as the next turn on this
     task, as the person's literal text, while this frame's bound claim is live. Taken off the result
     before its turn runs, so a turn that raises never delivers it twice. With the claim gone the
     steer stays on the returned result: never run under an unprovable claim, never overwritten."""
     result = agent.run_conversation(prompt, conversation_history=history, **author)
-    while isinstance(result, dict) and str(result.get('pending_steer') or '').strip():
+    while _holds_steer(result):
         if not _bound_claim_is_live(context):
             return result
         steer = str(result.pop('pending_steer')).strip()
@@ -442,17 +447,21 @@ def _run_task_turns(agent, frame, history, context):
     # Same in-place retry as the one-shot CLI worker (agent/kanban_turn_recovery.py), but the
     # carrier is this frame's bound claim, never the owner process's environment.
     from agent.kanban_turn_recovery import recover_failed_kanban_turns
-    recover_failed_kanban_turns(recover, lambda: result, task_id=context['task_id'],
-                                claim_check=lambda: _bound_claim_is_live(context))
+    # A held steer means the claim was not live: no recovery or goal turn may run under it, and
+    # none may replace the result that carries the steer to the receipt and the worker record.
+    recover_failed_kanban_turns(recover, lambda: None if _holds_steer(result) else result,
+                                task_id=context['task_id'], claim_check=lambda: _bound_claim_is_live(context))
     from hermes_cli.turn_exit import turn_exit_code
     # Only a settled turn may continue the goal loop: an exhausted or denied recovery reaches
     # the honest exit path without re-entering the model under an unprovable claim.
-    if not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
+    if _holds_steer(result) or not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
         return result
     from hermes_cli.goals import run_kanban_goal_loop, DEFAULT_MAX_TURNS
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
     def status():
+        if _holds_steer(result):  # a goal turn's claim closed under its steer: stop before another turn
+            return 'claim_closed'
         with connect_closing() as conn:
             return kb.goal_run_status(conn, context['task_id'], context['run_id'])
     def block(reason):

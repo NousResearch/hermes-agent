@@ -657,15 +657,11 @@ def _settle_leftover_steer(agent, result) -> None:
     is the exception: handing a steer back would start the turn they just stopped, so it is
     dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
     not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too."""
-    from agent.interrupt_control import is_user_stop
+    from agent.interrupt_control import settle_turn_end_steer
 
-    if is_user_stop(agent):
-        agent.clear_interrupt(hard_cancel=True)
-        return
-    leftover = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
+    leftover = settle_turn_end_steer(agent)
     if leftover:
         result["pending_steer"] = leftover
-    agent.clear_interrupt()
 
 
 def finalize_turn(

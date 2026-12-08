@@ -434,8 +434,8 @@ class GatewayTurnPersistenceMixin:
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)
             else:  # the deferred reset evicts after settlement: return a buffered steer with this result
-                self._queue_steer_after_eviction(
-                    session_key, source, self._take_steer_before_eviction(session_key, source, event))
+                self._queue_steer_after_eviction(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
@@ -511,7 +511,7 @@ class GatewayTurnPersistenceMixin:
         new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
         try:
             await move_route_wakes(self, session_key, session_entry.session_id)
-            steer = self._take_steer_before_eviction(session_key, source, event)
+            steer = self._take_steer_before_eviction(session_key, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             self._evict_cached_agent(session_key)
             # The /queue overflow behind the deferred head slot is queued user input, like the
             # re-homed native rows: it survives the boundary the funnel below otherwise clears.
@@ -520,7 +520,7 @@ class GatewayTurnPersistenceMixin:
             self._clear_conversation_scope(session_key, reason="compression_exhausted_reset")
             if queued:
                 self._session_state(session_key).conversation.queued_events.extend(queued)
-            self._queue_steer_after_eviction(session_key, source, steer)
+            self._queue_steer_after_eviction(session_key, source, steer)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if new_entry is not None:
                 # Re-point the Telegram topic binding at the fresh session, or the binding-heal walk
                 # switches the next message back onto the bloated child and re-triggers exhaustion
@@ -715,10 +715,10 @@ class GatewayTurnPersistenceMixin:
             return
         if session_key is not None:
             # A steer left buffered on the agent would be dropped with it: it runs as the next turn.
-            steer = self._take_steer_before_eviction(session_key, source, event) if source is not None else None
+            steer = self._take_steer_before_eviction(session_key, source, event) if source is not None else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             with suppress(Exception):
                 self._evict_cached_agent(session_key)
-            self._queue_steer_after_eviction(session_key, source, steer)
+            self._queue_steer_after_eviction(session_key, source, steer)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     @staticmethod
     def _usage_window_chat_wording(agent_result: dict, response: str) -> str:

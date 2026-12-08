@@ -231,10 +231,12 @@ def _receipt(authority, admission_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["content-policy", "exhaustion"])
-async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fifo, monkeypatch, path):
+@pytest.mark.parametrize("prior", ["", "/help"], ids=["no-prior", "same-text-prior"])
+async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fifo, monkeypatch, path, prior):
     """A relay or restart-recovered row has no adapter task draining after it, so nothing could run a
     steer queued in the slot. The steer the eviction would drop comes back once, on the receipt the
-    submitter reads, and is not also queued."""
+    submitter reads, and is not also queued. It is its own submission even when the turn already
+    handed back the same text; copying the result's hand-back onto the receipt again adds nothing."""
     from gateway.session_results import execution_result
     native = native_fifo
     runner, authority, adapter = native.runner, native.authority, native.adapter
@@ -246,7 +248,8 @@ async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fi
         agent.steer("/help")
         runner._agent_cache[session_key] = (agent, "sig")
         if path == "exhaustion":
-            result = {"failed": True, "compression_exhausted": True, "messages": [], "final_response": "copy"}
+            result = {"failed": True, "compression_exhausted": True, "messages": [], "final_response": "copy",
+                      "pending_steer": prior}
             execution_result.get()["result"] = result
             await runner._hmwa_compression_exhaustion_reset(result, "copy", entry, session_key, source, event=event)
         else:
@@ -255,13 +258,14 @@ async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fi
                           sid, {"role": "user", "content": "the request"})
             result = {"failed": True, "failure_reason": "content_policy_blocked", "failure_retryable": False,
                       "final_response": "refusal", "error": "content_policy_blocked: x", "messages": [],
-                      "history_offset": 0, "last_prompt_tokens": 0}
+                      "history_offset": 0, "last_prompt_tokens": 0, "pending_steer": prior}
             execution_result.get()["result"] = result
             await runner._hmwa_persist_turn_transcript(
                 event=event, source=source, session_entry=entry, session_key=session_key, agent_result=result,
                 agent_messages=[], prepared=runner._PreparedTurn([], "", "the request", None, None, None, sid, "o"),
                 response="refusal", agent_failed_early=True, hidden_reasoning_incomplete=False,
                 is_context_overflow_failure=False)
+        runner._defer_past_failed_settlement(dict(result), adapter, source, session_key, None)  # the copy
         assert session_key not in runner._agent_cache  # evicted as before
         assert adapter._pending_messages.get(session_key) is None
         assert not runner._session_state(session_key).conversation.queued_events
@@ -269,7 +273,7 @@ async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fi
 
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
     await authority._drain(admission.ref)
-    assert _receipt(authority, admission.admission_id)["pending_steer"] == "/help"
+    assert _receipt(authority, admission.admission_id)["pending_steer"] == f"{prior}\n/help".lstrip("\n")
     assert agent._pending_steer is None  # taken once: nothing left to deliver it a second time
 
 

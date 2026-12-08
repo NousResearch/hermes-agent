@@ -91,3 +91,16 @@ def test_continuity_caveat_survives_a_long_quiet_stretch(tmp_path, monkeypatch):
     prompt = _build_job_prompt(jobs.get_job(job["id"]))
     assert prompt is not None
     assert "Dashboard <<< items" in prompt and "NOT delivered" in prompt
+
+
+def test_continuity_note_survives_braces_in_the_delivery_error(monkeypatch):
+    """Platform errors often carry JSON; the note must substitute brace-safely,
+    never via str.format over the raw error text."""
+    import cron.delivery_outcome as delivery_outcome
+
+    monkeypatch.setattr(delivery_outcome, "_last_message_outcome", lambda job_id: "failed")
+    note = delivery_outcome.previous_output_delivery_note(
+        {"id": "job-1", "last_delivery_error": 'Bad Request {"code": 400, "msg": "{reason}"}'}
+    )
+    assert "NOT delivered" in note
+    assert '{"code": 400' in note

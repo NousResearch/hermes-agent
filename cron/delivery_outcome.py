@@ -258,7 +258,7 @@ def previous_output_delivery_note(job: dict) -> str:
     if note is None:
         return ""
     error = " ".join(str(job.get("last_delivery_error") or "").split())[:160]
-    return note.format(reason=f" ({error})" if error else "")
+    return note.replace("{reason}", f" ({error})" if error else "")
 
 
 def settle_queued_delivery(job_id: Optional[str], execution_id: Optional[str]) -> bool:

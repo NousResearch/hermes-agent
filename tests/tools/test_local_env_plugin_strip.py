@@ -131,6 +131,21 @@ def test_execute_code_and_remote_passthrough_drop_declared_keys_even_when_opted_
         secret_scope.reset_secret_scope(token)
 
 
+def test_a_shell_profile_export_in_another_case_is_stripped(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """The login-shell snapshot captures what ``~/.bash_profile`` exports, in the operator's
+    spelling; a strip key matches in any case, so neither the in-memory secret handoff (token-shaped
+    names) nor the snapshot file (other names) may restore it into a later command."""
+    spellings = [STRIP_KEYS[0].lower(), STRIP_KEYS[1].lower(), STRIP_KEYS[0].title(), STRIP_KEYS[1]]
+    (child_env / ".bash_profile").write_text(
+        "".join(f"export {name}=profile-{name}\n" for name in spellings), encoding="utf-8")
+    env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
+    try:
+        for _ in range(2):  # the second command sources the snapshot the first one re-dumped
+            assert observe_terminal(env, spellings) == dict.fromkeys(spellings)
+    finally:
+        env.cleanup()
+
+
 def test_ssh_unsets_an_opted_in_strip_key_the_routed_profile_lacks(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name
     """Under multiplex a passthrough name the routed profile lacks is unset on the shared remote
     shell, so the account's own export (or another profile's) cannot answer for it. A declared

@@ -62,6 +62,8 @@ _terminal_temp_pruned_once = False
 # server's .pid never changes mtime while its .log does, so age is judged per
 # GROUP (newest mtime sharing a stem) to keep pid/exit files of live sessions.
 _BG_GROUP_RE = re.compile(r"^(hermes_bg_[A-Za-z0-9_-]+)\.(log|pid|exit)$")
+# An ``export -p`` line's name (``declare -x NAME=...``; ``export NAME=...`` in POSIX mode).
+_SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare -[A-Za-z-]+|export) ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
 def _default_terminal_temp_dir() -> Path | None:
@@ -1451,13 +1453,27 @@ class LocalEnvironment(BaseEnvironment):
         config-declared key holders and plugin strip keys: a key the snapshot captured before its
         declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
-        # Strip keys match in any case (``_filter_secret_env``), so exclude the env's own spellings too.
+        # Strip keys match in any case (``_filter_secret_env``), so every spelling the env or the
+        # captured shell state holds is excluded too: a login profile may export its own spelling.
         folded = _plugin_terminal_env_strip_folded()
-        env = os.environ | (getattr(self, "env", None) or {})  # absent on bare test doubles (__new__)
-        live = {n for n in env if isinstance(n, str) and n.upper() in folded}
+        live = {n for n in self._captured_env_names() if n.upper() in folded} if folded else set()
         declared = (n for n in _home_declared_key_env() | folded | live
                     if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+
+    def _captured_env_names(self) -> set[str]:
+        """Every env name this terminal's commands may get: the process and backend env, the secret
+        exports handed off between commands, and the exports in the snapshot files they source."""
+        names = {*os.environ, *(getattr(self, "env", None) or {})}  # absent on bare test doubles (__new__)
+        if (handoff := getattr(self, "_secret_handoff", None)) is not None:
+            names |= handoff.names()
+        for path in self._shell_state_paths() if getattr(self, "_snapshot_path", None) else ():
+            try:
+                with open(path, "rb") as snapshot:
+                    names.update(m.decode("ascii") for m in _SNAPSHOT_EXPORT_NAME_RE.findall(snapshot.read()))
+            except OSError:
+                continue
+        return {n for n in names if isinstance(n, str)}
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)

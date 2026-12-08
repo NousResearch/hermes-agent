@@ -136,6 +136,10 @@
   /* How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). */
   --portal-scroll-edge-fade: 1.5rem;
   --page-content-max-width: calc(var(--portal-column-page) + 2 * var(--page-content-inset));
+  /* Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their
+     column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and
+     64px from 1040px up (HADESK-605). */
+  --portal-directory-column-gap: clamp(1.5rem, calc(10cqw - 2.5rem), 4rem);
   /* The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling
      page stage reserves on both sides and gives back from its gutters. */
   --portal-scrollbar-size: 0.5rem;

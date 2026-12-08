@@ -1,27 +1,32 @@
 name: hermes-lookout
 title: "Hermes Lookout"
 repo: https://github.com/Cesarus85/hermes-lookout
-sha: 9351063e22a53c29ab195af097343bd529cc187d
+sha: 16cb55f88f2297c441cb08a3b9a9a66cd41a296d
 description: >-
   Zero-residue, 0-token proactivity guard, anti-noise cron delivery gate,
   one-tap Telegram inline action buttons, native Hermes Web Dashboard & Desktop
   triage panels, and opt-in read-only background radar for Hermes Agent. Adds
   conversational scheduling guidance, duplicate/decline memory, local-model
-  phantom-schedule detection, adaptive silence backoff, self-cleaning inbox
-  (TTL + auto-resolve), and natural-language inbox management without ever
-  modifying SOUL.md, MEMORY.md, cron/jobs.json, or foreign config keys.
-  Disclosure — stores all state exclusively under
-  ~/.hermes/plugin-data/hermes-lookout/ (SQLite inbox, cooldowns, decisions,
-  snoozes, and shadow audit JSONL; never modifies SOUL.md, MEMORY.md, or
-  cron/jobs.json). Registers seven lifecycle hooks (on_session_start,
-  pre_llm_call, pre_tool_call, post_tool_call, post_approval_response,
-  transform_llm_output, on_session_end), one tool (lookout_inbox), an opt-in
-  read-only background idle task (ctx.register_idle_task checking cron health,
-  recent session logs, configured markdown task files, and optional
-  user-allowlisted read-only MCP tools), a 5-minute background thread flushing
-  queued notifications via Hermes's gateway notify API, optional Telegram
-  inline callback button handling on the active bot, and Web Dashboard /
-  Desktop UI panels (@hermes/plugin-sdk only, calling local
+  phantom-schedule detection, adaptive silence backoff, cross-device overnight
+  background catch-up, low-yield cron detection, self-cleaning inbox (TTL +
+  auto-resolve), and natural-language inbox management without ever modifying
+  SOUL.md, MEMORY.md, cron/jobs.json, or foreign config keys. Disclosure —
+  stores all state exclusively under ~/.hermes/plugin-data/hermes-lookout/
+  (SQLite inbox, cooldowns, decisions, snoozes, delivery metrics, and shadow
+  audit; never modifies SOUL.md, MEMORY.md, or cron/jobs.json; plugin settings
+  are written only under plugins.entries.hermes-lookout.settings via Hermes's
+  own ctx.set_config / config_schema writer, and the dashboard API reads active
+  settings strictly read-only via hermes_cli.config.load_config_readonly with
+  zero PyYAML or third-party dependencies and zero config.yaml writes).
+  Registers seven lifecycle hooks (on_session_start, pre_llm_call,
+  pre_tool_call, post_tool_call, post_approval_response, transform_llm_output,
+  on_session_end), one tool (lookout_inbox), an opt-in read-only background
+  idle task (ctx.register_idle_task checking cron health/yield, recent session
+  logs, configured markdown task files, and optional user-allowlisted read-only
+  MCP tools), a 5-minute background thread flushing queued notifications via
+  Hermes's gateway notify API, sanitized companion event-bus ingestion,
+  optional Telegram inline callback button handling on the active bot, and Web
+  Dashboard / Desktop UI panels (@hermes/plugin-sdk only, calling local
   /api/plugins/hermes-lookout/* routes). Makes no direct external network
   requests, runs no shell commands, reads no credential stores, sends no
   telemetry, and defaults safely to shadow mode.
@@ -30,8 +35,8 @@ tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Cesarus85/hermes-lookout#readme
-version: "1.0.0"
-image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout/9351063e22a53c29ab195af097343bd529cc187d/docs/banner.png
+version: "1.2.0"
+image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout/16cb55f88f2297c441cb08a3b9a9a66cd41a296d/docs/banner.png
 readme: true
 platforms: []
 capabilities:

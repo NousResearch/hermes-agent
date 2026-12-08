@@ -18,3 +18,4 @@ capabilities:
   provides_hooks: [pre_tool_call, pre_llm_call, post_compaction, on_session_reset, on_session_delete]
   provides_middleware: []
   requires_env: []
+requires_hermes: ">=0.23.0"

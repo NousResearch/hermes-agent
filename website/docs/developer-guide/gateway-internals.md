@@ -172,8 +172,9 @@ RPCs remain separate. Catalog discovery is broader than this reviewed execution 
 
 ## Shared authority busy input and corrections
 
-`config.get({session_id, key: "busy"})` projects the session's frozen busy-input
-preference. `config.set({session_id, key: "busy", value})` accepts `interrupt`,
+`config.get({session_id, key: "busy"})` projects the session's busy-input preference.
+Desktop sessions that follow their profile read its current `display.busy_input_mode`.
+Other sessions use their launch default. `config.set({session_id, key: "busy", value})` accepts `interrupt`,
 `steer`, or `queue` and changes only that live session's preference, shared by its
 viewers until owner restart. Neither operation changes agent settings or the
 cached agent/system prompt. Other config keys are not handled by this adapter.

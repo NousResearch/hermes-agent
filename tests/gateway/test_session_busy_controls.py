@@ -6,15 +6,25 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+from typing import cast
 
 import pytest
 from websockets.asyncio.client import connect
+from websockets.typing import Subprotocol
 
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
+from tests.gateway.test_normal_runtime_boot import control
 from tests.waiting import async_wait_until
 
 
+_GUIDANCE = ('GUIDANCE_ONE', 'GUIDANCE_TWO', 'GUIDANCE_THREE')
+
+
 class CorrectionModel(BaseHTTPRequestHandler):
+    @property
+    def peer(self):
+        return cast('CorrectionPeer', self.server)
+
     def log_message(self, *args):
         pass
 
@@ -22,13 +32,19 @@ class CorrectionModel(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         messages = body.get('messages', [])
         if messages:
-            self.server.requests.append(body)
+            self.peer.requests.append(body)
         text = next((m['content'] for m in reversed(messages) if m['role'] == 'user'), '')
+        if body.get('stream'):
+            if text == 'STREAM_ORIGINAL':
+                return self.stream_reply('ORIGINAL_START ', pending=True)
+            guidance = [note for note in _GUIDANCE if note in text]
+            if guidance:
+                return self.stream_reply(' '.join(f'ACK_{note}' for note in guidance))
         message = {'role': 'assistant', 'content': 'CONTROL_ACK'}
         finish = 'stop'
         if text in {'BLOCK_STEER', 'BLOCK_REDIRECT'}:
-            self.server.blocked.set()
-            self.server.release.wait(30)
+            self.peer.blocked.set()
+            self.peer.release.wait(30)
             if text == 'BLOCK_STEER':
                 message = {'role': 'assistant', 'content': None, 'tool_calls': [{
                     'id': 'owned-tool', 'type': 'function', 'function': {
@@ -53,20 +69,47 @@ class CorrectionModel(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def stream_reply(self, text, *, pending=False):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        try:
+            self.send_delta(text, None if pending else 'stop')
+            if pending:
+                self.peer.blocked.set()
+                if self.peer.release.wait(30):
+                    self.send_delta('ORIGINAL_END', 'stop')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_delta(self, text, finish_reason=None):
+        delta = {'role': 'assistant', 'content': text}
+        frame = {'id': 'controls', 'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish_reason}]}
+        self.wfile.write(('data: ' + json.dumps(frame) + '\n\n').encode())
+        if finish_reason:
+            self.wfile.write(b'data: [DONE]\n\n')
+        self.wfile.flush()
+
+
+class CorrectionPeer(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(('127.0.0.1', 0), CorrectionModel)
+        self.requests = []
+        self.blocked = threading.Event()
+        self.release = threading.Event()
+
 
 @contextmanager
-def owner(tmp_path, config=None, env_extra=None):
+def owner(tmp_path, config=None, env_extra=None, *, secondary_busy=None):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
-    peer = ThreadingHTTPServer(('127.0.0.1', 0), CorrectionModel)
-    peer.requests = []
-    peer.blocked, peer.release = threading.Event(), threading.Event()
+    peer = CorrectionPeer()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
-    (home / 'config.yaml').write_text(json.dumps({
+    settings = {
         'gateway': {'multiplex_profiles': False}, 'display': {'busy_input_mode': 'steer'},
         'model': {'provider': 'custom', 'default': 'controls-fixture', 'base_url': url},
         'auxiliary': {'title_generation': {'enabled': False}},
@@ -76,7 +119,15 @@ def owner(tmp_path, config=None, env_extra=None):
         'model_catalog': {'enabled': False},
         'models_dev': {'url': url.removesuffix('/v1') + '/models-dev-offline'},
         **(config or {}),
-    }))
+    }
+    if secondary_busy is not None:
+        settings['gateway'] = {'multiplex_profiles': True}
+        secondary = home / 'profiles' / 'secondary'
+        secondary.mkdir(parents=True)
+        (secondary / 'config.yaml').write_text(json.dumps({
+            **settings, 'display': {'busy_input_mode': secondary_busy},
+        }))
+    (home / 'config.yaml').write_text(json.dumps(settings))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
         OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
@@ -99,6 +150,84 @@ def admissions(home):
 async def settled(home):
     await async_wait_until(lambda: (rows := admissions(home)) and all(r[1] == 'terminal' for r in rows),
                            timeout=40, interval=.05, what='every admission to settle')
+
+
+def test_profile_following_desktop_busy_preference_preserves_stream_and_guidance(tmp_path):
+    # Existing Desktop sessions can carry an older busy preference in their launch receipt.
+    with owner(tmp_path, config={'display': {'busy_input_mode': 'interrupt'}}) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                created = await rpc(ws, 'session.create', request_id='desktop', source='gui',
+                                    follow_profile_config=True, toolsets=[])
+                sid = created['result']['session_id']
+                frozen = (await rpc(ws, 'session.create', request_id='frozen-desktop', source='gui',
+                                    toolsets=[]))['result']['session_id']
+                assert (await rpc(ws, 'config.get', session_id=sid, key='busy'))['result']['value'] == 'interrupt'
+                config_file = home / 'config.yaml'
+                config = json.loads(config_file.read_text())
+                config['display']['busy_input_mode'] = 'steer'
+                config_file.write_text(json.dumps(config))
+
+                mode = (await rpc(ws, 'config.get', session_id=sid, key='busy'))['result']['value']
+                assert (await rpc(ws, 'config.get', session_id=frozen, key='busy'))['result']['value'] == 'interrupt'
+                await rpc(ws, 'prompt.submit', session_id=sid, input_id='original', text='STREAM_ORIGINAL')
+                assert await asyncio.to_thread(peer.blocked.wait, 25)
+                snapshot = (await rpc(ws, 'session.resume', session_id=sid))['result']
+                generation = snapshot['execution_generation']
+                # The Desktop maps its negotiated mode to the corresponding live control.
+                method = {'steer': 'session.steer', 'interrupt': 'session.redirect'}[mode]
+                for note in _GUIDANCE:
+                    response = await rpc(ws, method, session_id=sid, execution_generation=generation, text=note)
+                    assert response['result']['status'] == 'queued', (mode, response['result']['status'])
+                assert len(peer.requests) == 1
+                peer.release.set()
+                await settled(home)
+                snapshot = (await rpc(ws, 'session.resume', session_id=sid))['result']
+                replies = [m['content'] for m in snapshot['messages'] if m['role'] == 'assistant' and m['content']]
+                assert replies == ['ORIGINAL_START ORIGINAL_END', ' '.join(f'ACK_{note}' for note in _GUIDANCE)]
+                assert len(peer.requests) == 2
+                assert admissions(home)[0][:2] == ('original', 'terminal')
+
+                # A real session override still wins over the profile preference.
+                await rpc(ws, 'config.set', session_id=sid, key='busy', value='queue')
+                assert (await rpc(ws, 'config.get', session_id=sid, key='busy'))['result']['value'] == 'queue'
+                assert json.loads(config_file.read_text())['display']['busy_input_mode'] == 'steer'
+        asyncio.run(probe())
+
+
+def test_busy_status_and_config_get_follow_the_desktop_session_owner(tmp_path):
+    with owner(tmp_path, config={'display': {'busy_input_mode': 'queue'}},
+               secondary_busy='interrupt') as (home, peer, desc):
+        secondary = home / 'profiles' / 'secondary'
+        assert {p['home'] for p in desc['served_profiles']} == {str(home.resolve()), str(secondary.resolve())}
+
+        async def read_mode(ws, sid, expected):
+            setting = await rpc(ws, 'config.get', session_id=sid, key='busy')
+            status = await rpc(ws, 'slash.exec', session_id=sid, command='busy status')
+            assert setting['result']['value'] == expected, (setting, status)
+            assert f'`{expected}`' in status['result']['output'], status
+
+        async def probe():
+            grant = control(home, 'session-ticket', {'profile_id': str(secondary.resolve()),
+                'instance_id': desc['instance_id'], 'purpose': 'interactive'})
+            origin = desc['api_origin'].replace('http:', 'ws:')
+            protocols = [Subprotocol('hermes-gateway-v1'), Subprotocol('hermes-gateway-ticket.' + grant['ticket'])]
+            async with websocket(home, desc) as launch, connect(origin + '/api/ws', subprotocols=protocols) as hosted:
+                params = {'request_id': 'desktop', 'source': 'gui', 'follow_profile_config': True, 'toolsets': []}
+                launch_sid = (await rpc(launch, 'session.create', **params))['result']['session_id']
+                hosted_sid = (await rpc(hosted, 'session.create', **params))['result']['session_id']
+                await read_mode(hosted, hosted_sid, 'interrupt')
+
+                config_path = secondary / 'config.yaml'
+                config = json.loads(config_path.read_text())
+                config['display']['busy_input_mode'] = 'steer'
+                config_path.write_text(json.dumps(config))
+
+                await read_mode(hosted, hosted_sid, 'steer')
+                await read_mode(launch, launch_sid, 'queue')
+                assert not peer.requests
+
+        asyncio.run(probe())
 
 
 @pytest.mark.platforms("linux")

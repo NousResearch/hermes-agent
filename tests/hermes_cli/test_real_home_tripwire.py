@@ -46,6 +46,14 @@ def _os_open_close(path):
     os.close(descriptor)
 
 
+def _link_in(path):
+    """Hard-link an unguarded file INTO the guarded root (the planted-entry direction)."""
+    outside = path.parent.parent / "outside.txt"
+    if not outside.exists():
+        outside.write_text("outside", encoding="utf-8")
+    os.link(outside, path.parent / "planted")
+
+
 _OPERATIONS = {
     "builtin-open": _open_close,
     "io-open": _io_open_close,
@@ -67,7 +75,38 @@ _OPERATIONS = {
     "listdir": lambda path: os.listdir(path.parent),
     "scandir": lambda path: list(os.scandir(path.parent)),
     "sqlite": lambda path: sqlite3.connect(path.parent / "state.db").close(),
+    # Link creation is a directory-entry write on both ends: a hard link is the one alias a
+    # path-based guard cannot see through, so linking a guarded file out of the root copies its
+    # bytes with no guarded open, and linking an outside file in plants an entry in the home.
+    "link-out": lambda path: os.link(path, path.parent.parent / "linked-out.txt"),
+    "link-in": _link_in,
+    "symlink-into-root": lambda path: os.symlink(path.parent / "file.txt", path.parent / "planted-link"),
+    # A symlink's target is a stored string, not I/O: planting the link outside the root is
+    # allowed (it is the fixture pattern the PM tool-store probe uses), so the attack is the
+    # read that goes through it — refused by the realpath-resolving open wrapper.
+    "symlink-to-guarded-target": lambda path: (
+        os.symlink(path, path.parent.parent / "outside-link"),
+        (path.parent.parent / "outside-link").read_text(encoding="utf-8"),
+    ),
+    "truncate": lambda path: os.truncate(path, 0),
 }
+
+
+def test_symlink_creation_toward_a_guarded_target_is_not_itself_io(protected_home):
+    """`os.symlink(target, link)` creates one entry at *link* and stores *target* as a string.
+
+    Judging the target refuses the legitimate fixture that links a temp path to the real
+    tool-store binary (`tests/hermes_cli/test_doctor_pm_store_probe.py`), so the guard judges
+    the link path only. Everything that then goes *through* the planted link — a metadata probe
+    or a content read — resolves into the guarded root and stays refused.
+    """
+    target = protected_home / "file.txt"
+    link = protected_home.parent / "outside-link"
+    os.symlink(target, link)
+    with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+        link.is_symlink()
+    with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+        link.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("operation", _OPERATIONS, ids=_OPERATIONS)
@@ -128,6 +167,108 @@ def test_payload_manifest_probe_exemption_does_not_follow_a_symlink(tmp_path, mo
             manifest.read_text(encoding="utf-8")
     finally:
         monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+
+
+def test_payload_manifest_probe_exemption_refuses_a_hard_linked_state_file(tmp_path, monkeypatch):
+    """A hard link is invisible to a path-based exemption, so the target must be a lone regular
+    file. ``<home>/manifest.json`` hard-linked to the home's real state database would otherwise
+    hand a test that database's contents on a read and — ``sqlite3.connect`` being read-write by
+    default — a write into it, turning a read-only carve-out into a mutation channel."""
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    state = home / "state.db"
+    seeded = sqlite3.connect(state)
+    seeded.execute("create table t (k text)")
+    seeded.execute("insert into t values ('ORIGINAL')")
+    seeded.commit()
+    seeded.close()
+    manifest = home / "manifest.json"
+    try:
+        os.link(state, manifest)  # planted before the home is guarded: the guard's job is the read
+    except (OSError, AttributeError):  # a filesystem without hard links
+        pytest.skip("platform cannot create hard links")
+    assert manifest.stat().st_nlink == 2
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr(
+        "tests.home_io_guard._PAYLOAD_MANIFEST_PROBE", os.path.normcase(str(manifest)))
+    try:
+        for probe in (lambda: manifest.read_bytes(),
+                      lambda: sqlite3.connect(manifest).close(),
+                      lambda: os.stat(manifest),
+                      lambda: os.truncate(manifest, 0)):
+            with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+                probe()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    # Read with the root unguarded again: every refusal above must have left the state file whole.
+    check = sqlite3.connect(state)
+    assert check.execute("select k from t").fetchone()[0] == "ORIGINAL"
+    check.close()
+    assert state.stat().st_size > 0
+
+
+def test_payload_manifest_probe_exemption_admits_probe_reads_only(tmp_path, monkeypatch):
+    """The exemption is scoped to what ``pm/environments.py::_payload_manifest`` actually does:
+    resolve the path and read it as text. Metadata probes and read-mode opens pass on every entry
+    point; a directory entry created there, a listing, or a sqlite connection to it does not."""
+    import json
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    manifest = home / "manifest.json"
+    manifest.write_text('{"repo": "hermes-agent"}', encoding="utf-8")  # a lone regular file
+    assert manifest.stat().st_nlink == 1
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr(
+        "tests.home_io_guard._PAYLOAD_MANIFEST_PROBE", os.path.normcase(str(manifest)))
+    try:
+        assert json.loads(manifest.read_text(encoding="utf-8-sig"))["repo"] == "hermes-agent"
+        assert manifest.exists() and os.access(manifest, os.R_OK)
+        assert os.stat(manifest).st_size > 0
+        assert os.path.realpath(manifest) == str(manifest)
+        with open(manifest, "rb") as handle:
+            assert handle.read(1) == b"{"
+        with io.open(manifest, encoding="utf-8") as handle:  # noqa: UP020 — both open entry points
+            assert handle.read(1) == "{"
+        descriptor = os.open(manifest, os.O_RDONLY)
+        os.close(descriptor)
+        for change in (lambda: os.mkdir(manifest),
+                       lambda: os.makedirs(manifest / "deep"),
+                       lambda: os.listdir(manifest),
+                       lambda: sqlite3.connect(manifest).close(),
+                       lambda: manifest.write_text("clobbered", encoding="utf-8")):
+            with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+                change()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    assert json.loads(manifest.read_text(encoding="utf-8"))["repo"] == "hermes-agent"
+    assert not (home / "deep").exists()
+
+
+def test_payload_manifest_probe_of_an_absent_manifest_is_not_a_violation(tmp_path, monkeypatch):
+    """The plain-install case the exemption exists for: ``<home>/manifest.json`` is absent, pm
+    reads it inside ``except (OSError, ValueError)`` and concludes "not a sealed payload". The
+    guard must let the probe reach the filesystem and raise its own FileNotFoundError."""
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    manifest = home / "manifest.json"
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr(
+        "tests.home_io_guard._PAYLOAD_MANIFEST_PROBE", os.path.normcase(str(manifest)))
+    try:
+        with pytest.raises(FileNotFoundError):
+            manifest.read_text(encoding="utf-8-sig")
+        with pytest.raises(FileNotFoundError):
+            os.stat(manifest)
+        assert manifest.exists() is False
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    assert not manifest.exists()
 
 
 def test_rename_cannot_overwrite_a_protected_destination(protected_home, tmp_path):

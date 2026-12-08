@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 
@@ -70,6 +71,36 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PAYLOAD_MANIFEST_PROBE = _normcase(os.fspath(_REPO_ROOT.parent / "manifest.json"))
 
 
+def _payload_manifest_probe_allowed(absolute, *, metadata, content_read):
+    """Whether the one exempt path admits *this* call: only the reads pm's probe performs.
+
+    ``pm/environments.py::_payload_manifest`` resolves the path and reads it as text, so
+    metadata probes (the stat/lstat/access that ``Path.resolve`` and ``exists`` issue) and
+    read-mode opens are exempt, and nothing else is. A write, a directory entry created at
+    that path, or a ``sqlite3.connect`` to it stays refused: a connection is read-write by
+    default, so admitting it would turn a read-only carve-out into a write channel into
+    whatever file the path happens to name.
+
+    Resolving is safe here and required for honesty — ``check()`` holds its own ``active``
+    flag, so this lstat-free realpath does not re-enter the guard — and a symlink planted at
+    that path resolves elsewhere and therefore stays guarded. A HARD link is not
+    distinguishable by path at all, so the target must additionally be a regular file with a
+    single link: hard-linking the user's real state database onto the exempt path would
+    otherwise hand a test both its contents and, through ``sqlite3.connect``, a write into
+    it. An absent manifest is the normal case on a plain install and stays allowed — pm reads
+    it inside ``except (OSError, ValueError)``.
+    """
+    if not (metadata or content_read):
+        return False
+    if _normcase(os.path.realpath(absolute)) != absolute:
+        return False
+    try:
+        st = os.stat(absolute)
+    except OSError:
+        return True
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
 def _within(path: str, prefix: str) -> bool:
     """``Path(path).is_relative_to(prefix)`` for two normalized, case-folded absolute strings."""
     if path == prefix:
@@ -94,7 +125,8 @@ class HomeIOGuard:
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
 
-    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, link_op=False):
+    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, link_op=False,
+              content_read=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
             return
         self.checking.active = True
@@ -107,7 +139,7 @@ class HomeIOGuard:
                 return
             resolved = self._refuse_installed_app_change(value, absolute, link_op=link_op) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
-            if self._lexical_exempt(absolute, roots, metadata, destructive):
+            if self._lexical_exempt(absolute, roots, metadata, destructive, content_read):
                 return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
@@ -148,7 +180,7 @@ class HomeIOGuard:
         return _normcase(os.path.abspath(candidate))
 
     @staticmethod
-    def _lexical_exempt(absolute, roots, metadata, destructive):
+    def _lexical_exempt(absolute, roots, metadata, destructive, content_read=False):
         """Install-machinery exemptions judged on the literal path (before any resolution)."""
         # Resolving the root itself (get_default_hermes_root's relative_to probe) reads no
         # state; only its contents are guarded.
@@ -180,12 +212,12 @@ class HomeIOGuard:
             for store in _PM_TOOL_STORE_STRS:
                 if _within(absolute, store):
                     return True
-            # pm's payload-manifest read of the checkout's own parent (see _PAYLOAD_MANIFEST_PROBE).
-            # Resolving is safe here and required for honesty: check() holds its own `active` flag, so
-            # this lstat-free realpath does not re-enter the guard, and a symlink planted at that path
-            # resolves elsewhere and therefore stays guarded.
+            # pm's payload-manifest read of the checkout's own parent (see
+            # _PAYLOAD_MANIFEST_PROBE and _payload_manifest_probe_allowed): the reads that
+            # probe performs and nothing else.
             if absolute == _PAYLOAD_MANIFEST_PROBE:
-                return _normcase(os.path.realpath(absolute)) == absolute
+                return _payload_manifest_probe_allowed(
+                    absolute, metadata=metadata, content_read=content_read)
         return False
 
     @staticmethod
@@ -243,16 +275,20 @@ class HomeIOGuard:
         )
 
     def install(self, monkeypatch):
-        def wrap(module, name, parameters, *, metadata=False, destructive=False, link_op=False):
+        def wrap(module, name, parameters, *, metadata=False, destructive=False, link_op=False,
+                 content_read=False, checked=None):
             original = getattr(module, name)
 
             @wraps(original)
             def guarded(*args, **kwargs):
                 for index, (parameter, descriptor) in enumerate(parameters):
+                    if checked is not None and index not in checked:
+                        continue
                     value = args[index] if index < len(args) else kwargs.get(parameter)
                     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
                                destructive=destructive(args, kwargs) if callable(destructive) else destructive,
-                               link_op=link_op)
+                               link_op=link_op,
+                               content_read=content_read(args, kwargs) if callable(content_read) else content_read)
                 return original(*args, **kwargs)
 
             monkeypatch.setattr(module, name, guarded)
@@ -261,8 +297,13 @@ class HomeIOGuard:
             mode = args[1] if len(args) > 1 else kwargs.get("mode", "r")
             return any(flag in mode for flag in "wax+")
 
+        def open_reads(args, kwargs):
+            # A read-mode open is the only file-content call an exemption may admit; every
+            # mode carrying "w", "a", "x" or "+" can write.
+            return not open_writes(args, kwargs)
+
         for module in (builtins, io):
-            wrap(module, "open", (("file", None),), destructive=open_writes)
+            wrap(module, "open", (("file", None),), destructive=open_writes, content_read=open_reads)
         wrap(os, "mkdir", (("path", "dir_fd"),))
         for name in ("unlink", "remove", "rmdir"):
             wrap(os, name, (("path", "dir_fd"),), destructive=True, link_op=True)
@@ -274,6 +315,23 @@ class HomeIOGuard:
             wrap(os, name, (("name" if name == "makedirs" else "path", None),))
         for name in ("rename", "replace"):
             wrap(os, name, (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True, link_op=True)
+        # Link creation and truncation were the guard's blind spots: a hard link is the one
+        # alias a path-based guard cannot see through, so linking a guarded file onto an
+        # exempt path — or out of the root entirely — hands a test the guarded bytes with no
+        # guarded open, and os.truncate writes through a path without opening it. A hard link
+        # is judged on BOTH operands: either end planted in the home is the violation.
+        # A symlink is judged on its link path ONLY. The call creates that one entry and
+        # stores the target as a string; it performs no I/O at the target. Judging the target
+        # refuses the legitimate fixture that links a temp path to the real tool-store binary
+        # (tests/hermes_cli/test_doctor_pm_store_probe.py). What a planted symlink enables
+        # happens at the later open, which resolves realpath and is guarded there.
+        if hasattr(os, "link"):
+            wrap(os, "link", (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True, link_op=True)
+        if hasattr(os, "symlink"):
+            wrap(os, "symlink", (("target", None), ("linkpath", "linkpath_dir_fd")), destructive=True,
+                 link_op=True, checked=(1,))
+        if hasattr(os, "truncate"):
+            wrap(os, "truncate", (("path", "dir_fd"),), destructive=True)
         wrap(shutil, "rmtree", (("path", "dir_fd"),), destructive=True)
         wrap(sqlite3, "connect", (("database", None),))
 
@@ -281,7 +339,9 @@ class HomeIOGuard:
 
         @wraps(original_open)
         def guarded_open(path, flags, *args, **kwargs):
-            self.check(path, dir_fd=kwargs.get("dir_fd"), destructive=bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)))
+            writes = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC))
+            self.check(path, dir_fd=kwargs.get("dir_fd"), destructive=writes,
+                       content_read=not writes and (flags & os.O_ACCMODE) == os.O_RDONLY)
             fd = original_open(path, flags, *args, **kwargs)
             candidate = Path(os.fsdecode(path))
             if kwargs.get("dir_fd") is not None and not candidate.is_absolute():

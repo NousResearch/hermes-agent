@@ -135,6 +135,7 @@ import { AppContextMenu } from '../context-menu/app-context-menu'
 import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
 import { installDesignSystemPaletteRow } from '../redesign/design-system/palette'
+import { $filesWorkspaceCwd } from '../right-sidebar/files/workspace-cwd'
 import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
 import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
@@ -675,7 +676,7 @@ const $hasWorkspace = computed($currentCwd, cwd => Boolean(cwd.trim()))
 // is about.
 bindPaneVisibility(
   'files',
-  computed([$hasWorkspace, $fileBrowserOpen], (workspace, open) => workspace && open),
+  computed([$filesWorkspaceCwd, $fileBrowserOpen], (cwd, open) => Boolean(cwd) && open),
   () => setFileBrowserOpen(false),
   () => setFileBrowserOpen(true)
 )

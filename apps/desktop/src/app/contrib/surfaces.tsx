@@ -8,8 +8,8 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
+import { type ComponentProps, memo, type ReactNode, Suspense, useEffect, useMemo, useState } from 'react'
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -17,7 +17,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $freshDraftReady, $gatewayState } from '@/store/session'
+import { $freshDraftReady, $gatewayState, $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -44,6 +44,7 @@ import {
   isOverlayView,
   MESSAGING_ROUTE,
   NEW_CHAT_ROUTE,
+  openContributedRouteTile,
   ROUTES_AREA,
   sessionRoute
 } from '../routes'
@@ -59,6 +60,19 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
+
+function DockedRouteEntry({ path }: { path: string }) {
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (openContributedRouteTile(path)) {
+      const selected = $selectedStoredSessionId.get()
+      void navigate(selected ? sessionRoute(selected) : NEW_CHAT_ROUTE, { replace: true })
+    }
+  }, [navigate, path])
+
+  return null
+}
 
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
@@ -342,11 +356,17 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
             as every other contribution mount. */}
       {routeContributions.map(route => (
         <Route
-          element={page(
-            <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
-            </ContribBoundary>
-          )}
+          element={
+            route.dock ? (
+              <DockedRouteEntry path={route.path} />
+            ) : (
+              page(
+                <ContribBoundary id={route.key}>
+                  <ContribRender render={route.render} />
+                </ContribBoundary>
+              )
+            )
+          }
           key={route.key}
           path={route.path.slice(1)}
         />

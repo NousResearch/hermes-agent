@@ -1135,10 +1135,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Register the tab-strip "+" action (the generic renderer stays
   // session-agnostic; null until wired hides the glyph).
   useEffect(() => {
-    $newSessionTabAction.set(openNewSessionTab)
+    $newSessionTabAction.set(project =>
+      project ? openNewSessionTile('center', { ...project, anchor: 'workspace', listed: false }) : openNewSessionTab()
+    )
 
     return () => $newSessionTabAction.set(null)
-  }, [openNewSessionTab])
+  }, [openNewSessionTab, openNewSessionTile])
 
   // The MAIN tab's Close. The workspace pane can't leave the tree, so its
   // closer empties it instead: the next stacked session shifts in, else main

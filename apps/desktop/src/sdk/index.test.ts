@@ -331,7 +331,9 @@ describe('host workspace scope', () => {
       targetProfile: 'writer'
     }
 
-    tree.$newSessionTabAction.set(() => opened.push('tab'))
+    tree.$newSessionTabAction.set(() => {
+      opened.push('tab')
+    })
     host.newChat(route, { workspaceMode: 'bots', workspaceOwnerKey: 'bot:connection-b::writer' })
 
     expect(opened).toEqual(['tab'])

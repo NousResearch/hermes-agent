@@ -73,6 +73,7 @@ vi.mock('@/store/session-states', async () => {
     $attentionSessionIds: atom([]),
     $draftSessionIds: atom([]),
     $focusedRuntimeId: atom(null),
+    $focusedWorkspaceCwd: atom(''),
     $focusedSessionState: atom(null),
     $sessionTiles: atom([]),
     $sessionStates: atom({}),

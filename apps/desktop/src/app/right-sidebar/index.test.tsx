@@ -1,12 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
 import type { HermesReadDirResult } from '@/global'
 import { $connection, $selectedStoredSessionId, $sessions, $workspaceCwdOwner, setCurrentCwd } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
 import { resetProjectTreeState } from './files/use-project-tree'
+import { $workspaceFilesFolders } from './files/workspace-cwd'
 
 import { RightSidebarPane } from './index'
 
@@ -133,6 +136,73 @@ describe('RightSidebarPane', () => {
       expect(readDir).toHaveBeenCalledWith('/repo-tile')
       expect(repoStatus).toHaveBeenCalledWith('/repo-tile')
     })
+  })
+
+  it('follows the selected plugin workspace and returns to the chat folder', async () => {
+    const first = 'plugin-workspace:claude'
+    const second = 'plugin-workspace:codex'
+
+    const dispose = registry.registerMany([
+      { area: 'panes', id: first, data: { filesCwd: '/claude-worktree' } },
+      { area: 'panes', id: second, data: { filesCwd: '/codex-worktree' } }
+    ])
+
+    const group = { id: 'files-cwd-main', panes: ['workspace', first, second], type: 'group' } as const
+    const tree = $layoutTree.get()
+    const activeGroup = $activeTreeGroup.get()
+    setCurrentCwd('/chat')
+    $layoutTree.set({ ...group, active: first, panes: [...group.panes] })
+    $activeTreeGroup.set(group.id)
+    $activeTreeGroup.set('files-sidebar')
+
+    try {
+      render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/claude-worktree'))
+
+      $layoutTree.set({ ...group, active: second, panes: [...group.panes] })
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/codex-worktree'))
+
+      $layoutTree.set({ ...group, active: 'workspace', panes: ['workspace'] })
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/chat'))
+    } finally {
+      $layoutTree.set(tree)
+      $activeTreeGroup.set(activeGroup)
+      dispose()
+    }
+  })
+
+  it('keeps Files on the clicked session when a project page is visible in another group', async () => {
+    const project = 'route-tile:/projects'
+    const tree = $layoutTree.get()
+    const focused = $activeTreeGroup.get()
+    setCurrentCwd('/chat-dir')
+    $workspaceFilesFolders.setKey(project, '/project-dir')
+    $layoutTree.set(
+      split('row', [
+        group([project], { id: 'project-group' }),
+        group(['workspace'], { id: 'chat-group' }),
+        group(['files'], { id: 'files-group' })
+      ])
+    )
+    $activeTreeGroup.set('project-group')
+
+    try {
+      render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/project-dir'))
+
+      $activeTreeGroup.set('chat-group')
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/chat-dir'))
+
+      $activeTreeGroup.set('files-group')
+      readDir.mockClear()
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh tree' }))
+      await waitFor(() => expect(readDir).toHaveBeenCalledWith('/chat-dir'))
+      expect(readDir).not.toHaveBeenCalledWith('/project-dir')
+    } finally {
+      $workspaceFilesFolders.setKey(project, undefined)
+      $layoutTree.set(tree)
+      $activeTreeGroup.set(focused)
+    }
   })
 
   // #55358: the collapse-all glyph must be the symmetric three-line one from

@@ -1,10 +1,12 @@
 import { atom, onMount } from 'nanostores'
 import type { ReactNode } from 'react'
 
-import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import type { InterfaceTier } from '@/store/interface-mode'
+import { openRouteTile } from '@/store/route-tiles'
 
 type NavigateLike = (to: string, options?: { replace?: boolean }) => void
 
@@ -103,6 +105,8 @@ export const ROUTES_AREA = 'routes'
 export interface RouteContribution {
   /** Absolute path, e.g. `/kanban`. One segment; no params. */
   path: string
+  /** Open this page as a tab beside the workspace, on this initial edge. */
+  dock?: 'left' | 'right'
 }
 
 /** Bumps whenever the `routes` area mutates. For non-React consumers that
@@ -117,15 +121,38 @@ onMount($routesVersion, () => registry.subscribeArea(ROUTES_AREA, () => $routesV
 // can stay memoized across a late registration the subscription DID deliver.
 export function contributedRoutes(
   contributions: readonly Contribution[] = registry.getArea(ROUTES_AREA)
-): Array<{ key: string; path: string; title?: string; render: () => ReactNode }> {
+): Array<RouteContribution & { key: string; title?: string; render: () => ReactNode }> {
   return contributions
     .map(c => ({
       key: `${c.source ?? 'core'}:${c.id}`,
       path: (c.data as RouteContribution | undefined)?.path ?? '',
+      dock: (c.data as RouteContribution | undefined)?.dock,
       title: c.title,
       render: c.render!
     }))
     .filter(route => Boolean(route.path.startsWith('/') && route.render) && !RESERVED_PATHS.has(route.path))
+}
+
+/** Open a page that opts into its own tab while keeping the current chat route. */
+export function openContributedRouteTile(to: string): boolean {
+  const path = routePathname(to)
+  const dock = contributedRoutes().find(route => route.path === path)?.dock
+
+  if (dock !== 'left' && dock !== 'right') {
+    return false
+  }
+
+  openRouteTile(path, dock)
+  const paneId = `route-tile:${path}`
+  revealTreePane(paneId)
+  const tree = $layoutTree.get()
+  const group = tree && findGroupOfPane(tree, paneId)
+
+  if (group) {
+    noteActiveTreeGroup(group.id)
+  }
+
+  return true
 }
 
 function isContributedPath(pathname: string): boolean {
@@ -388,6 +415,10 @@ export function syncWorkspaceRoute(pathname: string): void {
  * be triggered from the page it targets.
  */
 export function navigateToWorkspacePage(navigate: NavigateLike, to: string, options?: { replace?: boolean }): void {
+  if (openContributedRouteTile(to)) {
+    return
+  }
+
   navigate(to, options)
 
   if (isWorkspacePageRoute(to)) {

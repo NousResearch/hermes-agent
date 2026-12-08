@@ -20,9 +20,13 @@ const isChatPane = (paneId?: string): boolean => paneId === 'workspace' || Boole
 // Remember the pane: a preview can replace its group's active chat tab.
 const $lastContentPane = atom<null | string>(null)
 export const $lastApprovalContentPane = atom<null | string>(null)
+export const $lastFilesContentPane = atom<null | string>(null)
 
 export const isApprovalContentPane = (paneId?: string): paneId is string =>
   isChatPane(paneId) || Boolean(paneId?.startsWith(PLUGIN_PANE_PREFIX) && !isRegisteredToolPanelPane(paneId))
+
+const isFilesContentPane = (paneId?: string): boolean =>
+  Boolean(paneId?.startsWith('route-tile:')) || isApprovalContentPane(paneId)
 
 // Chrome owns focus: follow the remembered group when it fronts another
 // content pane (⌘1..9, drag-to-split) so a preview covering it later keeps it.
@@ -55,6 +59,7 @@ const rememberContentPane = () => {
   remember($lastContentPane, isChatPane, tree, groupId, active)
   // `$lastContentPane` keeps chats only; approval scope also remembers plugin workspaces.
   remember($lastApprovalContentPane, isApprovalContentPane, tree, groupId, active)
+  remember($lastFilesContentPane, isFilesContentPane, tree, groupId, active)
 }
 
 $activeTreeGroup.subscribe(rememberContentPane)

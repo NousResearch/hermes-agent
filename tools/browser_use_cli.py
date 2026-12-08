@@ -9,12 +9,15 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
+import hashlib
+import hmac
 import importlib
 import importlib.util
 import json
 import logging
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -23,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.periodic_scheduler import schedule
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -52,6 +56,13 @@ _REAL_PROFILE_FALLBACK_SENTINEL = "_HERMES_BU_REAL_PROFILE_FALLBACK"
 _LOCAL_FALLBACK_SENTINEL = "_HERMES_BU_LOCAL_FALLBACK"
 # Where new/hidden tabs may be brought to the front: a browser_use_shot.ACTIVATE_* mode. Popped before launch.
 _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
+# The browser outlives the task's turns (an operator BU_CDP_* or /browser connect endpoint, the real-profile
+# browser, the Browser Use cloud browser the daemon itself owns): per-turn cleanup leaves it up, so the
+# task's own daemon stays on its page too, until it goes idle (``_stop_idle_task_daemons``). Popped before launch.
+_OUTLIVES_TURN_SENTINEL = "_HERMES_BU_OUTLIVES_TURN"
+# The session-cache key of the session browser this call resolved to: a task's own daemon stops once that
+# session is gone (``_stop_idle_task_daemons``). Popped before launch.
+_SESSION_KEY_SENTINEL = "_HERMES_BU_SESSION_KEY"
 
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
@@ -144,6 +155,7 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     if not cdp:
         return no_cdp_msg
     _set_cdp_env(env, cdp)
+    env[_SESSION_KEY_SENTINEL] = cache_key
     return None
 
 
@@ -356,7 +368,9 @@ def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     own-tab preamble: nothing to share a tab with)."""
     features = session.get("features") or {}
     env[_BOT_DESKTOP_BROWSER_SENTINEL] = "lightpanda" if features.get("lightpanda") else "local"
-    if not session.get("shared_profile") and not features.get("real_profile"):
+    if features.get("real_profile"):
+        env[_OUTLIVES_TURN_SENTINEL] = "1"  # outlives its sessions (session_lifecycle.release_session_backend)
+    elif not session.get("shared_profile"):
         env[_PRIVATE_BROWSER_SENTINEL] = "1"
     _export_real_profile_note(env, key)
 
@@ -404,7 +418,8 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     ``force_local_sidecar`` skips step (3): the call runs on the local engine under the ``::local`` cache
     key (hybrid routing; see ``browser_url_policy.hybrid_routes_locally``). It sits BELOW the two operator overrides, and the
     sidecar verdict never fires while a CDP override is set."""
-    if _has_cdp_env(env):
+    if _has_cdp_env(env):  # an operator endpoint, or the real-profile browser _resolve_real_profile_cdp set
+        env[_OUTLIVES_TURN_SENTINEL] = "1"
         return None
     from browser.session import get_session_info
     from browser.session_cdp import get_cdp_override
@@ -412,6 +427,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     override = _quiet(get_cdp_override, "")
     if override:
         _set_cdp_env(env, override)
+        env[_OUTLIVES_TURN_SENTINEL] = "1"
         return None
     if force_local_sidecar:
         return _resolve_local_cdp(env, task_id, session_name, sidecar=True)
@@ -429,6 +445,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     provider_key = str(getattr(provider, "name", "") or "").strip().lower()
     if provider_key == _BROWSER_USE_PROVIDER and not _use_gateway(_read_browser_cfg()) and _browser_use_api_key_set():
         env[_PRIVATE_BROWSER_SENTINEL] = "1"  # named BU cloud browsers are exclusive to their daemon
+        env[_OUTLIVES_TURN_SENTINEL] = "1"  # the daemon owns it: no session for per-turn cleanup to release
         # Only intent: the harness attaches to a local Chrome already listening instead of autospawning, so
         # the live daemon's own report decides.
         from tools.browser_use_shot import ACTIVATE_IF_CLOUD
@@ -630,6 +647,137 @@ _real_profile_fallback: dict[str, str] = {}
 _real_profile_note_delivered: set = set()
 
 
+class _TaskDaemonUse:
+    """One per-task daemon: the session-cache key of the session browser it drives (None when its browser
+    outlives the task's turns), how many browser_exec calls run on it now, whether the task's turn released
+    it after its last call, and when that call ended or the release came (``time.monotonic``)."""
+    __slots__ = ("calls", "last_used", "released", "session_key")
+
+    def __init__(self) -> None:
+        self.calls, self.last_used, self.released = 0, time.monotonic(), False
+        self.session_key: Optional[str] = None
+
+
+# Task id -> its unnamed calls' per-task daemons (``daemon_identity``). Each one stops with its browser. On
+# a session browser (local Chromium, Bot Desktop, provider, hybrid sidecar): at per-turn
+# ``cleanup_browser(task)``, or once the session is gone and no call runs on it (the inactivity janitor reaped
+# it, as in headed mode, which skips per-turn cleanup). On a browser that outlives the turn
+# (``_OUTLIVES_TURN_SENTINEL``) it keeps its page for the next turn, until ``browser.inactivity_timeout`` after
+# the turn released it. Either way also on a backend swap or at exit.
+_task_daemons: dict[str, dict[tuple[str, ...], _TaskDaemonUse]] = {}
+# Daemons the sweep is stopping now: a call for one waits until it is down, then starts a fresh one.
+_stopping_daemons: set[tuple[str, ...]] = set()
+_driven_daemons_cond = threading.Condition(_driven_daemons_lock)
+# The sweep's periodic_scheduler handle while any per-task daemon is up, and its cadence (the browser
+# inactivity janitor's).
+_idle_sweep: dict[str, Any] = {}
+_IDLE_SWEEP_S = 30
+
+
+# Per-process key for per-task daemon names: a model-chosen ``session`` must not be able to name (and so
+# drive) another conversation's daemon by hashing a task id it has seen.
+_TASK_DAEMON_KEY = secrets.token_bytes(16)
+
+
+def _task_daemon_name(task_id: Optional[str]) -> str:
+    """BU_NAME of an unnamed call: its task's own daemon (and tab), never the harness's ``default`` one
+    that every concurrent conversation of the profile would drive (#141692). A keyed hash with a leading
+    ``_``, which ``_SESSION_RE`` rejects, so no ``session`` argument can collide with it (like the
+    ``_local_`` sidecar names); a call with no task id keeps the shared default (``""``). On a shared
+    browser the harness (0.1.13) gives a non-default local daemon a dedicated tab and closes it when the
+    daemon stops, so it needs no ``_OWN_TAB_PREAMBLE``, whose extra tab nothing would close."""
+    if not task_id:
+        return ""
+    return "_t-" + hmac.new(_TASK_DAEMON_KEY, str(task_id).encode(), hashlib.sha256).hexdigest()[:20]
+
+
+def stop_task_daemons(task_id: str) -> None:
+    """``task_id``'s turn is over (per-turn cleanup, agent close): stop its per-task daemons on a session
+    browser, which goes with them, through the same identity-checked ``--reload`` as
+    ``stop_harness_daemons`` (one a backend swap already stopped is skipped). One on a browser that outlives
+    the turn keeps its page, and its idle clock starts now (``_stop_idle_task_daemons``)."""
+    with _driven_daemons_lock:
+        uses = _task_daemons.get(task_id, {})
+        ended = [daemon for daemon, use in uses.items() if use.session_key is not None]
+        for daemon in ended:
+            del uses[daemon]
+        for use in uses.values():
+            use.released, use.last_used = True, time.monotonic()
+        if not uses:
+            _task_daemons.pop(task_id, None)
+        daemons = sorted(d for d in ended if _driven_daemons.pop(d, None) is not None)
+    _reload_daemons(daemons)
+
+
+def _pop_daemon_lifetime(env: dict) -> Optional[str]:
+    """What a per-task daemon's lifetime follows (``_task_daemons``): the session-cache key of its session
+    browser, or None for a browser that outlives the turn. Pops both sentinels: never exported to the CLI."""
+    session_key = env.pop(_SESSION_KEY_SENTINEL, None)
+    return None if env.pop(_OUTLIVES_TURN_SENTINEL, None) else session_key
+
+
+def _begin_task_daemon_call(task_id: str, daemon: tuple[str, ...], session_key: Optional[str]) -> _TaskDaemonUse:
+    """Count a call on ``task_id``'s own daemon (``_driven_daemons_lock`` held) and start the sweep."""
+    use = _task_daemons.setdefault(task_id, {}).setdefault(daemon, _TaskDaemonUse())
+    use.calls += 1
+    use.released, use.session_key = False, session_key
+    if "handle" not in _idle_sweep:
+        _idle_sweep["handle"] = schedule(_stop_idle_task_daemons, _IDLE_SWEEP_S)
+    return use
+
+
+def _end_task_daemon_call(use: Optional[_TaskDaemonUse]) -> None:
+    if use is not None:
+        with _driven_daemons_lock:
+            use.calls -= 1
+            use.last_used = time.monotonic()
+
+
+def _stop_idle_task_daemons(now: Optional[float] = None) -> None:
+    """Sweep (every ``_IDLE_SWEEP_S``): stop the per-task daemons no call runs on whose session browser is
+    gone, or whose browser outlives the turn and has had no call for ``browser.inactivity_timeout`` since
+    the turn released it, through the identity-checked ``--reload``; the harness closes each one's dedicated
+    tab with it. Headed mode skips per-turn cleanup, so there the janitor's reap ends a session daemon and an
+    outliving one counts idle from its last call, as the janitor does. Without it a long-running gateway
+    would keep a daemon and a tab (on a browser pool, a whole remote browser) for every conversation it
+    ever served. A call for a daemon being stopped waits for the stop. Retires once no per-task daemon is
+    left; the next one starts it again."""
+    # health: allow PLC0415 -- browser.session loads hermes_cli.config (~25 ms), lazy like its other uses here
+    from browser.session import BROWSER_SESSION_INACTIVITY_TIMEOUT as idle_s, live_session_keys
+    now = time.monotonic() if now is None else now
+    live = live_session_keys()
+    headed = _lazy_call("browser.session_cloud", "is_headed_mode", False, "headed-mode lookup failed")
+    retired = None
+    with _driven_daemons_lock:
+        idle = []
+        for task_id, uses in list(_task_daemons.items()):
+            for daemon, use in list(uses.items()):
+                if use.calls:
+                    continue
+                if use.session_key is not None:
+                    if use.session_key in live:
+                        continue
+                elif not (use.released or headed) or now - use.last_used <= idle_s:
+                    continue
+                del uses[daemon]
+                if _driven_daemons.pop(daemon, None) is not None:  # else a backend swap stopped it
+                    idle.append(daemon)
+            if not uses:
+                del _task_daemons[task_id]
+        _stopping_daemons.update(idle)
+        if not _task_daemons:
+            retired = _idle_sweep.pop("handle", None)
+    for daemon in sorted(idle):
+        try:
+            _reload_daemons([daemon])
+        finally:
+            with _driven_daemons_cond:
+                _stopping_daemons.discard(daemon)
+                _driven_daemons_cond.notify_all()
+    if retired is not None:
+        retired.cancel()
+
+
 def stop_harness_daemons(home_key: Optional[str] = None) -> None:
     """Stop every harness daemon this process drove (only ``home_key``'s when given), through the
     harness's own identity-checked ``--reload``; the next browser_exec respawns one on the endpoint
@@ -808,25 +956,29 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                           "Run `hermes update` to re-sync it.")
 
     env = _base_subprocess_env()
-    if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
-        env["BU_NAME"] = session
+    if session and not _SESSION_RE.match(session):
+        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
+                          "dashes, or underscores (e.g. 'r7k2').")
+    # Unnamed: the task's own daemon. The routing keys stay per task (``route_key``).
+    daemon_name = session or _task_daemon_name(task_id)
+    if daemon_name:
+        env["BU_NAME"] = daemon_name
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
+        env["BU_NAME"] = _sidecar_daemon_name(daemon_name)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
     _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
 
     # SHARED browser (/browser connect CDP override): pin each named session to its own tab (see
-    # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with.
+    # _OWN_TAB_PREAMBLE). Private per-name browsers skip this — nothing to collide with — and so do
+    # per-task daemons, which the harness already keeps on a dedicated tab (_task_daemon_name).
     private_browser = env.pop(_PRIVATE_BROWSER_SENTINEL, None)  # always pop: never exported to the CLI
+    session_key = _pop_daemon_lifetime(env)
     if session and not private_browser:
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
@@ -850,10 +1002,12 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         _attach_vault_supervisor(env, task_id)
         with _driven_daemons_lock:
             daemon = daemon_identity(env)
+            _driven_daemons_cond.wait_for(lambda: daemon not in _stopping_daemons)
             _driven_daemons[daemon] = hermes_home_key()
+            use = (_begin_task_daemon_call(str(task_id), daemon, session_key)
+                   if daemon_name and not session else None)
         # The first call starts the daemon and may run long (navigation, user code): own it as soon as
         # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
-        from agent.periodic_scheduler import schedule
         owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
         try:
             return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
@@ -866,6 +1020,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         except OSError as e:
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
         finally:
+            _end_task_daemon_call(use)
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
@@ -1008,7 +1163,7 @@ BROWSER_EXEC_SCHEMA: dict[str, Any] = {
         "type": "object",
         "properties": {
             "code": {"type": "string", "description": "Python using the pre-imported browser helpers."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
+            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser. Without a name, each task already gets its own session; name one only to drive several separate browsers in one task, and reuse that name on every related call."},
             "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
                           "description": "Max seconds to wait for the code to finish.", "maximum": _MAX_TIMEOUT_S},
         },

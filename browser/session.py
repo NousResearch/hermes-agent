@@ -155,6 +155,12 @@ def real_profile_note(cache_key: Optional[str]) -> Optional[str]:
         return (_active_sessions.get(cache_key or "default") or {}).get("real_profile_unavailable")
 
 
+def live_session_keys() -> set[str]:
+    """The cache keys of the sessions up now (a snapshot)."""
+    with _cleanup_lock:
+        return set(_active_sessions)
+
+
 def session_for_task(task_id: Optional[str]) -> dict[str, Any]:
     """The active session serving ``task_id`` (its exact key, else one whose owner is that task), or {}."""
     task = task_id or "default"

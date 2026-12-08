@@ -75,12 +75,19 @@ messaging platforms you can ask the agent to send you a screenshot — it arrive
 as a native photo attachment.
 
 **Parameters.** Besides `code`, the tool takes `timeout_s` (default 300, max
-1800) and `session`. Each `session` name gets its own driver process and its
-own browser (a separate Chromium locally, a separate cloud browser on cloud
-providers), so parallel subagents or simultaneous chats don't clobber one
-shared browser. Omitting `session` uses the shared default session, which is
-fine for one-at-a-time browsing. When [real-profile browsing](#real-profile-browsing-use-your-own-logins)
+1800) and `session`. Without `session`, each conversation or subagent already
+gets its own driver process and its own tab, so simultaneous chats never read
+or click each other's page. Each `session` name additionally gets its own
+browser (a separate Chromium locally, a separate cloud browser on cloud
+providers); name one only to drive several separate browsers in one task. When [real-profile browsing](#real-profile-browsing-use-your-own-logins)
 is on, the tool also exposes a `local` flag (see that section).
+
+A conversation's driver stops with its browser. On a browser that stays up
+between turns (a `/browser connect` or `browser.cdp_url` endpoint, your real
+profile, a Browser Use cloud browser), the next turn continues on the page the
+last one left. Once `browser.inactivity_timeout` passes after the turn with no
+further call (in headed mode, after the last call), its tab, or its Browser Use
+cloud browser, is closed.
 
 :::note
 `browser_exec` executes model-written Python on your machine, so it is only

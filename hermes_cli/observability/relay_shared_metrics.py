@@ -311,10 +311,13 @@ class _Runtime:
         self._snapshot_checked_ns = now
         if not self.subscriber.store.install_snapshot_due():
             return
+        from .shared_metrics_config_off_default import off_default_settings
         from .shared_metrics_snapshot import collect_install_snapshot
 
-        fields = collect_install_snapshot(_raw_config())
-        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, fields)
+        config = _raw_config()
+        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, collect_install_snapshot(config))
+        for row in off_default_settings(config):
+            self._mark(session, None, contract.CONFIG_OFF_DEFAULT_MARK, row)
 
     def _mark(
         self, session: _MetricsSession, task: _TaskRun | None, name: str, data: dict[str, str]

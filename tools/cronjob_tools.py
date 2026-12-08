@@ -727,7 +727,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
             deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
-            origin=_origin_from_env(a["schedule"]),
+            origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
@@ -1001,7 +1001,7 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
             if kind != "cron":
                 return "grace_minutes only applies to cron schedules."
     if a["schedule"] is not None:
-        parsed_schedule = parse_schedule(a["schedule"])
+        parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
         updates["schedule"] = parsed_schedule
         updates["schedule_display"] = parsed_schedule.get("display", a["schedule"])
         if job.get("state") != "paused":

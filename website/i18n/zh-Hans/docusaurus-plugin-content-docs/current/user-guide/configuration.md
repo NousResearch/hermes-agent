@@ -60,7 +60,7 @@ hermes config set OPENROUTER_API_KEY sk-or-...  # 保存到 .env
 
 ### Hermes 写入的凭据
 
-当 Hermes 自身为某个配置字段写入凭据时，值保存到当前 profile 的 `.env`，`config.yaml` 中只写入对它的引用。适用于对下列字段执行的 `hermes config set`、dashboard / 桌面端的模型与辅助模型选择器，以及 `hermes model` 的自定义端点和辅助模型流程：
+当 Hermes 自身为某个配置字段写入凭据时，值保存到当前智能体的 `.env`，`config.yaml` 中只写入对它的引用。适用于对下列字段执行的 `hermes config set`、dashboard / 桌面端的模型与辅助模型选择器，以及 `hermes model` 的自定义端点和辅助模型流程：
 
 | 字段 | `.env` 中的变量名 | `config.yaml` 中保存 |
 |---|---|---|
@@ -230,7 +230,7 @@ terminal:
   container_persistent: true       # 快照/恢复文件系统
 ```
 
-**必需：** `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` 环境变量，或 `~/.modal.toml` 配置文件。以上用于直连 Modal；托管的 Nous 工具 gateway 不需要它们。`~/.modal.toml` 登录仅用于单 profile 的 Hermes：在多路复用的 gateway 上，被路由的 profile 使用直连 Modal 时，需要在该 profile 自己的 `.env`（或密钥来源）中同时设置 `MODAL_TOKEN_ID` 和 `MODAL_TOKEN_SECRET`，否则会被拒绝。
+**必需：** `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET` 环境变量，或 `~/.modal.toml` 配置文件。以上用于直连 Modal；托管的 Nous 工具 gateway 不需要它们。`~/.modal.toml` 登录仅用于单智能体的 Hermes：在多路复用的 gateway 上，被路由的智能体使用直连 Modal 时，需要在该智能体自己的 `.env`（或密钥来源）中同时设置 `MODAL_TOKEN_ID` 和 `MODAL_TOKEN_SECRET`，否则会被拒绝。
 
 **持久化：** 启用后，沙箱文件系统在清理时快照，并在下次会话时恢复。快照在 `~/.hermes/modal_snapshots.json` 中跟踪。这保留文件系统状态，而非活跃进程、PID 空间或后台任务。
 
@@ -326,7 +326,7 @@ terminal:
 - **Local** —— 无特殊要求。入门时最安全的默认选项。
 - **Docker** —— 运行 `docker version` 验证 Docker 是否正常工作。如果失败，修复 Docker 或执行 `hermes config set terminal.backend local`。
 - **SSH** —— `TERMINAL_SSH_HOST` 和 `TERMINAL_SSH_USER` 都必须设置。如果缺少任一项，Hermes 会记录清晰的错误。
-- **Modal** —— 直连 Modal 需要 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`，或单 profile Hermes 的 `~/.modal.toml`；多路复用 gateway 上被路由的 profile 需要在自己的 `.env`（或密钥来源）中设置这两个 token。托管 Modal 改用 Nous 工具 gateway。运行 `hermes doctor` 检查。
+- **Modal** —— 直连 Modal 需要 `MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`，或单智能体 Hermes 的 `~/.modal.toml`；多路复用 gateway 上被路由的智能体需要在自己的 `.env`（或密钥来源）中设置这两个 token。托管 Modal 改用 Nous 工具 gateway。运行 `hermes doctor` 检查。
 - **Daytona** —— 需要 `DAYTONA_API_KEY`。Daytona SDK 处理服务器 URL 配置。
 - **Singularity** —— 需要 `$PATH` 中有 `apptainer` 或 `singularity`。HPC 集群上常见。
 
@@ -1589,7 +1589,7 @@ browser:
 
 完整对话框工作流请参阅[浏览器功能页面](./features/browser.md#browser_dialog)。
 
-**已移除的键（自动迁移）。** `browser.backend` 已移除——`browser_exec` 是唯一的浏览器路径。旧的 `backend: "off"` 会在更新时被删除，并一次性提示改为禁用 `browser` 工具集；其他值会被静默删除。`snapshot_threshold`、`record_sessions`、`allow_unsafe_evaluate` 和 `restrict_evaluate` 属于已移除的内置浏览器工具，不再生效。`browser.camofox.*` 键由 Camofox 插件（`hermes plugins install camofox`）读取，而非核心。旧的 `AGENT_BROWSER_*` 环境变量不再被读取；更新时，若对应键未设置，会把 profile 的 `.env` 中的值复制过去（`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`、`AGENT_BROWSER_PROFILE` → `user_data_dir`、`AGENT_BROWSER_ARGS` → `chromium_args`、`AGENT_BROWSER_HEADED` → `headed`、`AGENT_BROWSER_ENGINE` → `engine`）。
+**已移除的键（自动迁移）。** `browser.backend` 已移除——`browser_exec` 是唯一的浏览器路径。旧的 `backend: "off"` 会在更新时被删除，并一次性提示改为禁用 `browser` 工具集；其他值会被静默删除。`snapshot_threshold`、`record_sessions`、`allow_unsafe_evaluate` 和 `restrict_evaluate` 属于已移除的内置浏览器工具，不再生效。`browser.camofox.*` 键由 Camofox 插件（`hermes plugins install camofox`）读取，而非核心。旧的 `AGENT_BROWSER_*` 环境变量不再被读取；更新时，若对应键未设置，会把智能体的 `.env` 中的值复制过去（`AGENT_BROWSER_EXECUTABLE_PATH` → `executable_path`、`AGENT_BROWSER_PROFILE` → `user_data_dir`、`AGENT_BROWSER_ARGS` → `chromium_args`、`AGENT_BROWSER_HEADED` → `headed`、`AGENT_BROWSER_ENGINE` → `engine`）。
 
 ## 时区
 

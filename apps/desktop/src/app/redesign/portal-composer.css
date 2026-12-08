@@ -987,7 +987,13 @@
 
 :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-rich-input'] {
   min-height: var(--composer-input-min-height, 2.25rem);
-  padding: 7px 4px;
+  /* One line always fills the control lane: the padding takes up whatever the scaled line leaves
+     of `--composer-control-size`, so the editor's box IS the lane's height at every chat-text scale
+     (the group composer's own `calc((control - 1lh) / 2)`). Without it the scaled line-height made
+     a single-row editor taller than the 36px lane, and the body's `align-items: end` bottom-aligned
+     the model/effort/mic/send lane below the card's centreline by half the difference.
+     At the Default scale this is exactly the 7px it replaces. */
+  padding: calc((var(--composer-control-size) - 1lh) / 2) 4px;
   font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
   line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   overflow-y: auto;
@@ -1032,7 +1038,42 @@
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  border-radius: var(--portal-radius-composer-control);
+  border-radius: var(--portal-radius-floating);
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* When the mic and chevron form a split cluster, paint one unified hover/open pill across both
+   (matching the Model and Effort pills beside it) instead of clipping the chevron outside a
+   square mic hover box. Keep active recording highlight and standalone mic hover intact. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice:has(.portal-composer-voice-toggle) {
+  padding-inline-end: 0.125rem;
+}
+
+@media (hover: hover) {
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-voice:has(.portal-composer-voice-toggle):hover:not(
+      :has(.portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open']))
+    ) {
+    background-color: var(--portal-raw-ink-4);
+  }
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-voice:has(.portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open'])) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-voice:has(.portal-composer-voice-toggle)
+  :is(.portal-composer-mic:not([aria-pressed='true']), .portal-composer-voice-toggle):is(
+    :hover,
+    [aria-expanded='true'],
+    [data-state='open']
+  ) {
+  background-color: transparent !important;
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-more-slot {

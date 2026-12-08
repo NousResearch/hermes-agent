@@ -401,6 +401,126 @@
   box-shadow: none;
 }
 
+/* "Hermes works in your browser too" (Figma W1 3213:10743): the welcome card's surface as one row,
+   16 / 16 / 16 / 24 padding, the globe and its two lines, then the way out and its ×. */
+:root[data-shell='portal'] .discovery-web-app {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding-block: 1rem;
+  padding-inline: 1.5rem 1rem;
+}
+
+:root[data-shell='portal'] .discovery-web-app-lead {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 1rem;
+  min-inline-size: 0;
+}
+
+/* Pixelarticons' globe at 20, at .6 like the × (W1), centred on the title's 21px line. */
+:root[data-shell='portal'] .discovery-web-app-glyph {
+  flex: none;
+  inline-size: var(--portal-chrome-glyph);
+  block-size: var(--portal-chrome-glyph);
+  /* token-exempt: centres the 20px glyph on the title's 21px line */
+  margin-block-start: 0.03125rem;
+  font-size: var(--portal-chrome-glyph);
+  opacity: 0.6;
+}
+
+:root[data-shell='portal'] .discovery-web-app-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-inline-size: 0;
+}
+
+/* Nous/Body in full ink at the redesign's 14px body, on Figma's 21px line, like the places' names. */
+:root[data-shell='portal'] .discovery-web-app-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.5;
+}
+
+/* Nous/Metadata like the places' lines above it, at W1's 13/17. */
+:root[data-shell='portal'] .discovery-web-app-body {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-display);
+  /* token-exempt: Figma's 17px line on the 13px body */
+  line-height: 1.3077;
+}
+
+/* "Open in browser": the control fill with no rim, 36 tall, 14 across, Nous/Compact SemiBold. */
+:root[data-shell='portal'] .discovery-web-app .discovery-web-app-open[data-size][data-variant='secondary'] {
+  flex: none;
+  min-block-size: 2.25rem;
+  padding-block: 0;
+  padding-inline: 0.875rem;
+  border-radius: var(--portal-radius-surface);
+  /* W1's 10% ink fill: the control ladder's pressed step at rest, one step up on hover. */
+  background-color: var(--portal-surface-control-pressed);
+  box-shadow: none;
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-semibold);
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .discovery-web-app .discovery-web-app-open[data-size][data-variant='secondary']:hover {
+  background-color: color-mix(in srgb, var(--portal-text-primary) 14%, transparent);
+}
+
+/* The ×: a 20px glyph box at .6 that takes full ink on hover; the hit area reaches past it without
+   moving the row (negative margin), and keyboard focus rings it. */
+:root[data-shell='portal'] .discovery-web-app-dismiss {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  margin-inline: -0.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: transparent;
+  color: color-mix(in srgb, var(--portal-text-primary) 60%, transparent);
+  cursor: pointer;
+  font-size: var(--portal-chrome-glyph);
+}
+
+:root[data-shell='portal'] .discovery-web-app-dismiss:hover {
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .discovery-web-app-dismiss:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: 0;
+  color: var(--portal-text-primary);
+}
+
+/* Narrow: the lines keep the row, the way out wraps under them. */
+@container (max-width: 36rem) {
+  :root[data-shell='portal'] .discovery-web-app {
+    flex-wrap: wrap;
+  }
+
+  :root[data-shell='portal'] .discovery-web-app-lead {
+    flex-basis: calc(100% - 3rem);
+  }
+
+  :root[data-shell='portal'] .discovery-web-app-open {
+    order: 1;
+    margin-inline-start: 2.25rem;
+  }
+}
+
 /* While a splash is up the open destination's selection stands down in the rail (18695:17294,
    18695:17488): the only place marked is the one a row points at, by the rename splash's ring or
    the first-time splash's rail-button glow. */
@@ -788,14 +908,13 @@
 
 /* ── The empty chat: heading and starter ideas (18695:18388) ──────────────────────────────── */
 
-/* Over the composer, at its leading edge: the eyebrow, then "Welcome to Hermes" and its line, 12
-   apart, with Figma's 24 + 60 + 24 before the composer. */
+/* Over the composer, at its leading edge: "Welcome to Hermes Agent" and its line, half a line apart,
+   in the composer's own column. Two lines: the agent's name is the heading's own last words, so no
+   eyebrow stands above it. */
 :root[data-shell='portal'] .discovery-landing-greeting {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
-  /* token-exempt: Figma's gap, spacer and gap (24 + 60 + 24) above the composer */
-  margin-block-end: 6.75rem;
+  margin-block-end: var(--portal-page-rhythm);
   padding-inline: 5px;
   text-align: start;
 }
@@ -806,13 +925,41 @@
   gap: 0.75rem;
 }
 
-/* Nous/Compact (13 SemiBold, .8) at the 14px body. */
+/* A greeting's heading and its line sit tight (8px): one block of type, not two paragraphs. The
+   check-in and the developer offer keep the roomier 12. */
+:root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-landing-heading {
+  gap: 0.5rem;
+}
+
+/* The heading's own display role (page H1: Oswald Light, 40 on a 44 line, -1px) at the composer's
+   column; its line breaks balance when the stage is narrow. */
+:root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-welcome-title {
+  color: var(--portal-text-primary);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+/* 14/21 Mona Sans in 70% ink: the supporting line the page hero carries, one step under the heading
+   (AA on the stage in both modes). */
 :root[data-shell='portal'] .discovery-landing-subtitle {
   margin: 0;
   color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.43;
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.5;
+}
+
+/* Compact (< 640, breakpoints.ts): the heading steps down so the greeting still reads as one block on
+   a narrow stage instead of breaking mid-phrase. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .discovery-landing-greeting {
+    margin-block-end: 1rem;
+  }
+
+  :root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-welcome-title {
+    font-size: var(--portal-type-display-lg-size);
+  }
 }
 
 /* "Sign up to start" at the composer's top end (18695:18460): Nous/Metadata underlined, in full ink. */

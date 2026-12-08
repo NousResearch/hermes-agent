@@ -212,11 +212,17 @@
 }
 
 .agent-overview-menu [data-slot='dropdown-menu-item'] {
-  min-height: 2.75rem;
+  min-height: calc(2.75rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.75rem;
   border-radius: var(--portal-radius-surface);
-  padding: 0.5rem 0.75rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.75rem;
   font-size: var(--portal-type-body-size);
+}
+
+/* The shared menu row (portal-floating.css, 0,3,0) sets a 4px block pad on every portal menu row;
+   this row keeps its own 8px pad, and Compact trims it to 4px. */
+:root[data-shell='portal'] .agent-overview-menu [data-slot='dropdown-menu-item'] {
+  padding-block: calc(0.5rem - var(--portal-row-trim, 0px));
 }
 
 /* Every agent page body ends like a Settings page: the last row clears the stage edge by the
@@ -274,7 +280,7 @@
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 3.5rem;
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -674,7 +680,7 @@
 }
 
 .agent-overview-row[data-two-line] {
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
 }
 
 .agent-overview-row + .agent-overview-row {
@@ -711,6 +717,23 @@
   line-height: 1.34;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* HADESK-305 §4: what needs setup, where the description would be: 12px in tertiary ink (64% dark,
+   72% light), never a badge. */
+.agent-overview-row-reason,
+.agent-collection-row-reason {
+  min-width: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+}
+
+/* Machine offline (HADESK-305 §2): the one notice sits under the header, above the sections. */
+.agent-overview-offline {
+  margin-bottom: 1.5rem;
 }
 
 .agent-overview-row-value {
@@ -819,6 +842,21 @@
 
 :root[data-shell='portal']:not(.dark) .agent-sheet {
   background: var(--portal-surface-elevated);
+}
+
+/* Self-drawn window controls (Windows/Linux/WSLg) paint over the sheet's top-right corner. The
+   sheet keeps its full height; only its top row moves down. 5px sheet inset + (34px bar + 11px)
+   padding puts the 30px × at y = 50px, i.e. 16px below the bar — the sheet's own 1rem rhythm. */
+:root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+  padding-block-start: calc(2.125rem + 0.6875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: 6px card inset + 48px chat bar = 54px; 5px sheet top + 65px padding puts
+     the × at y = 70px, exactly 16px (1rem) below the cluster. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.6875rem);
+  }
 }
 
 .agent-sheet-toprow {
@@ -1067,7 +1105,7 @@
 
 .agent-collection-row {
   display: flex;
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -1096,6 +1134,11 @@
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);
   line-height: 1.34;
+}
+
+/* Set up stands where the switch goes: the 2rem (32px) secondary button. */
+.agent-collection-setup {
+  min-height: 2rem;
 }
 
 .agent-collection-empty,
@@ -1171,6 +1214,11 @@
     border: 0;
     border-radius: 0;
     padding: 1.25rem 1rem;
+  }
+
+  /* Compact is flush with the window top: 34px bar + 16px rhythm. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(2.125rem + 1rem);
   }
 
   .agent-sheet-header {

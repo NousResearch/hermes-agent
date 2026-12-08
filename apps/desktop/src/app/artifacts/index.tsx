@@ -106,18 +106,20 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const [imagePage, setImagePage] = useState(1)
   const [filePage, setFilePage] = useState(1)
 
-  const [refreshing, setRefreshing] = useState(false)
-  const scanState = useRef<'initial' | 'loading' | 'finished'>('initial')
+  // 'progressive' publishes each finished session; 'replace' keeps the last
+  // complete index visible until its replacement is ready.
+  const [refreshing, setRefreshing] = useState<false | 'progressive' | 'replace'>(false)
+  const refreshInFlightRef = useRef(false)
+  const indexedRef = useRef(false)
 
   const refreshArtifacts = useCallback(async () => {
-    if (scanState.current === 'loading') {
+    if (refreshInFlightRef.current) {
       return
     }
 
-    // A manual refresh keeps the previous index visible until its replacement is ready.
-    const firstLoad = scanState.current === 'initial'
-    scanState.current = 'loading'
-    setRefreshing(true)
+    refreshInFlightRef.current = true
+    const progressive = !indexedRef.current
+    setRefreshing(progressive ? 'progressive' : 'replace')
     setImagePage(1)
     setFilePage(1)
 
@@ -130,7 +132,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         sessions,
         (session, page) =>
           getSessionMessages(session.id, session.profile, { ...page, includeCompacted: true, order: 'oldest' }),
-        { onProgress: firstLoad ? publish : undefined }
+        { onProgress: progressive ? publish : undefined }
       )
 
       if (failures.length > 0) {
@@ -158,11 +160,12 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
       }
 
       publish(nextArtifacts)
+      indexedRef.current = true
     } catch (err) {
       notifyError(err, a.failedLoad)
       setArtifacts([])
     } finally {
-      scanState.current = 'finished'
+      refreshInFlightRef.current = false
       setRefreshing(false)
     }
   }, [a])
@@ -296,7 +299,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
           <Button
             aria-label={refreshing ? a.refreshing : a.refresh}
             className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
+            disabled={refreshing !== false}
             onClick={() => void refreshArtifacts()}
             size="icon-titlebar"
             variant="ghost"
@@ -313,7 +316,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
       ]}
     >
-      {!artifacts || (refreshing && visibleArtifacts.length === 0) ? (
+      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">

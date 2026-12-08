@@ -288,6 +288,9 @@
     --z-over-modal-content: 210;
     --z-switcher-backdrop: 219;
     --z-switcher: 220;
+    /* Windows/Linux self-drawn caption buttons (- □ ×): ALWAYS reachable, over sheets, dialogs,
+       boot/connecting, onboarding, setup, update-hold and crash surfaces alike. */
+    --z-window-controls: 1600;
     /* Boot and blocking states, in the order they can stack. */
     --z-connecting: 1200;
     --z-onboarding: 1300;
@@ -1448,6 +1451,16 @@
     [contenteditable='true'],
     [tabindex]:not([tabindex='-1'])
   ) {
+  -webkit-app-region: no-drag;
+}
+
+/* The self-drawn caption cluster (- □ ×) is a real interactive surface, never chrome. On
+   Windows/Linux the OS hit-tests window-drag regions BEFORE the page, so every layer of the
+   cluster is its own no-drag rect: a surrounding band's `drag` can then never swallow a hover
+   or press. `data-window-controls` is `position: fixed` at --z-window-controls and mounts after
+   the wired shell (wiring.tsx), so its rect is also painted last. */
+[data-window-controls],
+[data-window-controls] button {
   -webkit-app-region: no-drag;
 }
 
@@ -4195,6 +4208,12 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
    WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
    stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
 html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
+}
+
+/* Counter-zoom noVNC's screen host and touch fallback cursor back to 1× under Webapp CSS zoom. */
+html[data-hermes-desktop-host='browser'] [data-remote-screen],
+html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 

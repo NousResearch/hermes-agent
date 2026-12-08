@@ -9,7 +9,12 @@
 import { expect, test } from 'vitest'
 
 import { httpStatusError } from './api-transport'
-import { isCloudAgentAccessLost, isCloudLoginRequired, isCloudRateLimited } from './cloud-auth-errors'
+import {
+  isCloudAgentAccessLost,
+  isCloudLoginRequired,
+  isCloudRateLimited,
+  isCloudSignInRequired
+} from './cloud-auth-errors'
 import {
   type CloudRowIds,
   type CloudTokenRoute,
@@ -49,6 +54,8 @@ function harness(
     passCache?: boolean
     tokenError?: () => Error | null
     listingError?: () => Error | null
+    /** The local gateway can be started for a Cloud row's own dial (a remote-primary desktop). */
+    startable?: boolean
     listingMeta?: { state?: string; error?: string | null }
   } = {}
 ) {
@@ -105,6 +112,7 @@ function harness(
 
   const machines = createGatewayCloudMachines({
     localGateway: () => (gatewayUp ? call : null),
+    ...(options.startable && { startLocalGateway: () => ((gatewayUp = true), call) }),
     rowIdsFor: url => rows.get(normalizeRemoteBaseUrl(url)) ?? null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
     nowMs: () => clock.ms,
@@ -415,4 +423,28 @@ test('a refused login parks only its own binding, not a reassigned machine', asy
   h.rows.set(normalizeRemoteBaseUrl(URL_A), { ...ROW_A, connectionId: 'night-owl-moved' })
   await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
   expect(h.tokenCalls()).toHaveLength(2)
+})
+
+// A Cloud machine set as the PRIMARY at app start: the local gateway is not running yet (nothing in
+// the pool), and the machine link alone makes the row Cloud. Its pass still goes the local
+// gateway's route (started for this dial), so a refused login is the one typed refusal, never the
+// desktop sign-in fallback that surfaced as "uses OAuth, but you are not signed in".
+test('a Cloud primary with no running local gateway mints through the gateway it starts', async () => {
+  const h = harness({
+    gateway: false,
+    startable: true,
+    tokenError: () => httpStatusError(403, JSON.stringify({ detail: { code: 'insufficient_scope', message: 'no' } }))
+  })
+
+  const error = await h.coordinator.ensure(URL_A).catch((e: unknown) => e)
+
+  expect(isCloudSignInRequired(error)).toBe(true)
+  expect(h.tokenCalls()).toHaveLength(1)
+  expect(h.portalExchanges).toEqual([])
+  // A listing alone (the roster) never starts it.
+  const idle = harness({ gateway: false, startable: true })
+  await expect(
+    idle.machines.shouldDeferRoster({ cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' })
+  ).resolves.toBe(true)
+  expect(idle.listings()).toBe(0)
 })

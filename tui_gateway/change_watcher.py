@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -344,37 +345,70 @@ def _watched_homes() -> tuple[Path, ...]:
     return (_watcher_home(), *_served_profile_homes)
 
 
-def _profile_name_for_watched_home(home: Path, launch_home: Path) -> str:
+_RESOLVED_PATHS_MAX = 256
+_resolved_paths_cache: dict[str, Path] = {}
+_watched_homes_cache: tuple[tuple, dict[str, Path]] | None = None
+
+
+def _resolve_path_cached(path: Path) -> Path:
+    """Resolve *path* once per raw path string (bounded cache). Profile homes and SQLite store
+    paths are stable across 0.5 s watcher ticks; uncached ``Path.resolve()`` accounted for ~14%
+    of active gateway CPU on multi-profile hosts (#165013)."""
+    key = str(path)
+    cached = _resolved_paths_cache.get(key)
+    if cached is not None:
+        return cached
+    resolved = path.resolve()
+    if len(_resolved_paths_cache) >= _RESOLVED_PATHS_MAX:
+        _resolved_paths_cache.clear()
+    _resolved_paths_cache[key] = resolved
+    return resolved
+
+
+def _profile_name_for_watched_home(home: Path, launch_home: Path, launch_resolved: Path | None = None) -> str:
     """Canonical profile id for one watched home (``'default'`` for the launch home unless
     it is itself a named profile directory under ``profiles/<name>``)."""
     name = profile_name_for_home(home)
     if name:
         return name
     with contextlib.suppress(OSError):
-        if home.resolve() == launch_home.resolve():
+        target = _resolve_path_cached(launch_home) if launch_resolved is None else launch_resolved
+        if _resolve_path_cached(home) == target:
             return "default"
     return home.name or "default"
 
 
 def _watched_profile_homes() -> dict[str, Path]:
-    """``{profile_name: home_path}`` across the launch home and served sibling homes."""
+    """``{profile_name: home_path}`` across the launch home and served sibling homes, cached
+    while the launch home and served-profile set are unchanged."""
+    global _watched_homes_cache
     launch = _watcher_home()
-    launch_resolved = launch.resolve()
-    homes: dict[str, Path] = {_profile_name_for_watched_home(launch, launch): launch}
+    served_snapshot = tuple(sorted(_served_profile_homes, key=str))
+    cache_key = (str(launch), tuple(map(str, served_snapshot)), profile_name_for_home)
+    cached = _watched_homes_cache
+    if cached is not None and cached[0] == cache_key:
+        return dict(cached[1])
+    launch_resolved = _resolve_path_cached(launch)
+    homes: dict[str, Path] = {_profile_name_for_watched_home(launch, launch, launch_resolved): launch}
     seen_resolved = {launch_resolved}
-    for root in sorted(_served_profile_homes, key=str):
-        resolved = root.resolve()
+    for root in served_snapshot:
+        resolved = _resolve_path_cached(root)
         if resolved in seen_resolved:
             continue
         seen_resolved.add(resolved)
-        name = _profile_name_for_watched_home(root, launch)
+        name = _profile_name_for_watched_home(root, launch, launch_resolved)
         homes.setdefault(name, root)
-    return homes
+    _watched_homes_cache = (cache_key, homes)
+    return dict(homes)
 
 
 def _reset_change_notice_state() -> None:
-    """Reset per-profile change-notice sequence counters (test isolation)."""
+    """Reset per-profile change-notice sequence counters and watcher caches (test isolation)."""
+    global _watched_homes_cache
     _change_notice_log.reset()
+    _change_backoff.clear()
+    _resolved_paths_cache.clear()
+    _watched_homes_cache = None
 
 
 def _sessions_sig():
@@ -571,7 +605,7 @@ def _groups_sig() -> dict:
     services = live_room_services()
     # Each file with how it is read: a served home's own store, the install's shared room store through the
     # active home, and each room service's store through its own handle; a store with no file is skipped.
-    stores = {Path(path).resolve(): reader for path, reader in (
+    stores = {_resolve_path_cached(Path(path)): reader for path, reader in (
         *((location, (location, "profile"))
           for location in (store_location(profile_scope(home=root)) for root in _watched_homes())),
         (default_db_path(), (store_location(profile_scope()), "shared")),
@@ -613,7 +647,7 @@ def _wake_room_drivers() -> None:
     _groups_woken_heads.update(heads)
     for service in live_room_services():
         with contextlib.suppress(Exception):  # health: allow BLE001 -- a stopped service must not stop the watcher
-            if str(Path(service.db_path).resolve()) in moved:
+            if str(_resolve_path_cached(Path(service.db_path))) in moved:
                 service.wakeup()
 
 
@@ -650,6 +684,41 @@ def _skills_sig():
     return published_scopes_signature()
 
 
+def _skills_changed_payload(before, after) -> dict | None:
+    """Emit ``{}`` only when a scope's skill signature moved: an already-observed scope against the
+    previous poll, a newly watched scope against the baseline its command map was published at.
+
+    Opening a session in a new profile or repo publishes a new scope row (and LRU eviction drops
+    an old one) without any skill changing on disk; treating scope-set churn as a change made
+    every conversation switch broadcast ``skills.changed`` to every connected client.
+    """
+    if not isinstance(before, tuple) or not isinstance(after, tuple):
+        return {}
+    try:
+        before_map = {(home, project): sig for home, project, sig in before}
+        after_map = {(home, project): sig for home, project, sig in after}
+    except (TypeError, ValueError):
+        return {}
+    for scope, sig in after_map.items():
+        if scope in before_map:
+            if before_map[scope] != sig:
+                return {}
+        elif scope[0] and _new_scope_moved_since_publish(scope, sig):
+            return {}
+    return None
+
+
+def _new_scope_moved_since_publish(scope, sig) -> bool:
+    """A scope new to the watcher compares against the baseline its command map was published at:
+    a skill installed between a client's catalog fetch and the watcher's first sighting of that
+    scope would otherwise be absorbed into the seed signature and never reach the client."""
+    try:
+        from agent.skill_commands import published_scope_baseline_differs
+        return published_scope_baseline_differs(scope[0], scope[1], sig)
+    except Exception:  # health: allow BLE001 -- a failed baseline lookup degrades to the old seed-silently behavior
+        return False
+
+
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
 # keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
 # moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
@@ -664,7 +733,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     "platforms.changed": (2.0, _platforms_sig, dict),
     "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
-    "skills.changed": (2.0, _skills_sig, dict),
+    "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
@@ -676,45 +745,102 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
 # trailing edge included (a floored change keeps its old signature, re-fires later).
 _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0}
 
+# Duty-cycle guard + idle backoff for live monotonic polls (#163930, #165447). A slow signature
+# probe (e.g. walking many profile skill trees) must rest at least ``elapsed * factor`` (capped at
+# ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
+_PROBE_COST_BACKOFF_FACTOR = 20.0
+_MAX_PROBE_BACKOFF_S = 60.0
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
 _change_broadcast_at: dict[str, float] = {}
+_change_backoff: dict[str, float] = {}
+
+
+def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, changed: bool) -> None:
+    """Compute the next live-poll delay after a probe finishes: cost-aware duty-cycle cap plus
+    gentle exponential idle backoff for directory-walking watches."""
+    idle_cap = _IDLE_BACKOFF_MAX_S.get(event)
+    if idle_cap is None:
+        _change_backoff[event] = base_interval
+        return
+    cost_floor = min(max(0.0, elapsed) * _PROBE_COST_BACKOFF_FACTOR, _MAX_PROBE_BACKOFF_S)
+    if not changed:
+        prev = _change_backoff.get(event, base_interval)
+        idle_next = min(max(base_interval, prev) * 2.0, idle_cap)
+    else:
+        idle_next = base_interval
+    _change_backoff[event] = max(base_interval, cost_floor, idle_next)
+
+
+def _due_watch_interval(event: str, interval: float) -> float:
+    if event not in _change_checked_at:
+        return interval
+    return max(interval, _change_backoff.get(event, interval))
+
+
+def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_fn, *, clock) -> None:
+    """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
+    *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
+    started = clock()
+    try:
+        sig = sig_fn()
+    except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches
+        finished = clock()
+        _change_checked_at[event] = finished
+        _update_probe_backoff(event, interval, finished - started, changed=False)
+        return
+    finished = clock()
+    elapsed = max(0.0, finished - started)
+    _change_checked_at[event] = finished
+
+    def _finish(changed: bool) -> None:
+        _update_probe_backoff(event, interval, elapsed, changed=changed)
+
+    if event not in _change_sigs:
+        if event == "sessions.changed" and isinstance(sig, dict):
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
+                _seed_sessions_fingerprints(sig)
+        _change_sigs[event] = sig
+        _finish(changed=True)
+        return
+    if sig == _change_sigs[event]:
+        _finish(changed=False)
+        return
+    floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+    if floor and finished - _change_broadcast_at.get(event, -floor) < floor:
+        _finish(changed=True)
+        return  # floored: old signature stays so it re-fires when the window opens
+    before = _change_sigs[event]
+    try:
+        payload = diff_fn(before, sig) if diff_fn is not None else payload_fn()
+    except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
+        _finish(changed=True)
+        return
+    _change_sigs[event] = sig
+    if payload is None:
+        _finish(changed=False)
+        return
+    _finish(changed=True)
+    _change_broadcast_at[event] = finished
+    with contextlib.suppress(Exception):
+        _broadcast_global_event(event, payload)
 
 
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
-    First sighting seeds silently so a gateway boot never fires a refresh storm."""
-    now = time.monotonic() if now is None else now
-    for event, (interval, sig_fn, payload_fn, *diff_fn) in _CHANGE_WATCHES.items():
-        if now - _change_checked_at.get(event, -interval) < interval:
+    First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
+    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    clock = time.monotonic if now is None else (lambda: now)
+    for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+        check_now = clock()
+        due_interval = _due_watch_interval(event, interval)
+        if check_now - _change_checked_at.get(event, -due_interval) < due_interval:
             continue
-        _change_checked_at[event] = now
-        try:
-            sig = sig_fn()
-        except Exception:
-            continue
-        if event not in _change_sigs:
-            if event == "sessions.changed" and isinstance(sig, dict):
-                with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
-                    _seed_sessions_fingerprints(sig)
-            _change_sigs[event] = sig
-            continue
-        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
-        if sig == _change_sigs[event]:
-            continue
-        if floor and now - _change_broadcast_at.get(event, -floor) < floor:
-            continue  # floored: old signature stays so it re-fires when the window opens
-        before = _change_sigs[event]
-        try:
-            payload = diff_fn[0](before, sig) if diff_fn else payload_fn()
-        except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
-            continue
-        _change_sigs[event] = sig
-        if payload is None:
-            continue
-        _change_broadcast_at[event] = now
-        with contextlib.suppress(Exception):
-            _broadcast_global_event(event, payload)
+        _process_watch_event(
+            event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
+        )
 
 
 _skin_watcher_started = False

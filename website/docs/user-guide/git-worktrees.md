@@ -202,7 +202,7 @@ later. A clean tree whose commits are pushed is removed without asking.
 
 Every repository Hermes creates a worktree in (`hermes -w`, `/worktree new`,
 subagent worktree isolation, the desktop app's git pane) is recorded in
-`<HERMES_HOME>/worktree_repos.json` for the active profile. At `hermes -w`
+`<HERMES_HOME>/worktree_repos.json` for the active agent. At `hermes -w`
 startup and every 6 hours from the cron ticker, Hermes sweeps each of those
 repositories' `.worktrees/`:
 

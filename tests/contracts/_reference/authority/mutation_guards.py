@@ -85,8 +85,9 @@ def _same_history_owner(meta: Mapping[Any, Any], sessions: Mapping[str, Any], an
     if not bindings_agree(binding, binding_text(meta.get(HISTORY_PREFIX + anchor_id)), rule):
         return False
     routeless_peer = row["source"] == anchor["source"] and not _routed(anchor)
+    row_owner = _owner_user(row, rule)
     return binding is not None or ((history_row(row, rule) or routeless_peer)
-                                   and (_owner_user(row) in (None, "") or owners_agree(_owner_user(row), anchor["user_id"], rule)))
+                                   and (row_owner in (None, "") or owners_agree(row_owner, anchor["user_id"], rule)))
 
 
 def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str, rule: Any = None) -> list[str]:

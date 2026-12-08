@@ -283,6 +283,7 @@ from hermes_cli.subcommands.dump import build_dump_parser
 from hermes_cli.subcommands.debug import build_debug_parser
 from hermes_cli.subcommands.backup import build_backup_parser
 from hermes_cli.subcommands.import_cmd import build_import_cmd_parser
+from hermes_cli.subcommands.cloud import build_cloud_parser
 from hermes_cli.subcommands.config import build_config_parser
 from hermes_cli.subcommands.skin import build_skin_parser
 from hermes_cli.subcommands.console import build_console_parser
@@ -1964,14 +1965,7 @@ def cmd_config(args):
         sys.exit(1)
 
 
-def cmd_backup(args):
-    """Back up Hermes home directory to a zip file."""
-    from hermes_cli import backup
-
-    if getattr(args, "quick", False):
-        backup.run_quick_backup(args)
-    elif not backup.run_backup(args):
-        raise SystemExit(1)  # archive written but incomplete: never shell-success for a timer
+cmd_backup = _forward_command("cmd_backup", "hermes_cli.backup", "cmd_backup", doc="Back up Hermes home directory to a zip file.")
 
 
 def _print_version_info(*, check_updates: bool = True) -> None:
@@ -2511,7 +2505,7 @@ def cmd_console(args):
 # entry would let a plugin command silently fail to parse.
 _BUILTIN_SUBCOMMANDS = frozenset(
     {
-        "acp", "approvals", "auth", "backup", "bundles", "checkpoints", "codex-runtime", "completion",
+        "acp", "approvals", "auth", "backup", "bundles", "checkpoints", "cloud", "codex-runtime", "completion",
         "clipboard", "computer-use", "connectors",
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "doctor",
         "dump", "egress", "fallback", "gateway", "hooks", "import", "insights",
@@ -3110,6 +3104,7 @@ def _build_cli_parser():
     build_backup_parser(subparsers, cmd_backup=cmd_backup)
     build_checkpoints_parser(subparsers)
     build_import_cmd_parser(subparsers, cmd_import=cmd_import)
+    build_cloud_parser(subparsers)
     build_config_parser(subparsers, cmd_config=cmd_config)
     build_skin_parser(subparsers, cmd_skin=cmd_skin)
     build_console_parser(subparsers, cmd_console=cmd_console)

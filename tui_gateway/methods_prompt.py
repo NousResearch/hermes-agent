@@ -7,6 +7,8 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from typing import Any
 import contextlib
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -923,6 +925,7 @@ def _(rid, params: dict) -> dict:
             return refusal
         if (t := current_transport()) is not None:
             _rebind_live_transport(sid, session, t)
+            user_device_sidecar.note(sid, t)  # the submitting socket's computer is the chat's device
     # Claim the turn against a possibly-running session (busy/queued reply, else fall
     # through once ``running`` is observed False).  The provider interrupt happens after
     # history_lock is released (a non-interruptible tool may hold it); if the old turn
@@ -1349,9 +1352,14 @@ def _(rid, params: dict) -> dict:
 
 @method("approval.pending")
 def _(rid, params: dict) -> dict:
-    session, err = _sess(params, rid)
+    session, err = _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if err:
         return err
+    # No built agent yet means nothing can be awaiting approval; never park the WS serial lane
+    # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
+    if (session.get("agent") is None and session.get("agent_ready") is not None
+            and not session.get("_compute_host_active")):
+        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 

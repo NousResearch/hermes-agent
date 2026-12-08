@@ -126,6 +126,7 @@ export const arSettings = {
       apiKeys: 'الأدوات والمفاتيح',
       keysTools: 'الأدوات',
       keysSettings: 'الإعدادات',
+      keysCustom: 'مخصص',
       mcp: 'MCP',
       archivedChats: 'المحادثات المؤرشفة',
       sessions: 'الجلسات',
@@ -183,6 +184,15 @@ export const arSettings = {
       optional: '(اختياري)',
       createdOn: date => `أُضيفت ${date}`,
       deleteAction: 'إزالة العنصر المحفوظ',
+      editAction: 'تعديل العنصر المحفوظ',
+      editTitle: 'تعديل العنصر المحفوظ',
+      editDescription: 'لا تُعرض الأسرار المحفوظة مرة أخرى أبداً. اترك حقل السر فارغاً للإبقاء على قيمته المحفوظة.',
+      editConfirm: 'حفظ التغييرات',
+      saving: 'جارٍ الحفظ…',
+      updated: 'تم تحديث العنصر المحفوظ',
+      keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editUnsupported:
+        'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
       otpPlaceholder: 'سر Base32 أو رابط otpauth://',
       otpHint: '«مفتاح الإعداد» الذي يعرضه الموقع عند تفعيل المصادقة الثنائية. بحفظه يولّد Hermes الرموز بنفسه.',
@@ -824,12 +834,34 @@ export const arSettings = {
         multiAccount: providers =>
           `قد يسمح تسجيل الدخول عبر ${providers} بأكثر من حساب. كل من يسجّل الدخول يتصرّف باسمك، بالمحادثات والذاكرة والوكيل والطرفية نفسها. امنح كل شخص ملفًا شخصيًا خاصًا به أو نسخة Hermes خاصة به.`,
         multiAccountDocs: 'مالك واحد لكل Hermes'
+      },
+      userDevice: {
+        section: 'حاسوبك',
+        title: 'التنفيذ على هذا الحاسوب',
+        description:
+          'اسمح للوكلاء على أجهزتك الأخرى وفي Hermes Cloud بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. تظل موافقات الأوامر في Hermes سارية.',
+        modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
+        computerUseOn: 'التحكم في الحاسوب متاح.',
+        computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
+        failed: 'تعذر تغيير هذا الإعداد'
       }
     },
     keys: {
       loading: 'جار تحميل مفاتيح API وبيانات الاعتماد...',
       failedLoad: 'فشل تحميل مفاتيح API',
-      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.'
+      empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.',
+      customTitle: 'مفاتيح مخصصة',
+      customHint:
+        'متغيرات بيئة في ملف .env لا يعرّفها Hermes بنفسه. استخدمها للمهارات أو السكربتات أو خوادم MCP أو أدواتك الخاصة.',
+      addCustomKey: 'إضافة مفتاح مخصص',
+      customKeyName: 'اسم المتغير',
+      customKeyNamePlaceholder: 'مثال: MY_SERVICE_API_KEY',
+      customKeyExists: 'يوجد متغير بهذا الاسم بالفعل.',
+      invalidKeyName: 'استخدم الأحرف والأرقام والشرطات السفلية فقط (يجب أن يبدأ الاسم بحرف أو شرطة سفلية).',
+      add: 'إضافة'
     },
     search: {
       placeholder: 'ابحث في جميع الإعدادات...',
@@ -1171,6 +1203,12 @@ export const arSettings = {
     advanced: {
       label: 'متقدم',
       description: 'للمطورين. الطرفية والملفات والفروقات وشريط الحالة والتخطيطات، كما أعددتها.'
+    },
+    actions: {
+      switchToAdvanced: 'التبديل إلى الوضع المتقدم',
+      switchToSimple: 'التبديل إلى الوضع البسيط',
+      currentlySimple: 'الوضع الحالي: بسيط',
+      currentlyAdvanced: 'الوضع الحالي: متقدم'
     }
   }
 } satisfies Pick<

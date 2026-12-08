@@ -171,6 +171,7 @@ describe('portalBranchCopyFor', () => {
 
       expect(copy.moreBranches(1).length).toBeGreaterThan(0)
       expect(copy.moreBranches(3).length).toBeGreaterThan(0)
+      expect(copy.branchOf('Parent')).toContain('Parent')
       expect(`${copy.branchedFrom.before}Parent${copy.branchedFrom.after}`).toContain('Parent')
       expect(copy.openParentChat('Parent')).toContain('Parent')
       expect(copy.untitledChat.length).toBeGreaterThan(0)
@@ -178,5 +179,8 @@ describe('portalBranchCopyFor', () => {
 
     expect(portalBranchCopyFor('en').moreBranches(1)).toBe('1 more branch')
     expect(portalBranchCopyFor('en').moreBranches(3)).toBe('3 more branches')
+    expect(portalBranchCopyFor('en').branchOf('Plan a long weekend in Lisbon')).toBe(
+      'branch of Plan a long weekend in Lisbon'
+    )
   })
 })

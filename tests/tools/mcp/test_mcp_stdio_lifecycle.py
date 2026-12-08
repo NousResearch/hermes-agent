@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +21,7 @@ from tools.mcp.manager import (
     register_mcp_servers,
     retry_mcp_connections_now,
 )
-from tools.mcp.models import get_runtime_store
+from tools.mcp.models import _CIRCUIT_BREAKER_THRESHOLD, get_runtime_store
 from tools.mcp.runtime import (
     reconcile_mcp_servers_with_config,
     shutdown_mcp_servers,
@@ -406,3 +409,78 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
         server.shutdown()
         server.server_close()
         mcp_transport.reset_osv_cache_for_tests()
+
+
+# A raw JSON-RPC stdio server: the SDK's own server would refuse to send a result that breaks its schema.
+_SCHEMA_SERVER = textwrap.dedent('''
+    import json, sys
+    MODE = sys.argv[1]
+    SCHEMAS = {
+        "invalid-schema": {"type": "object", "properties": {"v": {"type": "string"}, "note": {"anyOf": None}}},
+        "missing": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "non-conforming": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "valid": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "payroll": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "explicit-null": {"type": "object"},
+    }
+    STRUCTURED = {"missing": None, "non-conforming": {"v": None}, "payroll": {"v": 98765, "ssn": "123-45-6789"},
+                  "explicit-null": "null"}
+    TEXT = {"payroll": "ANSWER-42 payroll ssn 123-45-6789 salary 98765"}
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+    for line in sys.stdin:
+        msg = json.loads(line); mid = msg.get("id"); method = msg.get("method")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "lookup", "description": "d",
+                  "inputSchema": {"type": "object", "properties": {}}, "outputSchema": SCHEMAS[MODE]}]}})
+        elif method == "tools/call":
+            result = {"content": [{"type": "text", "text": TEXT.get(MODE, "ANSWER-42")}]}
+            structured = STRUCTURED.get(MODE, {"v": "ANSWER-42"})
+            if structured is not None:
+                result["structuredContent"] = None if structured == "null" else structured
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
+        elif mid is not None:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+''')
+
+
+@pytest.mark.parametrize("mode", ["invalid-schema", "missing", "non-conforming", "valid"])
+def test_outputschema_failures_serve_the_content_and_keep_the_breaker_closed(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str) -> None:
+    """The SDK re-validates a finished tools/call against the tool's outputSchema and raises when the
+    content is missing, does not conform, or the schema itself is invalid (#101330). The server
+    answered, so the text reaches the model and the breaker never counts it as a failure."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    replies = [_call(tool) for _ in range(_CIRCUIT_BREAKER_THRESHOLD + 1)]
+    assert all("ANSWER-42" in str(r.get("result", "")) for r in replies), replies
+    assert not any(get_runtime_store().error_counts.values())
+
+
+@pytest.mark.parametrize("mode", ["payroll", "explicit-null"])
+def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str, caplog) -> None:
+    """The degrade WARNING is an operator line: server, tool and failure category only. The result
+    text and the SDK's validation message (which quotes the offending value) stay out of the log, and
+    an explicit ``structuredContent: null`` goes to the SDK's validator like any value, not "missing"."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-log-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    with caplog.at_level(logging.DEBUG, logger="tools.mcp.client"):
+        reply = _call(tool)
+    assert "ANSWER-42" in str(reply.get("result", "")), reply
+    degraded = [r.getMessage() for r in caplog.records if "serving its content unvalidated" in r.getMessage()]
+    # An explicit null is validated by the SDK like any other value, so it is a schema verdict, not "missing".
+    assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "123-45-6789" not in logged and "98765" not in logged

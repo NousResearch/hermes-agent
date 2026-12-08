@@ -69,6 +69,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   touchSizedControls: 'browser',
   /** A session token may ride a URL (plugin socket, file download link). */
   urlTokenAuth: 'native',
+  /** A remote agent may run commands on this computer (Settings ▸ Your computer); Electron main is its authority. */
+  userDeviceExecution: 'native',
   /** This machine can serve the Webapp (Settings → Web access). */
   webAccessHost: 'native',
   /** User-facing copy names the Webapp. */

@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
+from hermes_cli.web_server_session_relay import _reason_text
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -280,14 +281,16 @@ def close_gateway_sockets(gateway_id: str) -> int:
 async def _close(ws: WebSocket, code: int, reason: str = "") -> None:
     from starlette.websockets import WebSocketDisconnect
     with contextlib.suppress(RuntimeError, OSError, WebSocketDisconnect):
-        await ws.close(code=code, reason=reason[:120])
+        await ws.close(code=code, reason=_reason_text(reason))
 
 
 def _sendable(code: Optional[int]) -> int:
-    """A close code one side may send for the other's: 1005/1006 (none/abnormal) are not."""
-    if code is None or code in {1005, 1006, 1015} or not 1000 <= code <= 4999:
+    """A close code one side may send for the other's (RFC 6455 §7.4.1 / websockets)."""
+    if code is None:
         return 1011
-    return code
+    if 1000 <= code <= 1003 or 1007 <= code <= 1014 or 3000 <= code <= 4999:
+        return code
+    return 1011
 
 
 def _relay_plugin_name(path: str, raw_target: Optional[str] = None) -> str:
@@ -443,64 +446,78 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
         offered = [Subprotocol(value) for value in base_offered]
     extra = {k: v for k, v in row.headers.items() if k.lower() not in {"x-hermes-session-token", "authorization"}}
     try:
+        # Match relay_client(trust_env=False): saved targets (incl. SSH loopback tunnels) dial direct.
         upstream = await connect(url, subprotocols=offered or None, additional_headers=extra or None,
                                  origin=Origin(f"{parts.scheme}://{parts.netloc}"), max_size=_MAX_FRAME,
-                                 open_timeout=15, compression=None)
+                                 open_timeout=15, compression=None, proxy=None)
     except (OSError, TimeoutError, WebSocketException) as exc:  # refused there, or unreachable
         _log.info("Gateway relay socket to %s%s refused: %s", row.base_url, path, type(exc).__name__)
         await ws.close(code=4403)
         return
-    await ws.accept(subprotocol=_PLUGIN_WS_PROTOCOL if plugin_subprotocol else upstream.subprotocol)
-    with _live_lock:
-        _live[id(ws)] = (weakref.ref(ws), asyncio.get_running_loop(), connection_id)
-    # Remove forgets the entry, then closes its live sockets; one removed during the dial missed this one.
-    if reach.entry_url(connection_id) != named:
-        with _live_lock:
-            _live.pop(id(ws), None)
-        with contextlib.suppress(OSError):
-            await upstream.close()
-        await _close(ws, 4404, "Gateway removed")
-        return
     try:
+        await ws.accept(subprotocol=_PLUGIN_WS_PROTOCOL if plugin_subprotocol else upstream.subprotocol)
+        with _live_lock:
+            _live[id(ws)] = (weakref.ref(ws), asyncio.get_running_loop(), connection_id)
+        # Remove forgets the entry, then closes its live sockets; one removed during the dial missed this one.
+        if reach.entry_url(connection_id) != named:
+            await _close(ws, 4404, "Gateway removed")
+            return
         await _pump(ws, upstream)
     finally:
         with _live_lock:
             _live.pop(id(ws), None)
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- shutdown/cancel must never leak upstream
+            await asyncio.shield(upstream.close())
 
 
 async def _pump(ws: WebSocket, upstream) -> None:
     from websockets.exceptions import ConnectionClosed
 
-    async def browser_to_gateway() -> None:
+    async def browser_to_gateway() -> tuple[str, int, str]:
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":
-                code = message.get("code") or 1000
-                await upstream.close(code=1000 if code in {1005, 1006} else _sendable(code))
-                return
-            if message.get("bytes") is not None:
-                await upstream.send(message["bytes"])
-            elif message.get("text") is not None:
-                await upstream.send(message["text"])
+                return "browser", int(message.get("code") or 1000), str(message.get("reason") or "")
+            data = message.get("bytes")
+            if data is None:
+                data = message.get("text")
+            if data is None:
+                continue
+            try:
+                await upstream.send(data)
+            except ConnectionClosed:
+                return "gateway", upstream.close_code or 1006, upstream.close_reason or ""
 
-    async def gateway_to_browser() -> None:
-        try:
+    async def gateway_to_browser() -> tuple[str, int, str]:
+        with contextlib.suppress(ConnectionClosed):
             async for message in upstream:
                 if isinstance(message, bytes):
                     await ws.send_bytes(message)
                 else:
                     await ws.send_text(message)
-        except ConnectionClosed:
-            pass
-        await _close(ws, _sendable(upstream.close_code), upstream.close_reason or "")
+        return "gateway", upstream.close_code or 1006, upstream.close_reason or ""
 
-    tasks = [asyncio.create_task(browser_to_gateway()), asyncio.create_task(gateway_to_browser())]
+    to_gateway = asyncio.create_task(browser_to_gateway())
+    to_browser = asyncio.create_task(gateway_to_browser())
+    tasks = (to_gateway, to_browser)
+    side, code, reason = "relay", 1011, ""
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        winner = to_browser if to_browser in done else to_gateway
+        side, code, reason = winner.result()
+    except Exception:  # health: allow BLE001 -- broken browser leg closes both ends
+        side, code, reason = "relay", 1011, ""
     finally:
         for task in tasks:
             if not task.done():
                 task.cancel()
-        with contextlib.suppress(OSError):
-            await upstream.close()
         await asyncio.gather(*tasks, return_exceptions=True)
+    if side == "browser":
+        close_code = 1000 if code in {1005, 1006} else _sendable(code)
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- upstream may already be closing
+            await upstream.close(code=close_code, reason=_reason_text(reason))
+        return
+    if side == "gateway":
+        await _close(ws, _sendable(code), reason)
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- best-effort upstream teardown
+        await upstream.close()

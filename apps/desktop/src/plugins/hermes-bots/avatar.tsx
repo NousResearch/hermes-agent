@@ -9,6 +9,7 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { profileColor } from '@hermes/plugin-sdk'
 
+import { isBackfilledFacePng } from './avatar-image'
 import type { AvatarAppearance, AvatarShape, BotMeta, FaceMood } from './types'
 
 // Deterministic blob avatars (name → face). Feature-detected: older SDKs
@@ -17,9 +18,10 @@ export const blobatarSvg = typeof sdk === 'undefined' ? undefined : sdk.blobatar
 // Budgeted render loop (fps cap + observability pause + dormancy + teardown).
 // Feature-detected: older desktops fall back to the hand-rolled clock below.
 const createBudgetedLoop = typeof sdk === 'undefined' ? undefined : sdk.createBudgetedLoop
-// The redesign's agent tile. Feature-detected: older desktops keep the faces everywhere.
+// The redesign's circular artwork orb. Feature-detected so older SDKs keep faces everywhere.
 const AgentMark = typeof sdk !== 'undefined' && 'AgentMark' in sdk ? sdk.AgentMark : undefined
-
+const AgentOrb = typeof sdk !== 'undefined' && 'AgentOrb' in sdk ? sdk.AgentOrb : undefined
+const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
 // ── avatars (shape + color + eyes) ──────────────────────────────────────────
 
 // The original flat shapes. Sigils ('sigil-N') and platonic
@@ -1021,6 +1023,16 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
     )
   }
 
+  const orb = parseOrbShape?.(shape)
+
+  if (orb && AgentOrb) {
+    return (
+      <span data-bot-face={name} style={{ display: 'inline-flex' }}>
+        <AgentOrb color={color} image={null} index={orb.index} inverted={orb.inverted} profile={name} size={size} />
+      </span>
+    )
+  }
+
   // Blobatar shapes: the library draws the whole face (body + eyes + its own
   // name-derived palette). Inline SVG via innerHTML so the roster PNG
   // backfill's `svg[data-bot-face=…]` query still finds it; the math clock
@@ -1176,7 +1188,17 @@ export function BotBadge(props: BotFaceProps) {
 
   // The tile carries the bot's marker as the faces do, so a row is still found by its bot. Only the
   // tile gets it: the face already has its own, and a second one in classic matched every row twice.
+  const photo = props.image && !isBackfilledFacePng(props.image) ? props.image : null
+
   return (
-    <AgentMark fallback={face} profile={name} size={props.size ?? 36} tileAttributes={{ 'data-bot-face': name }} />
+    <AgentMark
+      color={props.color}
+      fallback={face}
+      image={photo}
+      profile={name}
+      shape={props.shape}
+      size={props.size ?? 36}
+      tileAttributes={{ 'data-bot-face': name }}
+    />
   )
 }

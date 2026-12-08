@@ -10,6 +10,7 @@ lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -18,6 +19,8 @@ from agent.prompt_cache_scope import conversation_id
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
 from tools.registry import registry
+
+logger = logging.getLogger(__name__)
 
 
 def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, str]:
@@ -30,6 +33,31 @@ def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) ->
         "api_request_id": getattr(agent, "_current_api_request_id", "") or "",
         "conversation_id": conversation_id(agent),
     }
+
+
+def emit_on_tool_start(
+    agent,
+    *,
+    function_name: str,
+    function_args: dict,
+    effective_task_id: str,
+    tool_call_id: Optional[str],
+    middleware_trace: Optional[list] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start",
+            tool_name=function_name,
+            args=function_args if isinstance(function_args, dict) else {},
+            **tool_hook_ids(agent, effective_task_id, tool_call_id),
+            middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as exc:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", exc)
 
 
 def emit_terminal_post_tool_call(
@@ -294,7 +322,7 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Replay shim for conversations whose cached prompt still names setup_mcp.
     # Not in _LEGACY_TOOL_ALIASES: inline tools bypass handle_function_call.
     return _manage_connections(agent, {
-        "action": args.get("action", "install"),
+        "action": args.get("action", "enable"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
 

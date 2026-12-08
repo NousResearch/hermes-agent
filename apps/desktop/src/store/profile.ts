@@ -19,6 +19,7 @@ import {
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
+import { beginProfilePick } from '@/store/default-profile'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -32,6 +33,7 @@ import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
+import { refreshServedAgent } from '@/store/served-agent-refresh'
 import {
   $connection,
   $selectedStoredSessionId,
@@ -53,11 +55,23 @@ export function normalizeProfileKey(name: string | null | undefined): string {
   return value || 'default'
 }
 
+/** What the canonical `default` profile is called in the UI. The id itself
+ *  stays `default` everywhere (RPC, storage, keys). */
+export const DEFAULT_AGENT_DISPLAY_NAME = 'Hermes'
+
+/** Presentation-only name for an agent/profile: the default profile reads as
+ *  `Hermes`, every other name is returned untouched (including whitespace —
+ *  callers that care trim first). Never use the result as an identity. */
+export function defaultAgentDisplayName(name: string): string {
+  return name.trim().toLowerCase() === 'default' ? DEFAULT_AGENT_DISPLAY_NAME : name
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name. Never used for
-// comparison or routing — canonical `name` remains the identity everywhere.
+// renamed default profile), else the canonical name — with the untouched
+// default profile reading as "Hermes". Never used for comparison or routing —
+// canonical `name` remains the identity everywhere.
 export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>): string {
-  return (profile.display_name ?? '').trim() || profile.name
+  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name)
 }
 
 // The profile the running local backend is actually scoped to (mirrors
@@ -483,6 +497,31 @@ export function requestFreshSession(options: { preserveRoute?: boolean } = {}): 
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
 }
 
+// The last request the chat controller served: it reset to the fresh draft,
+// which also drops ordinary notices.
+const $freshSessionServed = atom(0)
+
+export function markFreshSessionServed(request: number): void {
+  $freshSessionServed.set(Math.max($freshSessionServed.get(), request))
+}
+
+/** Resolves once the chat controller has served fresh-draft `request` (the
+ *  latest by default), so a notice shown after it is not wiped by the reset. */
+export function freshSessionServed(request = $freshSessionRequest.get()): Promise<void> {
+  if ($freshSessionServed.get() >= request) {
+    return Promise.resolve()
+  }
+
+  return new Promise(resolve => {
+    const stop = $freshSessionServed.listen(served => {
+      if (served >= request) {
+        stop()
+        resolve()
+      }
+    })
+  })
+}
+
 // Opening a stored conversation also leaves the failed draft's retry behind.
 // Selection can be an automatic launch resume, not a new draft intent.
 $selectedStoredSessionId.listen(storedId => {
@@ -748,7 +787,7 @@ export async function ensureGatewayProfile(
     // created a moment ago: bring it up to date before either lookup below, so
     // the descriptor and the shared-primary route both see the new profile on
     // the tab's socket. No-op elsewhere, and for a profile the set already has.
-    await window.hermesDesktop?.refreshServedProfile?.(target).catch(() => undefined)
+    await refreshServedAgent(null, target)
 
     // ensureGatewayForProfile opens (or reuses) the target's socket and points
     // the active gateway at it — without closing the profile you came from.
@@ -949,6 +988,13 @@ export async function ensureGatewayAgent(
       return
     }
 
+    // Picked as an agent: an agent created a moment ago is not refused on the set from before.
+    await refreshServedAgent(connection, target)
+
+    if (signal?.aborted) {
+      return
+    }
+
     if (beforeActivate && !beforeActivate()) {
       return
     }
@@ -1052,6 +1098,9 @@ export function selectProfile(name: string): void {
   // fresh; re-tapping the profile you're already in leaves your session be.
   const switching = $showAllProfiles.get() || target !== normalizeProfileKey($activeGatewayProfile.get())
   $showAllProfiles.set(false)
+  // Until this switch lands the window has not moved, so New session keeps the
+  // default meanwhile (and after a failure) instead of the profile it may never reach.
+  const commitPick = beginProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1079,6 +1128,9 @@ export function selectProfile(name: string): void {
   const shouldRememberStartupProfile = remembersProfilePick(target)
 
   runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
+    // The switch landed: the window now works in `target`.
+    commitPick()
+
     if (await shouldRememberStartupProfile) {
       await window.hermesDesktop?.profile?.remember(target)
     }
@@ -1183,11 +1235,13 @@ export function pinNewChatProfile(name: string): string {
 // is in. Points new chats at the profile and opens its backend so the next
 // message lands in the right place.
 export function newSessionInProfile(name: string): void {
+  // The pick counts once the profile opened (a Retry that lands included).
+  const commitPick = beginProfilePick()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`)
+  runRailSwitch(target, `Failed to open profile "${target}"`, async () => commitPick())
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1214,13 +1268,17 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
 export function newSessionInAgent(route: AgentProfileRoute): void {
+  // The pick counts once the agent's backend opened.
+  const commitPick = beginProfilePick()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile).catch((error: unknown) => {
-    notifyError(error, `Failed to open profile "${captured.profile}"`)
-  })
+  void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
+    .then(commitPick)
+    .catch((error: unknown) => {
+      notifyError(error, `Failed to open profile "${captured.profile}"`)
+    })
 }
 
 export function setShowAllProfiles(value: boolean): void {

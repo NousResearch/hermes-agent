@@ -227,7 +227,9 @@ _BYTE_SIZE_SUBJECT = re.compile(
     # The overflow verb must follow "... size" directly, so a parameter named there ("request size
     # parameter page_size exceeds the maximum of 100") is not the body.
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
-    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large)"
+    r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
+    # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
+    r"|\b(?:decoded|request) body exceeds \d+ bytes)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
 # A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:
@@ -310,6 +312,8 @@ _MEMORY_CEILING_PATTERNS = (
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
 )
 
+# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under generic/INVALID_REQUEST_BODY wording.
+_CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
 # Structured codes identifying the same rejection at the source, before an
 # OpenAI-compatible proxy flattens the body and drops the wording.
 _MEMORY_CEILING_ERROR_CODES = frozenset({
@@ -697,6 +701,7 @@ _REASONING_REQUIRED_MARKERS = (
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
 def is_workspace_reasoning_rejection(error_msg: str) -> bool:
@@ -759,7 +764,13 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     if token is None:
         return False
     near = msg[max(0, token.start() - 32):token.end() + 32]
-    return "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS)
+    if "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS):
+        return True
+    return any(
+        m in msg[max(0, match.start() - 64):match.end() + 96]
+        for match in _REASONING_FIELD_TOKEN.finditer(msg)
+        for m in _REASONING_CONFLICT_MARKERS
+    )
 
 
 def _billing_hints(error_msg: str) -> Verdict:
@@ -834,7 +845,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
                     _v(_R.rate_limit, should_rotate_credential=True)),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
-    **dict.fromkeys(("context_length_exceeded", "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
+    **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
 }
@@ -1392,7 +1403,7 @@ def _status_403(c: _Ctx) -> Verdict:
         m in c.msg for m in _403_SERVER_ERROR_WRAPPER_MARKERS
     ):
         return _V_OVERLOADED
-    return _V_AUTH_FALLBACK
+    return _V_POLICY_BLOCKED if c.provider_slug in {"nous", "nous-portal", "nousresearch"} else _V_AUTH_FALLBACK  # Nous: bad key = 401
 
 
 def _status_404(c: _Ctx) -> Verdict:
@@ -1591,8 +1602,9 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
-    # Malformed message array before overflow: input can be tiny and compression
-    # cannot fix it. litellm/Bedrock proxies use errorCode=INVALID_REQUEST_BODY.
+    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
+        return _V_CONTEXT_OVERFLOW
+    # Malformed message array (litellm/Bedrock errorCode=INVALID_REQUEST_BODY): tiny input, compression can't fix it.
     if any(p in msg for p in _INVALID_MESSAGE_BODY_PATTERNS) or code == "invalid_request_body":
         logger.warning(
             "Malformed message array 400 (invalid request body) classified as format_error, NOT context "
@@ -1601,8 +1613,7 @@ def _classify_400(c: _Ctx) -> Verdict:
             "error=%.200s", c.num_messages, c.approx_tokens, msg,
         )
         return _V_FORMAT_ERROR
-    # Memory ceiling by code: _by_status runs before _by_error_code, so a
-    # 400 whose wording a proxy stripped would fall through to format_error.
+    # Memory ceiling by code: _by_status runs first, so a 400 whose wording a proxy stripped skips _by_error_code.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
     if _account_gates_model(msg):
@@ -1697,6 +1708,19 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 _RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
+
+
+def names_quota_exhaustion(text: str) -> bool:
+    """Whether provider error text says an allowance (usage, credits, quota, spend) is spent, as
+    opposed to a momentary throttle: the credential pool sizes a reset-less 429's bench from this
+    (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
+    explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
+    msg = (text or "").lower()
+    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+        return False
+    if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
+        return True
+    return any(p in msg for p in _USAGE_LIMIT_PATTERNS) and not any(p in msg for p in _RATE_LIMIT_PATTERNS)
 
 
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:

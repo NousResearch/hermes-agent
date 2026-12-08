@@ -128,16 +128,22 @@ def _managed_oauth_env_host(provider: str) -> str:
 
 
 def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
-    """Only official Codex/xAI routes borrow the profile's current OAuth credential.
+    """Only official Codex/xAI/Anthropic routes borrow the profile's current OAuth credential.
 
     A direct alias can retain the provider label but owns its endpoint/key. Never refresh a
     custom host's credential from the official provider's store (or the reverse).
     """
+    from agent.anthropic_credentials import is_native_anthropic_host
     from hermes_cli.auth import PROVIDER_REGISTRY
 
     if not override or override.get("owns_credentials"):
         return False
     provider = str(override.get("provider") or "")
+    if provider == "anthropic":
+        # A refresh revokes the previous OAuth access token. Not gated on the recorded key's shape:
+        # a turn that ran on the pool's Console-key backup must still return to the subscription.
+        base_url = override.get("base_url") or ""
+        return bool(base_url) and is_native_anthropic_host(base_url)
     if provider not in ("openai-codex", "xai-oauth"):
         return False
     # The managed host is the registry default OR its documented override (HERMES_CODEX_BASE_URL /
@@ -206,6 +212,14 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs) -> tuple[str
 
 
 class GatewayTurnPrepareMixin:
+    def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
+        """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
+        def _run_still_current() -> bool:
+            if run_generation is None or not session_key:
+                return True
+            return self._is_session_run_current(session_key, run_generation)
+        return _run_still_current
+
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
         user_config: Optional[dict] = None, fallback: bool = True, record_notice: bool = True,
@@ -245,7 +259,7 @@ class GatewayTurnPrepareMixin:
             override_runtime = _session_override_snapshot(override)
             if override_runtime.get("api_key") and not managed_oauth:
                 if override_runtime.get("credential_pool") is None:
-                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+                    override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
                 logger.debug(
                     "Session model override (fast): session=%s config_model=%s -> override_model=%s provider=%s",
                     skey or "", model, override_model, override_runtime.get("provider"),
@@ -271,7 +285,7 @@ class GatewayTurnPrepareMixin:
                     logger.warning("Session /model override %s: auth store did not resolve (%s); keeping the "
                                    "session's last-known credential", override["provider"], exc)
                     if override_runtime.get("credential_pool") is None:
-                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+                        override_runtime["credential_pool"] = _credential_pool_for_provider(override.get("provider"), override_model)
                     return _recover_or_remember_model(self, skey, override_model), override_runtime
                 # Layering the override on the default runtime sent its model to the default provider's
                 # endpoint (openai-codex on the Nous URL). Run this turn on the whole default route and say
@@ -755,7 +769,7 @@ class GatewayTurnPrepareMixin:
         model instruction, not authored text) — regardless of the toggle; only the in-context
         RENDER is gated behind gateway.message_timestamps.enabled (default OFF)."""
         from gateway.run import _load_gateway_config, _message_timestamps_enabled
-        from gateway.run_inbound import strip_discord_triggering_note
+        from gateway.run_inbound_media import durable_user_text
         persist_user_message = None
         persist_user_timestamp = None
         try:
@@ -768,7 +782,7 @@ class GatewayTurnPrepareMixin:
             _evt_tz = _get_evt_tz()
             if message_text and isinstance(message_text, str):
                 _clean_message_text, _embedded_ts = _strip_msg_ts(message_text, tz=_evt_tz)
-                persist_user_message = strip_discord_triggering_note(event, _clean_message_text)
+                persist_user_message = durable_user_text(event, _clean_message_text)
                 _event_epoch = _coerce_msg_ts(getattr(event, "timestamp", None), tz=_evt_tz)
                 persist_user_timestamp = _event_epoch if _event_epoch is not None else _embedded_ts
                 if _message_timestamps_enabled(_load_gateway_config()):

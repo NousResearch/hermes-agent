@@ -185,7 +185,7 @@ def admit_attachments(attachments, *, admitted=None):
         # Retry identity is the committed bytes, not the disposable staging name.
         retry = (committed is not None and committed['media_types'] == mimes
                  and [r['sha256'] for r in committed['media']] == hashes)
-    if retry:
+    if retry and row is not None and committed is not None:
         # A live row still executes these bytes, so they must verify; a terminal row is
         # exact-retry evidence by digest only. ``admissions.admit`` still checks the digest.
         if row['status'] != 'terminal':

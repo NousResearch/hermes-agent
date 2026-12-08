@@ -360,7 +360,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
 
         # Guarded by ``lock`` so cancel() and dispatch agree on whether the shell
         # has taken ownership of (opened + unlinked) the staged stdin file.
-        state = {"cancelled": False, "staged": None, "dispatched": False}
+        state: dict[str, Any] = {"cancelled": False, "staged": None, "dispatched": False}
 
         def scrub_staged() -> None:  # caller holds ``lock``
             if state["staged"] and not state["dispatched"]:

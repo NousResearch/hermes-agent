@@ -1,3 +1,5 @@
+import { fileUrlToNativePath } from '@hermes/shared'
+
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import {
   downloadGatewayMediaFile,
@@ -62,6 +64,12 @@ const PRODUCER_TOOL_ARTIFACT_KEY_RE =
   /^(?:artifact(?:s|_(?:file|image|path|url))?|attachment(?:s|_(?:file|image|path|url))?|download(?:s|_(?:file|path|url))?|(?:audio|image|video)(?:_(?:file|path|url))?|file_path|local_path|media(?:_(?:file|path|url))?|path)$/i
 
 const SCREENSHOT_PATH_RE = /Screenshot path:\s*([^\r\n<>]+)/gi
+
+// A bare path in prose or shell output is something the agent made only when its line says so before
+// it ("Saved to /x/report.pdf", "wrote: /x/a.png"). Paths it read, listed, grepped or appended to are
+// working files, not results for the user (#164214).
+const CREATION_CUE_RE =
+  /\b(?:creat(?:e|ed|es|ing)|wr(?:ote|itten)|sav(?:e|ed|es|ing)|generat(?:e|ed|es|ing)|export(?:ed|s|ing)?|render(?:ed|s|ing)?|produc(?:e|ed|es|ing))\b/i
 
 // A pushValue callback plus whether the value is an explicit delivery the
 // author asserted as an artifact (a raw `MEDIA:` tag), as opposed to a path
@@ -339,13 +347,14 @@ function collectStringValues(
   }
 }
 
-function collectArtifactsFromText(text: string, pushValue: PushValue): void {
-  collectMediaValues(text, pushValue)
+/** Whether the line holding `text[index]` announces a creation before that point. */
+function createdAt(text: string, index: number): boolean {
+  return CREATION_CUE_RE.test(text.slice(text.lastIndexOf('\n', index - 1) + 1, index))
+}
 
-  for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
-    pushValue(match[2] || '')
-  }
-
+/** Markdown links to a file or web page. A `#media:` link or a web URL is a delivery; a plain local
+ *  path counts only as `collectArtifactsFromText` counts a bare one. */
+function collectMarkdownLinks(text: string, pushValue: PushValue, produced: boolean): void {
   for (const match of text.matchAll(MARKDOWN_LINK_RE)) {
     const start = match.index ?? 0
 
@@ -353,12 +362,27 @@ function collectArtifactsFromText(text: string, pushValue: PushValue): void {
       continue
     }
 
-    const value = decodeMediaHrefValue(match[2] || '')
+    const href = match[2] || ''
+    const value = decodeMediaHrefValue(href)
+    const delivered = value !== href || /^https?:\/\//i.test(value)
 
-    if (looksLikeArtifact(value)) {
+    if (looksLikeArtifact(value) && (delivered || produced || createdAt(text, start))) {
       pushValue(value)
     }
   }
+}
+
+/** `produced`: the text is a producer tool's own report, so every path in it is that tool's output.
+ *  Elsewhere a bare local path or a markdown link to one counts only when `createdAt` says it was made;
+ *  MEDIA tags, `#media:` links, embedded images and web links stay as they are. */
+function collectArtifactsFromText(text: string, pushValue: PushValue, produced = false): void {
+  collectMediaValues(text, pushValue)
+
+  for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
+    pushValue(match[2] || '')
+  }
+
+  collectMarkdownLinks(text, pushValue, produced)
 
   for (const match of text.matchAll(URL_RE)) {
     const value = match[0] || ''
@@ -368,12 +392,14 @@ function collectArtifactsFromText(text: string, pushValue: PushValue): void {
     }
   }
 
-  for (const match of text.matchAll(PATH_RE)) {
-    pushValue(match[2] || '')
-  }
-
-  for (const match of text.matchAll(WINDOWS_PATH_RE)) {
-    pushValue(match[2] || '')
+  for (const re of [PATH_RE, WINDOWS_PATH_RE]) {
+    for (const match of text.matchAll(re)) {
+      // match[1] is the separator before the path (a newline at column 0); the cue check must
+      // start at the path itself, or it reads the previous line.
+      if (produced || createdAt(text, (match.index ?? 0) + (match[1]?.length ?? 0))) {
+        pushValue(match[2] || '')
+      }
+    }
   }
 }
 
@@ -438,9 +464,12 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const name = toolName(message)
   const producerTool = isArtifactProducerTool(name)
   const terminalTool = isTerminalTool(name)
+  const payloads = parseToolPayloads(text)
 
-  if (text && (producerTool || terminalTool)) {
-    collectArtifactsFromText(text, pushValue)
+  // A terminal result that parses is read field by field below: its raw JSON would put key names
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  if (text && (producerTool || (terminalTool && payloads.length === 0))) {
+    collectArtifactsFromText(text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {
@@ -449,7 +478,6 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
     }
   }
 
-  const payloads = parseToolPayloads(text)
   const structured = structuredToolPayload(message)
 
   if (structured) {
@@ -484,8 +512,14 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
         // then resolves existence through the media ladder
         // (`artifactImageSrc` → `resolveMediaDisplaySrc`), so a candidate
         // whose file no longer exists is resolved to its fallback rather
-        // than surfaced as a broken artifact.
-        if (value) {
+        // than surfaced as a broken artifact. A bare path in it counts only
+        // where its line says it was made (`createdAt`); a result field that
+        // is one path (`path`) is the command's own report of its output.
+        const single = normalizeValue(value)
+
+        if (segments.at(-1)?.toLowerCase() === 'path' && isArtifactFilePath(single)) {
+          pushValue(single)
+        } else if (value) {
           collectArtifactsFromText(value, pushValue)
         }
 
@@ -501,6 +535,40 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
       }
     })
   }
+}
+
+/** The file a record names, whatever its spelling: `file://` URLs, doubled slashes and `.`/`..`
+ *  segments resolve, and Windows paths compare without case or slash direction. Web links and
+ *  unresolvable (`~`, relative) paths stay as written. The Library lists one row per identity. */
+export function artifactIdentity(value: string): string {
+  // `file://host/share/x` keeps its server: it is the UNC path `\\host\share\x`.
+  const path = /^file:\/\//i.test(value) ? fileUrlToNativePath(value) : value
+
+  if (path === null) {
+    return value
+  }
+
+  const windows = isWindowsPath(path)
+
+  if (!windows && !path.startsWith('/')) {
+    return path
+  }
+
+  const [root = '', ...rest] = (windows ? path.replace(/\\/g, '/') : path).split('/')
+  const parts: string[] = []
+
+  for (const part of rest) {
+    if (part === '..') {
+      parts.pop()
+    } else if (part && part !== '.') {
+      parts.push(part)
+    }
+  }
+
+  // A UNC share (`\\host\share`) keeps its leading double slash.
+  const resolved = `${path.startsWith('\\\\') ? '/' : ''}${root}/${parts.join('/')}`
+
+  return windows ? resolved.toLowerCase() : resolved
 }
 
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
@@ -519,7 +587,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         return
       }
 
-      const key = `${session.id}:${value}`
+      const key = `${session.id}:${artifactIdentity(value)}`
 
       if (found.has(key)) {
         return
@@ -548,16 +616,17 @@ export async function loadArtifactsForSessions(
     session: SessionInfo,
     page: { limit: number; offset: number }
   ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
-  options: { maxPageJsonChars?: number } = {}
+  options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
   const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
+  let published = 0
 
   // Keep only one transcript page resident at a time. Recent sessions can each
   // be tens of megabytes, so retaining complete transcripts exhausts the
   // Desktop renderer even when transport requests are paginated.
-  for (const session of sessions) {
+  for (const [index, session] of sessions.entries()) {
     try {
       const sessionArtifacts = new Map<string, ArtifactRecord>()
       let offset = 0
@@ -589,6 +658,12 @@ export async function loadArtifactsForSessions(
       artifacts.push(...sessionArtifacts.values())
     } catch (error) {
       failures.push({ error, session })
+    }
+
+    // Only publish complete sessions that added rows. A later page can still fail the safe-load check.
+    if (index + 1 < sessions.length && artifacts.length > published) {
+      published = artifacts.length
+      options.onProgress?.(artifacts.slice())
     }
   }
 

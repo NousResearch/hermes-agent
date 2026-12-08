@@ -172,6 +172,24 @@ class ConfigValueError(ConfigWriteError):
         super().__init__(message, code=code)
 
 
+def user_config_ignored() -> bool:
+    """``--ignore-user-config`` / ``HERMES_IGNORE_USER_CONFIG=1``."""
+    return os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1"
+
+
+class ConfigIgnoredError(ConfigWriteError):
+    """A config write while :func:`user_config_ignored`."""
+
+    def __init__(self) -> None:
+        super().__init__("config.yaml is ignored in this run (--ignore-user-config, --safe-mode): "
+                         "start Hermes without it to change settings", code="config_ignored")
+
+
+def refuse_ignored_write() -> None:
+    if user_config_ignored():
+        raise ConfigIgnoredError()
+
+
 def drop_other_access(path: Path) -> None:
     """Strip world bits from a just-written config file (#59726).
 
@@ -508,6 +526,7 @@ def config_write_generation() -> int:
 
 def _write(config_path: PathLike, changes: Changes) -> None:
     global _WRITE_GENERATION
+    refuse_ignored_write()
     backend, home = _route(config_path)
     try:
         backend.write_changes(home, changes)

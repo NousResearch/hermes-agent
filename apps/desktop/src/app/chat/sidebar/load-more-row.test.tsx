@@ -47,16 +47,10 @@ describe('SidebarLoadMoreRow', () => {
     screen.getByRole('button', { name: 'Load more' }).click()
     expect(onClick).toHaveBeenCalledOnce()
   })
-
-  it('renders the labelled button on the sidebar fold row’s own class', () => {
-    render(<SidebarLoadMoreRow labelled onClick={() => {}} step={0} />)
-
-    expect(screen.getByRole('button', { name: 'Load more' }).className).toContain('portal-session-more')
-  })
 })
 
 describe('sidebar pagination layout', () => {
-  it('never lets the standalone labelled Load more grow in the sidebar’s flex column', () => {
+  it('never lets a fold row button grow in the sidebar’s flex column', () => {
     const more = ruleBody('.portal-session-more')
 
     expect(more).toMatch(/(^|\n)\s*flex:\s*none;/)
@@ -75,5 +69,12 @@ describe('sidebar pagination layout', () => {
       expect(body).not.toMatch(/(^|\n)\s*bottom:/)
       expect(body).not.toMatch(/z-index/)
     }
+  })
+
+  it('HADESK-238: keeps .portal-agent-sessions visible when an expanded agent has only collapsed projects', () => {
+    expect(SIDEBAR_CSS).not.toMatch(/\.portal-agent-sessions:not\(:has\(\[data-session-key\]\)\)/)
+    expect(ruleBody(".portal-agent-sessions:not(:has([data-session-key], [data-slot='portal-project-group']))")).toMatch(
+      /display:\s*none;/
+    )
   })
 })

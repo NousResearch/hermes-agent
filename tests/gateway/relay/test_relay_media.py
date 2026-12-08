@@ -15,12 +15,14 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Optional
 
 import pytest
 
-from gateway.config import PlatformConfig
+from cron.scheduler_delivery import _deliver_result
+from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 from gateway.relay.media import RelayMediaClient, media_base_url
@@ -123,6 +125,113 @@ async def test_local_path_lanes_upload_first(tmp_path: Path):
     # The wire carries the RE-HOST reference, never the local path.
     assert action["source_url"] == fake.upload_result
     assert str(f) not in str(action)
+
+
+@pytest.mark.asyncio
+async def test_cron_voice_uses_telegram_on_a_cold_discord_primary_relay(
+    tmp_path, monkeypatch
+):
+    adapter, stub, fake = _adapter(platform="discord")
+    stub._identities.append(("telegram", "telegram-bot"))
+    chat_id = "12345"
+    audio = (tmp_path / "brief.mp3").resolve()
+    audio.write_bytes(b"fake audio")
+    monkeypatch.setattr(
+        "gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (audio.parent,)
+    )
+    config = GatewayConfig(
+        platforms={
+            Platform.RELAY: PlatformConfig(enabled=True),
+            Platform.TELEGRAM: PlatformConfig(
+                enabled=False,
+                home_channel=HomeChannel(
+                    platform=Platform.TELEGRAM,
+                    chat_id=chat_id,
+                    name="Cron target",
+                    user_id=chat_id,
+                ),
+            ),
+        },
+    )
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
+    monkeypatch.setattr(
+        "cron.scheduler.load_config", lambda: {"cron": {"wrap_response": False}}
+    )
+
+    error = await asyncio.to_thread(
+        _deliver_result,
+        {"id": "relay-cron", "deliver": "telegram"},
+        f"Scheduled brief\nMEDIA:{audio.as_posix()}\n[[audio_as_voice]]",
+        adapters={Platform.RELAY: adapter},
+        loop=asyncio.get_running_loop(),
+    )
+
+    assert error is None
+    assert fake.uploads == [(str(audio), None)]
+    assert [action["op"] for action in stub.sent] == ["send", "send_media"]
+    assert stub.sent_platforms == ["telegram", "telegram"]
+    action = stub.sent[-1]
+    assert action["media_kind"] == "voice"
+    assert action["chat_id"] == chat_id
+    assert action["metadata"]["user_id"] == chat_id
+    assert "_relay_logical_platform" not in action["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_send_media_rejects_an_explicit_unfronted_platform_before_upload(
+    tmp_path,
+):
+    adapter, stub, fake = _adapter(platform="discord")
+    audio = tmp_path / "brief.mp3"
+    audio.write_bytes(b"fake audio")
+
+    result = await adapter.send_voice(
+        "12345",
+        str(audio),
+        metadata={"_relay_logical_platform": "telegram"},
+    )
+
+    assert not result.success
+    assert result.error == "relay does not front platform telegram"
+    assert not fake.uploads
+    assert not stub.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary_media, target_media", [(False, True), (True, False)])
+async def test_explicit_platform_media_is_gated_on_the_target_platform_ops(
+    tmp_path, primary_media, target_media
+):
+    """supported_ops are per platform: a Telegram attachment follows Telegram's op set,
+    whatever the Discord primary advertises."""
+    def ops(media):
+        return ("send", "edit", "typing", "get_chat_info") + (("send_media",) if media else ())
+
+    class PerPlatformStub(StubConnector):
+        def descriptor_for_platform(self, platform):
+            media = {"discord": primary_media, "telegram": target_media}[platform]
+            return make_desc(platform=platform, supported_ops=ops(media))
+
+    primary = make_desc(platform="discord", supported_ops=ops(primary_media))
+    stub = PerPlatformStub(primary)
+    stub._identities.append(("telegram", "telegram-bot"))
+    adapter = RelayAdapter(PlatformConfig(), primary, transport=stub)
+    adapter._media_client = fake = FakeMediaClient()
+    audio = tmp_path / "brief.mp3"
+    audio.write_bytes(b"fake audio")
+
+    result = await adapter.send_voice(
+        "12345", str(audio), metadata={"_relay_logical_platform": "telegram"}
+    )
+
+    sent_media = [a for a in stub.sent if a["op"] == "send_media"]
+    if target_media:
+        assert result.success
+        assert fake.uploads and len(sent_media) == 1
+        assert stub.sent_platforms[stub.sent.index(sent_media[0])] == "telegram"
+    else:
+        assert not fake.uploads and not sent_media
+        assert stub.sent_platforms == ["telegram"]  # the fallback notice only
 
 
 @pytest.mark.asyncio

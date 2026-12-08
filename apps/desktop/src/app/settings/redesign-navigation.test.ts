@@ -68,11 +68,13 @@ it('keeps primary settings compact and exposes every advanced route within the t
   const result = redesignSettingsNavigation([
     group('providers', [group('pview:accounts'), group('pview:keys')]),
     group('billing', [group('billing:plans')]),
+    group('usage'),
     group('config:appearance'),
     group('notifications'),
     group('keybinds'),
     group('gateway'),
     group('sessions'),
+    group('system'),
     group('about'),
     group('config:advanced', [group('advanced:runtime')]),
     group('config:voice', [group('voice:speaking')], true),
@@ -81,11 +83,13 @@ it('keeps primary settings compact and exposes every advanced route within the t
 
   expect(result.map(item => item.id)).toEqual([
     'billing',
+    'usage',
     'config:appearance',
     'notifications',
     'keybinds',
     'gateway',
     'sessions',
+    'system',
     'about',
     'config:advanced'
   ])
@@ -176,4 +180,91 @@ it('draws Safety as one page under Advanced, whichever subpage a link names', ()
   const classic = settingsNavigationPresentation(source, false, 'config:safety', 'checkpoints')
   expect(classic.groups[0].children).toEqual([approvals, checkpoints])
   expect(classic.headerChild).toBe(checkpoints)
+})
+
+it('keeps Providers and Tools & Keys as top-level pages, with no breadcrumb', () => {
+  const accounts = group('pview:accounts', undefined, true)
+  const tools = group('kview:tools', undefined, true)
+  const providers = group('providers', [accounts], true)
+  const keys = group('keys', [tools], true)
+  const source = [providers, keys, group('config:advanced')]
+
+  const providerPage = settingsNavigationPresentation(source, true, 'providers', 'accounts')
+  expect(providerPage.headerGroup?.label).toBe('providers')
+  expect(providerPage.headerChild).toBeUndefined()
+
+  const keysPage = settingsNavigationPresentation(
+    [group('providers'), group('keys', [tools], true), group('config:advanced')],
+    true,
+    'keys',
+    'tools'
+  )
+  expect(keysPage.headerGroup?.label).toBe('keys')
+  expect(keysPage.headerChild).toBeUndefined()
+
+  // A Settings subpage keeps its trail: Settings › Section › Page.
+  const main = group('config:model:main', undefined, true)
+  const model = group('config:model', [main], true)
+  const subpage = settingsNavigationPresentation([model, group('config:advanced')], true, 'config:model', 'main')
+  expect(subpage.headerGroup?.label).toBe('config:model')
+  expect(subpage.headerChild?.label).toBe('config:model:main')
+})
+
+it('draws Advanced as one page under Advanced, with no breadcrumb on any of its tabs', () => {
+  const runtime = group('config:advanced:runtime', undefined, true)
+  const advanced = group('config:advanced', [runtime], true)
+
+  const page = settingsNavigationPresentation([advanced], true, 'config:advanced', 'runtime')
+  expect(page.headerGroup?.label).toBe('config:advanced')
+  expect(page.headerChild).toBeUndefined()
+  expect(page.headerGroupNavigable).toBe(false)
+})
+
+it('marks the middle crumb navigable only when clicking it reaches a different page', () => {
+  const main = group('config:model:main', undefined, true)
+  const fallbacks = group('config:model:fallbacks')
+  const modelAtDefault = group('config:model', [main, fallbacks], true)
+
+  // On the first/default child with no overview, group.onSelect re-selects the same page.
+  expect(
+    settingsNavigationPresentation([modelAtDefault, group('config:advanced')], true, 'config:model', 'main')
+      .headerGroupNavigable
+  ).toBe(false)
+  expect(
+    settingsNavigationPresentation([modelAtDefault, group('config:advanced')], false, 'config:model', 'main')
+      .headerGroupNavigable
+  ).toBe(false)
+
+  // On a non-default child, group.onSelect navigates back to the first child.
+  const modelAtSecond = group(
+    'config:model',
+    [group('config:model:main'), group('config:model:fallbacks', undefined, true)],
+    true
+  )
+  expect(
+    settingsNavigationPresentation([modelAtSecond, group('config:advanced')], true, 'config:model', 'fallbacks')
+      .headerGroupNavigable
+  ).toBe(true)
+
+  // Single-page destinations still navigate back to their landing when a deep-linked subpage is open.
+  const notifications = group(
+    'notifications',
+    [group('notifications:alerts'), group('notifications:sounds', undefined, true)],
+    true
+  )
+  expect(settingsNavigationPresentation([notifications], true, 'notifications', 'sounds').headerGroupNavigable).toBe(
+    true
+  )
+
+  // A group with its own overview (Plugins) keeps its crumb and stays navigable even on child[0].
+  const pluginEntry = group('plugins:desktop:weather:main', undefined, true)
+  const plugins: OverlayNavGroup = { ...group('plugins', [pluginEntry], true), hasOverview: true }
+  const pluginPresentation = settingsNavigationPresentation(
+    [plugins, group('config:advanced')],
+    true,
+    'plugins',
+    undefined
+  )
+  expect(pluginPresentation.headerChild).toBe(pluginEntry)
+  expect(pluginPresentation.headerGroupNavigable).toBe(true)
 })

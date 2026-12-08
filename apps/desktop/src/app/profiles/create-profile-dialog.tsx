@@ -19,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { createProfile, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
+import { errorPageText } from '@/lib/error-page-text'
 import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
 import { shellCopy } from '@/lib/shell-copy'
@@ -111,7 +112,7 @@ export function CreateProfileDialog({
       closing.current = window.setTimeout(onClose, 800)
     } catch (err) {
       setStatus('idle')
-      setError(err instanceof Error ? err.message : p.failedCreate)
+      setError(errorPageText(err) ?? (err instanceof Error ? err.message : p.failedCreate))
     }
   }
 
@@ -168,9 +169,10 @@ export function CreateProfileDialog({
           </Field>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div className="flex max-h-40 items-start gap-2 overflow-y-auto rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-              <span>{error}</span>
+              {/* The body is unselectable app-wide; an error is text the user copies into a report. */}
+              <span className="min-w-0 select-text wrap-anywhere">{error}</span>
             </div>
           )}
 

@@ -15,6 +15,8 @@ import ast
 import subprocess
 import sys
 import tomllib
+import unicodedata
+from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
@@ -79,33 +81,58 @@ def _optional_imports(tree: ast.AST) -> set[ast.AST]:
             for n in (ast.walk if isinstance(node, ast.If) else _same_scope)(stmt)}
 
 
-def imported_names(path: Path, package: tuple[str, ...]) -> set[str]:
-    """Absolute module names a file imports. ``from x import y`` yields ``x`` and ``x.y``, since
-    ``y`` may be a submodule; relative imports resolve against ``package``. Optional imports
-    (``_optional_imports``) are left out."""
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-    optional = _optional_imports(tree)
-    names: set[str] = set()
+def _raw_imports(tree: ast.AST, package: tuple[str, ...]) -> list[tuple[ast.AST, tuple[str, ...]]]:
+    entries: list[tuple[ast.AST, tuple[str, ...]]] = []
     for node in ast.walk(tree):
-        if node in optional:
-            continue
         if isinstance(node, ast.Import):
-            names.update(alias.name for alias in node.names)
+            entries.append((node, tuple(alias.name for alias in node.names)))
         elif isinstance(node, ast.ImportFrom):
             base = package[: len(package) - node.level + 1] if node.level else ()
             module = ".".join((*base, *(node.module.split(".") if node.module else ()))).strip(".")
             if module:
-                names.add(module)
-                names.update(f"{module}.{alias.name}" for alias in node.names if alias.name != "*")
+                names = (module, *(f"{module}.{alias.name}" for alias in node.names if alias.name != "*"))
+                entries.append((node, names))
+    return entries
+
+
+def imported_names(path: Path, package: tuple[str, ...], *, tree: ast.Module | None = None) -> set[str]:
+    """Absolute module names a file imports. ``from x import y`` yields ``x`` and ``x.y``, since
+    ``y`` may be a submodule; relative imports resolve against ``package``. Optional imports
+    (``_optional_imports``) are left out."""
+    if tree is None:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    entries = _raw_imports(tree, package)
+    if not entries:
+        return set()
+    optional = _optional_imports(tree)
+    names: set[str] = set()
+    for node, node_names in entries:
+        if node not in optional:
+            names.update(node_names)
     return names
 
 
-def unshipped_imports(root: Path) -> list[str]:
-    tracked = _tracked_py(root)
+def _unshipped_hits(name: str, unshipped: set[str]) -> set[str]:
+    parts = name.split(".")
+    return {".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in unshipped}
+
+
+def unshipped_imports(
+    root: Path,
+    *,
+    tracked: list[str] | None = None,
+    only_files: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> list[str]:
+    tracked = list(tracked) if tracked is not None else _tracked_py(root)
     shipped = shipped_packages(root, tracked)
     shipped_files = [rel for rel in tracked
                      if ("/" not in rel and rel != "setup.py")
                      or ".".join(PurePosixPath(rel).parent.parts) in shipped]
+    if only_files is not None:
+        wanted = {rel.replace("\\", "/") for rel in only_files}
+        shipped_files = [rel for rel in shipped_files if rel in wanted]
     regular = {PurePosixPath(rel).parent.parts for rel in tracked
                if PurePosixPath(rel).name == "__init__.py"} - {()}
     # The outermost regular package on each chain that the wheel lacks; its parents are shipped or
@@ -114,25 +141,67 @@ def unshipped_imports(root: Path) -> list[str]:
                       if ".".join(parts[:i]) not in shipped and parts[:i] in regular)
                  for parts in regular
                  if ".".join(parts) not in shipped and all(p.isidentifier() for p in parts)}
+    leaf_needles = tuple({
+        leaf if leaf.isascii() else unicodedata.normalize("NFKD", leaf)
+        for name in unshipped
+        for leaf in (name.rsplit(".", 1)[-1],)
+    })
     missing: set[str] = set()
     for rel in shipped_files:
-        for name in imported_names(root / rel, PurePosixPath(rel).parent.parts):
-            parts = name.split(".")
-            missing.update(".".join(parts[:i]) for i in range(1, len(parts) + 1)
-                           if ".".join(parts[:i]) in unshipped)
+        full = root / rel
+        pkg = PurePosixPath(rel).parent.parts
+        text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
+        # Parse unconditionally so malformed shipped files fail identically to the strict guard.
+        tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
+        if not unshipped:
+            continue
+        # Python normalizes identifiers via NFKC; matching NFKD-normalized needles against an
+        # NFKD-normalized haystack keeps the prefilter active and conservative on non-ASCII files.
+        haystack = text if text.isascii() else unicodedata.normalize("NFKD", text)
+        if "import" not in haystack:
+            continue
+        parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
+        if not parent_unshipped and not any(needle in haystack for needle in leaf_needles):
+            continue
+        candidates = [
+            (node, hits)
+            for node, node_names in _raw_imports(tree, pkg)
+            if (hits := {h for n in node_names for h in _unshipped_hits(n, unshipped)})
+        ]
+        if not candidates:
+            continue
+        optional = _optional_imports(tree)
+        for node, hits in candidates:
+            if node not in optional:
+                missing.update(hits)
     return sorted(missing)
 
 
-def main() -> int:
-    missing = unshipped_imports(ROOT)
+def run_check(
+    root: Path = ROOT,
+    *,
+    tracked: list[str] | None = None,
+    only_files: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    missing = unshipped_imports(
+        root, tracked=tracked, only_files=only_files, read_text=read_text, parse_ast=parse_ast
+    )
     if missing:
-        print("Packaged code imports packages the wheel would not ship; add each to"
-              " [tool.setuptools.packages.find] include in pyproject.toml:", file=sys.stderr)
-        for name in missing:
-            print(f"  {name}", file=sys.stderr)
-        return 1
-    print("check_packaged_imports: OK")
-    return 0
+        lines = [
+            "Packaged code imports packages the wheel would not ship; add each to"
+            " [tool.setuptools.packages.find] include in pyproject.toml:",
+            *(f"  {name}" for name in missing),
+        ]
+        return 1, "\n".join(lines)
+    return 0, "check_packaged_imports: OK"
+
+
+def main() -> int:
+    rc, output = run_check(ROOT)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

@@ -81,3 +81,45 @@ def test_catalog_effort_levels_are_levels_hermes_can_send():
     sendable = set(EFFORT_LADDER) - {"none", "ultra"}
     for entry in catalog.CATALOG:
         assert set(entry.reasoning_efforts) <= sendable, entry.id
+        for asked, sent in entry.reasoning_effort_overrides.items():
+            assert asked in sendable - set(entry.reasoning_efforts), entry.id
+            assert sent in entry.reasoning_efforts, entry.id
+
+
+@pytest.fixture
+def model_without_medium(monkeypatch):
+    """A catalog model whose template takes low, high and xhigh, and whose entry names high for
+    medium (Qwen4-35B-A3B's shape: the nearest weaker level would be low)."""
+    from dataclasses import replace
+
+    entry = replace(catalog.catalog_by_id()["qwen3.8-27b"], reasoning_efforts=("low", "high", "xhigh"),
+                    reasoning_effort_overrides={"medium": "high"})
+    monkeypatch.setattr(catalog, "entry_for_model", lambda model_id: entry)
+    return entry.variants[0].model_id
+
+
+@pytest.mark.parametrize("asked,sent", [
+    ("medium", "high"), ("minimal", "low"), ("low", "low"), ("high", "high"), ("max", "xhigh"),
+])
+def test_a_level_the_template_lacks_is_sent_as_the_level_its_entry_names(
+        managed_endpoint, model_without_medium, asked, sent):
+    assert _wire_effort(model_without_medium, {"enabled": True, "effort": asked}) == sent
+
+
+def test_the_named_level_reaches_background_calls_and_the_picker_hint(managed_endpoint, model_without_medium):
+    from agent.auxiliary_client import _build_call_kwargs
+    from gateway.session_local import effort_fields
+
+    kwargs = _build_call_kwargs(
+        "custom", model_without_medium, [{"role": "user", "content": "Hello"}],
+        reasoning_config={"enabled": True, "effort": "medium"}, base_url=MANAGED)
+    assert kwargs["reasoning_effort"] == "high"
+    info = effort_fields({"enabled": True, "effort": "medium"}, "", model_without_medium, "custom", MANAGED)
+    assert (info["reasoning_effort"], info["reasoning_effort_wire"]) == ("medium", "high")
+    assert effort_display_label("medium", "llamacpp", model_without_medium) == "medium (sends high on this route)"
+
+
+def test_another_server_serving_that_model_is_sent_medium(managed_endpoint, model_without_medium):
+    sent = _wire_effort(model_without_medium, {"enabled": True, "effort": "medium"},
+                        base_url="http://192.168.1.20:8080/v1")
+    assert sent == "medium"

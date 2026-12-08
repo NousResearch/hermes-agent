@@ -87,8 +87,9 @@ function floorY(width: number, height: number, petH: number): number {
 }
 
 /** Snapshot the walkable surfaces right now: the bottom floor plus any on-screen
- *  perch element with room above it for the pet to stand. */
-export function snapshotLedges(petW: number, petH: number): Ledge[] {
+ *  perch element with room above it for the pet to stand — and below the
+ *  window-top native drag chrome (`topInset`), where a pet would be ungrabbable. */
+export function snapshotLedges(petW: number, petH: number, topInset = 0): Ledge[] {
   const width = vw()
   const height = vh()
   const ledges: Ledge[] = [{ left: 0, right: Math.max(0, width - petW), y: floorY(width, height, petH) }]
@@ -104,9 +105,15 @@ export function snapshotLedges(petW: number, petH: number): Ledge[] {
     const left = Math.max(0, rect.left)
     const right = Math.min(width - petW, rect.right - petW)
 
-    // Skip surfaces that are too narrow for the pet, have no headroom above, or
-    // sit off-screen / flush with the floor (no daylight between them).
-    if (right <= left + 2 || rect.top - petH < 0 || rect.top > height - 8 || height - rect.top < 12) {
+    // Skip surfaces that are too narrow for the pet, have no headroom above, sit
+    // in/behind the drag chrome, or are flush with the floor (no daylight between them).
+    if (
+      right <= left + 2 ||
+      rect.top - petH < 0 ||
+      rect.top - petH + FEET_DROP_PX < topInset ||
+      rect.top > height - 8 ||
+      height - rect.top < 12
+    ) {
       continue
     }
 

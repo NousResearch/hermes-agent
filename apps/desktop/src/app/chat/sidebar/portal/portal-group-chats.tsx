@@ -4,14 +4,31 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { FadeScroll } from '@/components/ui/fade-scroll'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
-import { Plus } from '@/lib/icons'
+import { useI18n } from '@/i18n'
+import { MessageSquarePlus, MoreVertical, Plus } from '@/lib/icons'
 import { botOnConnection } from '@/plugins/hermes-bots/canonical-group-capabilities'
+import { useCanonicalGroupLabels } from '@/plugins/hermes-bots/canonical-group-labels'
 import {
   $disbandedGatewayRooms,
   bindGatewayGroupRoom,
+  disbandGatewayGroupRoom,
   type GatewayGroupRoom,
   useGatewayGroupRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
@@ -19,9 +36,12 @@ import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
 import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats, $groupChatWorkspace } from '@/plugins/hermes-bots/group-chat'
-import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
+import { disbandGroupChat, openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
 import { groupChatMemberBots, groupChatNames } from '@/plugins/hermes-bots/group-membership'
 import { useBots } from '@/plugins/hermes-bots/i18n'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $portalGroupChatsSectionOpen } from '@/store/agent-sidebar-preferences'
+import { confirm } from '@/store/confirm'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 
@@ -83,11 +103,17 @@ export function useGroupChatMatches(query: string): GroupChatMatches {
   }
 }
 
-/** New group chat: the section's own "+", and the stand-in the Agents header carries while an
- *  empty Group chats stands down (HADESK-132) — creating the first one is never more than a click
- *  away. The dialog unmounts as it closes, so nothing returns focus for it: a dismissal hands focus
- *  back to "+", while a created group chat takes it (create calls onClose, then onCreated). */
-export function PortalNewGroupChatAction() {
+interface PortalNewGroupChatActionProps {
+  variant?: 'plus' | 'chat-plus'
+}
+
+/** New group chat: the Group chats section's own action, and the stand-in the Agents header carries
+ *  while an empty Group chats stands down (HADESK-132) — creating the first one is never more than
+ *  a click away. The section header uses the plain "+" while the Agents stand-in keeps the chat-plus
+ *  glyph so it stays distinct from the New agent "+" beside it (HADESK-277). The dialog unmounts as
+ *  it closes, so nothing returns focus for it: a dismissal hands focus back to the button, while a
+ *  created group chat takes it (create calls onClose, then onCreated). */
+export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupChatActionProps = {}) {
   const b = useBots()
   const roster = useStore($lastRoster)
   const [creating, setCreating] = useState(false)
@@ -120,7 +146,7 @@ export function PortalNewGroupChatAction() {
           size="icon-xs"
           variant="ghost"
         >
-          <Plus aria-hidden />
+          {variant === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
         </Button>
       </Tip>
       {creating && (
@@ -130,47 +156,173 @@ export function PortalNewGroupChatAction() {
   )
 }
 
+interface GroupChatRowActionsProps {
+  label: string
+  onDisband: () => void
+  onOpen: () => void
+}
+
+/** The hover `…` menu both kinds of Group chat row carry: Open, then the destructive end action. */
+function GroupChatRowActions({ label, onDisband, onOpen }: GroupChatRowActionsProps) {
+  const b = useBots()
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={label}
+          className="portal-row-action"
+          onClick={event => event.stopPropagation()}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <MoreVertical aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={onOpen}>{b.canonical.openGroup}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onDisband} variant="destructive">
+          {b.group.disbandAction}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+interface LegacyGroupChatRowProps {
+  active: boolean
+  group: string
+  label: string
+  members: RosterRow[]
+  onDisband: () => void
+  onOpen: () => void
+}
+
+/** A Desktop-driven group chat: the same row, hover menu and right-click menu as a gateway room. */
+function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }: LegacyGroupChatRowProps) {
+  const b = useBots()
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div className="portal-session-item" data-actions="">
+          <RowButton
+            aria-current={active ? 'page' : undefined}
+            className="portal-session-row"
+            onClick={onOpen}
+          >
+            <Codicon className="portal-group-icon" name="organization" />
+            <span className="portal-session-title">{group}</span>
+            <span className="portal-session-meta">{b.group.memberCount(members.length)}</span>
+          </RowButton>
+          <GroupChatRowActions label={label} onDisband={onDisband} onOpen={onOpen} />
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={onOpen}>{b.canonical.openGroup}</ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={onDisband} variant="destructive">
+          {b.group.disbandAction}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+type GroupChatDisbandTarget =
+  | { kind: 'canonical'; room: GatewayGroupRoom }
+  | { kind: 'legacy'; members: RosterRow[]; name: string }
+
 /** Group rooms sit outside gateway buckets: Desktop-driven rooms may span gateways. Bot Mode owns
  *  them, so the sidebar mounts this only while that plugin is loaded. Nothing to list — no room and
  *  no name, a search included — leaves no section behind (HADESK-132). */
 export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   const b = useBots()
+  const { t } = useI18n()
+  const labels = useCanonicalGroupLabels()
   const roster = useStore($lastRoster)
   const meta = useStore($botMeta)
   const active = useStore($groupChatWorkspace)
+  const open = useStore($portalGroupChatsSectionOpen)
   const { names, rooms: visibleGatewayRooms } = matches
 
   if (visibleGatewayRooms.length + names.length === 0) {
     return null
   }
 
+  // The shell-level confirm() host owns the question: this section lives in the
+  // sidebar, which unmounts at the narrow breakpoint, and a locally-mounted
+  // dialog would vanish mid-resize.
+  const requestDisband = (target: GroupChatDisbandTarget) => {
+    const name = target.kind === 'canonical' ? target.room.name : target.name
+    const memberCount = target.kind === 'canonical' ? target.room.members.length : target.members.length
+
+    void confirm({
+      busyLabel: labels.disbanding,
+      confirmLabel: labels.disband,
+      description: (
+        <span>
+          {labels.disbandDescPrefix}
+          <span className="font-medium text-foreground">{name}</span>
+          {labels.disbandDescSuffix(memberCount)}
+        </span>
+      ),
+      destructive: true,
+      doneLabel: labels.disbandDone,
+      onConfirm: async () => {
+        if (target.kind === 'canonical') {
+          await disbandGatewayGroupRoom(target.room, labels.disbanded(target.room.name), labels)
+        } else {
+          await disbandGroupChat(target.name, target.members)
+          host.notify({ kind: 'success', message: labels.disbanded(target.name) })
+        }
+      },
+      title: labels.disbandTitle
+    })
+  }
+
   return (
-    <section aria-label={b.roster.groupChats} className="portal-section" data-slot="group-chats-section">
-      <PortalSectionHeader action={<PortalNewGroupChatAction />} label={b.roster.groupChats} />
-      <FadeScroll className="portal-section-scroll" maxHeight="12rem">
-        {visibleGatewayRooms.map(room => (
-          <CanonicalGroupRow
-            active={active === room.key}
-            key={room.key}
-            onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
-            room={room}
-          />
-        ))}
-        {names.map(name => (
-          <RowButton
-            aria-current={active === name ? 'page' : undefined}
-            className="portal-session-row"
-            key={name}
-            onClick={() => openGroupChat(name, 'name')}
-          >
-            <Codicon className="portal-group-icon" name="organization" />
-            <span className="portal-session-title">{name}</span>
-            <span className="portal-session-meta">
-              {b.group.memberCount(groupChatMemberBots(name, roster, meta).length)}
-            </span>
-          </RowButton>
-        ))}
-      </FadeScroll>
+    <section aria-label={b.roster.groupChats} className="portal-section" data-open={open} data-slot="group-chats-section">
+      <PortalSectionHeader
+        action={<PortalNewGroupChatAction />}
+        label={b.roster.groupChats}
+        onToggle={() => $portalGroupChatsSectionOpen.set(!open)}
+        open={open}
+      />
+      {open && (
+        <FadeScroll className="portal-section-scroll" maxHeight="12rem">
+          {visibleGatewayRooms.map(room => (
+            <div className="portal-session-item" data-actions="" key={room.key}>
+              <CanonicalGroupRow
+                active={active === room.key}
+                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+                room={room}
+              />
+              <GroupChatRowActions
+                label={t.sidebar.row.sessionActions}
+                onDisband={() => requestDisband({ kind: 'canonical', room })}
+                onOpen={() => openGroupChat(bindGatewayGroupRoom(room), 'key')}
+              />
+            </div>
+          ))}
+          {names.map(name => {
+            const members = groupChatMemberBots(name, roster, meta)
+
+            return (
+              <LegacyGroupChatRow
+                active={active === name}
+                group={name}
+                key={name}
+                label={t.sidebar.row.sessionActions}
+                members={members}
+                onDisband={() => requestDisband({ kind: 'legacy', members, name })}
+                onOpen={() => openGroupChat(name, 'name')}
+              />
+            )
+          })}
+        </FadeScroll>
+      )}
     </section>
   )
 }

@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (díchumasaithe)"
     scope_session: "sárú seisiúin"
     scope_global: "cumraíocht dhomhanda"
-    status: "🧠 **Socruithe Réasúnaíochta**\n\n**Iarracht:** `{level}`\n**Scóip:** {scope}\n**Taispeáint:** {display}\n\n_Úsáid:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Socruithe Réasúnaíochta**\n\n**Iarracht:** `{level}`\n**Scóip:** {scope}\n**Taispeáint:** {display}\n\n_Úsáid:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "ar ✓"
     display_off: "as"
     display_set_on: "🧠 ✓ Taispeáint réasúnaíochta: **AR**\nTaispeánfar smaointeoireacht na samhla roimh gach freagra ar **{platform}**."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Mód YOLO **AS** don seisiún seo — beidh cead de dhíth d'orduithe contúirteacha."
     enabled: "⚡ Mód YOLO **AR** don seisiún seo — gach ordú ceadaithe go huathoibríoch. Úsáid go cúramach."
+    admin_only: "Ní féidir ach le riarthóirí an gheata mód YOLO a chasadh air."
+    shared_refused: "Ní féidir mód YOLO a chasadh air i gcomhrá nó i snáithe roinnte — gheobhadh baill eile é freisin. Úsáid teachtaireacht dhíreach."
   shared:
     fallback_model_suffix: " — cúltaca do `{primary}`"
     session_db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ Níorbh fhéidir liom ceangal le seirbhís na samhla AI, mar sin níor próiseáladh an teachtaireacht seo. Úsáid /login chun síniú isteach arís, nó /model chun samhail eile a roghnú. Má leanann sé ag teip, rith `hermes doctor` ar an óstach."
     cron_session_read_only: "⚠️ Baineann an comhrá seo le jab sceidealaithe agus ní ritheann sé ach an jab sin, mar sin níor ritheadh do theachtaireacht. Tosaigh comhrá nua chun í a sheoladh."
     workspace_unavailable: "⚠️ Níl fillteán oibre an chomhrá seo ann a thuilleadh ({path}), mar sin níor ritheadh do theachtaireacht. Athchruthaigh an fillteán, nó bog an comhrá go ceann eile (`/worktree new` sa CLI, “Move to project” san aip deisce), agus ansin seol do theachtaireacht arís."
+    workspace_recreated: "⚠️ Bhí worktree an chomhrá seo imithe, mar sin rinne Hermes ceann nua ag {path}. Níl athruithe neamhthiomanta ón seancheann ann."
     launch_credentials_unavailable: "⚠️ Ní féidir leis an gcomhrá seo an eochair API ar tosaíodh leis a úsáid a thuilleadh{detail}, mar sin ní féidir aon rud a rith ann. Ní athraíonn comhrá oscailte go heochair eile as a stuaim féin, mar sin teipeann ar /retry ar an mbealach céanna. Úsáid /new chun comhrá nua a thosú le d'eochair reatha."
   skills:
     disabled: "Tá an scil **{name}** suiteáilte ach díchumasaithe.\nCumasaigh í le: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "teoranta go 10 líne"
       effort_line: "Iarracht réasúnaíochta:  {level}"
       display_line: "Taispeáint réasúnaíochta: {display} ({full})"
-      usage: "Úsáid: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Úsáid: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Taispeáint réasúnaíochta: {headline} (sábháilte)"
       display_off_note: "Nóta: tá taispeáint na réasúnaíochta AS — rith /reasoning show chun í a fheiceáil."
-      valid_levels: "Leibhéil bhailí: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Leibhéil bhailí: {levels}"
       valid_display: "Taispeáint:   show, hide"
       valid_scope: "Scóip:        seisiún amháin de réir réamhshocraithe, --global chun coinneáil"
       effort_set: "✓ Iarracht réasúnaíochta socraithe go '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Is breiseán é Camofox (Firefox frith-bhrath) anois: hermes plugins install camofox."
   t182: "Ritheann browser_exec roinnt céimeanna brabhsálaí in aon ghlao Python amháin — nascleanúint, eastóscadh agus cliceáil le chéile."
   t183: "Socraíonn browser.dialog_policy conas a láimhseáiltear dialóga dúchasacha leathanaigh: must_respond (freagraíonn an gníomhaire le browser_dialog), auto_dismiss nó auto_accept."
-  t184: "Osclaíonn hermes mcp roghnóir idirghníomhach de MCPanna atá ceadaithe ag Nous agus is féidir leat iad a shuiteáil le brú amháin eochrach."
-  t185: "Liostaíonn hermes mcp catalog freastalaithe MCP atá ceadaithe ag Nous agus a sheoltar leis an stór."
-  t186: "Suiteálann hermes mcp install <name> iontráil chatalóige, iarrann dintiúir ort, agus ligeann duit roghnú cé acu dá huirlisí a chumasófar."
+  t184: "Ceanglaíonn hermes mcp add <name> --url <url> --auth oauth freastalaí MCP cianda agus síníonn sé isteach thú le OAuth."
+  t185: "Osclaíonn hermes mcp configure <name> seicliosta chun a roghnú cé acu d'uirlisí freastalaí a fheiceann an gníomhaire."
+  t186: "Ceanglaíonn hermes mcp test <name> le freastalaí MCP cumraithe agus liostaíonn sé a uirlisí, seiceáil thapa tar éis ceann a chur leis."
   t187: "Cumraítear freastalaithe MCP in config.yaml — tacaítear le hiompar stdio agus HTTP araon."
   t188: "Scagadh uirlisí de réir freastalaí: liostaíonn tools.include uirlisí ceadaithe agus tools.exclude uirlisí coiscthe."
   t189: "Gineann freastalaithe MCP tacair uirlisí go huathoibríoch ag am rite — is féidir le hermes tools iad a scoránú de réir ardáin."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "samhlacha saor in aisce amháin go dtí sin"
   then_wait_large: "samhlacha móra ar sos go dtí sin"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Níl aon soláthraí samhla socraithe don phróifíl '{profile}'. Roghnaítear an soláthraí in aghaidh na próifíle: rith `hermes -p {profile} model` nó socraigh model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."

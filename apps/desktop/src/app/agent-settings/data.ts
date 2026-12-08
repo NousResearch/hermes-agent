@@ -3,8 +3,7 @@ import type {
   CronJob,
   CronJobCreatePayload,
   CronJobUpdates,
-  MessagingPlatformsResponse,
-  PaginatedSessions
+  MessagingPlatformsResponse
 } from '@/hermes'
 
 export interface AgentSettingsOwner {
@@ -26,13 +25,6 @@ export function getAgentMessaging(owner: AgentSettingsOwner): Promise<MessagingP
   return hermesApi({
     ...capabilityScoped(owner),
     path: `/api/messaging/platforms?profile=${encodeURIComponent(owner.profile)}`
-  })
-}
-
-export function getAgentRecentSessions(owner: AgentSettingsOwner, limit = 5, offset = 0): Promise<PaginatedSessions> {
-  return hermesApi({
-    ...capabilityScoped(owner),
-    path: `/api/profiles/sessions?profile=${encodeURIComponent(owner.profile)}&limit=${limit}&offset=${offset}&archived=exclude&order=recent`
   })
 }
 

@@ -448,19 +448,23 @@ def codex_model_provider_id(requested_provider: str) -> Optional[str]:
 # ── identity recovery (bare "custom" -> durable ``custom:<name>``) ─────────────────────────
 
 
-def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
-                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
-    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
-    holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
-    whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
-    *config* defaults to the active profile's."""
+def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
+                                config: Optional[dict[str, Any]] = None) -> list[str]:
+    """Every enabled entry where ``matches(entry)`` holds, in config order, as canonical
+    ``custom:<name>`` slugs. A legacy entry whose slug a ``providers:`` entry with an endpoint owns
+    never matches: runtime resolution runs that one. *config* defaults to the active profile's.
+
+    Separate from :func:`_find_custom_identity` because some signals (a model id) can select more
+    than one entry, and the caller has to know that rather than take the first."""
     from hermes_cli.config import is_provider_enabled
     rp = _rp()
     try:
         config = rp.load_config() if config is None else config
     except Exception:
-        return None
-    first, owned = None, set()
+        logger.debug("custom identity lookup could not load config", exc_info=True)
+        return []
+    found: list[str] = []
+    owned = set()
     providers = config.get("providers")
     if isinstance(providers, dict):
         for ep_name, entry in providers.items():
@@ -470,12 +474,11 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
             if _entry_url(entry):
                 owned.add(slug)
             if matches(entry):
-                if prefer is None or slug == prefer:
-                    return slug
-                first = first or slug
+                found.append(slug)
     try:
         custom_providers = rp.get_compatible_custom_providers(config)
     except Exception:
+        logger.debug("custom identity lookup could not read custom_providers", exc_info=True)
         custom_providers = None
     for entry in custom_providers or []:
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -483,10 +486,20 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
             slug = custom_provider_slug(name, str(entry.get("provider_key", "") or ""))
             if slug in owned and not entry.get("provider_key"):
                 continue
-            if prefer is None or slug == prefer:
-                return slug
-            first = first or slug
-    return first
+            found.append(slug)
+    return list(dict.fromkeys(found))
+
+
+def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
+                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
+    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
+    holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
+    whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
+    *config* defaults to the active profile's."""
+    found = _matching_custom_identities(matches, config)
+    if prefer is not None and prefer in found:
+        return prefer
+    return found[0] if found else None
 
 
 def find_custom_provider_identity(base_url: str) -> Optional[str]:
@@ -506,9 +519,21 @@ def _model_id_matches(value: Any, target: str) -> bool:
 def find_custom_provider_identity_by_model(model: str) -> Optional[str]:
     """Map a model id back to the ``custom:<name>`` entry that serves it — companion to
     :func:`find_custom_provider_identity` for persistence paths where no base_url survived the
-    round-trip (the session row always stores the model name)."""
+    round-trip (the session row always stores the model name).
+
+    A model id is a *weak* signal: two scopes of one relay routinely offer the same model per
+    account, and several entries then serve it. Answering the first would name whichever entry sits
+    first in ``providers:`` and bill its credential — the same wrong-scope failure as #118285, one
+    layer down. Ambiguity answers ``None`` so the caller can fall through to a signal that does name
+    a scope (the configured provider) instead of inventing one. Only entries with an endpoint compete:
+    a built-in settings block listing the model (``providers.openai: {models: ...}``) routes nowhere,
+    so it never makes a relay's model ambiguous."""
     target = str(model or "").strip().lower()
-    return _find_custom_identity(lambda entry: _entry_serves_model(entry, target)) if target else None
+    if not target:
+        return None
+    found = (_matching_custom_identities(lambda entry: bool(_entry_url(entry)) and _entry_serves_model(entry, target))
+             or _matching_custom_identities(lambda entry: _entry_serves_model(entry, target)))
+    return found[0] if len(found) == 1 else None
 
 
 def _entry_serves_model(entry: dict[str, Any], target: str) -> bool:
@@ -536,6 +561,38 @@ def routed_custom_identity(base_url: Optional[str], model: Optional[str],
         return not url or _route_key(_entry_url(entry)) == url
     return ((target and _find_custom_identity(lambda e: on_url(e) and _entry_serves_model(e, target), config, held))
             or (url and _find_custom_identity(on_url, config)) or None)
+
+
+def _serving_custom_identity(base_url: Optional[str], model: Optional[str]) -> Optional[str]:
+    """The ``custom:<name>`` entry declaring *model*, the one on *base_url* first. Unlike
+    :func:`routed_custom_identity`, a shared URL alone names nothing: this picks where a request and
+    its key are sent, and an entry that never declared the model may not host it."""
+    target, url = _clean(model).lower(), _route_key(base_url)
+    if not target:
+        return None
+
+    def serves(entry: dict[str, Any]) -> bool:
+        return _entry_serves_model(entry, target)
+    return ((url and _find_custom_identity(lambda e: serves(e) and _route_key(_entry_url(e)) == url))
+            or _find_custom_identity(serves))
+
+
+def heal_keyless_bare_custom(explicit_api_key: Optional[str], target_model: Optional[str]) -> Optional[dict[str, Any]]:
+    """Runtime for a bare ``custom`` request that fell through the ladder keyless, through the named
+    entry declaring its model: the route-key and metadata seams heal the bare class the same way, and
+    the refusal this precedes tells the user to do it by hand. None leaves that refusal standing, both
+    when no entry declares the model and when the entry names a credential that resolved to nothing,
+    since the ``no-key-required`` placeholder is only right for an entry naming none (#145614)."""
+    rp = _rp()
+    model_cfg = rp._get_model_config()
+    named = _serving_custom_identity(model_cfg.get("base_url"), target_model or model_cfg.get("default"))
+    if not named:
+        return None
+    runtime = rp.resolve_runtime_provider(requested=named, explicit_api_key=explicit_api_key, target_model=target_model)
+    if (runtime.get("api_key") in (None, "", "no-key-required")
+            and entry_declares_credential(rp._get_named_custom_provider(named, resolve_credentials=False))):
+        return None
+    return runtime
 
 
 def _endpoint_identity(base_url: str) -> Optional[str]:
@@ -572,6 +629,10 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
     if identity != "custom":
+        # Entries sharing one relay URL differ by key and model: healing onto the URL's first entry
+        # bills its key for a model it never declared (#143568), so the one serving *model* wins.
+        if model and identity != _clean(requested):
+            identity = routed_custom_identity(base_url, model) or identity
         return identity
     identity = find_custom_provider_identity_by_model(model) if model else None
     if identity:
@@ -598,6 +659,12 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
         return None
     if entry is None:
         return None
+    # The candidate's OWN identity. A base_url reverse lookup returns the first scope on a shared
+    # endpoint — naming, and billing, the wrong one (#118285). The endpoint stays a fallback for an
+    # entry that carries no identity of its own.
+    identity = custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or ""))
+    if identity:
+        return identity
     try:
         identity = find_custom_provider_identity(str(entry.get("base_url") or ""))
     except Exception:

@@ -2497,7 +2497,11 @@ register(ctx) {
 
 `ctx.rest` is agent-aware and rejects path traversal (`..`) so you can never
 address another plugin's API or a core route through it. `PluginRestOptions` is
-`{ method?, body?, upload?: { filename, contentType?, bytes }, timeoutMs? }`.
+`{ method?, body?, upload?: { filename, contentType?, bytes }, timeoutMs?, sessionId? }`.
+Pass `sessionId` (for example `props.sessionId` in a transcript directive) when a
+call belongs to a specific chat so Desktop routes it to that chat's owning
+connection and profile instead of whichever gateway is ambiently active in the
+window.
 
 `ctx.socket` auto-reconnects with backoff until disposed. **It resolves to a no-op
 on OAuth remotes** (single-use WS tickets are core-managed) — treat the socket as

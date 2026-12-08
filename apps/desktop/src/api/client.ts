@@ -1374,3 +1374,37 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
     ? { connectionId, profile }
     : { profile }
 }
+
+/** The backend a plugin REST request scoped to session `id` must go to: the
+ *  session owner's backend-facing profile and, when the owner lives on another
+ *  connection than the ambient one, its connection pin (`'local'` included, so
+ *  it beats a remote ambient tag). Returns null when no owner is known so
+ *  callers fall back to the ambient window scope. Unlike `sessionFileOwnerScope`,
+ *  a connection-only owner still returns its `connectionId` pin without leaking
+ *  the ambient window's profile onto that host. */
+export function sessionPluginOwnerScope(id: string): { connectionId?: string; profile?: string } | null {
+  const owner = _sessionOwnerResolver?.(id)
+
+  if (!owner) {
+    return null
+  }
+
+  if (typeof owner === 'string') {
+    const profile = owner.trim()
+
+    return profile ? { profile } : null
+  }
+
+  const connectionId = String(owner.connectionId ?? '').trim()
+  const profile = String(owner.targetProfile || owner.profile || '').trim()
+
+  if (!connectionId && !profile) {
+    return null
+  }
+
+  if (connectionId && connectionId !== (ambientOwnerConnectionId() ?? 'local')) {
+    return profile ? { connectionId, profile } : { connectionId }
+  }
+
+  return profile ? { profile } : null
+}

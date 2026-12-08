@@ -46,11 +46,13 @@ minimumReleaseAgeExclude:
   - minimatch@11.0.10  # GHSA-3924-r96c-gp9w (dependabot #111): cache-key proto bypass; patched in 11.0.10
 
 overrides:
-  'minimatch@9': 11.0.1
-  'minimatch@10': 11.0.1
+  'minimatch@9': 11.0.10
+  'minimatch@10': 11.0.10
   'minimatch@11': 11.0.10
+  'glob@7': 14.0.6
   'glob@10': 14.0.6
   'glob@13': 14.0.6
+  'electron-winstaller>@electron/asar': 4.1.1
   '@electron/osx-sign>isbinaryfile': 5.0.7
   lodash: 4.18.1
   protobufjs: '^8.7.1'

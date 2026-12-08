@@ -20,6 +20,10 @@
 # The prompt-surface-review ruleset requires one hermes-agent-core approval here; this line requests it.
 /tests/fixtures/prompt_surface/ @Abelion512
 
+# CodeQL scope: narrowing what gets scanned is a security-relevant CI change.
+/.github/workflows/codeql.yml   @Abelion512
+/.github/codeql/                @Abelion512
+
 # Dependency manifests: a new or typosquatted package lands here first.
 /uv.lock                        @Abelion512
 /pnpm-lock.yaml                 @Abelion512

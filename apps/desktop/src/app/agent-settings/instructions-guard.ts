@@ -9,14 +9,31 @@
  *  More than one agent page can be mounted at once (the Settings overlay and a docked Settings
  *  tile), so each dirty page arms its own entry and carries its own way to ask (HADESK-474). The
  *  history patch stays while any entry is armed, and a block always reaches the page that owns
- *  the guarded URL: a navigation is never snapped back with nobody to ask. */
+ *  the guarded URL: a navigation is never snapped back with nobody to ask. A blocked navigation
+ *  belongs to the entry that was asked, and is dropped with it: another page's Discard never
+ *  replays it. */
 type PendingNavigation = { apply: () => void; target: string }
 
 interface GuardEntry {
   /** Opens this page's leave dialog. */
   onBlocked: () => void
+  /** The navigation this page was asked about. */
+  pending: null | PendingNavigation
   state: unknown
   url: string
+}
+
+/** One page's armed guard. */
+export interface InstructionsGuard {
+  /** Disarm this page; safe to call twice. Drops its blocked navigation. */
+  release: () => void
+  /** Whether this page was asked about a blocked navigation it has not answered. */
+  hasPending: () => boolean
+  /** Keep editing: forget this page's blocked navigation so a later breadcrumb cannot replay it. */
+  keepEditing: () => void
+  /** Discard: disarm this page, then replay its blocked navigation, reaching it without asking
+   *  again. Returns whether there was one. */
+  discard: () => boolean
 }
 
 type HistoryMethod = History['pushState']
@@ -32,7 +49,6 @@ interface HistoryPatch {
 }
 
 const entries: GuardEntry[] = []
-let pending: null | PendingNavigation = null
 let nativePush: HistoryMethod | null = null
 let patches: null | Record<HistoryKey, HistoryPatch> = null
 
@@ -68,7 +84,7 @@ function block(next: PendingNavigation) {
     return false
   }
 
-  pending = next
+  entry.pending = next
   entry.onBlocked()
 
   return true
@@ -160,17 +176,17 @@ function uninstall() {
   restore('replaceState', patches.replaceState)
   patches = null
   nativePush = null
-  pending = null
 }
 
 /** Arm the guard for the dirty draft shown at `url`. `onBlocked` opens that page's leave dialog;
- *  the returned release disarms exactly this entry, and is safe to call twice. */
-export function armInstructionsGuard(url: string, onBlocked: () => void): () => void {
-  const entry: GuardEntry = { onBlocked, state: window.history.state, url }
+ *  the returned handle answers it for exactly this entry. */
+export function armInstructionsGuard(url: string, onBlocked: () => void): InstructionsGuard {
+  const entry: GuardEntry = { onBlocked, pending: null, state: window.history.state, url }
   entries.push(entry)
   install()
 
-  return () => {
+  const release = () => {
+    entry.pending = null
     const index = entries.indexOf(entry)
 
     if (index === -1) {
@@ -183,24 +199,19 @@ export function armInstructionsGuard(url: string, onBlocked: () => void): () => 
       uninstall()
     }
   }
-}
 
-export function pendingInstructionsNavigation() {
-  return pending
-}
+  return {
+    discard: () => {
+      const next = entry.pending
+      release()
+      next?.apply()
 
-/** Keep editing: forget the blocked navigation so a later breadcrumb cannot replay it. */
-export function clearPendingInstructionsNavigation() {
-  pending = null
-}
-
-/** Replay the blocked navigation; only the page's Discard action calls this, with its own release.
- *  That page's entry is disarmed before replay, so the target is reached without asking again. */
-export function discardInstructionsNavigation(release: () => void) {
-  const next = pending
-  pending = null
-  release()
-  next?.apply()
-
-  return next !== null
+      return next !== null
+    },
+    hasPending: () => entry.pending !== null,
+    keepEditing: () => {
+      entry.pending = null
+    },
+    release
+  }
 }

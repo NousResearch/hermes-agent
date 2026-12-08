@@ -9,6 +9,7 @@ caching, keyless rescue, and the truncate-and-store result pipeline.
 Debug: ``WEB_TOOLS_DEBUG=true`` writes ``logs/web_tools_debug_<UUID>.json``.
 """
 
+import copy
 import json
 import logging
 import os
@@ -525,7 +526,7 @@ def check_web_api_key() -> bool:
 # ─── Registry ─────────────────────────────────────────────────────────────────
 from tools.registry import registry, tool_error
 
-WEB_SEARCH_SCHEMA = {
+WEB_SEARCH_SCHEMA: dict[str, Any] = {
     "name": "web_search",
     "description": "Search the web: returns titles, URLs and snippets. Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
     "parameters": {
@@ -569,11 +570,30 @@ WEB_EXTRACT_SCHEMA = {
     }
 }
 
+
+def _web_search_schema_overrides() -> dict:
+    """``web.search_hint`` / ``web.search_query_hint``: operator text appended to the tool and to
+    its ``query`` argument, for syntax only the operator's backend knows (a SearXNG instance's
+    ``!it`` / ``!science`` prefixes). Unset or blank leaves the stock schema."""
+    web = _load_web_config()
+    hint = str(web.get("search_hint") or "").strip()
+    query_hint = str(web.get("search_query_hint") or "").strip()
+    overrides: dict = {}
+    if hint:
+        overrides["description"] = f"{WEB_SEARCH_SCHEMA['description']}\n\n{hint}"
+    if query_hint:
+        params = copy.deepcopy(WEB_SEARCH_SCHEMA["parameters"])
+        query = params["properties"]["query"]
+        query["description"] = f"{query['description']} {query_hint}"
+        overrides["parameters"] = params
+    return overrides
+
+
 registry.register(
     name="web_search", toolset="web", schema=WEB_SEARCH_SCHEMA,
     handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5)),
     check_fn=check_web_api_key, requires_env=_web_requires_env(), emoji="🔍",
-    max_result_size_chars=100_000,
+    max_result_size_chars=100_000, dynamic_schema_overrides=_web_search_schema_overrides,
 )
 registry.register(
     name="web_extract", toolset="web", schema=WEB_EXTRACT_SCHEMA,

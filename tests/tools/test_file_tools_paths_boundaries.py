@@ -4,9 +4,9 @@ import pytest
 
 from agent import terminal_env_registry
 from agent.terminal_env_provider import TerminalEnvironmentProvider
-import tools.file_tools_paths as paths
+from terminal_backends import workspace_paths as paths
 import tools.terminal_tool as terminal_tool
-from tools.terminal_tool_backends import _build_plugin_env
+from terminal_backends.backends import _build_plugin_env
 
 
 class LocalCompatibleEnvironment:

@@ -7,16 +7,24 @@
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
+import { $widthClass, BELOW_WIDE_QUERY, type WidthClass } from '@/app/redesign/breakpoints'
 import { setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
+import { matchesQuery } from '@/hooks/use-media-query'
 import { translateNow } from '@/i18n'
-import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
+import { LAYOUT_KEYS } from '@/lib/layout-persistence'
+import { Codecs } from '@/lib/persisted'
+import { writeKey } from '@/lib/storage'
+import { type InterfaceMode, modeLayout } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { clearAllPaneSizeOverrides } from '@/store/panes'
+import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import {
   allPaneIds,
+  anchorsFirst,
   type DropPosition,
   findGroup,
   findGroupOfPane,
@@ -41,25 +49,17 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
-import { tabStripVisibleForZone } from './renderer/strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
+import { followTabOpeners } from './tab-opener'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
-const STORAGE_KEY = 'hermes.desktop.layoutTree.v2'
-
 writeKey('hermes.desktop.layoutTree.v1', null)
 
-let defaultTree: LayoutNode | null = null
-
-function loadPersisted(): LayoutNode | null {
-  const parsed = readJson<unknown>(STORAGE_KEY)
-
-  // Canonicalize on load: bring attributes onto the current schema (see
-  // migratePersistedTree — the retired `headerHidden` is dropped here) and
-  // re-flatten the structure.
-  return isLayoutNode(parsed) ? normalize(migratePersistedTree(parsed)) : null
-}
+const defaultTrees: Record<InterfaceMode, LayoutNode | null> = { advanced: null, simple: null }
 
 function persist(tree: LayoutNode | null) {
   // A secondary window (single-chat pop-out) shares the origin's localStorage;
@@ -69,23 +69,33 @@ function persist(tree: LayoutNode | null) {
     return
   }
 
-  writeJson(STORAGE_KEY, tree)
+  modeLayout.write(LAYOUT_KEYS.tree, tree === null ? null : JSON.stringify(tree))
 }
 
 /** The live tree (null until a default is declared). A secondary window ignores
  *  the persisted (primary) layout and boots to the default — nothing but its
  *  own routed session. */
-export const $layoutTree = atom<LayoutNode | null>(isSecondaryWindow() || isBrowserWindow() ? null : loadPersisted())
+export const $layoutTree = modeLayout.atom<LayoutNode | null>(
+  LAYOUT_KEYS.tree,
+  () => defaultTrees[modeLayout.mode],
+  Codecs.json(parsed =>
+    isLayoutNode(parsed) ? normalize(migratePersistedTree(parsed)) : defaultTrees[modeLayout.mode]
+  ),
+  true
+)
 
 /**
  * Which layout preset the current tree came from; `'custom'` after the user
  * rearranges anything. Drives the picker's active highlight.
  */
-export const $activePresetId = atom<string>(readKey('hermes.desktop.layoutPreset.active') ?? 'default')
+export const $activePresetId = modeLayout.atom(
+  LAYOUT_KEYS.preset,
+  () => (modeLayout.mode === 'simple' ? 'sidebar-left' : 'default'),
+  Codecs.text
+)
 
 export function markActivePreset(id: string) {
   $activePresetId.set(id)
-  writeKey('hermes.desktop.layoutPreset.active', id)
 }
 
 /** Pane id being dragged (tree drag session), null when idle. Also set to the
@@ -114,24 +124,6 @@ export const NEW_SESSION_DRAG = '__new-session-drag__'
  */
 export const $hiddenTreePanes = atom<ReadonlySet<string>>(new Set())
 
-/** Add/remove `item` in a readonly set, returning a fresh set — or null when
- *  membership already matches `present` (so callers can early-out on a no-op). */
-function toggledSet<T>(set: ReadonlySet<T>, item: T, present: boolean): Set<T> | null {
-  if (set.has(item) === present) {
-    return null
-  }
-
-  const next = new Set(set)
-
-  if (present) {
-    next.add(item)
-  } else {
-    next.delete(item)
-  }
-
-  return next
-}
-
 export function setTreePaneHidden(paneId: string, hidden: boolean) {
   const next = toggledSet($hiddenTreePanes.get(), paneId, hidden)
 
@@ -148,7 +140,7 @@ export function setTreePaneHidden(paneId: string, hidden: boolean) {
   // Callers that want user-intent semantics (open the side, front the tab)
   // must call `revealTreePane` explicitly. We still front the pane in its
   // group so it's visible the next time the column is shown.
-  if (!hidden) {
+  if (!hidden && !modeLayout.restoring) {
     frontPaneInGroup(paneId)
   }
 }
@@ -191,24 +183,22 @@ function frontPaneInGroup(paneId: string) {
  *  - closing the sole pane from a plugin disables that plugin, preserving the
  *    discoverable Capabilities → Plugins recovery path for single-pane plugins.
  */
-const DISMISSED_KEY = 'hermes.desktop.dismissedPanes.v1'
-
-function loadDismissed(): ReadonlySet<string> {
-  return new Set(readJson<string[]>(DISMISSED_KEY) ?? [])
+const paneSetCodec = {
+  decode: (raw: string): ReadonlySet<string> => new Set(Codecs.stringArray.decode(raw)),
+  encode: (value: ReadonlySet<string>) => Codecs.stringArray.encode([...value])
 }
 
-export const $dismissedPanes = atom<ReadonlySet<string>>(loadDismissed())
-
-function saveDismissed(next: ReadonlySet<string>) {
-  $dismissedPanes.set(next)
-  writeJson(DISMISSED_KEY, next.size === 0 ? null : [...next])
-}
+export const $dismissedPanes = modeLayout.atom<ReadonlySet<string>>(
+  LAYOUT_KEYS.dismissed,
+  () => new Set(),
+  paneSetCodec
+)
 
 function setDismissed(paneId: string, dismissed: boolean) {
   const next = toggledSet($dismissedPanes.get(), paneId, dismissed)
 
   if (next) {
-    saveDismissed(next)
+    $dismissedPanes.set(next)
   }
 }
 
@@ -230,7 +220,7 @@ export function undismissTreePanes(paneIds: Iterable<string>): void {
   }
 
   if (next.size !== dismissed.size) {
-    saveDismissed(next)
+    $dismissedPanes.set(next)
   }
 }
 
@@ -239,14 +229,58 @@ export function undismissTreePanes(paneIds: Iterable<string>): void {
 // re-opening it docks at the size the user left it. Without this every
 // re-open split the anchor zone [1, 1] again: each agent-triggered browser
 // open re-took half the chat, whatever the user had resized it to.
-const PANE_SHARE_KEY = 'hermes.desktop.paneShare.v1'
-
-const paneShares: Record<string, number> = readJson<Record<string, number>>(PANE_SHARE_KEY) ?? {}
-
 const validShare = (share: unknown): share is number =>
   typeof share === 'number' && Number.isFinite(share) && share > 0 && share < 1
 
+// The seam partner each recorded share was measured against. A share is only
+// meaningful against THAT pane: a reload re-docks tiles in anchor order
+// against a differently shaped row, and replaying an even-row 0.5 there is
+// how tiles later in the re-dock chain came back at half width (#108679).
+const $paneSharePartners = modeLayout.atom<Record<string, string>>(
+  LAYOUT_KEYS.sharePartners,
+  () => ({}),
+  Codecs.json(value =>
+    value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).filter(([, partner]) => typeof partner === 'string' && partner))
+      : {}
+  )
+)
+
+// True while the persisted tree is being reconciled at boot (the reload
+// prune→re-register cycle). Share recording is suspended for its duration: a
+// hydration prune is not a user resize, and remembering its geometry is what
+// seeded the stale 0.5 shares #108679 replays.
+let layoutHydrating = false
+
+/** Suspend share recording while hydration reconciles the persisted tree. */
+export function beginLayoutHydration(): void {
+  layoutHydrating = true
+}
+
+/** Resume share recording after hydration settles. */
+export function endLayoutHydration(): void {
+  layoutHydrating = false
+}
+
+const $paneShares = modeLayout.atom<Record<string, number>>(
+  LAYOUT_KEYS.shares,
+  () => ({}),
+  Codecs.json(value =>
+    value && typeof value === 'object'
+      ? Object.fromEntries(Object.entries(value).filter(([, share]) => validShare(share)))
+      : {}
+  )
+)
+
 function rememberPaneShare(tree: LayoutNode, paneId: string) {
+  // A hydration prune must never write remembered geometry (#108679): the
+  // reload cycle removes every persisted tile and re-docks it moments later,
+  // and the share it "held" at removal belongs to a row shape that no longer
+  // exists by the time it returns.
+  if (layoutHydrating) {
+    return
+  }
+
   const zone = findGroupOfPane(tree, paneId)
 
   // Only a pane ALONE in its zone owns the zone's track — a stacked tab's
@@ -270,18 +304,47 @@ function rememberPaneShare(tree: LayoutNode, paneId: string) {
   const share = pair > 0 ? (parent.weights[at] ?? 1) / pair : null
 
   if (validShare(share)) {
-    paneShares[paneId] = share
-    writeJson(PANE_SHARE_KEY, paneShares)
+    // The seam partner as a PANE id, for partner-validated recall. A zone
+    // holding several panes has no single seam pane — its share can never be
+    // partner-validated, so it records without a partner and falls back to
+    // even on any mismatched recall.
+    const partnerGroup = parent.children[partner] as LayoutNode
+
+    const partnerPane = partnerGroup.type === 'group' && partnerGroup.panes.length === 1 ? partnerGroup.panes[0] : null
+
+    $paneShares.set({ ...$paneShares.get(), [paneId]: share })
+
+    // Remember the seam partner only when it is a REAL pane id — a share
+    // against a nameless or multi-pane zone can never be partner-validated.
+    if (partnerPane) {
+      $paneSharePartners.set({ ...$paneSharePartners.get(), [paneId]: partnerPane })
+    }
   }
 }
 
 /** The [target, added] weight pair a re-inserted pane's edge split should get,
  *  or undefined for the even default. Persisted state is untrusted. */
-function recalledEdgeWeights(paneId: string): [number, number] | undefined {
-  const share = paneShares[paneId]
+function recalledEdgeWeights(paneId: string, anchorPaneId?: string): [number, number] | undefined {
+  const share = $paneShares.get()[paneId]
 
-  return validShare(share) ? [1 - share, share] : undefined
+  if (!validShare(share)) {
+    return undefined
+  }
+
+  // Partner validation (#108679): the share was recorded against a specific
+  // seam neighbor. Replaying it against a different partner docks the pane at
+  // a share that belonged to another row shape — fall back to even instead.
+  const partner = $paneSharePartners.get()[paneId]
+
+  if (partner && anchorPaneId && partner !== anchorPaneId) {
+    return undefined
+  }
+
+  return [1 - share, share]
 }
+
+/** The recorded seam shares, for tests and diagnostics. */
+export const $paneShareRecords = $paneShares
 
 // HIDE-ONLY STRIP TABS (`hideOnly` chrome: sessions / Bots) — standing chrome
 // whose tab must never grow a ✕. Show/hide replaces Close for them: the zone
@@ -289,14 +352,11 @@ function recalledEdgeWeights(paneId: string): [number, number] | undefined {
 // Persisted separately from `$hiddenTreePanes` (whose persistence each side
 // binding owns) so a hidden Bots tab stays hidden across launches even though
 // dock enforcement re-adopts the pane into the sessions zone every boot.
-const HIDDEN_STRIP_TAB_KEY = 'hermes.desktop.hiddenStripTabs.v1'
-
-export const $hiddenStripTabs = atom<ReadonlySet<string>>(new Set(readJson<string[]>(HIDDEN_STRIP_TAB_KEY) ?? []))
-
-function saveHiddenStripTabs(next: ReadonlySet<string>) {
-  $hiddenStripTabs.set(next)
-  writeJson(HIDDEN_STRIP_TAB_KEY, next.size === 0 ? null : [...next])
-}
+export const $hiddenStripTabs = modeLayout.atom<ReadonlySet<string>>(
+  LAYOUT_KEYS.hiddenTabs,
+  () => new Set(),
+  paneSetCodec
+)
 
 export function isStripTabHidden(paneId: string): boolean {
   return $hiddenStripTabs.get().has(paneId)
@@ -304,8 +364,8 @@ export function isStripTabHidden(paneId: string): boolean {
 
 /** Would hiding `paneId` leave its zone with no visible tab? Hiding the last
  *  one strands an empty zone (or collapses the whole sidebar with no strip
- *  left to right-click), so the setter refuses and says why. */
-function isLastShownInGroup(paneId: string): boolean {
+ *  left to right-click): the setter refuses, the zone menu has no such row. */
+export function isLastShownInGroup(paneId: string): boolean {
   const tree = $layoutTree.get()
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
@@ -335,7 +395,7 @@ export function setStripTabHidden(paneId: string, hidden: boolean): boolean {
   const next = toggledSet($hiddenStripTabs.get(), paneId, hidden)
 
   if (next) {
-    saveHiddenStripTabs(next)
+    $hiddenStripTabs.set(next)
   }
 
   setTreePaneHidden(paneId, hidden)
@@ -345,9 +405,11 @@ export function setStripTabHidden(paneId: string, hidden: boolean): boolean {
 
 // Boot hydration: re-apply persisted hides through the same chrome-hidden set
 // the strips render from ($hiddenTreePanes starts empty every launch).
-for (const paneId of $hiddenStripTabs.get()) {
-  setTreePaneHidden(paneId, true)
-}
+$hiddenStripTabs.subscribe((hidden, previous) => {
+  for (const paneId of new Set([...hidden, ...(previous ?? [])])) {
+    setTreePaneHidden(paneId, hidden.has(paneId))
+  }
+})
 
 const paneClosers: Record<string, () => void> = {}
 const paneOpeners: Record<string, () => void> = {}
@@ -376,8 +438,8 @@ export function registerPaneCloser(paneId: string, close?: () => void) {
  * Route a pane's "show it" intent through the app store that owns its
  * visibility — the mirror of `registerPaneCloser`, so a preset can reveal a
  * toggle-gated pane (e.g. the terminal, whose visibility ⌃`/`$terminalTakeover`
- * owns) while the toggle stays truthful. Only panes that opt in via
- * `data.revealOnPreset` are opened on preset apply.
+ * owns) while the toggle stays truthful. Applying a preset opens every pane it
+ * places, except the ones it places resting.
  */
 export function registerPaneOpener(paneId: string, open: () => void) {
   paneOpeners[paneId] = open
@@ -592,8 +654,18 @@ export function closeFocusedSessionTab(): boolean {
  *  A tool panel's closer is its visibility STORE, so routing Close through
  *  `closeTreePane` only collapsed the zone to a rail — the tab stayed put and
  *  Close read as a no-op. Dismiss first so the store listener's collapse lands
- *  on an absent pane instead of minimizing a shared zone's surviving sibling. */
+ *  on an absent pane instead of minimizing a shared zone's surviving sibling.
+ *  That listener is then a no-op, so an ACTIVE tab sharing the chat's zone
+ *  hands its slot over here, by the same rule the toggle uses — otherwise
+ *  removePane fronts whichever neighbour filled the gap (#79002). */
 export function closeToolPane(paneId: string) {
+  const group = paneGroup(paneId)
+  const handoff = group?.active === paneId ? chatZoneHandoff(group, paneId) : null
+
+  if (group && handoff) {
+    activateTreePane(group.id, handoff)
+  }
+
   dismissTreePane(paneId)
   paneClosers[paneId]?.()
 }
@@ -615,11 +687,11 @@ export function closeFocusedToolTab(): boolean {
   return true
 }
 
-/** Closeable siblings of `paneId` within its group, split by position — powers
- *  the tab menu's Close-others / Close-to-the-right verbs (and their enablement). */
+/** Closeable siblings of `paneId` among the tabs its strip PAINTS (a toggled-off tool tab stays in
+ *  `group.panes`), split by position — the tab menu's Close-others / to-the-right verbs. */
 function closeableTreeSiblings(paneId: string): { others: string[]; right: string[] } {
   const tree = $layoutTree.get()
-  const panes = (tree ? findGroupOfPane(tree, paneId) : null)?.panes ?? []
+  const panes = shownPanesInGroup((tree ? findGroupOfPane(tree, paneId) : null) ?? { panes: [] })
   const idx = panes.indexOf(paneId)
 
   return {
@@ -673,10 +745,10 @@ export function closeTreeTabsToRight(paneId: string): void {
   closeableTreeSiblings(paneId).right.forEach(closeTabPane)
 }
 
-/** Close every closeable tab in `paneId`'s group (the uncloseable workspace stays). */
+/** Close every closeable tab in `paneId`'s strip (the uncloseable workspace stays). */
 export function closeAllTreeTabs(paneId: string): void {
   const tree = $layoutTree.get()
-  const panes = (tree ? findGroupOfPane(tree, paneId) : null)?.panes ?? []
+  const panes = shownPanesInGroup((tree ? findGroupOfPane(tree, paneId) : null) ?? { panes: [] })
 
   panes.filter(id => !isUncloseablePane(id) && !isHideOnlyPane(id)).forEach(closeTabPane)
 }
@@ -697,12 +769,15 @@ export function hideOnlyZoneTabs(groupId: string): { hidden: boolean; id: string
 
   return group.panes.flatMap(id => {
     const pane = panes.find(p => p.id === id)
+    const chrome = pane?.data as { hideOnly?: boolean; tabTitleText?: () => string } | undefined
 
-    if (!(pane?.data as { hideOnly?: boolean } | undefined)?.hideOnly) {
+    if (!chrome?.hideOnly) {
       return []
     }
 
-    return [{ hidden: hidden.has(id), id, title: String(pane?.title ?? id) }]
+    // Menu-open time, so a locale-following label (`tabTitleText`) resolves
+    // against the LOADED locale rather than the register-time `title`.
+    return [{ hidden: hidden.has(id), id, title: chrome.tabTitleText?.() ?? String(pane?.title ?? id) }]
   })
 }
 
@@ -730,34 +805,15 @@ export const $newSessionTabAction = atom<(() => void) | null>(null)
  * the raw array made ⌘2 land on what the strip called tab 1 after a hidden
  * pane sat earlier in the list (classic after-⌘W-shift offset).
  */
-function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
-  const hidden = $hiddenTreePanes.get()
+export function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
   const registered = registry.getArea('panes')
-  const paneFor = (id: string) => registered.find(c => c.id === id)
 
-  return group.panes.filter(id => {
-    const pane = paneFor(id)
-
-    if (!pane) {
-      return false
-    }
-
-    if (hidden.has(id)) {
-      return false
-    }
-
-    // Match TreeGroup's paneShown for the narrow breakpoint — collapsible
-    // panes drop out of the strip when the viewport collapses them.
-    if (
-      typeof window !== 'undefined' &&
-      window.matchMedia?.(SIDEBAR_COLLAPSE_MEDIA_QUERY).matches &&
-      Boolean((pane.data as { collapsible?: boolean } | undefined)?.collapsible)
-    ) {
-      return false
-    }
-
-    return true
-  })
+  return resolveDisplayedGroupPanes(group, {
+    hiddenPanes: $hiddenTreePanes.get(),
+    narrow: isNarrowViewport(),
+    paneFor: id => registered.find(c => c.id === id),
+    routeCollapsed: $routeCollapsedPanes.get()
+  }).shown
 }
 
 /** Is this zone showing a tab strip right now? The store's adapter over the
@@ -766,13 +822,14 @@ function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
  *  which way "toggle" points. */
 export function tabStripVisibleForGroup(group: GroupNode): boolean {
   const registered = registry.getArea('panes')
+  const shown = shownPanesInGroup(group)
 
   return tabStripVisibleForZone({
     active: group.active,
     isCollapsePane,
     mode: group.tabStrip,
     paneFor: (id: string) => registered.find(c => c.id === id),
-    shown: shownPanesInGroup(group)
+    shown
   })
 }
 
@@ -851,7 +908,7 @@ export function removeTreePane(paneId: string) {
  *  Usually the root itself (Default, Focus); in a column-root layout (Terminal
  *  deck, Quad) it's the row child that holds sessions/workspace/files. Returns
  *  null when the tree has no row split with side-eligible panes. */
-function rootRow(): SplitNode | null {
+export function rootRow(): SplitNode | null {
   const tree = $layoutTree.get()
 
   if (!tree || tree.type !== 'split') {
@@ -974,14 +1031,33 @@ export function closeTreePane(paneId: string) {
  */
 export type TreeSide = 'left' | 'right'
 
-export const $collapsedTreeSides = atom<ReadonlySet<TreeSide>>(new Set())
+export const $collapsedTreeSides = modeLayout.atom<ReadonlySet<TreeSide>>(LAYOUT_KEYS.collapsed, () => new Set(), {
+  decode: raw => {
+    const sides: unknown = JSON.parse(raw)
 
-// Side visibility is DERIVED from an app store (the binding owns persistence
-// + button state). Reveals un-collapse the column directly instead of writing
-// back through the setter — the right side's store IS the file tree's toggle,
-// so a neighbour's reveal must not press it. Layout reset still reopens every
-// side through its setter, because there the toggles SHOULD move.
+    if (!Array.isArray(sides) || !sides.every(side => side === 'left' || side === 'right')) {
+      throw new Error('Invalid collapsed sides')
+    }
+
+    return new Set<TreeSide>(sides)
+  },
+  encode: value => JSON.stringify([...value])
+})
+const hasPersistedSides = modeLayout.has(LAYOUT_KEYS.collapsed)
+
+// Side visibility persists separately from the bound pane's toggle: revealing
+// a neighbour opens the column without opening Files. Chrome changes still
+// drive the side; layout reset reopens through the setter too.
 const sideOpeners: Partial<Record<TreeSide, (open: boolean) => void>> = {}
+const sideVisibility: Partial<Record<TreeSide, () => boolean>> = {}
+
+modeLayout.onRestore(() => {
+  if (!modeLayout.has(LAYOUT_KEYS.collapsed)) {
+    $collapsedTreeSides.set(
+      new Set((Object.keys(sideVisibility) as TreeSide[]).filter(side => !sideVisibility[side]?.()))
+    )
+  }
+})
 
 export function setTreeSideCollapsed(side: TreeSide, collapsed: boolean) {
   const next = toggledSet($collapsedTreeSides.get(), side, collapsed)
@@ -993,7 +1069,7 @@ export function setTreeSideCollapsed(side: TreeSide, collapsed: boolean) {
   // Opening a side is an intent to SEE it — heal any pane of that side that a
   // stale dismissal record removed from the tree, so ⌘B/⌘J can never press on
   // nothing. Closing chrome panes is NEVER permanent (main parity).
-  if (!collapsed) {
+  if (!collapsed && !modeLayout.restoring) {
     restoreDismissedSidePanes(side)
   }
 }
@@ -1090,14 +1166,19 @@ function restoreDismissedSidePanes(side: TreeSide) {
   }
 }
 
-/** Bind a side's visibility to an app store (mirror of bindPaneVisibility). */
+/** Restore the side quietly; only later chrome changes are reveal/hide intent. */
 export function bindTreeSideVisibility(
   side: TreeSide,
   $open: { get(): boolean; listen(fn: (open: boolean) => void): void },
   setOpen: (open: boolean) => void
 ) {
   sideOpeners[side] = setOpen
-  setTreeSideCollapsed(side, !$open.get())
+  sideVisibility[side] = () => $open.get()
+
+  if (!hasPersistedSides) {
+    setTreeSideCollapsed(side, !$open.get())
+  }
+
   $open.listen(open => setTreeSideCollapsed(side, !open))
 }
 
@@ -1127,7 +1208,7 @@ export function revealTreePane(paneId: string) {
   // Reveal beats a hide too: clear the persisted hide-only record, or the
   // pane pops back hidden on the next launch even though it's on screen now.
   if ($hiddenStripTabs.get().has(paneId)) {
-    saveHiddenStripTabs(toggledSet($hiddenStripTabs.get(), paneId, false) ?? $hiddenStripTabs.get())
+    $hiddenStripTabs.set(toggledSet($hiddenStripTabs.get(), paneId, false) ?? $hiddenStripTabs.get())
   }
 
   const side = treeSideOfPane(paneId)
@@ -1176,18 +1257,31 @@ export function revealTreePane(paneId: string) {
 }
 
 /**
- * Narrow viewport (the app's sidebar-collapse breakpoint): panes whose
- * contribution declares `collapsible: true` leave the grid and become
- * edge overlays (see NarrowOverlays in renderer.tsx).
+ * Narrow viewport: panes whose contribution declares `collapsible: true` leave the grid and become
+ * edge overlays (see NarrowOverlays in renderer.tsx). Classic collapses them below its sidebar dock
+ * point; the redesign keeps them docked only on a wide window (app/redesign/breakpoints.ts), so a
+ * medium window gets a full-width stage with the sidebar as a sheet. This is the pane tree's layout
+ * posture, not the plugin contract: `host.state.viewport.narrow` (sdk/viewport.ts) stays the dock
+ * point in both shells.
  */
-// Optional-chained + `typeof window` guarded like every other matchMedia call
-// site: this module is imported by non-DOM code paths (session actions) whose
-// test env has no `window`/`matchMedia` — an unguarded call throws at load.
-const narrowQuery = typeof window !== 'undefined' ? window.matchMedia?.(SIDEBAR_COLLAPSE_MEDIA_QUERY) : undefined
+export function narrowViewportFor(portal: boolean, width: WidthClass): boolean {
+  return portal ? width !== 'wide' : width === 'compact'
+}
 
-export const $narrowViewport = atom(Boolean(narrowQuery?.matches))
+/** Read at call time (event handlers, toggles), so it agrees with the media queries right now. */
+export function isNarrowViewport(): boolean {
+  return $portalShell.get() ? matchesQuery(BELOW_WIDE_QUERY) : matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)
+}
 
-narrowQuery?.addEventListener('change', event => $narrowViewport.set(event.matches))
+// Read from the stored choice (`$portalShell` derives from it), so loading this module needs only
+// plain atoms.
+const narrowNow = () => narrowViewportFor(rendersPortalShell($shellChoice.get()), $widthClass.get())
+
+export const $narrowViewport = atom(narrowNow())
+
+const syncNarrowViewport = () => $narrowViewport.set(narrowNow())
+$shellChoice.listen(syncNarrowViewport)
+$widthClass.listen(syncNarrowViewport)
 
 /** The titlebar flip toggle (⌘\): mirror the whole layout left↔right. */
 export function mirrorLayoutTree() {
@@ -1232,31 +1326,17 @@ export const $sessionTileEdgeHover = computed(
     dragging === SESSION_TILE_DRAG && ((hint?.pos !== undefined && hint.pos !== 'center') || hint?.stack !== undefined)
 )
 
-/**
- * Adopt panes present in `source` but missing from `target`: each joins the
- * group its source siblings map to in the target (first group as a last
- * resort). Layout changes never lose panes.
- */
-function adoptMissingPanes(target: LayoutNode, source: LayoutNode): LayoutNode {
-  const have = new Set(allPaneIds(target))
-  let next = target
+function adoptMissingPanes(
+  target: LayoutNode,
+  source: LayoutNode,
+  skip?: ReadonlySet<string>,
+  preserveSingleGroup = false
+): LayoutNode {
+  const panes = registry.getArea('panes')
+  const hintOf = (paneId: string) => panes.find(c => c.id === paneId)?.data as AdoptPaneHint | undefined
+  const mainId = panes.find(c => hintOf(c.id)?.placement === 'main')?.id ?? 'workspace'
 
-  for (const paneId of allPaneIds(source)) {
-    if (have.has(paneId)) {
-      continue
-    }
-
-    const sibling = findGroupOfPane(source, paneId)?.panes.find(p => have.has(p))
-    const targetId = (sibling ? findGroupOfPane(next, sibling)?.id : undefined) ?? groupLeafIds(next)[0]
-
-    if (targetId) {
-      // Silent adoption: don't steal the target zone's active tab (logs).
-      next = insertAtGroup(next, targetId, paneId, 'center', null, false) ?? next
-      have.add(paneId)
-    }
-  }
-
-  return next
+  return adoptMissingPanesFromSource(target, source, hintOf, skip, { mainPaneId: mainId, preserveSingleGroup })
 }
 
 /**
@@ -1264,17 +1344,19 @@ function adoptMissingPanes(target: LayoutNode, source: LayoutNode): LayoutNode {
  * persisted customization; a persisted tree from an older default adopts any
  * panes it's missing.
  */
-export function declareDefaultTree(tree: LayoutNode) {
-  defaultTree = tree
+export function declareDefaultTree(tree: LayoutNode, simpleTree: LayoutNode = tree) {
+  defaultTrees.advanced = tree
+  defaultTrees.simple = simpleTree
+  const defaultTree = defaultTrees[modeLayout.mode]!
   const current = $layoutTree.get()
 
   if (!current) {
-    $layoutTree.set(tree)
+    $layoutTree.set(defaultTree)
 
     return
   }
 
-  const next = adoptMissingPanes(current, tree)
+  const next = adoptMissingPanes(current, defaultTree, $dismissedPanes.get())
 
   if (next !== current) {
     commit(next)
@@ -1427,7 +1509,6 @@ export function adoptContributedPanes(): void {
   const placementOf = (paneId: string) => dataOf(paneId)?.placement
   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id
   const inTree = new Set(allPaneIds(tree))
-
   const dismissed = $dismissedPanes.get()
 
   // Enforced dock invariants run FIRST: they re-home panes that are ALREADY
@@ -1439,7 +1520,8 @@ export function adoptContributedPanes(): void {
   // turn it into a track that steals width from a zone, which is the whole
   // thing floating exists to avoid.
   const missing = panes.filter(
-    c => !inTree.has(c.id) && !dismissed.has(c.id) && placementOf(c.id) !== FLOATING_PLACEMENT
+    c =>
+      !inTree.has(c.id) && !dismissed.has(c.id) && !isTreePaneParked(c.id) && placementOf(c.id) !== FLOATING_PLACEMENT
   )
 
   if (missing.length === 0) {
@@ -1451,21 +1533,19 @@ export function adoptContributedPanes(): void {
   }
 
   let next = healed
+  const have = new Set(allPaneIds(next))
 
-  for (const pane of missing) {
-    const dock = dataOf(pane.id)?.dock
-    const placement = placementOf(pane.id) ?? 'right'
+  for (const pane of anchorsFirst(missing, id => dataOf(id)?.dock?.pane)) {
+    const landing = resolveAdoptTarget(next, pane.id, dataOf, {
+      defaultPlacement: 'right',
+      have,
+      mainPaneId: mainId
+    })
 
-    const anchor =
-      (dock && allPaneIds(next).includes(dock.pane) ? dock.pane : undefined) ??
-      allPaneIds(next).find(id => id !== pane.id && placementOf(id) === placement) ??
-      mainId
-
-    const target = findGroupOfPane(next, anchor ?? '')?.id
-
-    if (target) {
+    if (landing) {
       // Silent adoption: don't front over the zone's active tab — a reveal
-      // does. An edge dock re-takes the share the pane held when it closed.
+      // does. An edge dock re-takes the share the pane held when it closed —
+      // but only against the seam partner it was recorded with (#108679).
       //
       // Nothing writes the strip choice afterwards. This used to read the
       // host's hidden flag before the insert and stamp it back on after, purely
@@ -1475,13 +1555,14 @@ export function adoptContributedPanes(): void {
       next =
         insertAtGroup(
           next,
-          target,
+          landing.groupId,
           pane.id,
-          dock?.pos ?? 'center',
-          dock?.before,
+          landing.pos,
+          landing.before,
           false,
-          recalledEdgeWeights(pane.id)
+          recalledEdgeWeights(pane.id, landing.anchorPaneId)
         ) ?? next
+      have.add(pane.id)
     }
   }
 
@@ -1504,16 +1585,34 @@ export function adoptContributedPanes(): void {
 /** Adopt now + on every registry change (call once from the app root). */
 export function watchContributedPanes(): void {
   adoptContributedPanes()
+  modeLayout.onRestore(adoptContributedPanes)
   registry.subscribe(adoptContributedPanes)
 }
 
-function commit(next: LayoutNode | null) {
-  if (!next) {
-    return
+/** Reconcile the persisted tree with the registry as part of BOOT hydration:
+ *  the reload prune→re-register cycle runs with share recording suspended
+ *  (#108679 — a hydration prune is not a user resize, and its recorded
+ *  shares were what re-docked tiles replayed at half width). Call once from
+ *  the app root, after declareDefaultTree, in place of a bare
+ *  watchContributedPanes() when the surface persists tiles. */
+export function hydrateContributedPanes(): void {
+  beginLayoutHydration()
+
+  try {
+    adoptContributedPanes()
+  } finally {
+    endLayoutHydration()
   }
 
-  $layoutTree.set(next)
-  persist(next)
+  watchContributedPanes()
+}
+
+function commit(next: LayoutNode | null) {
+  if (next) {
+    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
+    $layoutTree.set(next)
+    persist(next)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1523,20 +1622,13 @@ function commit(next: LayoutNode | null) {
 // Presets and resets hand placement back to the app.
 // ---------------------------------------------------------------------------
 
-const USER_PLACED_KEY = 'hermes.desktop.userPlacedPanes.v1'
-
-export const $userPlacedPanes = atom<ReadonlySet<string>>(new Set(readJson<string[]>(USER_PLACED_KEY) ?? []))
-
-function saveUserPlaced(next: ReadonlySet<string>) {
-  $userPlacedPanes.set(next)
-  writeJson(USER_PLACED_KEY, next.size === 0 ? null : [...next])
-}
+export const $userPlacedPanes = modeLayout.atom<ReadonlySet<string>>(LAYOUT_KEYS.placed, () => new Set(), paneSetCodec)
 
 function markPaneUserPlaced(paneId: string) {
   const next = toggledSet($userPlacedPanes.get(), paneId, true)
 
   if (next) {
-    saveUserPlaced(next)
+    $userPlacedPanes.set(next)
   }
 }
 
@@ -1589,7 +1681,7 @@ export function dockPaneBeside(paneId: string, anchorPaneId: string) {
 
   const next = findGroupOfPane(tree, paneId)
     ? movePaneOp(tree, paneId, { groupId: anchor.id, pos })
-    : insertAtGroup(tree, anchor.id, paneId, pos, undefined, true, recalledEdgeWeights(paneId))
+    : insertAtGroup(tree, anchor.id, paneId, pos, undefined, true, recalledEdgeWeights(paneId, anchorPaneId))
 
   if (next && next !== tree) {
     commit(next)
@@ -1620,30 +1712,55 @@ export function moveTreePane(paneId: string, target: { groupId: string; pos: Dro
  * preset) are adopted into the group their current siblings land in, so
  * applying a preset never loses a pane.
  */
-export function applyTree(tree: LayoutNode, presetId: string) {
+export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = []) {
   const previous = $layoutTree.get()
 
   // A preset defines the layout's SIZES too — stale drag overrides from the
   // previous arrangement would distort it. Same for user-placed pins: picking
   // a layout hands pane placement back to the app (auto-docking resumes).
   clearAllPaneSizeOverrides()
-  saveUserPlaced(new Set())
-  commit(previous ? adoptMissingPanes(tree, previous) : tree)
+  $userPlacedPanes.set(new Set())
+  commit(previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree)
   markActivePreset(presetId)
 
-  // Picking a named layout is an intent to SEE its panes. Toggle-gated panes
-  // (the terminal, whose visibility a store owns) would otherwise stay
-  // collapsed after the tree changes — so reveal the ones that opt in through
-  // their owning store, keeping the ⌃`/toggle state truthful. Iterate the
-  // preset's DECLARED panes (not the adopted result) so only panes a preset
-  // explicitly places are turned on.
-  const panes = registry.getArea('panes')
+  // A preset says what is ON SCREEN. Every toggle-gated pane it places opens
+  // through its owning store (so ⌃`/⌘J/⌘G stay truthful), except the ones it
+  // places RESTING, which close through the same store. Iterate the preset's
+  // DECLARED panes (not the adopted result) so only panes it explicitly places
+  // move.
+  const rests = new Set(resting)
 
   for (const paneId of allPaneIds(tree)) {
-    const data = panes.find(c => c.id === paneId)?.data as { revealOnPreset?: boolean } | undefined
+    if (rests.has(paneId)) {
+      paneClosers[paneId]?.()
 
-    if (data?.revealOnPreset) {
+      // A store already reading closed makes that closer a same-value no-op,
+      // and the fresh tree carries no minimized flag — so a tool pane's rail
+      // is collapsed explicitly. Hide-style panes need nothing: the hidden
+      // set outlives the tree.
+      if (isCollapsePane(paneId)) {
+        setPaneCollapsed(paneId, true)
+      }
+    } else {
       paneOpeners[paneId]?.()
+    }
+  }
+
+  // Opening fronts the pane in its stack (a reveal is "show me this"), which
+  // steals the active slot from whatever the preset put first — Focus opened
+  // with the terminal over the chat. The preset's own tab order is the intent:
+  // re-assert each declared group's active tab after the reveals.
+  const applied = $layoutTree.get()
+
+  if (applied) {
+    for (const groupId of groupLeafIds(tree)) {
+      const declared = findGroup(tree, groupId)
+      const want = declared?.active ?? declared?.panes[0]
+      const live = findGroup(applied, groupId)
+
+      if (want && live && live.active !== want && live.panes.includes(want)) {
+        activateTreePane(groupId, want)
+      }
     }
   }
 }
@@ -1708,6 +1825,8 @@ export function activateTreePane(groupId: string, paneId: string) {
 
   if (tree) {
     commit(setActivePaneOp(tree, groupId, paneId))
+    // The redesign reopens a hidden pane whose tab is picked; classic only activates it, as main.
+    ;($portalShell.get() ? paneOpeners[paneId] : undefined)?.()
   }
 }
 
@@ -1737,6 +1856,31 @@ function paneGroup(paneId: string) {
   return tree ? findGroupOfPane(tree, paneId) : null
 }
 
+/** Who takes the active slot when `paneId` steps out of the front of a SHARED
+ *  zone that also hosts the uncloseable (workspace) pane: the workspace —
+ *  New Session semantics — never an arbitrary adjacent sibling.
+ *  [workspace, files, review, terminal] with the terminal active must land on
+ *  workspace, not on review via `panes[at - 1]`, which stranded the user on a
+ *  tool pane. Null when the zone has no uncloseable pane (a pure tool
+ *  zone keeps its own rule). Shared by collapse (toggle) and Close (tab ✕). */
+function chatZoneHandoff(group: { panes: string[] }, paneId: string): null | string {
+  const anchor = group.panes.find(isUncloseablePane)
+
+  if (!anchor) {
+    return null
+  }
+
+  if (anchor !== paneId) {
+    return anchor
+  }
+
+  // Defensive: the uncloseable pane itself (never bound to a tool toggle
+  // store) — fall back to the sibling.
+  const at = group.panes.indexOf(paneId)
+
+  return group.panes[at - 1] ?? group.panes[at + 1] ?? null
+}
+
 /** Collapse/restore a pane's ZONE to a minimized rail — its tab stays visible.
  *  Store-driven (one-way): a tool panel's $open store mirrors here via
  *  bindPaneCollapse, so a toggle collapses rather than hides. */
@@ -1754,23 +1898,11 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
   // on every boot (broke collapse persistence).
   if (group.panes.length > 1) {
     if (collapsed && group.active === paneId) {
-      if (group.panes.some(isUncloseablePane)) {
-        // Workspace can't minimize (strands the app) → hand the active slot to
-        // the uncloseable (workspace) pane rather than an arbitrary adjacent
-        // sibling. [workspace, files, review, terminal] with the terminal
-        // active must land on workspace (New Session semantics), not on review
-        // via `panes[at - 1]` — which left the user stranded on a tool pane
-        // and (before the overlay fix) the terminal visually foreground.
-        const anchor = group.panes.find(isUncloseablePane)
-        const at = group.panes.indexOf(paneId)
+      // Workspace can't minimize (strands the app) → hand it the active slot.
+      const handoff = chatZoneHandoff(group, paneId)
 
-        if (anchor && anchor !== paneId) {
-          activateTreePane(group.id, anchor)
-        } else {
-          // Defensive: collapsing the uncloseable pane itself (never bound to
-          // a tool toggle store) — fall back to the sibling.
-          activateTreePane(group.id, group.panes[at - 1] ?? group.panes[at + 1])
-        }
+      if (handoff) {
+        activateTreePane(group.id, handoff)
       } else {
         setTreeGroupMinimized(group.id, true) // pure tool zone folds as a unit
       }
@@ -1805,7 +1937,7 @@ export function restoreTreePane(paneId: string) {
   revealTreePane(paneId)
 }
 
-/** Is a pane actually ON SCREEN? In the tree, not dismissed, not chrome
+/** Is a pane actually ON SCREEN? In the tree, not dismissed, not chrome/side
  *  hidden, its zone un-minimized, and holding its stack's active slot.
  *  True for every pane class — tool panels and hide-style panes alike. */
 export function isPaneVisible(paneId: string): boolean {
@@ -1814,11 +1946,13 @@ export function isPaneVisible(paneId: string): boolean {
   }
 
   const group = paneGroup(paneId)
+  const side = treeSideOfPane(paneId)
 
-  return Boolean(group && !group.minimized && group.active === paneId)
+  return Boolean(group && !group.minimized && group.active === paneId && !(side && $collapsedTreeSides.get().has(side)))
 }
 
 const paneVisibleCache = new Map<string, ReadableAtom<boolean>>()
+const paneVisibleStores = [$layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides]
 
 /** Reactive `isPaneVisible` for chrome that renders an on/off affordance
  *  (the statusbar's terminal button). Memoized per pane id so `useStore`
@@ -1827,7 +1961,7 @@ export function $paneVisible(paneId: string): ReadableAtom<boolean> {
   let cached = paneVisibleCache.get(paneId)
 
   if (!cached) {
-    cached = computed([$layoutTree, $dismissedPanes, $hiddenTreePanes], () => isPaneVisible(paneId))
+    cached = computed(paneVisibleStores, () => isPaneVisible(paneId))
     paneVisibleCache.set(paneId, cached)
   }
 
@@ -1886,12 +2020,17 @@ export function bindPaneVisibility(
  * wasn't the active tab, the shared-zone branch declined, and the key read as
  * dead until the stack was broken up. The persisted tree already records which
  * tab was active — leave it alone.
+ *
+ * `$rail` says whether a CLOSED pane keeps its rail on screen. Off, the pane
+ * hides instead (Simple has no terminal) — same store, same toggle, only the
+ * resting shape differs. Omitted means always.
  */
 export function bindToolPaneCollapse(
   paneId: string,
   $open: { get(): boolean; listen(fn: (open: boolean) => void): void },
   close: () => void,
-  open: () => void
+  open: () => void,
+  $rail?: { get(): boolean; listen(fn: (rail: boolean) => void): void }
 ) {
   markCollapsePane(paneId)
 
@@ -1899,9 +2038,21 @@ export function bindToolPaneCollapse(
     setPaneCollapsed(paneId, true)
   }
 
-  $open.listen(isOpen => (isOpen ? revealTreePane(paneId) : setPaneCollapsed(paneId, true)))
+  $open.listen(isOpen => {
+    if (!modeLayout.restoring) {
+      isOpen ? revealTreePane(paneId) : setPaneCollapsed(paneId, true)
+    }
+  })
   registerPaneCloser(paneId, close)
   registerPaneOpener(paneId, open)
+
+  if ($rail) {
+    const sync = () => setTreePaneHidden(paneId, !$open.get() && !$rail.get())
+
+    sync()
+    $open.listen(sync)
+    $rail.listen(sync)
+  }
 }
 
 /**
@@ -1968,7 +2119,7 @@ export function setTreeGroupTabStrip(groupId: string, tabStrip: TabStripMode | u
  * eligibility of any tab verb — the whole point of the command is to reach a
  * zone showing no chrome, so it must not require the chrome it restores.
  */
-const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
+export const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
 
 /** Is the toggle's target zone currently showing a strip? Null when no zone
  *  qualifies — the ⌘K row reads this to describe what pressing it will do. */
@@ -1978,23 +2129,37 @@ export function targetZoneTabStripVisible(): boolean | null {
   return group ? tabStripVisibleForGroup(group) : null
 }
 
+/** Flip a zone's strip against what is currently displayed (`opts` lets callers
+ *  that resolved edit-mode displayed panes reuse them without drifting). */
+export function toggleGroupTabStrip(
+  group: GroupNode,
+  opts?: {
+    active?: string
+    paneFor?: Parameters<typeof tabStripVisibleForZone>[0]['paneFor']
+    shown?: readonly string[]
+  }
+): TabStripMode {
+  const visible = opts
+    ? tabStripVisibleForZone({
+        active: opts.active ?? group.active,
+        isCollapsePane,
+        mode: group.tabStrip,
+        paneFor: opts.paneFor ?? (id => registry.getArea('panes').find(c => c.id === id)),
+        shown: opts.shown ?? shownPanesInGroup(group)
+      })
+    : tabStripVisibleForGroup(group)
+  const next: TabStripMode = visible ? 'never' : 'always'
+  setTreeGroupTabStrip(group.id, next)
+
+  return next
+}
+
 /** Flip the target zone's strip. Returns the mode written, or null when there
  *  was no zone to act on. */
 export function toggleTargetZoneTabStrip(): TabStripMode | null {
   const group = tabStripTargetGroup()
 
-  if (!group) {
-    return null
-  }
-
-  // Toggle against what is ON SCREEN, not against the stored mode: a zone on
-  // auto has no stored mode, and "toggle" means "do the other thing to what I
-  // am looking at". Both outcomes are explicit, so the zone leaves auto either
-  // way rather than drifting with its tab count afterwards.
-  const next: TabStripMode = tabStripVisibleForGroup(group) ? 'never' : 'always'
-  setTreeGroupTabStrip(group.id, next)
-
-  return next
+  return group ? toggleGroupTabStrip(group) : null
 }
 
 export function setTreeSplitWeights(splitId: string, weights: number[]) {
@@ -2057,8 +2222,8 @@ export function resetLayoutTree() {
   clearAllPaneSizeOverrides()
   // Reset restores EVERYTHING — closed panes included — and hands pane
   // placement back to the app (user-placed pins cleared).
-  saveDismissed(new Set())
-  saveUserPlaced(new Set())
+  $dismissedPanes.set(new Set())
+  $userPlacedPanes.set(new Set())
 
   // Hide-only chrome tabs (sessions / Bots) come back too — clear their
   // persisted hides through the setter so $hiddenTreePanes agrees.
@@ -2066,8 +2231,8 @@ export function resetLayoutTree() {
     setStripTabHidden(paneId, false)
   }
 
-  $layoutTree.set(defaultTree)
-  markActivePreset('default')
+  $layoutTree.set(defaultTrees[modeLayout.mode])
+  markActivePreset(modeLayout.mode === 'simple' ? 'sidebar-left' : 'default')
   // Owners PRE-PLACE their panes into the fresh default (session tiles stack
   // into main as tabs) FIRST, so generic adoption sees them already in-tree
   // and never scatters them to their old edges.

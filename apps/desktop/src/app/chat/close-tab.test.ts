@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,15 +7,47 @@ const closeFocusedToolTab = vi.fn(() => false)
 const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
 const closeSessionTile = vi.fn()
 const requestFreshSession = vi.fn()
+const { runtimeSessionOwner, sessionTilesAtom } = await vi.hoisted(async () => {
+  const { atom: createAtom } = await import('nanostores')
+
+  return {
+    runtimeSessionOwner: vi.fn<(sessionId?: null | string) => unknown>(() => undefined),
+    sessionTilesAtom: createAtom<
+      Array<{
+        ownerProfile?: string
+        ownerRoute?: { connectionId: string; profile: string }
+        runtimeId?: string
+        storedSessionId: string
+      }>
+    >([])
+  }
+})
+
+const closeActiveTerminal = vi.fn()
+
+vi.mock('@/app/right-sidebar/terminal/terminals', () => ({
+  closeActiveTerminal: () => closeActiveTerminal()
+}))
 
 vi.mock('@/components/pane-shell/tree/store', () => ({
+  // preview.ts stamps explicit opens against the focused tree group.
+  $activeTreeGroup: atom(null),
+  $collapsedTreeSides: atom(new Set()),
+  $hiddenTreePanes: atom(new Set()),
+  $layoutTree: atom(null),
+  $narrowViewport: atom(false),
   closeFocusedSessionTab: () => closeFocusedSessionTab(),
-  closeFocusedToolTab: () => closeFocusedToolTab()
+  closeFocusedToolTab: () => closeFocusedToolTab(),
+  dismissTreePane: () => {},
+  isPaneVisible: () => false,
+  setTreeSideCollapsed: () => {}
 }))
 
 vi.mock('@/store/session-states', () => ({
+  $sessionTiles: sessionTilesAtom,
   closeSessionTile: (...args: unknown[]) => closeSessionTile(...args),
-  nextSessionTileForWorkspace: () => nextSessionTileForWorkspace()
+  nextSessionTileForWorkspace: () => nextSessionTileForWorkspace(),
+  runtimeSessionOwner: (sessionId?: null | string) => runtimeSessionOwner(sessionId)
 }))
 
 vi.mock('@/store/profile', () => ({
@@ -28,6 +61,7 @@ vi.mock('@/store/profile', () => ({
 import { $previewTabs, closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
+import { promoteSessionToMain } from '../open-session'
 import { $workspaceIsPage } from '../routes'
 
 import { closeActiveTab, closeWorkspaceTab } from './close-tab'
@@ -59,6 +93,8 @@ beforeEach(() => {
   closeFocusedSessionTab.mockReturnValue(false)
   closeFocusedToolTab.mockReturnValue(false)
   nextSessionTileForWorkspace.mockReturnValue(null)
+  sessionTilesAtom.set([])
+  runtimeSessionOwner.mockReturnValue(undefined)
   vi.clearAllMocks()
 })
 
@@ -74,7 +110,7 @@ describe('closeActiveTab', () => {
   // pane's registered closer) rather than a rail-shaped special case. Open
   // previews must therefore NOT claim the key on their own.
   it('leaves ⌘W to the zone rungs even with previews open', () => {
-    openPreview(fileTarget('/work/notes.md'), 'manual')
+    openPreview(fileTarget('/work/notes.md'))
     closeFocusedToolTab.mockReturnValue(true)
 
     expect($previewTabs.get()).toHaveLength(1)
@@ -102,17 +138,42 @@ describe('closeWorkspaceTab', () => {
     expect(requestFreshSession).not.toHaveBeenCalled()
   })
 
+  it('captures and forwards a promoted remote tile owner before closing the tile', () => {
+    loadedMainOnly()
+    const miniOwner = { connectionId: 'mini', profile: 'research' }
+    sessionTilesAtom.set([{ ownerRoute: miniOwner, storedSessionId: 'stored-mini' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-mini')
+    const navigate = vi.fn()
+    vi.unstubAllGlobals()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/stored-a')
+
+    try {
+      expect(closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner))).toBe(true)
+      expect(closeSessionTile).toHaveBeenCalledWith('stored-mini')
+      expect(navigate).toHaveBeenCalledWith('/stored-mini?connection=mini&profile=research')
+      expect(window.location.search).toBe('')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('does not coerce a legacy profile-only tile into an explicit local route on promotion', () => {
+    loadedMainOnly()
+    sessionTilesAtom.set([{ ownerProfile: 'work', storedSessionId: 'stored-legacy' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-legacy')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(closeSessionTile).toHaveBeenCalledWith('stored-legacy')
+    expect(load).toHaveBeenCalledWith('stored-legacy')
+  })
+
   it('drops a lone loaded main to a fresh draft', () => {
     loadedMainOnly()
 
     expect(closeWorkspaceTab(vi.fn())).toBe(true)
-    expect(requestFreshSession).toHaveBeenCalledTimes(1)
-  })
-
-  it('empties main even with no session loader wired', () => {
-    loadedMainOnly()
-
-    expect(closeWorkspaceTab()).toBe(true)
     expect(requestFreshSession).toHaveBeenCalledTimes(1)
   })
 
@@ -134,6 +195,23 @@ describe('closeWorkspaceTab', () => {
 
     expect(closeActiveTab(vi.fn())).toBe(true)
     expect(requestFreshSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('a focused remote bot screen swallows ⌘W: no terminal tab, no session tab closes', async () => {
+    loadedMainOnly()
+    const combo = await import('@/lib/keybinds/combo')
+
+    const spy = vi
+      .spyOn(combo, 'isFocusWithin')
+      .mockImplementation(selector => selector === '[data-remote-screen]' || selector === '[data-terminal]')
+
+    try {
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(closeActiveTerminal).not.toHaveBeenCalled()
+      expect(requestFreshSession).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('a focused tool panel (terminal / logs) claims ⌘W before main empties', () => {

@@ -9,6 +9,8 @@ import {
   setSurfaceVar
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { browserUiScale } from '@/lib/browser-zoom'
+import { hostHas } from '@/lib/host-capabilities'
 
 import {
   COMPOSER_COMPACT_PILL_PX,
@@ -32,19 +34,51 @@ export interface ComposerFit {
   foldVoice: boolean
   minimal: boolean
   tight: boolean
+  singleColumn: boolean
 }
 
-const ROOMY: ComposerFit = { compactPill: false, foldVoice: false, minimal: false, tight: false }
+const ROOMY: ComposerFit = { compactPill: false, foldVoice: false, minimal: false, tight: false, singleColumn: false }
 
-const fitForWidth = (width: number): ComposerFit => ({
-  compactPill: width < COMPOSER_COMPACT_PILL_PX,
-  foldVoice: width < COMPOSER_FOLD_VOICE_PX,
-  minimal: width < COMPOSER_MINIMAL_PX,
-  tight: width < COMPOSER_STACK_BREAKPOINT_PX
-})
+const fitForWidth = (width: number, controlSize: number): ComposerFit => {
+  const growth = Math.max(0, controlSize - 24)
+
+  return {
+    compactPill: width < COMPOSER_COMPACT_PILL_PX + growth * 5,
+    foldVoice: width < COMPOSER_FOLD_VOICE_PX + growth * 5,
+    minimal: width < COMPOSER_MINIMAL_PX + growth * 3,
+    tight: width < COMPOSER_STACK_BREAKPOINT_PX + growth * 5,
+    // Two buttons + gap + surface padding + border. At the 80px pane floor
+    // touch controls keep their hit size by occupying separate rows.
+    singleColumn: width < controlSize * 2 + 24
+  }
+}
 
 const sameFit = (a: ComposerFit, b: ComposerFit) =>
-  a.compactPill === b.compactPill && a.foldVoice === b.foldVoice && a.minimal === b.minimal && a.tight === b.tight
+  a.compactPill === b.compactPill &&
+  a.foldVoice === b.foldVoice &&
+  a.minimal === b.minimal &&
+  a.tight === b.tight &&
+  a.singleColumn === b.singleColumn
+
+// The compact controls the collapse stages were sized for.
+const DESKTOP_CONTROL_PX = 24
+
+/** Collapse stages for a composer `width` wide. The browser host's touch layout
+ *  grows the controls to 44px (styles.css), so it budgets the live
+ *  `--composer-control-size` token and splits into one column below two
+ *  targets. Native Desktop keeps the compact stages and the row, as on main. */
+function composerFit(composer: HTMLElement, width: number): ComposerFit {
+  if (!hostHas('touchSizedControls')) {
+    return { ...fitForWidth(width, DESKTOP_CONTROL_PX), singleColumn: false }
+  }
+
+  const token = getComputedStyle(composer).getPropertyValue('--composer-control-size').trim()
+
+  const size =
+    parseFloat(token) * (token.endsWith('rem') ? parseFloat(getComputedStyle(document.documentElement).fontSize) : 1)
+
+  return fitForWidth(width, Number.isFinite(size) ? size : DESKTOP_CONTROL_PX)
+}
 
 interface UseComposerMetricsResult extends ComposerFit {
   stacked: boolean
@@ -125,26 +159,16 @@ export function useComposerMetrics({
       return
     }
 
-    // Floating composer is out of the thread's flow — it must not reserve any
-    // bottom clearance. Zero the measured vars so the thread reclaims the space.
-    // Read through a ref so the callback stays stable, and read THIS surface's
-    // own state: pop-out is per layout zone, so a float in the left split must
-    // not zero the right split's clearance.
-    if (poppedOutRef.current) {
-      lastBucketedHeightRef.current = 0
-      lastBucketedSurfaceHeightRef.current = 0
-      setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, '0px')
-      setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, '0px')
-
-      return
-    }
-
-    const { height } = dock.getBoundingClientRect()
-    const { width } = composer.getBoundingClientRect()
-    const surfaceHeight = composerSurfaceRef.current?.getBoundingClientRect().height
+    const dockBox = dock.getBoundingClientRect()
+    const height = dockBox.height / browserUiScale(dock, dockBox)
+    const composerBox = composer.getBoundingClientRect()
+    const width = composerBox.width / browserUiScale(composer, composerBox)
+    const surface = composerSurfaceRef.current
+    const surfaceBox = surface?.getBoundingClientRect()
+    const surfaceHeight = surface && surfaceBox ? surfaceBox.height / browserUiScale(surface, surfaceBox) : undefined
 
     if (width > 0) {
-      const nextFit = fitForWidth(width)
+      const nextFit = composerFit(composer, width)
 
       if (!sameFit(nextFit, lastFitRef.current)) {
         lastFitRef.current = nextFit
@@ -160,8 +184,23 @@ export function useComposerMetrics({
     // oscillating across the wrap boundary as the input switches widths.
     const editor = editorRef.current
 
-    if (editor && editor.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX) {
+    // A skin's taller writing area is not wrapped text; otherwise an empty
+    // draft repeatedly expands here and collapses in the emptiness effect.
+    const baseline = editor ? parseFloat(getComputedStyle(editor).minHeight) || 0 : 0
+
+    if (editor && editor.scrollHeight > Math.max(COMPOSER_SINGLE_LINE_MAX_PX, baseline)) {
       setExpanded(true)
+    }
+
+    // Floats still need their width-driven controls, but no pane reserves
+    // bottom clearance while the shared composer is detached.
+    if (poppedOutRef.current) {
+      lastBucketedHeightRef.current = 0
+      lastBucketedSurfaceHeightRef.current = 0
+      setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, '0px')
+      setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, '0px')
+
+      return
     }
 
     if (height > 0) {
@@ -193,7 +232,9 @@ export function useComposerMetrics({
     syncComposerMetrics()
   }, [poppedOut, syncComposerMetrics])
 
-  // eslint-disable-next-line no-restricted-syntax -- resets a publish-dedupe cache in cleanup, not a mirrored atom
+  useEffect(() => window.hermesDesktop?.zoom?.onChanged?.(syncComposerMetrics), [syncComposerMetrics])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- resets a publish-dedupe cache in cleanup, not a mirrored atom
   useEffect(() => {
     // Resolve the owning surface while the composer is still attached; the
     // unmount cleanup runs after React detached the node, where closest() can
@@ -234,6 +275,7 @@ export function useComposerMetrics({
     foldVoice: fit.foldVoice || fit.minimal,
     minimal: fit.minimal,
     stacked: expanded || fit.tight,
-    tight: fit.tight
+    tight: fit.tight,
+    singleColumn: fit.singleColumn
   }
 }

@@ -7,7 +7,7 @@
 ## Prerequisites
 
 - The **simplex-chat** CLI installed and running as a daemon
-- Python package **websockets** (`pip install websockets`)
+- Python package **websockets** (`hermes pm repair`)
 
 ## Install simplex-chat
 
@@ -24,10 +24,23 @@ The SimpleX Chat project does not publish a prebuilt Docker image for the chat c
 ## Start the daemon
 
 ```bash
-simplex-chat -p 5225
+mkdir -p ~/.hermes/simplex/{files,temp}
+simplex-chat -p 5225 \
+  --files-folder ~/.hermes/simplex/files \
+  --temp-folder  ~/.hermes/simplex/temp
 ```
 
 The daemon listens on WebSocket at `ws://127.0.0.1:5225` by default.
+
+:::warning
+Keep `--temp-folder` on the **same filesystem** as `--files-folder`. Without
+`--temp-folder`, the daemon stages downloads in the system temp dir; on
+distros where `/tmp` is tmpfs (Fedora and derivatives, among others) the <!-- no-tmp: ok — names the system temp dir the daemon falls back to -->
+final cross-filesystem move of an XFTP download can fail, leaving the transfer
+stuck at 100% with an empty destination file. If you set
+`--files-folder`, also point `platforms.simplex.extra.files_folder` at the
+same path in `config.yaml` (see below).
+:::
 
 ## Configure Hermes
 
@@ -52,7 +65,7 @@ SIMPLEX_HOME_CHANNEL=<contact-id>
 | Variable | Required | Description |
 |---|---|---|
 | `SIMPLEX_WS_URL` | Yes | WebSocket URL of the simplex-chat daemon |
-| `SIMPLEX_ALLOWED_USERS` | Recommended | Comma-separated allowlist. Each entry can be a numeric `contactId` **or** a display name — both forms work. |
+| `SIMPLEX_ALLOWED_USERS` | Recommended | Comma-separated allowlist of numeric `contactId`s. Display names are **not** accepted — any contact can change theirs. |
 | `SIMPLEX_ALLOW_ALL_USERS` | Optional | Set `true` to allow every contact (use carefully) |
 | `SIMPLEX_AUTO_ACCEPT` | Optional | Auto-accept incoming contact requests (default: `true`) |
 | `SIMPLEX_GROUP_ALLOWED` | Optional | Comma-separated group IDs the bot participates in, or `*` for any group. Omit to ignore group messages entirely |
@@ -60,15 +73,33 @@ SIMPLEX_HOME_CHANNEL=<contact-id>
 | `SIMPLEX_HOME_CHANNEL_NAME` | Optional | Human label for the home channel |
 | `HERMES_SIMPLEX_TEXT_BATCH_DELAY` | Optional | Quiet-period seconds (default: `0.8`) used to concatenate rapid-fire inbound text messages into one event |
 
-## Find your contact ID or display name
+### Received attachments (`config.yaml`)
 
-After starting the daemon, open a conversation with your agent contact. The numeric `contactId` appears in session logs. If you'd rather use the display name shown in the SimpleX UI, that works too — `SIMPLEX_ALLOWED_USERS` accepts either form.
+If the daemon runs with `--files-folder`, tell Hermes where that folder is
+under `platforms.simplex.extra` in `~/.hermes/config.yaml`:
+
+```yaml
+platforms:
+  simplex:
+    extra:
+      files_folder: /home/you/.hermes/simplex/files
+```
+
+The daemon reports received-attachment paths relative to its `--files-folder`
+and offers no API to query it, so without this setting incoming images and
+documents never reach the agent (the gateway logs one
+`relative file path ... but files_folder is unset` warning each time the
+SimpleX adapter starts).
+
+## Find your contact ID
+
+After starting the daemon, open a conversation with your agent contact. The numeric `contactId` appears in session logs (or run `/contacts` in the daemon). `SIMPLEX_ALLOWED_USERS` matches only this ID: display names are chosen by the contact and can collide, so they are ignored.
 
 ## Authorization
 
 By default **all contacts are denied**. You must either:
 
-1. Set `SIMPLEX_ALLOWED_USERS` to a comma-separated list of `contactId`s and/or display names (e.g. `SIMPLEX_ALLOWED_USERS=4,alice` matches either contactId 4 or the contact whose display name is "alice"), or
+1. Set `SIMPLEX_ALLOWED_USERS` to a comma-separated list of numeric `contactId`s (e.g. `SIMPLEX_ALLOWED_USERS=4,9`), or
 2. Use **DM pairing** — send any message to the bot and it will reply with a pairing code. Enter that code via `hermes pairing approve simplex <CODE>`.
 
 ## Group chats
@@ -130,7 +161,7 @@ cronjob(
 )
 ```
 
-Or target a specific contact via the cron job's `deliver:` field, or from a shell script with the [`hermes send` CLI](/guides/pipe-script-output):
+Or target a specific contact via the cron job's `deliver:` field, or from a shell script with the [`hermes send` CLI](../../guides/pipe-script-output.md):
 
 ```bash
 hermes send simplex:<contact-id> "Done!"
@@ -146,6 +177,6 @@ hermes send simplex:<contact-id> "Done!"
 
 **"Cannot reach daemon"** — Ensure `simplex-chat -p 5225` is running and the port matches `SIMPLEX_WS_URL`.
 
-**"websockets not installed"** — Run `pip install websockets`.
+**"websockets not installed"** — Run `hermes pm repair`.
 
 **Messages not received** — Check that the contact's ID is in `SIMPLEX_ALLOWED_USERS` or approve them via DM pairing.

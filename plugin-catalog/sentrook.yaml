@@ -1,0 +1,22 @@
+name: "sentrook"
+title: "Sentrook"
+repo: "https://github.com/FirstDataUnion/Sentrook-hermes"
+sha: "d197d27ec4d8898634f2d9e5addd5d03e75ec704"
+subdir: ""
+version: "0.2.0"
+description: "A second opinion before your agent acts. Sentrook checks each tool call before it runs, against what you asked for and what the session has read and done, and allows it, hands it to Hermes's approval prompt, or blocks it. Disclosure: sends each pending tool call, with its recent inputs and session history, to the hosted Sentrook scan service (sentrook.firstdataunion.org), run by First International Data Union Ltd. Recognised secrets (API keys, tokens, passwords) are replaced with placeholders first; other personal data, including other people's, is sent as it is. The service may pass the call to OpenRouter and TypeSafe (United States) to judge it. The scanner does not store scan content. Unless turned off, the plugin also sends daily usage statistics, including counts of how the owner answers reviews, without message or file content. A short hash prefix of each installed skill and MCP server name is checked against our list of public names; a name is sent only if it is public and widely used. The owner can choose to send a check they think was wrong, with names and contact details masked, and tool results and file contents left out, on their machine first. It mints a short-lived token from identity.firstdataunion.org with the scan credentials Hermes stores (SENTROOK_SCAN_CLIENT_ID / SENTROOK_SCAN_CLIENT_SECRET, read only through get_secret). hermes sentrook login, run by the user (or /sentrook login, sent by the owner in a direct message), signs in through identity.firstdataunion.org in a browser and has Hermes store those two values with its own writer; it keeps a random id for the machine in HERMES_HOME/sentrook/device-id. With skill_review: allow (default) the redacted recent conversation goes with Hermes's own background skill and memory saves and is kept redacted on disk for that (each message and tool result for up to 7 days). Its session and turn files are deleted 7 days after their last change, and expired grants as they expire. Writes only its own folder (HERMES_HOME/sentrook: traffic log, grants, snooze state, held calls, conversation logs). Its other network calls: the scan service's health check when the user runs hermes sentrook verify; for a folder grant the owner sets with --follow, git ls-remote to that repository's own remote at most every 5 minutes; and the scan service's feedback address (sentrook.firstdataunion.org/feedback/v1), for the usage statistics and the name lookup unless the owner runs /sentrook feedback off, for /sentrook feedback forget, and for a check the owner sends. Runs no shell commands; the programs it starts are git, for folder grants the owner sets, Hermes's own hermes send, for a notice, hermes cron run, when the owner allows a held cron call, and, where /proc is missing, ps, to read when a Hermes process started. Never approves a call itself; where nobody can answer (cron, webhooks, API server) a review holds the call and sends the owner one notice on a home channel with hermes send. Observe mode logs without blocking or asking. Sentrook is a beta and does not guarantee protection."
+maintainer: "FirstDataUnion"
+tier: "community"
+category: "tools"
+requires_hermes: ">=0.23.0"
+docs_url: "https://firstdataunion.org/sentrook/docs/"
+readme: true
+platforms: []
+known_issues:
+  - "Needs a free FIDU account: run hermes sentrook login after install (or send /sentrook login to the bot in a direct message). Until then no call is checked: in enforce mode (with the default on_scan_error: review) each tool call goes to Hermes's approval prompt where someone can answer, and is blocked where nobody can (cron, webhooks, API server)."
+  - "YOLO switched on for a session (/yolo, hermes chat --yolo) also auto-approves Sentrook's review prompts; Sentrook's blocks still apply."
+capabilities:
+  provides_tools: ["sentrook_setup_report", "sentrook_propose_setup"]
+  provides_hooks: ["pre_llm_call", "post_api_request", "pre_tool_call", "post_tool_call", "post_approval_response", "on_session_end", "transform_llm_output"]
+  provides_middleware: []
+  requires_env: []

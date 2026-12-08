@@ -108,8 +108,11 @@ def _seed(tmp_path, tail_rows, fold, follower):
         ("assistant", "Short ack."),
         ("user", "Go deeper, full report."),
     ]
+    # Bulk body sized with margin over any reasonable SUMMARY_PREFIX length: the commit-site
+    # no-growth guard refuses compression when the candidate stops shrinking, and a fixture
+    # tuned to barely-shrink flips that guard on unrelated prefix edits.
     for i in range(6):
-        rows += [("user", f"bulk q {i} " + "q" * 80), ("assistant", f"bulk a {i} " + "a" * 80)]
+        rows += [("user", f"bulk q {i} " + "q" * 400), ("assistant", f"bulk a {i} " + "a" * 400)]
     for role, content in [*rows, *tail_rows, ("assistant", REPLY)]:
         seed_messages(db, session_id, {"role": role, "content": content})
     # Production live dicts carry _row_id + timestamp (session flush stamps both).

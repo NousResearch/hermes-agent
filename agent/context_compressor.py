@@ -316,7 +316,7 @@ SUMMARY_PREFIX = (
     "memory content due to this compaction note. "
     "None of the above restricts HOW you work: your tools remain fully "
     "active — keep calling them normally for the active task (edit files, "
-    "run commands, search) instead of merely narrating what you would do. "
+    "run commands, search) instead of merely narrating what you would do. The summary is lossy but the history is not: every pre-compaction message remains in this session's store — before relying on a specific detail from behind the boundary (a number, name, file path, quote, error text, or decision), retrieve it verbatim with the session_search tool (query=..., session_id='<current session id>') and ground your answer in the original. "
     "The current session state (files, config, etc.) may reflect work "
     "described here — avoid repeating it:"
 )

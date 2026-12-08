@@ -1017,7 +1017,7 @@ def _compile_checkout_bytecode(root: Path) -> bool:
         if not targets:
             return False
         result = subprocess.run(
-            [sys.executable, "-I", "-m", "compileall", "-qq", "-j", "0", *targets],
+            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "0", *targets],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

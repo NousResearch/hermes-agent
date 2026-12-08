@@ -1732,6 +1732,7 @@
     "fileMenu.download",
     "fileMenu.downloadFailed",
     "fileMenu.downloadSaved",
+    "fileMenu.openWith",
     "fileMenu.pathCopied",
     "fileMenu.rename",
     "fileMenu.renameLabel",

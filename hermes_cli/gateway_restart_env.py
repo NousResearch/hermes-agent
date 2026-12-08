@@ -83,6 +83,72 @@ def profile_gateway_restart_env(home: Optional[str]) -> Optional[dict[str, str]]
     return env
 
 
+def pin_host_profile_selector(argv: list[str]) -> list[str]:
+    """Insert ``--profile default`` before the ``gateway`` subcommand when a host respawn names no profile.
+
+    A selector-less ``gateway run`` resolves its home from the sticky ``active_profile`` (#22502) unless a
+    supervisor marker is set, and the restart watcher sets none (and now sheds them). With ``hermes profile
+    use <named>`` in effect the respawned host re-homed into that profile and was refused ("Profile '<named>'
+    does not get a gateway of its own"), so ``hermes update`` left the multiplex host down (#132645).
+    """
+    if any(part in ("--profile", "-p") or part.startswith("--profile=") for part in argv) or "gateway" not in argv:
+        return list(argv)
+    idx = argv.index("gateway")
+    return [*argv[:idx], "--profile", "default", *argv[idx:]]
+
+
+def restart_argv_is_host_gateway(argv: list[str], *, pid: int | None = None, home: str | None = None) -> bool:
+    """True when *argv* relaunches the host multiplexer, not a named profile's own gateway.
+
+    ``--profile <name>`` (other than default) is that profile. A selector-less argv is
+    decided by the identity of the gateway it replays (*pid*, this process when omitted; its
+    proven *home*, this process's when omitted), never by whether SOME host is alive (#93943):
+
+    1. this process's own settled multiplex verdict (``is_multiplex_active`` — set by
+       boot after ``resolve_multiplex_mode``; the gateway replaying its own restart);
+    2. the live host rendezvous record, only when it names *pid* (proof that gateway settled
+       multiplex — the update/fleet process replaying a foreign gateway's captured argv has no
+       settled flag of its own, and another host's record says nothing about a worker);
+    3. only then the default-root comparison of the replayed gateway's home.
+    """
+    if not argv or "gateway" not in argv:
+        return False
+    for flag in ("--profile", "-p"):
+        if flag in argv:
+            idx = argv.index(flag)
+            name = argv[idx + 1] if idx + 1 < len(argv) else ""
+            return name == "default"
+    if any(part == "--profile=default" for part in argv):
+        return True
+    if any(part.startswith("--profile=") and not part.endswith("=default") for part in argv):
+        return False
+    owner = os.getpid() if pid is None else int(pid)
+    from agent.secret_scope import is_multiplex_active
+    if owner == os.getpid() and is_multiplex_active():
+        return True
+    # The publishing gateway's SETTLED served set, not this process's ambient home:
+    # a host launched from a named profile must be replayed as the host even though
+    # the replaying process (the updater) sits on the named profile's home.
+    from gateway import host_rendezvous as hr
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    record = hr.read_record(hr.ROLE_GATEWAY)
+    if (record is not None and record.pid == owner and hr.record_names_live_owner(record)
+            and (len(record.profiles) > 1 or tuple(record.profiles) == ("default",))):
+        return True
+    try:
+        return (Path(home) if home else get_hermes_home()).resolve() == get_default_hermes_root().resolve()
+    except OSError:  # an unresolvable home proves no default root
+        return False
+
+
+def settle_host_respawn(argv: list[str], host: Optional[bool], *, pid: int, home: Optional[str]) -> tuple[list[str], bool]:
+    """``(argv, host)`` for a watcher respawn of gateway *pid* (on *home*): *host* settled by the caller, else
+    by that gateway's own identity; a host argv carries ``--profile default`` so the respawn never follows
+    the sticky ``active_profile``."""
+    host = restart_argv_is_host_gateway(argv, pid=pid, home=home) if host is None else host
+    return (pin_host_profile_selector(argv) if host else list(argv)), host
+
+
 def restart_watcher_env(run_argv: list[str], *, host: bool, home: Optional[str]) -> dict[str, str]:
     """The watcher's ``env=``. Every respawn sheds the supervisor markers, the launcher's own profile
     included: an update armed under a systemd unit carries its ``INVOCATION_ID``, and a respawn holding

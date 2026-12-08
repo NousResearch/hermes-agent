@@ -5,11 +5,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
-import type { IaAction } from '@/store/ia-metrics-contract'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-accent'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
-import type { ThemeMode } from '@/themes/context'
 
 import {
   $artworkChoice,
@@ -25,12 +24,6 @@ import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 import { useFirstTimeCopy } from './first-time-copy'
 // Automatic follows the OS (`prefers-color-scheme`), the default for someone who has never picked.
 const MODES = ['system', 'light', 'dark'] as const
-
-// The published IA counter is a light / dark pick; Auto is the default, not a pick, so it has none.
-const MODE_PICKS: Partial<Record<ThemeMode, IaAction>> = {
-  light: 'ia.theme_pick.mode_light',
-  dark: 'ia.theme_pick.mode_dark'
-}
 
 /**
  * "Make it yours" (Figma 18695:18059): eight colours, automatic / light / dark, comfortable or
@@ -91,34 +84,10 @@ export function MakeItYours() {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
     observer?.observe(el)
 
-    // Native non-passive wheel listener forwards vertical wheel movement horizontally across the
-    // artwork track while it has room, then lets vertical page scrolling resume at either edge.
-    const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        return
-      }
-
-      const maxScroll = el.scrollWidth - el.clientWidth
-
-      if (maxScroll <= 1) {
-        return
-      }
-
-      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
-
-      if (next !== el.scrollLeft) {
-        event.preventDefault()
-        el.scrollLeft = next
-        syncScrollEdges()
-      }
-    }
-
-    el.addEventListener('wheel', onWheel, { passive: false })
-
-    return () => {
-      observer?.disconnect()
-      el.removeEventListener('wheel', onWheel)
-    }
+    // No wheel handler: vertical wheel input belongs to the page. The strip
+    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
+    // from the previous/next buttons; onScroll keeps those buttons current.
+    return () => observer?.disconnect()
   }, [orderedItems, ownsArtwork, syncScrollEdges])
 
   const scrollTrack = (direction: -1 | 1) => {
@@ -165,7 +134,7 @@ export function MakeItYours() {
                   onChange={() => {
                     triggerHaptic('crisp')
                     setMode(option)
-                    const pick = MODE_PICKS[option]
+                    const pick = themeModePick(option)
                     if (pick) {
                       recordIaAction(pick)
                     }
@@ -218,6 +187,7 @@ export function MakeItYours() {
                         onChange={() => {
                           triggerHaptic('crisp')
                           setArtworkShown(false)
+                          recordIaAction('ia.theme_pick.art_none')
                         }}
                         type="radio"
                         value={NO_ARTWORK}
@@ -246,6 +216,7 @@ export function MakeItYours() {
                       onChange={() => {
                         triggerHaptic('crisp')
                         chooseArtwork(entry)
+                        recordIaAction('ia.theme_pick.art_custom')
                       }}
                       type="radio"
                       value={entry}

@@ -485,7 +485,9 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
             translate = translators.get(server.get("type"))
             if translate is None:
                 raise ValueError("unknown MCP server type")
-            translated[name] = translate(server)
+            entry = translate(server)
+            if entry is not None:
+                translated[name] = entry
         except (OSError, ValueError) as exc:
             diagnostics.append(AgentPluginDiagnostic(f"mcp:{name}", str(exc)))
     return translated

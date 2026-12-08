@@ -234,6 +234,28 @@ def test_rollback_rejects_unsafe_tarball(backup_env, monkeypatch):
     assert "unsafe" in msg.lower() or "refus" in msg.lower() or "extract" in msg.lower()
 
 
+@pytest.mark.parametrize("name", ["C:/evil.md", "C:evil.md", "//server/share/evil.md", "\\\\evil.md"])
+def test_rollback_rejects_windows_anchored_member(backup_env, monkeypatch, name):
+    """A drive, UNC or root-anchored member is absolute on Windows, where the no-filter fallback would join it
+    outside skills/, so the member check refuses it on every host."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "alpha")
+    cb.snapshot_skills(reason="legit")
+    mal = Path(cb.list_backups()[0]["path"]) / "skills.tar.gz"
+    mal.unlink()
+    with tarfile.open(mal, "w:gz") as tf:
+        member = tarfile.TarInfo(name=name)
+        member.size = 4
+        tf.addfile(member, io.BytesIO(b"evil"))
+    _without_tar_filter(monkeypatch)
+
+    ok, msg, _ = cb.rollback()
+    assert not ok
+    assert "unsafe path" in msg
+    assert (skills / "alpha" / "SKILL.md").exists()
+
+
 def _without_tar_filter(monkeypatch):
     """Make extractall behave like Python 3.11.0-3.11.3, which has no ``filter`` kwarg."""
     real_extractall = tarfile.TarFile.extractall

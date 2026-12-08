@@ -167,9 +167,9 @@ hermes cron add "Daily AI news summary" "every day at 9am" \
 
 该 cron 任务无人值守运行，调用模型、网页搜索和摘要生成，全部通过你的 Portal 订阅完成。
 
-## Profiles 与多用户配置
+## 智能体与多用户配置 {#profiles-与多用户配置}
 
-如果你使用 [Hermes profiles](../user-guide/profiles.md)（例如每个项目单独一套配置），每个 profile 都是独立的凭证孤岛：从未登录过 Portal 的 profile 会直接失败，而不会采用其他 profile 的会话。请在每个 profile 上用 `hermes -p <name> portal` 登录一次——如果机器上已有共享的 Portal 会话，它会提示导入且无需再走浏览器流程；此后共享 token 存储会让该 profile 的令牌保持最新。参见 [Profile 配置](../integrations/nous-portal.md#profile-setup)。
+如果你使用 [Hermes 智能体](../user-guide/profiles.md)（例如每个项目单独一套配置），每个智能体都是独立的凭证孤岛：从未登录过 Portal 的智能体会直接失败，而不会采用其他智能体的会话。请在每个智能体上用 `hermes -p <name> portal` 登录一次——如果机器上已有共享的 Portal 会话，它会提示导入且无需再走浏览器流程；此后共享 token 存储会让该智能体的令牌保持最新。参见 [智能体配置](../integrations/nous-portal.md#profile-setup)。
 
 对于多人共用一台机器的团队场景，每个人有自己的 Portal 账号 → 每个 home 目录保存各自的 `~/.hermes/auth.json` → 用户之间不共享 token。这是正确的边界划分。
 
@@ -240,7 +240,7 @@ Portal 目录基于 OpenRouter 的模型列表（300+ 个），并补充了通�
 
 - `model.provider` 设置为 `openrouter`/`anthropic`/等，而非 `nous`
 - OAuth refresh 失败后回退到了其他已配置的 provider
-- 存在多个 Hermes profiles，你使用的是错误的那个（检查 `hermes profile list`）
+- 存在多个 Hermes 智能体，你使用的是错误的那个（检查 `hermes profile list`）
 
 ### 想要撤销并重新开始
 
@@ -270,4 +270,4 @@ hermes auth logout nous       # 清除本地 refresh token
 - **[订阅代理](../user-guide/features/subscription-proxy.md)** — 在非 Hermes 工具中使用你的 Portal 订阅
 - **[语音模式](../user-guide/features/voice-mode.md)** — 在 Portal 订阅上配置语音对话
 - **[OAuth over SSH](./oauth-over-ssh.md)** — 远程/无头主机登录方案
-- **[Profiles](../user-guide/profiles.md)** — 在多个 Hermes 配置之间共享一个 Portal 登录
+- **[智能体](../user-guide/profiles.md)** — 在多个 Hermes 配置之间共享一个 Portal 登录

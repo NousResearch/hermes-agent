@@ -5,17 +5,24 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
-import { TRANSLATIONS } from '@/i18n'
+import { I18nProvider, TRANSLATIONS } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import {
+  clearAgentPluginRestartRequired,
+  clearAgentPluginRestartsForConnectionSwitch
+} from '@/store/agent-plugin-restart'
 import {
   $agentPluginBusy,
   $agentPlugins,
   $agentPluginsError,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus
+  $agentPluginsStatus,
+  type GatewayRequest,
+  toggleAgentPlugin
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $notifications } from '@/store/notifications'
 import { $pluginInstallRequest, closePluginInstallRequest } from '@/store/plugin-install-request'
 import { $connection, $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -25,7 +32,7 @@ import { SettingsOwnerContext } from '../../settings/profile-scope'
 import { parseCatalog } from '../catalog/catalog-data'
 import { $catalogCardView } from '../catalog/store'
 
-import { PluginsTab } from './plugins-tab'
+import { pluginControlGroup, PluginsTab } from './plugins-tab'
 
 const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({
   plugins: $agentPlugins.get()
@@ -86,6 +93,25 @@ vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
 }))
 
+// An embedded owner's `useSettingsGatewayRequest` wraps `requestGatewayForAgent`;
+// route it through the same test double so an agent page loads its own list.
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent: (
+    _connectionId: unknown,
+    _profile: unknown,
+    method: string,
+    params?: Record<string, unknown>
+  ) => requestGateway(method, params)
+}))
+
+const runGatewayRestart = vi.fn(async (..._args: unknown[]) => true)
+
+vi.mock('@/store/system-actions', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runGatewayRestart: (...args: unknown[]) => runGatewayRestart(...args)
+}))
+
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
 const setEnvVar = vi.fn(async (..._args: unknown[]) => ({}))
 
@@ -116,6 +142,8 @@ beforeEach(() => {
   $agentPluginsOwnerKey.set(undefined)
   $agentPluginsStatus.set('ready')
   $agentPluginsError.set(null)
+  clearAgentPluginRestartRequired()
+  $notifications.set([])
   $catalogCardView.set(false)
   seedCatalog([])
   closePluginInstallRequest()
@@ -135,6 +163,31 @@ afterEach(() => {
   $connection.set(null)
   queryClient.clear()
   vi.unstubAllGlobals()
+})
+
+describe('pluginControlGroup', () => {
+  it('renders nothing when no control applies, and one control bare', () => {
+    expect(pluginControlGroup([null, false, undefined])).toBeNull()
+
+    const single = <button type="button">One</button>
+    expect(pluginControlGroup([single, null])).toBe(single)
+  })
+
+  it('groups several controls in one inline flex row', () => {
+    render(
+      <>
+        {pluginControlGroup([
+          <button key="a" type="button">A</button>,
+          <button key="b" type="button">B</button>
+        ])}
+      </>
+    )
+
+    const first = screen.getByRole('button', { name: 'A' })
+    expect(first.parentElement?.className).toContain('inline-flex')
+    expect(first.parentElement?.className).toContain('gap-2')
+    expect(screen.getByRole('button', { name: 'B' }).parentElement).toBe(first.parentElement)
+  })
 })
 
 describe('PluginsTab', () => {
@@ -863,6 +916,16 @@ describe('PluginsTab catalog UX', () => {
       version: '1.0.0'
     })
 
+    /** Open a row's trailing ⋯ menu and return its destructive Uninstall item. */
+    const openRowMenu = async (name: string) => {
+      const trigger = screen.getAllByRole('button', { name: `Show more: ${name}` }).at(-1)!
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+
+      return screen.findByRole('menuitem', { name: TRANSLATIONS.en.skills.plugins.uninstall })
+    }
+
     beforeEach(() => {
       $shellChoice.set(true)
       $agentPluginsProfile.set('workbot')
@@ -900,7 +963,7 @@ describe('PluginsTab catalog UX', () => {
       await act(async () => {
         agentPage()
       })
-      ;(await screen.findByRole('button', { name: 'Uninstall: demo-weather' })).click()
+      ;(await openRowMenu('demo-weather')).click()
 
       await waitFor(() => expect($confirmRequest.get()?.title).toContain('demo-weather'))
       expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
@@ -924,7 +987,7 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByRole('switch', { name: 'demo-weather' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: 'Uninstall: demo-weather' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: demo-weather' })).toBeNull()
     })
 
     const forOwner = (owner: { connectionId: string; profile: string }) =>
@@ -932,7 +995,7 @@ describe('PluginsTab catalog UX', () => {
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
             <SettingsOwnerContext.Provider value={owner}>
-              <PluginsHarness agentControls agentLayout installedOnly profile={owner.profile} />
+              <PluginsHarness agentControls agentLayout installedOnly profile={owner} />
             </SettingsOwnerContext.Provider>
           </MemoryRouter>
         </QueryClientProvider>
@@ -1012,6 +1075,155 @@ describe('PluginsTab catalog UX', () => {
       act(() => $agentPluginsStatus.set('error'))
 
       expect(document.querySelector('[data-capability-skeleton]')).toBeNull()
+    })
+
+    it('splits the app’s desktop plugins into Runs in the app, beside the agent’s own plugins', async () => {
+      $agentPlugins.set([
+        { description: '', key: 'demo-agent', name: 'demo-agent', source: 'user', status: 'enabled', version: '1' }
+      ])
+      $pluginRecords.set({
+        'accent-picker': { id: 'accent-picker', kind: 'disk', name: 'Accent Picker', status: 'loaded' },
+        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        radio: { id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+
+      expect(await screen.findByText('On this agent')).toBeTruthy()
+      expect(await screen.findByText('Runs in the app')).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'demo-agent' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Radio' })).toBeTruthy()
+      // A user-installed desktop plugin shares the app-wide section — and its switch.
+      expect(screen.getByRole('button', { name: 'Accent Picker' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'Accent Picker' })).toBeTruthy()
+      // No Uninstall on the bundled rows; the disk plugin keeps its own behind ⋯.
+      expect(screen.queryByRole('button', { name: 'Show more: Kanban' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: Radio' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Show more: Accent Picker' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
+    })
+
+    it('turns a bundled plugin on for this window and its toolset on THIS agent’s backend', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
+        // The coupled toolset is written on the agent's own machine, not the active one.
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+        expect(getToolsets).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a bundled plugin off again for this window and its toolset', async () => {
+      $pluginDecisions.set({ kanban: true })
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(false))
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', false, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a user-installed desktop plugin on for the app without touching a toolset', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        {
+          file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'disabled'
+        },
+        {
+          activate: () => patchPlugin('accent-picker', { status: 'loaded' }),
+          deactivate: () => patchPlugin('accent-picker', { status: 'disabled' })
+        }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Accent Picker' }))
+
+        await waitFor(() => expect($pluginDecisions.get()['accent-picker']).toBe(true))
+        // A standalone desktop plugin has no agent-side toolset to write.
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('accent-picker')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('uninstalls a standalone desktop plugin from the agent page through its own action', async () => {
+      $pluginRecords.set({
+        'accent-picker': {
+          file: '/home/u/.hermes/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'loaded'
+        }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+      ;(await openRowMenu('Accent Picker')).click()
+
+      await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
+      expect(uninstallDiskPlugin).not.toHaveBeenCalled()
+
+      settleConfirm(true)
+
+      await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+    })
+
+    it('offers no Uninstall on a bundled desktop plugin', async () => {
+      $pluginRecords.set({
+        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+
+      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Bot Mode' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /^Show more:/ })).toBeNull()
     })
 
     it('a dialog that embeds the agent layout keeps the library and Install from Git', async () => {
@@ -1232,6 +1444,83 @@ describe('PluginsTab catalog UX', () => {
     expect($pluginInstallRequest.get()).toBeNull()
     expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
   })
+
+  it('offers Check for updates in the Capabilities menu beside Update all', async () => {
+    const p = TRANSLATIONS.en.skills.plugins
+    renderPlugins({ profile: 'workbot' })
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: TRANSLATIONS.en.catalog.more }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse'
+    })
+
+    expect(await screen.findByRole('menuitem', { name: p.checkForUpdates })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: p.updateAll })).toBeTruthy()
+
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: p.checkForUpdates })))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'check', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+    expect($notifications.get().some(n => n.message === p.updateAllNone)).toBe(true)
+  })
+
+  it('offers Update on an installed market card when its catalog pin moved', async () => {
+    $catalogCardView.set(true)
+    $agentPlugins.set([
+      {
+        catalog_name: 'demo-weather',
+        catalog_sha: 'b'.repeat(40),
+        catalog_tier: 'community',
+        catalog_version: '1.2.0',
+        description: '',
+        installed_sha: 'a'.repeat(40),
+        key: 'demo-weather',
+        name: 'demo-weather',
+        pinned_sha: 'a'.repeat(40),
+        source: 'git',
+        status: 'enabled',
+        update_available: true,
+        version: '1.0.0'
+      }
+    ])
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'update' ? { ok: true, unchanged: false } : { plugins: $agentPlugins.get() }
+    )
+    seedCatalog([{ ...weatherEntry, name: 'demo-weather' }])
+
+    await act(async () => {
+      renderPlugins({ profile: 'workbot' })
+    })
+
+    const card = screen
+      .getAllByRole('article')
+      .find(article => within(article).queryByRole('switch', { name: 'demo-weather' }))!
+
+    const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
+    // Cards stay compact: the short label, a no-wrap button, and one flex group with the switch.
+    expect(update.textContent).toBe(TRANSLATIONS.en.common.update)
+    expect(update.className).toContain('whitespace-nowrap')
+    const controls = update.parentElement!
+    expect(controls.className).toContain('inline-flex')
+    expect(controls.className).toContain('gap-2')
+    expect(within(controls).getByRole('switch', { name: 'demo-weather' })).toBeTruthy()
+
+    fireEvent.click(update)
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'update', name: 'demo-weather', profile: 'workbot' }),
+        expect.any(Number)
+      )
+    )
+  })
 })
 
 describe('PluginsTab on the redesigned page', () => {
@@ -1266,5 +1555,374 @@ describe('PluginsTab on the redesigned page', () => {
     expect(stickyRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     // The stored classic preference is untouched.
     expect($catalogCardView.get()).toBe(false)
+  })
+})
+
+describe('PluginsTab restart-required state (HADESK-215)', () => {
+  function renderScopedPlugins(props: ComponentProps<typeof PluginsTab>) {
+    $agentPluginsProfile.set(typeof props.profile === 'string' ? props.profile : (props.profile?.profile ?? null))
+    $agentPluginsOwnerKey.set(undefined)
+
+    return render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <PluginsHarness {...props} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+  }
+
+  it.each([
+    { label: 'Portal Agent Settings', redesigned: true, agentLayout: true, installedOnly: true, restartBtn: 'Restart Hermes' },
+    { label: 'Portal Capabilities cards', redesigned: true, agentLayout: false, installedOnly: false, restartBtn: 'Restart Hermes' },
+    { label: 'Classic List detail', redesigned: false, agentLayout: false, installedOnly: false, restartBtn: 'Restart gateway' }
+  ])(
+    'surfaces restart-required badge and banner in $label, clears on toggle-off, and stays scoped to its profile',
+    async ({ redesigned, agentLayout, installedOnly, restartBtn }) => {
+      $shellChoice.set(redesigned)
+      $catalogCardView.set(redesigned)
+
+      const pluginRow = {
+        description: 'Demo plugin',
+        key: 'demo-plugin',
+        name: 'demo-plugin',
+        source: 'git',
+        status: 'disabled' as const,
+        version: '1.0.0'
+      }
+
+      let currentStatus: 'disabled' | 'enabled' = 'disabled'
+
+      requestGateway.mockImplementation(async (_method, params) => {
+        if (params?.action === 'toggle') {
+          currentStatus = params.enable ? 'enabled' : 'disabled'
+
+          return {
+            ok: true,
+            unchanged: false,
+            restart_required: true,
+            gateway_reloaded: false,
+            plugin: { ...pluginRow, status: currentStatus }
+          }
+        }
+
+        return { plugins: [{ ...pluginRow, status: currentStatus }] }
+      })
+
+      $agentPlugins.set([pluginRow])
+
+      const rendered = renderScopedPlugins({
+        agentControls: redesigned ? agentLayout : true,
+        agentLayout,
+        installedOnly,
+        profile: 'workbot'
+      })
+
+      const toggle = await screen.findByRole('switch', { name: 'demo-plugin' })
+      expect(screen.queryByText('Restart required')).toBeNull()
+
+      fireEvent.click(toggle)
+
+      await screen.findByText('Restart required')
+      const banner = rendered.container.querySelector('[data-slot="plugin-restart-banner"]')
+      expect(banner).not.toBeNull()
+      expect(within(banner as HTMLElement).getByRole('button', { name: restartBtn })).toBeTruthy()
+
+      if (!redesigned) {
+        const inlineNotice = rendered.container.querySelector('[data-slot="plugin-restart-notice"]')
+        expect(inlineNotice).not.toBeNull()
+        expect(within(inlineNotice as HTMLElement).getByRole('button', { name: restartBtn })).toBeTruthy()
+      }
+
+      // A different profile must not inherit workbot's pending-restart state.
+      $agentPluginsProfile.set('default')
+      $agentPlugins.set([{ ...pluginRow, status: 'enabled' }])
+      rendered.rerender(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <PluginsHarness
+                agentControls={redesigned ? agentLayout : true}
+                agentLayout={agentLayout}
+                installedOnly={installedOnly}
+                profile="default"
+              />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nProvider>
+      )
+      await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+
+      // Switch back to workbot: pending-restart state is still shown until off or restarted.
+      $agentPluginsProfile.set('workbot')
+      $agentPlugins.set([{ ...pluginRow, status: 'enabled' }])
+      rendered.rerender(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <PluginsHarness
+                agentControls={redesigned ? agentLayout : true}
+                agentLayout={agentLayout}
+                installedOnly={installedOnly}
+                profile="workbot"
+              />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nProvider>
+      )
+      await screen.findByText('Restart required')
+      expect($notifications.get().some(n => n.kind === 'warning' && n.message.includes('demo-plugin'))).toBe(true)
+
+      // Toggling back OFF clears the pending-restart badge, banner, and warning toast even when the backend returns restart_required: true.
+      fireEvent.click(screen.getByRole('switch', { name: 'demo-plugin' }))
+
+      await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+      expect($notifications.get().some(n => n.message.includes('demo-plugin'))).toBe(false)
+    }
+  )
+
+  it('stays normal active without a restart badge when restart_required is false or omitted', async () => {
+    for (const reply of [
+      { ok: true, restart_required: false, gateway_reloaded: true },
+      { ok: true }
+    ]) {
+      cleanup()
+      $shellChoice.set(true)
+      const pluginRow = {
+        description: 'Hot plugin',
+        key: 'hot-plugin',
+        name: 'hot-plugin',
+        source: 'git',
+        status: 'disabled' as const,
+        version: '1.0.0'
+      }
+      $agentPlugins.set([pluginRow])
+      requestGateway.mockImplementation(async (_method, params) =>
+        params?.action === 'toggle'
+          ? { ...reply, plugin: { ...pluginRow, status: 'enabled' } }
+          : { plugins: [{ ...pluginRow, status: 'disabled' }] }
+      )
+
+      const rendered = renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+      fireEvent.click(await screen.findByRole('switch', { name: 'hot-plugin' }))
+
+      await waitFor(() =>
+        expect(screen.getByRole('switch', { name: 'hot-plugin' }).getAttribute('aria-checked')).toBe('true')
+      )
+      expect(screen.queryByText('Restart required')).toBeNull()
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+    }
+  })
+
+  it('clears stale pending-restart state after a gateway disconnect and reconnect', async () => {
+    $shellChoice.set(true)
+    const pluginRow = {
+      description: 'Demo plugin',
+      key: 'demo-plugin',
+      name: 'demo-plugin',
+      source: 'git',
+      status: 'disabled' as const,
+      version: '1.0.0'
+    }
+    $agentPlugins.set([pluginRow])
+    let currentStatus: 'disabled' | 'enabled' = 'disabled'
+    requestGateway.mockImplementation(async (_method, params) => {
+      if (params?.action === 'toggle') {
+        currentStatus = params.enable ? 'enabled' : 'disabled'
+
+        return { ok: true, restart_required: true, gateway_reloaded: false, plugin: { ...pluginRow, status: currentStatus } }
+      }
+
+      return { plugins: [{ ...pluginRow, status: currentStatus }] }
+    })
+
+    const rendered = renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await screen.findByText('Restart required')
+
+    act(() => {
+      $gatewayState.set('closed')
+      $gatewayState.set('open')
+    })
+
+    await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+    expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+  })
+
+  const demoRow = {
+    description: 'Demo plugin',
+    key: 'demo-plugin',
+    name: 'demo-plugin',
+    source: 'git',
+    status: 'enabled' as const,
+    version: '1.0.0'
+  }
+
+  const restartFromBanner = async (container: HTMLElement, label: string) => {
+    await waitFor(() => expect(container.querySelector('[data-slot="plugin-restart-banner"]')).not.toBeNull())
+    const banner = container.querySelector('[data-slot="plugin-restart-banner"]') as HTMLElement
+    fireEvent.click(within(banner).getByRole('button', { name: label }))
+  }
+
+  it('restarts the gateway the toggle reached, not the connection a classic scope selector names', async () => {
+    $shellChoice.set(false)
+    runGatewayRestart.mockClear()
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'toggle'
+        ? { ok: true, restart_required: true, plugin: demoRow }
+        : { plugins: [{ ...demoRow, status: 'disabled' }] }
+    )
+    $agentPlugins.set([{ ...demoRow, status: 'disabled' }])
+
+    // No embedded owner: plugins.manage rides the active socket with the profile name only.
+    const rendered = renderScopedPlugins({
+      agentControls: true,
+      profile: { connectionId: 'conn-b', profile: 'workbot' }
+    })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'toggle', profile: 'workbot' })
+      )
+    )
+    await restartFromBanner(rendered.container, 'Restart gateway')
+
+    expect(runGatewayRestart).toHaveBeenCalledWith('workbot')
+  })
+
+  it('badges a package whose agent half waits on a restart while its desktop half stays off (classic)', async () => {
+    $shellChoice.set(false)
+    $pluginDecisions.set({ 'meter-ui': false })
+    publishPlugin(
+      { id: 'meter-ui', name: 'Meter', kind: 'disk', status: 'disabled', packageName: 'meter' },
+      { activate: () => patchPlugin('meter-ui', { status: 'loaded' }), deactivate: () => undefined }
+    )
+    const meter = { description: '', key: 'meter', name: 'meter', source: 'git', version: '1' }
+    let status: 'enabled' | 'not enabled' = 'not enabled'
+
+    $agentPlugins.set([{ ...meter, status }])
+    requestGateway.mockImplementation(async (_method, params) => {
+      if (params?.action === 'toggle') {
+        status = params.enable ? 'enabled' : 'not enabled'
+
+        return { ok: true, restart_required: true, plugin: { ...meter, status } }
+      }
+
+      return { plugins: [{ ...meter, status }] }
+    })
+
+    const rendered = renderScopedPlugins({ agentControls: true, profile: null })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Agent: Meter' }))
+
+    await waitFor(() => expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).not.toBeNull())
+    // The package switch stays off (its desktop half is off by the user's choice); the badge still shows.
+    expect(screen.getByRole('switch', { name: 'Meter' }).getAttribute('aria-checked')).toBe('false')
+    expect(rendered.container.querySelector('[data-slot="plugin-restart-badge"]')).not.toBeNull()
+    $pluginDecisions.set({})
+  })
+
+  it('raises no restart toast for a toggle reply that lands after the gateway connection was torn down', async () => {
+    $shellChoice.set(true)
+    let reply: (value: unknown) => void = () => undefined
+
+    requestGateway.mockImplementation((_method, params) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            reply = resolve
+          })
+        : Promise.resolve({ plugins: [{ ...demoRow, status: 'disabled' }] })
+    )
+    $agentPlugins.set([{ ...demoRow, status: 'disabled' }])
+    renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
+    )
+
+    clearAgentPluginRestartsForConnectionSwitch()
+    await act(async () => {
+      reply({ ok: true, restart_required: true, plugin: demoRow })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect($agentPluginBusy.get()).toBeNull()
+    expect($notifications.get().some(n => n.kind === 'warning')).toBe(false)
+    expect(screen.queryByText('Restart required')).toBeNull()
+  })
+
+  it('raises no toast from a stale reply when a newer toggle already marked the restart', async () => {
+    $shellChoice.set(true)
+    let reply: (value: unknown) => void = () => undefined
+
+    requestGateway.mockImplementation((_method, params) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            reply = resolve
+          })
+        : Promise.resolve({ plugins: [{ ...demoRow, status: 'disabled' }] })
+    )
+    $agentPlugins.set([{ ...demoRow, status: 'disabled' }])
+    renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
+    )
+
+    // Reconnected, the same plugin was turned on again and marked; its toast was dismissed.
+    clearAgentPluginRestartsForConnectionSwitch()
+    const fresh = Object.assign(async () => ({ ok: true, restart_required: true, plugin: demoRow }), {
+      ownerKey: undefined
+    })
+    await toggleAgentPlugin(fresh as unknown as GatewayRequest, 'demo-plugin', true, 'Failed', 'workbot')
+
+    await act(async () => {
+      reply({ ok: true, restart_required: true, plugin: demoRow })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect($notifications.get().some(n => n.kind === 'warning')).toBe(false)
+    expect(screen.getByText('Restart required')).toBeTruthy()
+  })
+
+  it('restarts an embedded agent’s own gateway, on its connection', async () => {
+    const owner = { connectionId: 'homelab', profile: 'workbot' }
+    const ownerKey = JSON.stringify([owner.connectionId, owner.profile])
+    const ownerRequest = Object.assign(
+      vi.fn(async () => ({ ok: true, restart_required: true, plugin: demoRow })),
+      { ownerKey }
+    )
+
+    runGatewayRestart.mockClear()
+    await toggleAgentPlugin(ownerRequest as unknown as GatewayRequest, 'demo-plugin', true, 'Failed', 'workbot')
+    $agentPlugins.set([demoRow])
+    $agentPluginsProfile.set('workbot')
+    $agentPluginsOwnerKey.set(ownerKey)
+
+    const rendered = render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <SettingsOwnerContext.Provider value={owner}>
+              <PluginsHarness agentControls agentLayout installedOnly profile="workbot" />
+            </SettingsOwnerContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+
+    await restartFromBanner(rendered.container, 'Restart Hermes')
+
+    expect(runGatewayRestart).toHaveBeenCalledWith(owner)
   })
 })

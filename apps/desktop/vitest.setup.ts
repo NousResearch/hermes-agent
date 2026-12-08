@@ -7,7 +7,8 @@ import { InertResizeObserver } from './src/test/jsdom'
 import {
   captureBaselineDomState,
   hasCapturedBaselineDomState,
-  resetDesktopFileState
+  resetDesktopFileState,
+  resetDesktopTestState
 } from './src/test/reset-desktop-state'
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
@@ -87,17 +88,24 @@ if ('Element' in globalThis) {
 // genuinely hung await still surfaces as this assertion, not a test timeout.
 configure({ asyncUtilTimeout: 12_000 })
 
-// Snapshot pristine jsdom descriptors on file #1. On file #2+, reset both shared globals and
-// the Vite module graph before the next file's imports run (covers filtered `-t` runs whose
-// skipped files never run afterAll), then re-bind hooks to the fresh module graph so setup
-// and test files share one @testing-library/react and playback-source-cache instance.
-if (hasCapturedBaselineDomState()) {
-  resetDesktopFileState()
-} else {
+// Snapshot pristine jsdom descriptors on file #1. On file #2+, skip the pre-file reset when
+// the previous file's afterAll already left this worker clean; otherwise reset globals and the
+// Vite module graph before the next file's imports run (covers filtered `-t` runs whose skipped
+// files never execute afterAll), then re-bind setup and Testing Library to the fresh graph.
+const CLEAN_FOR_NEXT_FILE_SYMBOL = Symbol.for('vitest.desktopDomCleanForNextFile')
+const cleanHolder = globalThis as unknown as Record<symbol, boolean | undefined>
+let activeReset = { resetDesktopFileState, resetDesktopTestState }
+
+if (!hasCapturedBaselineDomState()) {
   captureBaselineDomState()
+} else if (!cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL]) {
+  resetDesktopFileState()
+  const freshRtl = await import('@testing-library/react')
+  freshRtl.configure({ asyncUtilTimeout: 12_000 })
+  activeReset = await import('./src/test/reset-desktop-state')
 }
 
-const activeReset = await import('./src/test/reset-desktop-state')
+cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
 
 afterEach(() => activeReset.resetDesktopTestState())
 
@@ -123,4 +131,5 @@ afterAll(async () => {
   // it cannot run concurrently with the next file's vi.mock() factories on the same worker.
   await vi.dynamicImportSettled()
   activeReset.resetDesktopFileState()
+  cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = true
 })

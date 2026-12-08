@@ -244,6 +244,9 @@
     --ui-cyan: #4c7f8c;
     --ui-blue: #0053fd;
     --ui-purple: #9e94d5;
+    /* Classic's warning ink, read by the `ds-warning` status utility (tokens/tailwind.css) outside
+       the redesign. --ui-yellow is a chart hue, too pale for 0.7rem text on a light card. */
+    --ui-status-warning: #b45309;
     --context-usage-system: color-mix(in srgb, var(--ui-base) 55%, transparent);
     --context-usage-tools: var(--ui-purple);
     --context-usage-rules: var(--ui-green);
@@ -556,17 +559,16 @@
       calc(100% - var(--composer-measured-height) + var(--composer-surface-measured-height))
     );
     --vsq: min(0.5vh, 0.5vw);
-    /* The inline image preview envelope (#74564): agent-generated image SETS
-       arrive stacked in one message, and the old 34rem x ~16-26rem clamp left
-       each landscape image readable only through a small letterbox (the
-       lightbox existed, but inline inspection was impractical). Width now
-       fills most of the ~44rem message column, and the height floor is the
-       old CAP — every viewport gets at least what only tall windows got
-       before, so a 16:9 landscape frame always spans the full preview width
-       (floor 26.25rem × 16/9 ≥ 40rem). Images are never upscaled: the frame
-       width min() still caps at the natural px size. */
+    /* The inline image preview envelope (#74564, HADESK-133):
+       40rem max-width keeps stacked 16:9 landscape sets wide enough to inspect
+       inline on desktop (640x360 at 1280x800+), while the height clamp tracks
+       48dvh between 14rem and 26.25rem (224..420px) so 1:1 square and 9:16
+       portrait previews fit wholly between the sticky user prompt and the
+       composer dock instead of clipping at 70vh/40rem. Clicking opens
+       ImageLightbox for full-resolution zoom. Images are never upscaled: the
+       frame width min() in useMediaImage still caps at the natural px size. */
     --image-preview-max-width: 40rem;
-    --image-preview-height: clamp(26.25rem, calc(var(--vsq) * 140), 40rem);
+    --image-preview-height: clamp(14rem, 48dvh, 26.25rem);
 
     --sidebar-width: 14.8125rem;
     --chat-min-width: 28rem;
@@ -610,6 +612,7 @@
     --ui-red: #e75e78;
     --ui-green: #55a583;
     --ui-cyan: #6f9ba6;
+    --ui-status-warning: #fbbf24;
     --ui-diff-add-foreground: color-mix(in srgb, var(--ui-green) 62%, #fff);
     --ui-diff-remove-foreground: color-mix(in srgb, var(--ui-red) 62%, #fff);
 
@@ -1448,6 +1451,18 @@
   -webkit-app-region: no-drag;
 }
 
+/* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
+   it closes; Radix's scroll lock marks the body for exactly that span. The OS
+   hit-tests window-drag regions before the page sees the click, so a press on
+   a drag strip (the empty part of a tab bar, the titlebar band) moved the
+   window and never reached the layer's outside-click dismiss: the menu stayed
+   open. Nothing drags the window while such a layer is up. */
+body[data-scroll-locked] *,
+body[data-scroll-locked] *::before,
+body[data-scroll-locked] *::after {
+  -webkit-app-region: no-drag !important;
+}
+
 /* Button variant styling lives entirely in the cva in components/ui/button.tsx
    (the single source of truth). Don't re-add [data-slot='button'] rules here —
    attribute selectors out-specify the Tailwind utilities and silently override
@@ -1518,7 +1533,8 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-pin'] {
   -webkit-user-select: none;
   user-select: none;
   min-width: 44px;
@@ -1951,6 +1967,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   top: var(--sticky-human-offset);
 }
 
+/* Unpinned (store/prompt-pin.ts) the prompt is a relative box in flow, which `top` would still shift. */
+[data-slot='aui_user-message-root'][data-prompt-unpinned] {
+  top: auto;
+}
+
 /* useStickyPromptClip writes this value on each frame during a scroll. It is
    not inherited. A write recalculates the style of only this element.
    Registered as <number> (CSS px), not <length>: Gecko applies root CSS zoom
@@ -2002,6 +2023,37 @@ body.guest-pointer-lock :is(webview, iframe) {
 .sticky-human-clamp[data-clamped='true'] {
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to one line
+   so a wrapped prompt leaves room for the live reply below it. One line has no
+   lines below it to dissolve into, so the fade runs along the line's end. That
+   line takes its direction from its own text, not the UI (see the bidi rules
+   above), so the clamp carries it as data-clamp-dir (useClampLineDirection); a
+   line with no strong character follows the surrounding dir. */
+@media (max-width: 639.98px) {
+  .sticky-human-clamp {
+    max-height: calc(var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  }
+
+  .sticky-human-clamp[data-clamped='true'] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+  }
+
+  .sticky-human-clamp[data-clamped='true'][data-clamp-dir='rtl'],
+  [dir='rtl'] .sticky-human-clamp[data-clamped='true']:not([data-clamp-dir='ltr']) {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+  }
+
+  /* A prompt that opens with a fence would spend that one line on the fence's
+     top margin, border and padding and cut its first code line; collapsed,
+     the fence starts flush so that line shows whole. */
+  .sticky-human-clamp [data-slot='aui_user-message-text'] > [data-slot='aui_user-fence']:first-child {
+    margin-top: 0;
+    padding-top: 0.25rem;
+  }
 }
 
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring
@@ -2728,6 +2780,15 @@ button[data-slot='aui_msg-reactions'] svg {
    surface-vars.ts. */
 [data-chat-surface] {
   --thread-last-message-clearance: calc(var(--composer-measured-height) + 2rem);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): trim excess clearance above
+   the docked composer so bottom-followed live turns stay clear of the sticky prompt. */
+@media (max-width: 639.98px) {
+  :root,
+  [data-chat-surface] {
+    --thread-last-message-clearance: calc(var(--composer-measured-height) + 0.5rem);
+  }
 }
 
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows
@@ -4134,6 +4195,12 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
    WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
    stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
 html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
+}
+
+/* Counter-zoom noVNC's screen host and touch fallback cursor back to 1× under Webapp CSS zoom. */
+html[data-hermes-desktop-host='browser'] [data-remote-screen],
+html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 

@@ -122,9 +122,9 @@ cronjob(
 每次 agent 运行都会将其 `workdir` 绑定到该次运行的唯一任务标识。设置了 workdir 的任务因此可使用正常的并行池，不会修改进程全局终端状态，也不会在并发运行之间泄漏路径。如需限制 cron 的总并发量，请设置 `cron.max_parallel_jobs`。
 :::
 
-## 在指定 profile 中运行 cron 任务
+## 在指定智能体中运行 cron 任务 {#在指定-profile-中运行-cron-任务}
 
-默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Hermes profile。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的 profile——调度器会解析该 profile 的 `HERMES_HOME`，在运行期间临时切换到该 profile，加载其 `.env` 和 `config.yaml`，并在其中执行任务：
+默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Hermes 智能体。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的智能体——调度器会解析该智能体的 `HERMES_HOME`，在运行期间临时切换到该智能体，加载其 `.env` 和 `config.yaml`，并在其中执行任务：
 
 ```bash
 # 将任务固定到 `night-ops` profile，无论在哪里调度
@@ -143,12 +143,12 @@ cronjob(
 )
 ```
 
-使用 `--profile default` 可显式固定到根 Hermes profile。指定的 profile 必须已存在；调度器不会动态创建 profile。在 `cron edit` 时清除 profile 固定，传入空字符串（`--profile ""` 或 `profile=""`）——任务将恢复在调度器当前所在的 profile 中运行。
+使用 `--profile default` 可显式固定到根 Hermes 智能体。指定的智能体必须已存在；调度器不会动态创建智能体。在 `cron edit` 时清除智能体固定，传入空字符串（`--profile ""` 或 `profile=""`）——任务将恢复在调度器当前所在的智能体中运行。
 
-如果固定的 profile 后来被删除，调度器会记录警告并回退到在当前 profile 中运行该任务，而不是崩溃——因此过期的 `profile` 引用不会卡住任务。
+如果固定的智能体 后来被删除，调度器会记录警告并回退到在当前智能体中运行该任务，而不是崩溃——因此过期的 `profile` 引用不会卡住任务。
 
 :::note 串行化
-设置了 `profile` 的任务也串行运行，原因与 `workdir` 固定任务相同：切换 `HERMES_HOME` 是进程全局变更，两个 profile 固定任务并行运行会产生竞争。未固定的任务仍在正常并行池中运行。
+设置了 `profile` 的任务也串行运行，原因与 `workdir` 固定任务相同：切换 `HERMES_HOME` 是进程全局变更，两个智能体固定任务并行运行会产生竞争。未固定的任务仍在正常并行池中运行。
 :::
 
 ## 编辑任务
@@ -249,7 +249,7 @@ hermes cron status
 
 ### 执行历史
 
-Hermes 会在执行器或调度提供程序分派之前，将每次已领取的 cron 尝试记录到当前 profile 的 `~/.hermes/cron/executions.db`。尝试会依次进入 `claimed`、`running`，然后进入不可变的终态：`completed`、`failed` 或 `unknown`。重启后，只有原 PID 与进程启动时间指纹能够证明所有者已经消失时，Hermes 才会将遗留尝试标记为 `unknown`。未知尝试仅用于审计，绝不会自动重跑。
+Hermes 会在执行器或调度提供程序分派之前，将每次已领取的 cron 尝试记录到当前智能体的 `~/.hermes/cron/executions.db`。尝试会依次进入 `claimed`、`running`，然后进入不可变的终态：`completed`、`failed` 或 `unknown`。重启后，只有原 PID 与进程启动时间指纹能够证明所有者已经消失时，Hermes 才会将遗留尝试标记为 `unknown`。未知尝试仅用于审计，绝不会自动重跑。
 
 使用 `hermes cron runs [job-id] --limit 20`（别名：`history`）查看最近的尝试。终态历史有界，活动尝试不会被清理；快速备份也包含该账本。
 

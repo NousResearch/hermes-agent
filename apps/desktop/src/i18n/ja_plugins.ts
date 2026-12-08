@@ -17,6 +17,7 @@ export const jaPluginSettings = {
   plugins: {
     openFolder: 'デスクトッププラグインフォルダーを開く',
     installModal: {
+      runInBackground: 'バックグラウンドで実行',
       installUncertain:
         'Hermes はインストール結果の待機を終了しましたが、プラグインのインストールはまだ進行中の可能性があります。この画面を閉じ、再インストールする前にプラグイン一覧を再スキャンしてください。',
       installFromGit: 'Git からインストール',
@@ -57,6 +58,13 @@ export const jaPluginSettings = {
 export const jaPluginsTab = {
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
+  restartRequired: '再起動が必要',
+  restartRequiredTip: 'このプラグインを有効にするには Hermes を再起動してください。',
+  restartRequiredToast: (name: string) => `${name} をオンにしました。反映するには Hermes を再起動してください。`,
+  restartRequiredBanner: (count: number, names: string) =>
+    count === 1
+      ? `${names} を反映するには Hermes の再起動が必要です。`
+      : `${count} 個のプラグインを反映するには Hermes の再起動が必要です：${names}。`,
   folderAccess: {
     title: 'フォルダーへのアクセス',
     hint: (name: string) => `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,

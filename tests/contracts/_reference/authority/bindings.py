@@ -148,10 +148,10 @@ def _row_project_id(policy: Mapping[str, Any]) -> Any:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def legacy_account_label(row: Mapping[str, Any]) -> bool:
-    """Whether the row's user is the Desktop Nous-account stamp, a label and not an owner."""
+def legacy_account_label(row: Mapping[str, Any], rule: Optional[OwnerRule] = None) -> bool:
+    """Whether the row's user is a Desktop/client-app Nous-account stamp, a label and not an owner."""
     user_id = row.get("user_id")
-    return row["source"] == "desktop" and isinstance(user_id, str) and user_id.startswith("nous:")
+    return (row.get("source") == "desktop" or client_history_row(legacy_row(row), rule)) and isinstance(user_id, str) and user_id.startswith("nous:")
 
 
 def legacy_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -224,9 +224,9 @@ def _reserved_row(handle: Any, binding: NewSessionBinding, receipt: dict[str, An
     return row
 
 
-def _owner_user(row: Mapping[str, Any]) -> Any:
-    """The row's owner identity; the Desktop Nous-account label is none."""
-    return None if legacy_account_label(row) else row.get("user_id")
+def _owner_user(row: Mapping[str, Any], owner: Optional[OwnerRule] = None) -> Any:
+    """The row's owner identity; a Desktop/client-app Nous-account label is none."""
+    return None if legacy_account_label(row, owner) else row.get("user_id")
 
 
 def _routed(row: Mapping[str, Any]) -> bool:
@@ -441,7 +441,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return True
         if not history_row(row, owner):
             return False
-        if _owner_user(row) and not same_owner(row["user_id"], subject, owner):
+        if _owner_user(row, owner) and not same_owner(row["user_id"], subject, owner):
             raise ProofRejected("session", sid)
         if not may_create:
             raise ProofRejected("session", sid)
@@ -453,7 +453,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if row is None or _routed(row) or HISTORY_PREFIX + sid in meta:
             return
         own_profile = row.get("profile_name") in (None, "", self._backend.owner_profile or "default")
-        if own_profile and _owner_user(row) and same_owner(row["user_id"], subject, owner):
+        if own_profile and _owner_user(row, owner) and same_owner(row["user_id"], subject, owner):
             return
         if not native_transport:
             raise ProofRejected("session", sid)

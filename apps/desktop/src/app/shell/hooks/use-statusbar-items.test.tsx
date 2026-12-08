@@ -1,15 +1,17 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
 import { usageContextLabel } from '@/lib/statusbar'
+import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
@@ -26,8 +28,14 @@ import {
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $statusbarVisible, setStatusbarItemVisible } from '@/store/statusbar-prefs'
-import { $desktopVersion, $updateStatus } from '@/store/updates'
-import type { ContextBreakdown, FreeTierStatus, UsageStats } from '@/types/hermes'
+import {
+  $backendUpdateApply,
+  $backendUpdateStatus,
+  $desktopVersion,
+  $updateStatus,
+  resetUpdateApplyState
+} from '@/store/updates'
+import type { ContextBreakdown, FreeTierStatus, StatusResponse, UsageStats } from '@/types/hermes'
 
 import { useStatusbarItems } from './use-statusbar-items'
 
@@ -90,7 +98,10 @@ function focusPane(storedId: null | string): void {
 
 const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
 
-function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {}) {
+function renderStatusbarItems(
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void> = async () => {},
+  statusSnapshot: StatusResponse | null = null
+) {
   const { result } = renderHook(
     () =>
       useStatusbarItems({
@@ -106,7 +117,7 @@ function renderStatusbarItems(changeSessionCwd: (cwd: string, sessionId?: string
         openAgents: () => {},
         openCommandCenterSection: () => {},
         requestGateway: async () => undefined as never,
-        statusSnapshot: null,
+        statusSnapshot,
         toggleCommandCenter: () => {}
       }),
     { wrapper }
@@ -126,6 +137,9 @@ function workspaceMenuIds(): string[] {
 }
 
 afterEach(() => {
+  cleanup()
+  setApiRequestConnection(null)
+  setApiRequestProfile(null)
   $connection.set(null)
   $currentCwd.set('')
   $sessionTiles.set([])
@@ -136,6 +150,9 @@ afterEach(() => {
   $tileSessionFocusStartedAt.set(null)
   $desktopVersion.set(null)
   $updateStatus.set(null)
+  $backendUpdateStatus.set(null)
+  resetUpdateApplyState()
+  resetBackendUpdateWait()
 })
 
 describe('statusbar update channel vocabulary', () => {
@@ -540,5 +557,160 @@ describe('context meter beside an agentless breakdown', () => {
     const item = await contextItem({ calls: 0, input: 0, output: 0, total: 0 })
 
     expect(item?.label).not.toBe(usageContextLabel(measured))
+  })
+})
+
+describe('backend statusbar pill when /api/status reports an unknown version', () => {
+  const unknownStatus = { version: 'unknown' } as StatusResponse
+
+  const setWaiting = () => {
+    $connection.set({ mode: 'remote' } as never)
+    $backendUpdateApply.set({
+      applying: true,
+      command: null,
+      error: null,
+      log: [],
+      message: 'Waiting for active work',
+      percent: null,
+      stage: 'pull'
+    })
+    $backendUpdateWait.set({
+      ...$backendUpdateWait.get(),
+      activeWork: [{ elapsed_s: 120, kind: 'chat', profile: 'default', session_id: 's1', title: 'Release run' }],
+      canCancel: true,
+      waitingForIdle: true
+    })
+  }
+
+  it('falls back to backendUpdateStatus.currentVersion on shallow/tagless checkouts', () => {
+    act(() => {
+      setWaiting()
+      $backendUpdateStatus.set({
+        behind: 3,
+        currentVersion: '0.23.6+10',
+        supported: true,
+        updateAvailable: true
+      })
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('backend v0.23.6+10 · waiting · 1')
+  })
+
+  it('falls back to desktopVersion.backendVersion when update check has no version', () => {
+    act(() => {
+      setWaiting()
+      $desktopVersion.set({
+        appVersion: '0.23.6',
+        backendVersion: 'git.f035e45',
+        electronVersion: '40',
+        hermesRoot: '/h',
+        nodeVersion: '26',
+        platform: 'linux'
+      })
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('backend vgit.f035e45 · waiting · 1')
+  })
+
+  it('keeps the waiting pill visible without a version string when every version source is unknown', () => {
+    act(() => {
+      setWaiting()
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('Backend · waiting · 1')
+  })
+
+  it('keeps an idle unknown-version backend pill hidden when no update is available or running', () => {
+    act(() => {
+      $connection.set({ mode: 'remote' } as never)
+    })
+
+    const item = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(item?.hidden).toBe(true)
+  })
+
+  it('ignores cached versions from a previous remote gateway while replacement reads are pending', () => {
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-a:9119', connectionId: 'gw-a', mode: 'remote' } as never)
+      setApiRequestConnection('gw-a')
+      $backendUpdateStatus.set({
+        behind: 2,
+        currentVersion: '0.23.6+10',
+        supported: true,
+        updateAvailable: true
+      })
+      $desktopVersion.set({
+        appVersion: '0.23.6',
+        backendVersion: '0.23.6+10',
+        electronVersion: '40',
+        hermesRoot: '/h',
+        nodeVersion: '26',
+        platform: 'linux'
+      })
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting for active work',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        activeWork: [{ elapsed_s: 120, kind: 'chat', profile: 'default', session_id: 's1', title: 'Release run' }],
+        canCancel: true,
+        waitingForIdle: true
+      })
+    })
+
+    // Switch to gateway B before its checkBackendUpdates / refreshDesktopVersion resolve.
+    act(() => {
+      $connection.set({ baseUrl: 'http://gw-b:9119', connectionId: 'gw-b', mode: 'remote' } as never)
+      setApiRequestConnection('gw-b')
+    })
+
+    const whilePending = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(whilePending?.hidden).toBe(false)
+    expect(whilePending?.label).toBe('Backend · waiting · 1')
+    expect(whilePending?.label).not.toContain('0.23.6+10')
+
+    // Once gateway B's own check resolves, its version populates the fallback.
+    act(() => {
+      $backendUpdateStatus.set({
+        behind: 1,
+        currentVersion: '0.24.0+2',
+        supported: true,
+        updateAvailable: true
+      })
+    })
+
+    const afterRefresh = renderStatusbarItems(undefined, unknownStatus).statusbarItems.find(
+      entry => entry.id === 'version-backend'
+    )
+
+    expect(afterRefresh?.hidden).toBe(false)
+    expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
   })
 })

@@ -113,7 +113,7 @@ Porcupine's default keyword is **"jarvis"**, not "hey hermes". Its `phrase`
 setting is only a display label; choose a built-in keyword or supply a custom
 `.ppn` model to change what it detects. Get an access key at
 [console.picovoice.ai](https://console.picovoice.ai) and store
-`PORCUPINE_ACCESS_KEY` in your profile's `.env`, not `config.yaml`.
+`PORCUPINE_ACCESS_KEY` in your agent's `.env`, not `config.yaml`.
 
 The supported `pyopen-wakeword` wheels target Apple Silicon with macOS 15 or
 later, glibc Linux 2.35 or later, and Windows x64. These requirements apply to
@@ -241,29 +241,29 @@ wake_word:
 ```
 
 The small English KWS model (~13 MB) downloads once on first use. Each
-profile can set its own phrase — "hey \<profile\>" for every profile you run.
+agent can set its own phrase — "hey \<agent\>" for every agent you run.
 
-### Waking a specific profile (desktop)
+### Waking a specific agent (desktop) {#waking-a-specific-profile-desktop}
 
-With the sherpa engine, ONE listener can wake ANY profile. Every profile
+With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its
-phrase defaults to `hey <profile name>` when unset. Say a profile's phrase
-and the desktop app live-switches to that profile, opens a fresh session
+phrase defaults to `hey <profile name>` when unset. Say an agent's phrase
+and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 
-- "hey hermes" → default profile
-- "hey coder" → the `coder` profile
-- "hey trader" → the `trader` profile
+- "hey hermes" → default agent
+- "hey coder" → the `coder` agent
+- "hey trader" → the `trader` agent
 
-Set `wake_word.profile_routing: false` on the listener's profile to opt out
-and listen only for its own phrase. The CLI and TUI are single-profile
-processes: a wake phrase belonging to another profile prints the switch
+Set `wake_word.profile_routing: false` on the listener's agent to opt out
+and listen only for its own phrase. The CLI and TUI are single-agent
+processes: a wake phrase belonging to another agent prints the switch
 command (`hermes -p <profile>`) instead of routing.
 
 Names are matched acoustically by their English subword sounds: two-word
 phrases with distinct, 2+ syllable names work best. Very short names, heavy
-non-English phonology, or two profiles with similar-sounding names will
-degrade accuracy — tune per-profile `sensitivity` if needed.
+non-English phonology, or two agents with similar-sounding names will
+degrade accuracy — tune per-agent `sensitivity` if needed.
 
 ### Option B — openWakeWord (free, trained model)
 

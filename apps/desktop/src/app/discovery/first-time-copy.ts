@@ -38,6 +38,9 @@ export interface FirstTimeCopy {
     signUp: string
     lookAround: string
     start: string
+    /** Under the first step's way on, only with a cloud machine connected: that machine's web app,
+     *  opened in the person's own browser. */
+    webApp: { title: string; body: string; open: string; dismiss: string }
   }
   tray: {
     signUp: { title: string; description: string; action: string }
@@ -195,7 +198,13 @@ const en: FirstTimeCopy = {
     footnote: 'Click anywhere in the nav to close. Find this again in notifications.',
     signUp: 'Sign up',
     lookAround: 'Look around',
-    start: 'Let’s get to work'
+    start: 'Let’s get to work',
+    webApp: {
+      title: 'Hermes works in your browser too',
+      body: 'Open your cloud machine’s agents from any browser, even your phone.',
+      open: 'Open in browser',
+      dismiss: 'Dismiss'
+    }
   },
   tray: {
     signUp: {
@@ -352,7 +361,13 @@ const fr: FirstTimeCopy = {
     footnote: 'Cliquez n’importe où dans la navigation pour fermer. Retrouvez cette page dans les notifications.',
     signUp: 'S’inscrire',
     lookAround: 'Jeter un œil',
-    start: 'Au travail'
+    start: 'Au travail',
+    webApp: {
+      title: 'Hermes fonctionne aussi dans votre navigateur',
+      body: 'Ouvrez les agents de votre machine cloud depuis n’importe quel navigateur, même sur votre téléphone.',
+      open: 'Ouvrir dans le navigateur',
+      dismiss: 'Fermer'
+    }
   },
   tray: {
     signUp: {
@@ -509,7 +524,13 @@ const de: FirstTimeCopy = {
     footnote: 'Klicke irgendwo in die Navigation, um zu schließen. Du findest das wieder unter Benachrichtigungen.',
     signUp: 'Registrieren',
     lookAround: 'Umschauen',
-    start: 'An die Arbeit'
+    start: 'An die Arbeit',
+    webApp: {
+      title: 'Hermes läuft auch in deinem Browser',
+      body: 'Öffne die Agenten deiner Cloud-Maschine in jedem Browser, sogar auf deinem Handy.',
+      open: 'Im Browser öffnen',
+      dismiss: 'Schließen'
+    }
   },
   tray: {
     signUp: {
@@ -667,7 +688,13 @@ const es: FirstTimeCopy = {
     footnote: 'Haz clic en cualquier parte de la navegación para cerrar. Encuéntralo de nuevo en las notificaciones.',
     signUp: 'Regístrate',
     lookAround: 'Echar un vistazo',
-    start: 'Manos a la obra'
+    start: 'Manos a la obra',
+    webApp: {
+      title: 'Hermes también funciona en tu navegador',
+      body: 'Abre los agentes de tu máquina en la nube desde cualquier navegador, incluso desde tu teléfono.',
+      open: 'Abrir en el navegador',
+      dismiss: 'Descartar'
+    }
   },
   tray: {
     signUp: {
@@ -824,7 +851,13 @@ const ja: FirstTimeCopy = {
     footnote: 'ナビゲーションのどこかをクリックすると閉じます。通知からもう一度開けます。',
     signUp: '登録',
     lookAround: '見てまわる',
-    start: 'さっそく始める'
+    start: 'さっそく始める',
+    webApp: {
+      title: 'Hermes はブラウザでも使えます',
+      body: 'クラウドマシンのエージェントを、スマートフォンを含むどのブラウザからでも開けます。',
+      open: 'ブラウザで開く',
+      dismiss: '閉じる'
+    }
   },
   tray: {
     signUp: {
@@ -981,7 +1014,13 @@ const zh: FirstTimeCopy = {
     footnote: '点击导航中的任意位置即可关闭。可在通知中再次找到此页。',
     signUp: '注册',
     lookAround: '先看看',
-    start: '开始工作'
+    start: '开始工作',
+    webApp: {
+      title: 'Hermes 也能在浏览器中使用',
+      body: '在任意浏览器中打开你云端机器上的智能体，手机也可以。',
+      open: '在浏览器中打开',
+      dismiss: '关闭'
+    }
   },
   tray: {
     signUp: {
@@ -1138,7 +1177,13 @@ const zhHant: FirstTimeCopy = {
     footnote: '點按導覽中的任何位置即可關閉。可在通知中再次找到此頁。',
     signUp: '註冊',
     lookAround: '先看看',
-    start: '開始工作'
+    start: '開始工作',
+    webApp: {
+      title: 'Hermes 也能在瀏覽器中使用',
+      body: '在任何瀏覽器中開啟你雲端機器上的代理，手機也可以。',
+      open: '在瀏覽器中開啟',
+      dismiss: '關閉'
+    }
   },
   tray: {
     signUp: {
@@ -1295,7 +1340,13 @@ const ru: FirstTimeCopy = {
     footnote: 'Нажмите в любом месте навигации, чтобы закрыть. Эту страницу можно снова найти в уведомлениях.',
     signUp: 'Зарегистрироваться',
     lookAround: 'Осмотреться',
-    start: 'За работу'
+    start: 'За работу',
+    webApp: {
+      title: 'Hermes работает и в браузере',
+      body: 'Открывайте агентов своей облачной машины в любом браузере, даже на телефоне.',
+      open: 'Открыть в браузере',
+      dismiss: 'Закрыть'
+    }
   },
   tray: {
     signUp: {
@@ -1452,7 +1503,13 @@ const ar: FirstTimeCopy = {
     footnote: 'انقر في أي مكان في شريط التنقل للإغلاق. ستجد هذه الصفحة مجددًا في الإشعارات.',
     signUp: 'سجّل',
     lookAround: 'ألقِ نظرة',
-    start: 'لنبدأ العمل'
+    start: 'لنبدأ العمل',
+    webApp: {
+      title: 'يعمل Hermes في متصفحك أيضًا',
+      body: 'افتح وكلاء جهازك السحابي من أي متصفح، حتى من هاتفك.',
+      open: 'افتح في المتصفح',
+      dismiss: 'إغلاق'
+    }
   },
   tray: {
     signUp: {

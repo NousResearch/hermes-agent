@@ -9,14 +9,17 @@ wrappers (git/gh can block).
 import asyncio
 import shutil
 import time
+import weakref
 from functools import partial
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
+from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
@@ -104,6 +107,47 @@ async def gh_auth_status_route(refresh: bool = False):
             break
     _gh_auth_cache = (time.monotonic(), payload)
     return payload
+
+
+# PR previews share the default executor with every other dashboard route, and a visible message
+# can hold dozens of PR links. At most this many lookups hold a worker thread at once, so a slow
+# or unreachable GitHub never starves the rest of the dashboard.
+GITHUB_PR_MAX_CONCURRENT = 4
+# One semaphore per event loop: an asyncio primitive is bound to the loop that first waits on it.
+_github_pr_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _github_pr_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _github_pr_slots.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(GITHUB_PR_MAX_CONCURRENT)
+        _github_pr_slots[loop] = slots
+    return slots
+
+
+@router.get("/api/git/github-pr")
+async def github_pr_preview_route(
+    owner: str = "", repo: str = "", number: str = "", profile: Optional[str] = None
+):
+    """Live state + hover-card metadata for a GitHub pull-request link in chat.
+
+    Public and private repositories (the requesting profile's ``GH_TOKEN``/``GITHUB_TOKEN`` or the
+    ``gh`` login), resolved inside that profile's home + secret scope; cached and coalesced per
+    profile in ``hermes_cli.github_pr_preview``. 400 on a malformed reference, 404 when
+    the PR does not exist or the credentials cannot see it, 429 when GitHub rate-limits or the
+    preview budget is spent (with no earlier preview to answer from), 502 when GitHub cannot answer.
+    """
+    try:
+        _github_pr_preview.validate_pr_ref(owner, repo, number)
+        async with _github_pr_semaphore():
+            return await config_scoped_to_thread(
+                profile, lambda: _github_pr_preview.get_pr_preview(owner, repo, number)
+            )
+    except _github_pr_preview.PrPreviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
 @router.get("/api/git/worktrees")

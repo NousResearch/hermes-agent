@@ -451,7 +451,7 @@ def register(ctx):
 
 - **Resolved on every read, not copied at registration.** Change
   `auxiliary.compression` (CLI, dashboard, Desktop, or `config.yaml`) and the
-  classifier follows on its next call, per profile.
+  classifier follows on its next call, per agent.
 - **Precedence:** the inherited base, then the plugin's `defaults`, then the
   operator's `auxiliary.<task>` block.
 - **A chain counts as its root.** Inheriting another plugin's task that
@@ -683,8 +683,8 @@ capabilities:
   `None` back and does not spend it.
 * The token expires after **60 seconds**, and as soon as the session
   starts its next turn.
-* The token belongs to the profile whose turn issued it; a plugin
-  context of another profile gets `None` and does not spend it.
+* The token belongs to the agent whose turn issued it; a plugin
+  context of another agent gets `None` and does not spend it.
 * `prompt` is a non-empty string of at most **4096 characters**.
 * `timeout` defaults to **15 seconds** and is capped at 60. It covers
   the whole call, including setting up the request.
@@ -785,7 +785,7 @@ when nothing was started.
   see [From a slash command](#from-a-slash-command)): the [lease
   rules](#lease-rules) above apply unchanged. One token backs one request
   per turn, a side question *or* a fork, shared by every plugin;
-  unattended turns (cron, subagents) get none; another profile's plugin
+  unattended turns (cron, subagents) get none; another agent's plugin
   gets `None` and does not spend it. A plugin without `llm.session_fork`
   gets `None` and does not spend it either, nor does a request naming a
   tool outside the fork allowlist (below); every other `None` spends it.
@@ -858,7 +858,7 @@ when nothing was started.
   arrived; a steer (steer mode or `/steer`) or an interrupt-mode
   correction that redirects the turn goes into the injected turn itself.
   Another plugin's injected message does not end the wait. A gateway
-  shutdown, restart or profile retirement ends the wait the same way,
+  shutdown, restart or agent retirement ends the wait the same way,
   inside the shutdown's drain budget. The
   injected turn starts from the gateway's own context: its tool calls
   carry no `turn_origin`, even when the fork injected it. `timeout`
@@ -901,7 +901,7 @@ plugins:
       fork_tools: [read_file, search_files, web_search, web_extract, terminal]
 ```
 
-The grant is read from the plugin's own profile at request time and again
+The grant is read from the plugin's own agent at request time and again
 when the fork starts, so removing a name takes effect on the next fork, and a
 fork queued while the plugin is disabled, uninstalled or reloaded starts with
 neither its tools nor the grant. Only
@@ -927,7 +927,7 @@ lease on the calling session's live agent, taken when the command runs, on
 every surface (classic CLI, TUI, Desktop, messaging). It is redeemed exactly
 like the turn's token, by `ctx.side_question` or `ctx.fork_session`, with the
 same rules: one request, 60 seconds, void once the session's next turn starts,
-another profile's plugin cannot spend it. It is `None` before the session's
+another agent's plugin cannot spend it. It is `None` before the session's
 first turn and when no plugin holding `llm.side_question` or
 `llm.session_fork` is granted. It does not spend or replace the turn's own
 `post_llm_call` token.
@@ -1035,7 +1035,7 @@ session-less job of the plugin on the skill curator's idle schedule; the full ru
 [Run a job when Hermes is idle](./plugins/index.md#run-a-job-when-hermes-is-idle-ctxregister_idle_task).
 The contract a task's `fn` is written against:
 
-* `fn` runs on its own thread, in the profile that registered it. The host's poll (gateway
+* `fn` runs on its own thread, in the agent that registered it. The host's poll (gateway
   housekeeping, CLI/TUI startup, the `hermes serve` maintenance tick) starts it and returns at
   once; it never waits for the run and sets no time limit of its own.
 * Keep a run short: give it its own time limit, and work in small batches with a checkpoint in the

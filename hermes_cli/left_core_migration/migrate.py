@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli.memory_provider_migration import (
     _failed_recently, _home_consent, _home_label, _install_command, _interactive, _note_failure, _unattended_consent,
@@ -159,12 +159,14 @@ def _turn_off_replaced(config: dict, feature: LeftCoreFeature) -> None:
     from hermes_cli.toolset_validation import parse_platform_toolsets_value
     replaced = set(feature.replaces_toolsets)
     saved = config.get("platform_toolsets")
-    for platform, value in (saved.items() if isinstance(saved, dict) else ()):
-        selection = parse_platform_toolsets_value(value)
-        if selection is not None and replaced & set(map(str, selection)):
-            kept = [item for item in selection if str(item) not in replaced]
-            saved[platform] = kept + [ts for ts in feature.toolsets if ts not in map(str, kept)]
-    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    if isinstance(saved, dict):
+        for platform, value in saved.items():
+            selection = parse_platform_toolsets_value(value)
+            if selection is not None and replaced & set(map(str, selection)):
+                kept = [item for item in selection if str(item) not in replaced]
+                saved[platform] = kept + [ts for ts in feature.toolsets if ts not in map(str, kept)]
+    raw_agent = config.get("agent")
+    agent: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
     disabled = parse_config_string_list(agent.get("disabled_toolsets")) if agent.get("disabled_toolsets") else []
     turned_off = replaced if replaced.isdisjoint(disabled) else replaced | set(feature.toolsets)
     agent["disabled_toolsets"] = [*disabled, *sorted(turned_off - set(disabled))]
@@ -174,7 +176,8 @@ def _turn_off_replaced(config: dict, feature: LeftCoreFeature) -> None:
 def _keep_legacy_disable(config: dict, feature: LeftCoreFeature) -> None:
     """``agent.disabled_toolsets`` naming one of *feature*'s ``legacy_toolsets`` also names its toolsets."""
     from agent.skill_utils import parse_config_string_list
-    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    raw_agent = config.get("agent")
+    agent: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
     disabled = parse_config_string_list(agent.get("disabled_toolsets")) if agent.get("disabled_toolsets") else []
     if set(feature.legacy_toolsets).isdisjoint(disabled):
         return

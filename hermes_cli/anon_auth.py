@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_constants import profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -824,7 +825,10 @@ _WELCOME_ROUTE_COPY = {
 }
 # The sign-in door, phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "To sign in: /login."
-_SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
+# Terminal commands name the failing profile: another terminal's bare `hermes` follows the sticky
+# profile, so setup there would leave this chat blocked.
+def _signin_terminal() -> str:
+    return f"To sign in: `hermes {profile_cli_selector()}auth upgrade`."
 _MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
 _MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
 # Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
@@ -861,7 +865,7 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
     ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
     a button beside the sentence (the desktop's error card)."""
-    signin = (_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else ""
+    signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""
     reason = str(refusal.get("reason") or "")
     alternates = refusal.get("alternates") or []
     serves = alternates[0] if alternates else GUEST_MODEL
@@ -880,8 +884,8 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
     if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
+        provider = free_tier_provider_door() if door else ""
+        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
 
 
@@ -909,7 +913,7 @@ def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Op
 def welcome_route_refusal_copy(kind: str, *, in_chat: bool = True, door: bool = True) -> str:
     template = _WELCOME_ROUTE_COPY.get(kind) or "Hermes couldn't reach the free model on this route."
     return template.format(
-        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else "",
+        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else "",
         model_hint=_MODEL_HINT_CHAT if in_chat else _MODEL_HINT_TERMINAL).rstrip()
 
 
@@ -1143,7 +1147,8 @@ from hermes_cli.anon_sign_in import (
     Code,
     Completed,
     FREE_TIER_RATE_LIMIT_CARD,
-    FREE_TIER_RATE_LIMIT_CHAT,
+    free_tier_provider_door,
+    free_tier_rate_limit_chat,
     Failed,
     LOGIN_BUSY_ELSEWHERE,
     LOGIN_COMMAND,

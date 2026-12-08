@@ -5,7 +5,7 @@ const sidebars: SidebarsConfig = {
     'user-stories',
     // The Marketplace lives in the navbar. On mobile Docusaurus opens the drawer on the doc sidebar,
     // with the navbar a "Back to main menu" tap away, so without this link it is undiscoverable on a phone.
-    {type: 'link', label: 'Browse the Marketplace', href: 'https://hermes-agent.nousresearch.com/marketplace'},
+    {type: 'link', label: 'Browse the Marketplace', href: 'https://hermesagent.com/marketplace'},
     {
       type: 'category',
       label: 'Getting Started',
@@ -29,6 +29,7 @@ const sidebars: SidebarsConfig = {
         'user-guide/cli',
         'user-guide/tui',
         'user-guide/desktop',
+        'user-guide/features/webapp-auth',
         'user-guide/bot-mode',
         'user-guide/windows-native',
         'user-guide/windows-wsl-quickstart',
@@ -132,6 +133,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/features/browser',
             'user-guide/features/credential-vault',
             'user-guide/features/computer-use',
+            'user-guide/features/execution-on-this-computer',
             'user-guide/features/bot-screen',
             'user-guide/features/vision',
             'user-guide/features/image-generation',
@@ -892,7 +894,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'link',
       label: 'Compare Hermes Agent',
-      href: 'https://hermes-agent.nousresearch.com/compare',
+      href: 'https://hermesagent.com/compare',
     },
   ],
 };

@@ -1,10 +1,18 @@
 ---
 sidebar_position: 17
 title: "Extending the Dashboard"
-description: "Build themes and plugins for the Hermes web dashboard — palettes, typography, layouts, custom tabs, shell slots, page-scoped slots, and backend API routes"
+sidebar_label: "Extending the Dashboard (Deprecated)"
+description: "Deprecated — build themes and plugins for the legacy Hermes web dashboard; new extensions should target the Desktop Plugin SDK"
 ---
 
 # Extending the Dashboard
+
+:::warning Deprecated — slated for removal
+The standalone web dashboard (`hermes dashboard`) and its UI/theme extension surface (`window.__HERMES_PLUGIN_SDK__`)
+are **deprecated and being removed**. For new UI extensions — which work in both Hermes Desktop and the gateway
+[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) — build against the
+[Desktop Plugin SDK](../../developer-guide/desktop-plugin-sdk.md) instead.
+:::
 
 The Hermes web dashboard (`hermes dashboard`) is built to be reskinned and extended without forking the codebase. Three layers are exposed:
 
@@ -758,7 +766,7 @@ delays an unrelated `/api/status` by seconds and can time out Desktop's connecti
 async I/O, or move blocking work off the loop with `await asyncio.to_thread(...)` (a plain `def` handler
 also runs in a worker thread). `plugins.isolation: host` runs the handlers in a separate process
 ([plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation)): a slow handler there
-delays only that profile's hosted plugin requests, and one with no answer after 60 s gets HTTP 504.
+delays only that agent's hosted plugin requests, and one with no answer after 60 s gets HTTP 504.
 
 #### Accessing Hermes internals
 
@@ -826,11 +834,11 @@ A user plugin's tab, files and backend are served only while it is turned on wit
 A dashboard `name` must be the plugin's own name. The names of plugins that ship with Hermes (including its platform, provider and backend plugins, such as `telegram`, `openai` or `kanban`) and of other installed plugins are not registered as another plugin's dashboard name, and the log says which plugin has the name. If a plugin's tab disappeared after an update, change `name` in its `dashboard/manifest.json` and turn it on by its directory name: `hermes plugins enable <directory name>`.
 :::
 
-On a gateway serving several profiles, a request for a profile other than the one the gateway started
-with sees that profile's own `plugins/<name>/dashboard/`, then the root `~/.hermes/plugins/<name>/dashboard/`
-(as a standalone `hermes --profile <name> dashboard` did; the profile's own copy wins a same-name
-conflict), then the bundled ones, gated by that profile's `plugins.enabled` / `plugins.disabled`. Its
-plugin API, a root plugin's included, runs in that profile's [plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation),
+On a gateway serving several agents, a request for an agent other than the one the gateway started
+with sees that agent's own `plugins/<name>/dashboard/`, then the root `~/.hermes/plugins/<name>/dashboard/`
+(as a standalone `hermes --profile <name> dashboard` did; the agent's own copy wins a same-name
+conflict), then the bundled ones, gated by that agent's `plugins.enabled` / `plugins.disabled`. Its
+plugin API, a root plugin's included, runs in that agent's [plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation),
 never inside the gateway.
 
 Discovery results are cached per dashboard process. After adding a new plugin, either:

@@ -283,7 +283,7 @@ to PM's lazy-install policy. Explicit installation checks and repairs managed
 entries without forcing a new download of valid files. See
 [PM security tools](../../reference/package-management.md#optional-security-tools) for hash and signature checks.
 
-Daemon configuration, credentials, and logs remain profile-scoped under
+Daemon configuration, credentials, and logs remain agent-scoped under
 `$HERMES_HOME/proxy/` (`~/.hermes/proxy/` by default):
 
 | Path | Mode | Purpose |

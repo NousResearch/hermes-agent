@@ -1,7 +1,7 @@
 name: gemini-live
-title: Gemini Live for Hermes
+title: Gemini Live
 repo: https://github.com/cineglobe/hermes-gemini-live
-sha: b6c2f24354aeed1a8b5651b62944d14ed96a472d
+sha: db246ef024a13dd9879b0330d352af6e44be5ab3
 description: >-
   Full-duplex Gemini Live voice calls in Hermes Desktop and the web dashboard. The voice takes the
   profile's name and hands real work to your Hermes agent while you keep talking. It can steer
@@ -27,11 +27,11 @@ tier: community
 category: voice
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/cineglobe/hermes-gemini-live#readme
-version: "1.2.1"
-image: https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/b6c2f24354aeed1a8b5651b62944d14ed96a472d/docs/assets/banner.png
+version: "1.3.0"
+image: https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/db246ef024a13dd9879b0330d352af6e44be5ab3/docs/assets/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/b6c2f24354aeed1a8b5651b62944d14ed96a472d/docs/assets/approval.png
-  - https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/b6c2f24354aeed1a8b5651b62944d14ed96a472d/docs/assets/transcript.png
+  - https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/db246ef024a13dd9879b0330d352af6e44be5ab3/docs/assets/approval.png
+  - https://raw.githubusercontent.com/cineglobe/hermes-gemini-live/db246ef024a13dd9879b0330d352af6e44be5ab3/docs/assets/transcript.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -873,73 +873,10 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     _roundtrip_dump(path, yaml_rt, existing, extra_content=extra_content_on_create if creating else None)
 
 
-_HARDLINK_UNSUPPORTED_ERRNOS = frozenset({
-    errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS,
-})
-_LINUX_SYS_RENAMEAT2 = {
-    "x86_64": 316,
-    "amd64": 316,
-    "aarch64": 276,
-    "arm64": 276,
-    "riscv64": 276,
-    "i386": 353,
-    "i686": 353,
-    "armv7l": 382,
-    "ppc64": 357,
-    "ppc64le": 357,
-    "s390x": 347,
-}
-
-
-def _rename_noreplace(src: str, dst: str) -> bool:
-    """Atomically move *src* onto *dst* only if *dst* does not exist; return False on EEXIST."""
-    import ctypes
-    import platform
-    import sys
-
-    src_b = os.fsencode(src)
-    dst_b = os.fsencode(dst)
-    if sys.platform.startswith("linux"):
-        libc = ctypes.CDLL(None, use_errno=True)
-        fn = getattr(libc, "renameat2", None)
-        if fn is not None:
-            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            fn.restype = ctypes.c_int
-            ctypes.set_errno(0)
-            rc = fn(-100, src_b, -100, dst_b, 1)
-        else:
-            syscall = getattr(libc, "syscall", None)
-            sys_nr = _LINUX_SYS_RENAMEAT2.get(platform.machine().lower())
-            if syscall is None or sys_nr is None:
-                raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
-            syscall.argtypes = [
-                ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
-            ]
-            syscall.restype = ctypes.c_long
-            ctypes.set_errno(0)
-            rc = syscall(sys_nr, -100, src_b, -100, dst_b, 1)
-    elif sys.platform == "darwin":
-        libc = ctypes.CDLL(None, use_errno=True)
-        fn = getattr(libc, "renamex_np", None)
-        if fn is None:
-            raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        fn.restype = ctypes.c_int
-        ctypes.set_errno(0)
-        rc = fn(src_b, dst_b, 4)
-    else:
-        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
-    if rc == 0:
-        return True
-    err = ctypes.get_errno()
-    if err == errno.EEXIST:
-        return False
-    raise OSError(err, os.strerror(err), src, None, dst)
-
-
 def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) -> bool:
     """Create *path* (following a symlink to its target) with *new_state* only if absent; return whether created."""
     from hermes_constants import mkdir_under_hermes_home
+    from utils.atomic_rename import publish_file_exclusive
 
     path = Path(path)
     is_link = os.path.islink(path)
@@ -956,19 +893,7 @@ def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) ->
             f.flush()
             os.fsync(f.fileno())
         restore_file_mode(Path(tmp_path), default_new_file_mode())
-        try:
-            if _IS_WINDOWS:
-                os.rename(tmp_path, str(dest))
-                return True
-            try:
-                os.link(tmp_path, str(dest))
-                return True
-            except OSError as exc:
-                if exc.errno not in _HARDLINK_UNSUPPORTED_ERRNOS:
-                    raise
-                return _rename_noreplace(tmp_path, str(dest))
-        except FileExistsError:
-            return False
+        return publish_file_exclusive(tmp_path, str(dest))
     finally:
         with suppress(OSError):
             os.unlink(tmp_path)

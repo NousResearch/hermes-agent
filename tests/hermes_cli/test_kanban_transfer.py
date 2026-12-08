@@ -17,6 +17,7 @@ with it":
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import tarfile
 import time
@@ -302,6 +303,51 @@ def test_explicit_slug_is_honoured(kanban_root, tmp_path):
     assert kb.get_current_board() == "renamed-board"
 
 
+def _event_generation(slug: str) -> str:
+    with kbc.connect_closing(board=slug) as conn:
+        return kb.event_generation(conn)
+
+
+def test_import_rotates_the_event_generation(kanban_root, tmp_path):
+    """An imported board is a new event history (scrubbed rows, appended ``imported`` events,
+    ids that may repeat a board once at this slug). Signal clients key resets on the generation,
+    so the import must never carry the exporter's generation, nor share one between imports."""
+    _seed_board()
+    source = _event_generation("alpha")
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    kanban_root("target")
+    first = kt.import_board(archive)
+    second = kt.import_board(archive)
+
+    generations = [_event_generation(first["board"]), _event_generation(second["board"])]
+    assert source not in generations
+    assert generations[0] != generations[1]
+
+
+def test_import_generation_rotation_shares_the_relocation_transaction(kanban_root, tmp_path):
+    """If the generation cannot rotate, none of the relocation commits either."""
+    _seed_board()
+    with kbc.connect_closing(board="alpha") as conn:
+        source = kb.event_generation(conn)
+        conn.execute(
+            "CREATE TRIGGER reject_generation BEFORE UPDATE ON kanban_metadata "
+            "BEGIN SELECT RAISE(ABORT, 'generation unavailable'); END"
+        )
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    kanban_root("target")
+    with pytest.raises(sqlite3.IntegrityError, match="generation unavailable"):
+        kt.import_board(archive)
+
+    with kbc.connect_closing(board="alpha") as conn:
+        assert kb.event_generation(conn) == source
+        imported = conn.execute(
+            "SELECT COUNT(*) FROM task_events WHERE kind = 'imported'"
+        ).fetchone()[0]
+    assert imported == 0
+
+
 # ---------------------------------------------------------------------------
 # Hostile / malformed input
 # ---------------------------------------------------------------------------
@@ -333,7 +379,7 @@ def test_extract_refuses_a_symlink_member(tmp_path):
 def test_import_rejects_a_non_kanban_archive(kanban_root, tmp_path):
     payload = tmp_path / "notaboard"
     payload.mkdir()
-    (payload / "readme.txt").write_text("hi")
+    (payload / "readme.txt").write_text("hi", encoding="utf-8")
     archive = tmp_path / "other.tar.gz"
     with tarfile.open(archive, "w:gz") as tf:
         tf.add(payload, arcname="notaboard")
@@ -349,9 +395,9 @@ def test_import_rejects_a_future_format_version(kanban_root, tmp_path):
     staged = tmp_path / "restage"
     safe_extract_targz(archive, staged)
     manifest_path = staged / "alpha" / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     manifest["format_version"] = kt.ARCHIVE_FORMAT_VERSION + 1
-    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     bumped = tmp_path / "bumped.tar.gz"
     with tarfile.open(bumped, "w:gz") as tf:

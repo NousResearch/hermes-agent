@@ -52,6 +52,7 @@ from hermes_cli.backup_restore import (
     _set_config_path_value,
     _validate_backup_zip,
 )
+from hermes_cli import kanban_db_boards
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,10 @@ _EXCLUDED_PREFIXES = (
     "state.db.pre-update-emergency-", "state.db.replaced-",  # .replaced-: what the update guard overwrote
     f"state.db{RETIRED_GENERATION_DIR_SUFFIX}",
 )
+
+# Kanban lifecycle epochs (``kanban/lifecycle/``) only move forward: a restored
+# record would rewind a board's epoch, so backups neither capture nor restore it.
+_KANBAN_LIFECYCLE_PARTS = ("kanban", "lifecycle")
 
 # Files ``hermes import`` must never overwrite, matched by basename so root and named profiles are
 # both covered. They hold runtime state namespaced to the SOURCE machine: ``gateway_state.json``
@@ -309,7 +314,7 @@ def _is_link_path(path: Path) -> bool:
 def _should_exclude(rel_path: Path) -> bool:
     """Return True if *rel_path* (relative to hermes root) should be skipped."""
     parts = rel_path.parts
-    if _in_excluded_root_dir(rel_path):
+    if _in_excluded_root_dir(rel_path) or parts[:2] == _KANBAN_LIFECYCLE_PARTS:
         return True
     # ``hermes-agent`` only matches at the root level; nested same-named dirs are preserved.
     if any(p in _EXCLUDED_DIRS and (p != "hermes-agent" or p == parts[0]) for p in parts):
@@ -628,6 +633,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
+            parts[:2] == _KANBAN_LIFECYCLE_PARTS or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES))
 
 
@@ -944,7 +950,8 @@ def _import_members_exclusive(
                 kanban_before = None if before else _count_kanban_rows(target)
                 # Count the staged bytes, not the live file a writer may refill after the restore.
                 count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
-                after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
+                with kanban_db_boards.restore_fence(target):
+                    after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
                 if before and after and after[1] < before[1]:
                     db_shrunk.append((rel, before, after))
                 if kanban_before and after and (after[0] < kanban_before[0] or after[1] < kanban_before[1]):

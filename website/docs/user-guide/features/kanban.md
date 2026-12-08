@@ -844,7 +844,7 @@ And the two auxiliary LLM slots:
 
 ### Architecture
 
-The GUI is strictly a **read-through-the-DB + write-through-kanban_db** layer with no domain logic of its own:
+The bundled GUI is a **read-through-the-DB + write-through-kanban_db** layer with no domain logic of its own. External observability plugins can use the sanitized signal read surface described below instead of consuming the full board model.
 
 <!-- ascii-guard-ignore -->
 ```
@@ -874,6 +874,8 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/capabilities` | Advertise versioned, additive Kanban API capabilities |
+| `GET` / `HEAD` | `/read-model/signal?board=<slug>` | Bounded, sanitized task/link/run projection for observability-only plugins |
 | `GET` | `/board?tenant=<name>&include_archived=…` | Full board grouped by status column, plus tenants + assignees for filter dropdowns |
 | `GET` | `/tasks/:id` | Task + comments + events + links |
 | `POST` | `/tasks` | Create (wraps `kanban_db.create_task`, accepts `triage: bool` and `parents: [id, …]`) |
@@ -891,9 +893,56 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 | `DELETE` | `/links?parent_id=…&child_id=…` | Remove a dependency |
 | `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait |
 | `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown` |
-| `WS` | `/events?since=<event_id>` | Live stream of `task_events` rows. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
+| `WS` | `/events?since=<event_id>` | Legacy live stream of `task_events` rows, including payloads. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
+| `WS` | `/events?view=signal&board=<slug>&since=<event_id>&generation=<generation>` | Strict, allowlisted event stream with generation/reset recovery |
 
-Every handler is a thin wrapper — the plugin is ~700 lines of Python (router + WebSocket tail + bulk batcher + config reader) and adds no new business logic. A tiny `_conn()` helper opens `kanban.db` through `connect()`, which initializes it on the first read or write in each process and skips the schema pass and integrity probe after that, so a fresh install works whether the user opened the dashboard first, hit the REST API directly, or ran `hermes kanban init`.
+Every handler is a thin wrapper and adds no new task-domain logic. Mutation and full-board routes use `_conn()` to open the database through `connect()`: schema initialization and the integrity probe run once per database file/schema in each process, not on every request. Signal routes only open an existing board through a private `mode=rw` + `query_only` connection and fail closed when signal state is not materialized.
+
+### Sanitized signal contract
+
+`GET /read-model/signal` is intended for status views, graph visualizations, and other observability-only dashboard plugins. It requires one explicit canonical `board` parameter, rejects duplicate or unknown parameters, returns `Cache-Control: private, no-store`, and advertises `kanban.read_model.signal.v1` plus `kanban.events.signal.v1`. The `profile` parameter that the Plugin SDK (`fetchJSON`, `authedFetch`, `buildWsUrl`) appends to every plugin URL is accepted on both signal routes; the dashboard's profile scope consumes it and it never selects or filters signal data.
+
+The projection exposes only bounded task identity/status/timing fields, parent-child links, and bounded run identity/status/timing fields. It never returns task titles, bodies, results, prompts, workspace or branch paths, claim locks, raw errors, summaries, metadata, or event payloads.
+
+When `truncated` is `true`, tasks are partial and links and runs cover only that visible task set. Clients must not infer board-wide completeness or compute integral board metrics from that response; they should render an explicit partial state or fail closed.
+
+Signal WebSocket frames carry `generation`, `cursor`, `reset`, and allowlisted event identity fields. Event-history deletion rotates the generation in the same SQLite transaction. Fresh streams may use `since=0` without `generation`; reconnects with `since>0` must send the generation received with their snapshot or prior frame. A mismatch returns an initial `reset: true`, and the client must fetch a fresh signal read model before applying more events. Every Hermes board lifecycle operation that leaves a database at the slug (creating it anew, `hermes kanban boards import`, and a backup restore through `/backup snapshot restore` or `hermes import`) also gives it a new generation before its new lifecycle epoch becomes stable: a restore rewinds the event history and its ids, which new events then reuse, so a client resuming from before the restore gets `reset: true`. Omitting `view` preserves the legacy WebSocket protocol unchanged.
+
+The signal WebSocket needs no query credential of its own: whatever the canonical upgrade gate admitted (the SDK's `buildWsUrl` URL, a Desktop's `X-Hermes-Gateway-Ticket` grant, or a `hermes-gateway-ticket.` subprotocol ticket) is enough. Several distinct query credentials are refused as ambiguous.
+
+Unavailable boards answer with stable codes and never create, initialize, or migrate a database:
+
+| Board state | `GET`/`HEAD` | Signal WebSocket |
+|---|---|---|
+| Unknown slug, archived (tombstone `board.json`), or no `kanban.db` | `404` | close `1008` before accept, or when an active stream detects removal |
+| Board recreated, or database path/file identity replaced while streaming | Current board's snapshot | existing socket closes `1008`; reconnect required |
+| Lifecycle operation in progress or interrupted, or lifecycle record unreadable | `503` | accept, then close `1011` without a frame |
+| Database written by an older Hermes without the event generation | `503` | accept, then close `1011` |
+| Read failure while streaming | — | close `1011` (`1008` if the board disappeared) |
+
+Each signal socket retains one query-only connection on one dedicated SQLite thread, not a new connection per poll. The reader checks the board's lifecycle epoch, the canonical board metadata/path and the database device/inode before and after each bounded snapshot and again before sending a frame. Removal or replacement discards the pending frame, closes the old connection, and ends that socket; it never silently follows the replacement. Cleanup waits for the connection's worker without blocking the event loop, including during cancellation. Reconnect through the canonical authentication gate with the previous cursor/generation; a new history produces `reset: true` even for an empty batch, requiring a fresh HTTP snapshot before applying events.
+
+#### Lifecycle contract
+
+The `view=signal` surface (`GET`/`HEAD /api/plugins/kanban/read-model/signal`, WebSocket `view=signal`) serves only the board incarnation that was current when the request or socket was admitted. Hermes board lifecycle operations — archive/delete, creating or recreating a slug, `hermes kanban boards import`, and backup restore — publish a new lifecycle epoch for the slug before touching the board's files. A socket whose admission epoch is no longer current, or whose database path no longer names the file validated at admission, sends no further frame and closes with `1008`. An in-progress or unreadable lifecycle record makes the surface unavailable (`503`, `Cache-Control: private, no-store`; WebSocket close `1011`) rather than guessing. The check runs before every frame; bytes already handed to the transport are not recalled. Readers never create or modify lifecycle state.
+
+The epoch lives in `<kanban home>/kanban/lifecycle/<slug>.json`, outside the board directory that archive/delete move and outside every database. Each lifecycle operation takes a per-slug lock (`<slug>.lock`, `flock` on POSIX and `msvcrt` byte-range locking on Windows) and fails, without changing the board, if another operation holds it past the deadline. The record is only replaced atomically. Backups neither capture nor restore it, and restoring a board advances its epoch, so an epoch never goes back. Appending tasks and events does not change the epoch.
+
+If a lifecycle operation is interrupted (crash, kill, power loss) or fails (for example a validation error, a full disk, or a database that stays busy) after it published the new epoch, the slug stays unavailable to signal clients until the next lifecycle operation on that slug: re-run the operation (for example `hermes kanban boards create <slug>` for a board that should exist). Hermes never re-publishes the old epoch as stable after a failure, because it cannot prove that the failed operation left the board's files untouched (a failed import or restore may already have replaced part of them). A malformed record is treated the same way.
+
+#### Threat model
+
+These guarantees cover Hermes' own lifecycle operations and any replacement of the board file after a socket was admitted. They do not cover a principal that can write the kanban storage directory — the same OS user, or a member of a shared-group Hermes home — renaming or swapping database files outside Hermes. Such a principal can already write the board database directly and run code as the Hermes user through `config.yaml` hooks or plugins (see [Security → trusted-by-placement extension points](../security.md#trusted-by-placement)); path checks against it are best-effort. In particular, a swap that returns the original file to the path while a socket is being admitted (A → B opened → A) can bind that socket to B. This is a documented limitation, not a supported state. Network/remote filesystems and custom SQLite VFSes are not covered.
+
+#### Known limitations
+
+- **Non-cooperative replacement by the storage principal.** Swapping database files outside Hermes is outside the threat model above. The pathname/inode check detects a replacement made after admission, but not a swap that restores the original file during admission.
+- **Writers that do not take part in the fence.** Scripts or tools that delete, move, or replace board files directly do not publish an epoch; against them the signal surface has only the pathname/inode detection.
+- **Mixed upgrades.** An older Hermes process (a gateway, dispatcher, or CLI started before the upgrade) archives, deletes, creates, or imports boards without publishing an epoch. Upgrade and restart every long-running Hermes process before relying on the lifecycle contract.
+
+- **Windows is not proven on a real host.** The Windows paths of the lifecycle fence (the `msvcrt` byte-range lock, retrying `os.replace` on a sharing violation, no directory `fsync`) rest on their construction and on unit tests that simulate a sharing violation on POSIX. The contract has not been exercised on a real Windows host.
+
+**Mixed versions.** Only writers from this release rotate the generation. An older Hermes binary still writing to a board (a gateway, dispatcher, or CLI started before the upgrade) can garbage-collect, delete, renumber, or import event history without rotating it, so a reconnecting client may resume across that change without `reset`. Boards that binary creates stay `503` until a current binary opens them. After upgrading, restart the gateway and other long-running Hermes processes so only current writers touch the boards.
 
 ### Dashboard config
 
@@ -912,17 +961,19 @@ Each key is optional and falls back to the shown default.
 
 ### Security model
 
-The dashboard's HTTP auth middleware [explicitly skips `/api/plugins/`](./extending-the-dashboard#backend-api-routes) — plugin routes are unauthenticated by design because the dashboard binds to localhost by default. That means the kanban REST surface is reachable from any process on the host.
+The dashboard's HTTP auth middleware protects `/api/plugins/...` routes with the same session gate used by core API routes. Use the Plugin SDK's `fetchJSON` or `authedFetch`; do not read or assemble credentials in plugin code.
 
-The WebSocket takes one additional step: it requires the dashboard's ephemeral session token as a `?token=…` query parameter (browsers can't set `Authorization` on an upgrade request), matching the pattern used by the in-browser PTY bridge.
+WebSocket clients must use the SDK's `buildWsUrl`. The canonical upgrade gate accepts the correct credential for the active mode: loopback session token, gated single-use ticket, or server-internal credential.
 
-If you run `hermes dashboard --host 0.0.0.0`, every plugin route — kanban included — becomes reachable from the network. **Don't do that on a shared host.** The board contains task bodies, comments, and workspace paths; an attacker reaching these routes gets read access to your entire collaboration surface and can also create / reassign / archive tasks.
+Binding the dashboard beyond loopback still increases exposure. Anyone who obtains a valid dashboard session can access the full legacy board surface, including task bodies, comments, and workspace paths. Prefer the signal surface for plugins that need only operational status.
 
 Tasks in `~/.hermes/kanban.db` are agent-agnostic on purpose (that's the coordination primitive). If you open the dashboard with `hermes -p <profile> dashboard`, the board still shows tasks created by any other agent on the host. Same user owns all agents, but this is worth knowing if multiple personas coexist.
 
 ### Live updates
 
-`task_events` is an append-only SQLite table with a monotonic `id`. The WebSocket endpoint holds each client's last-seen event id and pushes new rows as they land. When a burst of events arrives, the frontend reloads the (very cheap) board endpoint — simpler and more correct than trying to patch local state from every event kind. WAL mode means the read loop never blocks the dispatcher's `BEGIN IMMEDIATE` claim transactions.
+`task_events` normally grows with a monotonic `id`. The legacy WebSocket holds each client's last-seen event id and pushes new rows as they land. When a burst arrives, the frontend reloads the board endpoint instead of patching local state from every event kind.
+
+Retention or hard deletion can create cursor gaps. The signal WebSocket therefore includes a durable event generation and emits `reset: true` after history changes. WAL mode lets both streams read alongside the dispatcher's `BEGIN IMMEDIATE` claim transactions.
 
 ### Extending it
 

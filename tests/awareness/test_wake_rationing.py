@@ -193,3 +193,22 @@ def test_triage_dates_the_batch_in_the_user_message_and_keeps_the_system_prompt_
     assert "Now: Monday 2026-12-07 15:40 Asia/Singapore (UTC+0800)" in first and "quiet hours: 22:00-07:00" in first
     assert '"starts": "in 20 min"' in first and '"arrived": "30 s ago"' in first
     assert '"starts": "in 6 h 20 min"' in sent[1][1]["content"]
+
+
+def test_a_wake_counts_against_the_cap_while_its_turn_is_still_running(monkeypatch):
+    """A process killed mid-turn (no exception handler runs) has still spent the wake."""
+    from awareness import pipeline
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: _reply(["needs_now"]))
+    counted_during_turn: list[int] = []
+
+    def dies_mid_turn(store, session_id, items):
+        counted_during_turn.append(pipeline._wakes_today(later))
+        raise SystemExit(1)
+
+    monkeypatch.setattr("awareness.wake.run_wake", dies_mid_turn)
+    commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "call me"})], "1")
+    later = datetime.now(UTC) + timedelta(hours=1)
+    with pytest.raises(SystemExit):
+        pipeline.run_awareness_tick(now=later)
+    assert counted_during_turn == [1]

@@ -165,13 +165,15 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     # Marked first: a wake that crashes must not be retried every tick (each retry is a paid turn).
     queue.set_states([StateChange(i.account, i.item_id, ChangeState.woken) for i in plan.wake])
     wake_id = uuid.uuid4().hex[:12]
+    # Counted before the turn (as triage reserves its call): a process that dies mid-turn has still
+    # spent a wake, so the daily cap holds.
+    _record_split("wake", plan.wake, 0.0, wake_id)
     try:
         result = run_wake(store, session_id, plan.wake)
     except Exception:
-        _record_split("wake", plan.wake, 0.0, wake_id)
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest) for i in plan.wake])
         raise
-    _record_split("wake", plan.wake, result.cost_usd, wake_id)
+    _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
     for proposal in result.proposals:
         queue.record_event("proposal", ref=proposal[:300])
     return None if result.silent else result.reply

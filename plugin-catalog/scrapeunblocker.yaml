@@ -1,0 +1,17 @@
+name: scrapeunblocker
+repo: https://github.com/ScrapeUnblocker/hermes-scrapeunblocker
+sha: 42fa6181949888cabad89a03a230c4b2a0c334a5
+description: "ScrapeUnblocker web search and page extraction for Hermes Agent: Google results, and any page as Markdown rendered in a real browser, including JavaScript-heavy pages and pages that block bots. Disclosure: sends search queries and the URLs to extract to the ScrapeUnblocker API at api.scrapeunblocker.com with the user's SCRAPEUNBLOCKER_API_KEY, and ScrapeUnblocker fetches those pages from its own servers; each successful call uses paid requests. Requests carry a User-Agent with the plugin and Python versions. No telemetry, no stored credentials, no self-update."
+maintainer: ScrapeUnblocker
+tier: community
+category: web
+title: ScrapeUnblocker
+version: "0.1.0"
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/ScrapeUnblocker/hermes-scrapeunblocker#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SCRAPEUNBLOCKER_API_KEY

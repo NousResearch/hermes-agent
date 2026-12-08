@@ -2682,9 +2682,12 @@ def advance_next_runs(job_ids) -> int:
     ids = set(job_ids)
     if not ids:
         return 0
+    from cron.occurrences import pending_slot_stamp
+
     with _jobs_lock():
         jobs = load_jobs()
-        now = _hermes_now().isoformat()
+        now_dt = _hermes_now()
+        now = now_dt.isoformat()
         advanced = 0
         for job in jobs:
             if (
@@ -2696,7 +2699,15 @@ def advance_next_runs(job_ids) -> int:
                 continue
             new_next = compute_next_run(
                 job["schedule"], now, timezone=job.get("timezone"))
-            if new_next and new_next != job.get("next_run_at"):
+            slot = job.get("next_run_at")
+            if new_next and new_next != slot:
+                # The due scan stamps pending_slot, but its save may have failed while this one
+                # lands: take the slot off the schedule only in a save that also records it, or
+                # a crash before the fire claim loses the occurrence (#107485). Manual runs carry
+                # no stamp, as in the scan.
+                if (slot and not isinstance(job.get("pending_slot"), dict)
+                        and job.get("manual_run_at") != slot):
+                    job["pending_slot"] = pending_slot_stamp(slot, now_dt)
                 job["next_run_at"] = new_next
                 advanced += 1
         if advanced:

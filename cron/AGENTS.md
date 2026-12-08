@@ -36,7 +36,8 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   `timezone`/`grace_minutes` must stay in `job_definition.JOB_DEFINITION_FIELDS` or a profile
   distribution strips them.
 - Every recurring occurrence is accounted for: `tick()` advances `next_run_at` BEFORE dispatch
-  (at-most-once across a mid-run crash) and stamps `pending_slot` in the same save; a scan that
+  (at-most-once across a mid-run crash) and never persists that advance without a `pending_slot`
+  stamp (the scan's, or `advance_next_runs`' own when the scan's save failed); a scan that
   finds the stamp with a dead owner restores the instant ONCE (`cron/occurrences.py`), the
   executions ledger's `scheduled_instant` blocks a second fire, `cron.catch_up_missed: false`
   skips past-grace misses with a logged reason. Never drop a slot silently (#107485).

@@ -165,6 +165,50 @@ def test_the_frame_probe_runs_on_the_session_the_fill_pinned(tmp_path):
     assert probed == ["S1"]
 
 
+class _FlutterPage(_Supervisor):
+    """A login drawn by a Flutter web canvas app: the only DOM inputs are the accessibility mirrors
+    inside ``flt-semantics-host``, and invisible reCAPTCHA/analytics frames stay on the page."""
+
+    def __init__(self, controls):
+        super().__init__(controls)
+        self.scripts: list[str] = []
+
+    def _answer(self, expression):
+        self.scripts.append(expression)
+        if "flt-semantics-host input" in expression:
+            return True
+        if "iframe, frame, object, embed" in expression:
+            return True  # the frames that would refuse a keystroke on a normal page
+        return super()._answer(expression)
+
+
+def test_a_flutter_page_types_the_password_because_a_js_write_is_ignored(tmp_path):
+    """On a Flutter canvas the DOM inputs are accessibility mirrors: a JS value write never reaches
+    the framework's state and the app keeps drawing its own empty value, so the password has to be
+    typed as trusted input too."""
+    sup = _FlutterPage(_LOGIN)
+    out = _fill(sup, tmp_path)
+    assert out["success"] is True and sorted(sup.typed) == sorted([IDENTIFIER, PASSWORD])
+    assert PASSWORD not in json.dumps(out)
+
+
+def test_a_flutter_page_keeps_its_frames_from_blocking_the_typing(tmp_path):
+    """A Flutter app keeps invisible reCAPTCHA/analytics frames for its whole lifetime: the frame
+    probe is true, yet the typing must proceed (allow_frames) instead of the JS write the page
+    ignores. The waiver reaches the page's own focus check, so nothing else is relaxed."""
+    sup = _FlutterPage(_LOGIN)
+    assert _fill(sup, tmp_path)["success"] is True
+    assert sorted(sup.typed) == sorted([IDENTIFIER, PASSWORD])
+    assert any("!true && find(" in s for s in sup.scripts)
+
+
+def test_a_normal_page_still_refuses_a_keystroke_to_the_password(tmp_path):
+    """The waiver is per page, not global: a page with a frame and no Flutter mirrors keeps the JS
+    write for the password."""
+    sup = _FramedPage(_LOGIN)
+    assert _fill(sup, tmp_path)["success"] is True and PASSWORD not in sup.typed
+
+
 def test_a_frame_that_appears_after_the_probe_stops_the_keystroke(tmp_path):
     sup = _Supervisor(_LOGIN)
     answer = sup._answer

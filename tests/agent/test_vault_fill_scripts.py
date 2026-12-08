@@ -204,6 +204,18 @@ class TestFocusAssertion:
         js = build_focus_js([{"index": 1, "token": "current-password"}], nonce=NONCE, expected_origin=ORIGIN)
         assert _run(setup, js) == {"refused": "frame_on_page"}
 
+    def test_a_flutter_page_may_waive_the_frame_refusal(self):
+        """A Flutter web canvas app keeps invisible reCAPTCHA/analytics frames for its whole
+        lifetime, and its DOM inputs are accessibility mirrors a JS write never reaches, so the
+        caller types anyway: the flag has to reach the script and drop only that refusal."""
+        setup = """
+          const pw = stamp(add(document, "input", { type: "password" }), 1);
+          add(document, "iframe");
+        """
+        js = build_focus_js([{"index": 1, "token": "current-password"}], nonce=NONCE,
+                            expected_origin=ORIGIN, allow_frames=True)
+        assert _run(setup, js) == {"focused": 1}
+
 
 class TestReadBack:
     def test_a_select_holding_another_option_is_not_landed(self):

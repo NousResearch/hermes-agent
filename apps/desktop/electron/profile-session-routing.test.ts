@@ -56,7 +56,10 @@ test('legacy remote owner route keeps the mutation identity query for the paired
   assert.equal(routed.searchParams.get('expected_generation'), '2')
   assert.equal(routed.searchParams.get('profile'), 'alpha')
   const snapshot = new URL('/api/sessions/s1/mutation-snapshot?profile=alpha', 'http://x')
-  assert.equal(remoteOwnerRoutePath(snapshot.pathname, snapshot.searchParams, 'alpha'), '/api/sessions/s1/mutation-snapshot?profile=alpha')
+  assert.equal(
+    remoteOwnerRoutePath(snapshot.pathname, snapshot.searchParams, 'alpha'),
+    '/api/sessions/s1/mutation-snapshot?profile=alpha'
+  )
   assert.equal(remoteOwnerRoutePath(snapshot.pathname, snapshot.searchParams, ''), '/api/sessions/s1/mutation-snapshot')
 })
 
@@ -427,7 +430,11 @@ test('merged profile windows retain pinned rows outside the recency window', () 
 })
 
 test('a deep primary prefix keeps a later page scan error instead of reporting a complete read', async () => {
-  const rows = Array.from({ length: 650 }, (_, index) => ({ id: `s${index}`, profile: 'default', started_at: 650 - index }))
+  const rows = Array.from({ length: 650 }, (_, index) => ({
+    id: `s${index}`,
+    profile: 'default',
+    started_at: 650 - index
+  }))
 
   const base = await fetchPrimaryProfileSessions(
     new URLSearchParams({ limit: '200', offset: '400', profile: 'all' }),
@@ -494,7 +501,11 @@ test('registry paging uses the backend total instead of its fetched prefix or pi
 test('a registry source that overlaps the primary base is counted once, not twice', async () => {
   // Remote registry primary R is both `base` and a pooled registry source:
   // base already counted all 650, and every fetched registry row is a duplicate.
-  const rows = Array.from({ length: 650 }, (_, index) => ({ id: `s${index}`, profile: 'default', started_at: 650 - index }))
+  const rows = Array.from({ length: 650 }, (_, index) => ({
+    id: `s${index}`,
+    profile: 'default',
+    started_at: 650 - index
+  }))
   const reported = new Map<string, number>()
 
   const fetched = await fetchRegistrySessionRows(
@@ -531,7 +542,9 @@ for (const [label, primaryIds] of [
 ] as const) {
   test(`a registry scope whose primary holds ${label} its sessions totals the 650-session union`, async () => {
     const rows = Array.from({ length: 650 }, (_, i) => ({ id: `s${i}`, profile: 'default', started_at: 650 - i }))
-    const merged: unknown[] = primaryIds.slice(0, 20).map(i => ({ id: `s${i}`, profile: 'default', connection_id: 'R' }))
+    const merged: unknown[] = primaryIds
+      .slice(0, 20)
+      .map(i => ({ id: `s${i}`, profile: 'default', connection_id: 'R' }))
     const profileTotals: Record<string, number> = primaryIds.length ? { default: primaryIds.length } : {}
 
     const contribution = await mergeRegistrySessionRows(
@@ -568,7 +581,11 @@ const rt42Host = (all: Array<{ id: string; profile: string; started_at: number }
     const start = Number(params.get('offset'))
     const limit = Number(params.get('limit'))
 
-    return { sessions: all.slice(start, start + limit).map(row => ({ ...row })), total: all.length, profile_totals: profileTotals }
+    return {
+      sessions: all.slice(start, start + limit).map(row => ({ ...row })),
+      total: all.length,
+      profile_totals: profileTotals
+    }
   }
 }
 
@@ -899,7 +916,10 @@ test('registry sources: ssh backends use the shared cross-profile aggregate', as
       calls.push({ descriptor, path })
 
       return {
-        sessions: [{ id: 's-research', profile: 'research', message_count: 3 }, { id: 's-chief', profile: 'chief-of-staff', message_count: 3 }],
+        sessions: [
+          { id: 's-research', profile: 'research', message_count: 3 },
+          { id: 's-chief', profile: 'chief-of-staff', message_count: 3 }
+        ],
         total: 2
       }
     }
@@ -924,7 +944,11 @@ test('registry sources: ssh backends use the shared cross-profile aggregate', as
 
 test('a unified read names the saved gateways it holds no rows from, and only those', async () => {
   const answered = new Set<string>()
-  const source = (connectionId: string) => ({ connectionId, kind: 'remote', backends: [{ descriptor: connectionId, profileLabel: null }] })
+  const source = (connectionId: string) => ({
+    connectionId,
+    kind: 'remote',
+    backends: [{ descriptor: connectionId, profileLabel: null }]
+  })
 
   await fetchRegistrySessionRows(
     [source('studio'), source('quiet'), source('broken')],
@@ -940,11 +964,20 @@ test('a unified read names the saved gateways it holds no rows from, and only th
     answered
   )
 
-  const saved = ['local', 'studio', 'quiet', 'broken', 'office'].map(id => ({ id, kind: id === 'local' ? 'local' : 'remote' }))
+  const saved = ['local', 'studio', 'quiet', 'broken', 'office'].map(id => ({
+    id,
+    kind: id === 'local' ? 'local' : 'remote'
+  }))
   // Answered with rows or with none: covered. Failed, or not connected (never read): not covered.
   assert.deepEqual(uncoveredRegistryConnections(saved, answered), ['broken', 'office'])
   // A gateway the user removed is no longer saved, so nothing keeps its rows.
-  assert.deepEqual(uncoveredRegistryConnections(saved.filter(({ id }) => id !== 'office'), answered), ['broken'])
+  assert.deepEqual(
+    uncoveredRegistryConnections(
+      saved.filter(({ id }) => id !== 'office'),
+      answered
+    ),
+    ['broken']
+  )
   // The batched sidebar slices carry the same answer to the renderer.
   const slice = { sessions: [], uncovered_connections: ['office'] }
   assert.deepEqual(assembleSidebarSessionSlices(slice, slice, slice).messaging.uncovered_connections, ['office'])
@@ -958,35 +991,107 @@ test('a gateway the primary backend serves is answered by the primary aggregate,
   const answered = new Set(owner ? [owner] : [])
   const studio = { connectionId: 'studio', kind: 'remote', backends: [{ descriptor: 'studio', profileLabel: null }] }
 
-  await fetchRegistrySessionRows([studio], new URLSearchParams({ limit: '20', offset: '0' }), async () => ({ sessions: [], total: 0 }), undefined, answered)
+  await fetchRegistrySessionRows(
+    [studio],
+    new URLSearchParams({ limit: '20', offset: '0' }),
+    async () => ({ sessions: [], total: 0 }),
+    undefined,
+    answered
+  )
 
   assert.equal((base.sessions[0] as { connection_id?: string }).connection_id, 'cloud')
-  assert.deepEqual(uncoveredRegistryConnections([{ id: 'local', kind: 'local' }, { id: 'cloud', kind: 'remote' }, { id: 'studio', kind: 'remote' }], answered), [])
+  assert.deepEqual(
+    uncoveredRegistryConnections(
+      [
+        { id: 'local', kind: 'local' },
+        { id: 'cloud', kind: 'remote' },
+        { id: 'studio', kind: 'remote' }
+      ],
+      answered
+    ),
+    []
+  )
 })
 
 test('the local batched sidebar answer stays whole and names a saved gateway that is not connected', () => {
   const path = '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
   const rows = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, profile: 'default' }))
   const batched = () => ({
-    recents: { sessions: rows, profiles_truncated: { default: true }, profiles_usage: { default: { sessions: 70, tokens: 900 } } },
+    recents: {
+      sessions: rows,
+      profiles_truncated: { default: true },
+      profiles_usage: { default: { sessions: 70, tokens: 900 } }
+    },
     cron: { sessions: [] },
     messaging: { sessions: [] }
   })
 
   // The base's one batched answer, untouched but for the gateway it did not read.
-  const office = withUncoveredConnections({ path }, batched(), [{ id: 'local', kind: 'local' }, { id: 'office', kind: 'remote' }], null) as any
-  assert.deepEqual({ ...office.recents, uncovered_connections: undefined }, { ...batched().recents, uncovered_connections: undefined })
-  assert.deepEqual([office.recents, office.cron, office.messaging].map(slice => slice.uncovered_connections), [['office'], ['office'], ['office']])
+  const office = withUncoveredConnections(
+    { path },
+    batched(),
+    [
+      { id: 'local', kind: 'local' },
+      { id: 'office', kind: 'remote' }
+    ],
+    null
+  ) as any
+  assert.deepEqual(
+    { ...office.recents, uncovered_connections: undefined },
+    { ...batched().recents, uncovered_connections: undefined }
+  )
+  assert.deepEqual(
+    [office.recents, office.cron, office.messaging].map(slice => slice.uncovered_connections),
+    [['office'], ['office'], ['office']]
+  )
   assert.equal(office.recents.profiles_truncated.default, true)
   assert.equal(office.recents.profiles_usage.default.sessions, 70)
   // No saved gateway, a scoped read, a write: exactly the answer as it came.
   assert.deepEqual(withUncoveredConnections({ path }, batched(), [{ id: 'local', kind: 'local' }], null), batched())
-  assert.deepEqual(withUncoveredConnections({ path: '/api/profiles/sessions/sidebar?recents_profile=work' }, batched(), [{ id: 'office' }], null), batched())
+  assert.deepEqual(
+    withUncoveredConnections(
+      { path: '/api/profiles/sessions/sidebar?recents_profile=work' },
+      batched(),
+      [{ id: 'office' }],
+      null
+    ),
+    batched()
+  )
   // A pinned gateway's own answer names the others, not itself; an aggregate's own list stands.
-  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'office' }, { id: 'studio' }], 'studio') as any).uncovered_connections, ['office'])
+  assert.deepEqual(
+    (
+      withUncoveredConnections(
+        { path: '/api/profiles/sessions?profile=all' },
+        { sessions: [] },
+        [{ id: 'office' }, { id: 'studio' }],
+        'studio'
+      ) as any
+    ).uncovered_connections,
+    ['office']
+  )
   // The only saved gateway, pinned: covered, and the answer says so.
-  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'local', kind: 'local' }, { id: 'studio' }], 'studio') as any).uncovered_connections, [])
-  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions' }, { sessions: [], uncovered_connections: [] }, [{ id: 'office' }], null) as any).uncovered_connections, [])
+  assert.deepEqual(
+    (
+      withUncoveredConnections(
+        { path: '/api/profiles/sessions?profile=all' },
+        { sessions: [] },
+        [{ id: 'local', kind: 'local' }, { id: 'studio' }],
+        'studio'
+      ) as any
+    ).uncovered_connections,
+    []
+  )
+  assert.deepEqual(
+    (
+      withUncoveredConnections(
+        { path: '/api/profiles/sessions' },
+        { sessions: [], uncovered_connections: [] },
+        [{ id: 'office' }],
+        null
+      ) as any
+    ).uncovered_connections,
+    []
+  )
 })
 
 test('registry sources: an older ssh runtime without the aggregate reads each pooled profile backend', async () => {
@@ -1016,7 +1121,9 @@ test('registry sources: an older ssh runtime without the aggregate reads each po
   )
 
   assert.deepEqual(
-    calls.filter(({ path }) => path.startsWith('/api/sessions?')).map(({ descriptor, path }) => [descriptor, path.includes('profile=')]),
+    calls
+      .filter(({ path }) => path.startsWith('/api/sessions?'))
+      .map(({ descriptor, path }) => [descriptor, path.includes('profile=')]),
     [
       ['spark-default', false],
       ['spark-research', false]
@@ -1038,9 +1145,15 @@ test('pinned registry aggregation counts ssh profiles served through the default
     backends: [{ descriptor: 'default-desc', profileLabel: 'default' }]
   }
 
-  assert.equal(hasPinnedRegistrySessionSource('gateway-ssh', 'gamma', [{ ...source, sharedProfiles: ['default', 'gamma'] }]), true)
+  assert.equal(
+    hasPinnedRegistrySessionSource('gateway-ssh', 'gamma', [{ ...source, sharedProfiles: ['default', 'gamma'] }]),
+    true
+  )
   assert.equal(hasPinnedRegistrySessionSource('gateway-ssh', 'gamma', [source]), false)
-  assert.equal(hasPinnedRegistrySessionSource('gateway-ssh', 'delta', [{ ...source, sharedProfiles: ['default', 'gamma'] }]), false)
+  assert.equal(
+    hasPinnedRegistrySessionSource('gateway-ssh', 'delta', [{ ...source, sharedProfiles: ['default', 'gamma'] }]),
+    false
+  )
 })
 
 test('registry sources: forced-local backends are read per profile', async () => {
@@ -1578,7 +1691,10 @@ test('all-profiles session list is merged from one read per profile', async () =
     '/api/profiles/sessions?limit=2&offset=0&min_messages=1&profile=work'
   ])
   // Recency across profiles, window of 2, pinned rows past the window back-filled.
-  assert.deepEqual(result.sessions.map((s: any) => s.id), ['d-new', 'w-mid', 'd-pin'])
+  assert.deepEqual(
+    result.sessions.map((s: any) => s.id),
+    ['d-new', 'w-mid', 'd-pin']
+  )
   assert.equal(result.total, 4)
   assert.deepEqual(result.profile_totals, { default: 3, work: 1 })
   assert.deepEqual(result.storage, { work: 'corrupt' })
@@ -1589,11 +1705,15 @@ test('all-profiles session list is merged from one read per profile', async () =
 test('all-profiles session list over-fetches each profile for a later page', async () => {
   const reads: string[] = []
 
-  await fetchAllProfilesSessionsPerProfile('/api/profiles/sessions?limit=20&offset=40&order=created', ['default'], async (_p, path) => {
-    reads.push(path)
+  await fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions?limit=20&offset=40&order=created',
+    ['default'],
+    async (_p, path) => {
+      reads.push(path)
 
-    return { sessions: [], total: 0, profile_totals: {} }
-  })
+      return { sessions: [], total: 0, profile_totals: {} }
+    }
+  )
 
   assert.deepEqual(reads, ['/api/profiles/sessions?limit=60&offset=0&order=created&profile=default'])
 })
@@ -1643,10 +1763,23 @@ test('all-profiles sidebar is merged from one batched read per profile', async (
     }
   )) as any
 
-  assert.ok(reads.includes('/api/profiles/sessions/sidebar?recents_profile=work&recents_limit=40&cron_limit=5&messaging_limit=5'))
-  assert.deepEqual(result.recents.sessions.map((s: any) => s.id), ['w1', 'd1'])
-  assert.deepEqual(result.cron.sessions.map((s: any) => s.id), ['dc'])
-  assert.deepEqual(result.messaging.sessions.map((s: any) => s.id), ['wm', 'dm'])
+  assert.ok(
+    reads.includes(
+      '/api/profiles/sessions/sidebar?recents_profile=work&recents_limit=40&cron_limit=5&messaging_limit=5'
+    )
+  )
+  assert.deepEqual(
+    result.recents.sessions.map((s: any) => s.id),
+    ['w1', 'd1']
+  )
+  assert.deepEqual(
+    result.cron.sessions.map((s: any) => s.id),
+    ['dc']
+  )
+  assert.deepEqual(
+    result.messaging.sessions.map((s: any) => s.id),
+    ['wm', 'dm']
+  )
   assert.equal(result.messaging.total, 4)
   assert.deepEqual(result.recents.profiles_truncated, { default: false, work: true })
   assert.deepEqual(result.recents.profiles_usage, {
@@ -1696,18 +1829,26 @@ test('all-profiles sidebar reports a failed load when every profile fails', asyn
 test('all-profiles session list pages a deep per-profile read under the backend cap', async () => {
   const reads: string[] = []
 
-  const result = (await fetchAllProfilesSessionsPerProfile('/api/profiles/sessions?limit=200&offset=400', ['default'], async (_p, path) => {
-    reads.push(path)
-    const params = new URL(path, 'http://x').searchParams
-    const start = Number(params.get('offset'))
-    const count = Math.min(Number(params.get('limit')), 650 - start)
+  const result = (await fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions?limit=200&offset=400',
+    ['default'],
+    async (_p, path) => {
+      reads.push(path)
+      const params = new URL(path, 'http://x').searchParams
+      const start = Number(params.get('offset'))
+      const count = Math.min(Number(params.get('limit')), 650 - start)
 
-    return {
-      sessions: Array.from({ length: count }, (_, i) => ({ id: `s${start + i}`, profile: 'default', last_active: 1000 - start - i })),
-      total: 650,
-      profile_totals: { default: 650 }
+      return {
+        sessions: Array.from({ length: count }, (_, i) => ({
+          id: `s${start + i}`,
+          profile: 'default',
+          last_active: 1000 - start - i
+        })),
+        total: 650,
+        profile_totals: { default: 650 }
+      }
     }
-  })) as any
+  )) as any
 
   assert.deepEqual(reads, [
     '/api/profiles/sessions?limit=500&offset=0&profile=default',
@@ -1752,7 +1893,10 @@ test('all-profiles paging keeps every row once when pinned rows backfill across 
 
 test('the project tree and PR scan are all-profiles reads whatever route scope they carry', () => {
   assert.equal(isAllProfilesAggregateRequest('GET', '/api/profiles/projects/tree?preview_limit=3'), true)
-  assert.equal(isAllProfilesAggregateRequest('GET', '/api/profiles/projects/tree?preview_limit=3&profile=default'), true)
+  assert.equal(
+    isAllProfilesAggregateRequest('GET', '/api/profiles/projects/tree?preview_limit=3&profile=default'),
+    true
+  )
   assert.equal(isAllProfilesAggregateRequest('POST', '/api/profiles/sessions/pull-requests'), true)
   assert.equal(isAllProfilesAggregateRequest('GET', '/api/profiles/sessions/pull-requests'), false)
   assert.equal(isAllProfilesAggregateRequest('POST', '/api/profiles/projects/tree'), false)
@@ -1767,12 +1911,32 @@ test('all-profiles project tree merges one read per profile by folder', async ()
     default: {
       projects: [
         {
-          id: 'auto:/repo', mergeKey: '/repo', path: '/repo', label: 'repo', isAuto: true, sessionCount: 2,
-          totalTokens: 10, totalCostUsd: 1, lastActive: 5,
+          id: 'auto:/repo',
+          mergeKey: '/repo',
+          path: '/repo',
+          label: 'repo',
+          isAuto: true,
+          sessionCount: 2,
+          totalTokens: 10,
+          totalCostUsd: 1,
+          lastActive: 5,
           previewSessions: [session('d1', 'default', 5), session('d2', 'default', 1)],
-          repos: [{ id: 'r', sessionCount: 2, groups: [{ id: 'main', sessionCount: 2, sessions: [session('d1', 'default', 5)] }] }]
+          repos: [
+            {
+              id: 'r',
+              sessionCount: 2,
+              groups: [{ id: 'main', sessionCount: 2, sessions: [session('d1', 'default', 5)] }]
+            }
+          ]
         },
-        { id: '__no_project__', mergeKey: '__no_project__', isNoProject: true, sessionCount: 1, lastActive: 2, previewSessions: [session('d3', 'default', 2)] }
+        {
+          id: '__no_project__',
+          mergeKey: '__no_project__',
+          isNoProject: true,
+          sessionCount: 1,
+          lastActive: 2,
+          previewSessions: [session('d3', 'default', 2)]
+        }
       ],
       active_id: null,
       scoped_session_ids: ['d1'],
@@ -1781,10 +1945,23 @@ test('all-profiles project tree merges one read per profile by folder', async ()
     work: {
       projects: [
         {
-          id: 'p_abc', mergeKey: '/repo', path: '/repo', label: 'Declared', isAuto: false, sessionCount: 1,
-          totalTokens: 5, totalCostUsd: 0.5, lastActive: 9,
+          id: 'p_abc',
+          mergeKey: '/repo',
+          path: '/repo',
+          label: 'Declared',
+          isAuto: false,
+          sessionCount: 1,
+          totalTokens: 5,
+          totalCostUsd: 0.5,
+          lastActive: 9,
           previewSessions: [session('w1', 'work', 9)],
-          repos: [{ id: 'r', sessionCount: 1, groups: [{ id: 'main', sessionCount: 1, sessions: [session('w1', 'work', 9)] }] }]
+          repos: [
+            {
+              id: 'r',
+              sessionCount: 1,
+              groups: [{ id: 'main', sessionCount: 1, sessions: [session('w1', 'work', 9)] }]
+            }
+          ]
         }
       ],
       active_id: null,
@@ -1813,16 +1990,25 @@ test('all-profiles project tree merges one read per profile by folder', async ()
     '/api/profiles/projects/tree?preview_limit=2&profile=default',
     '/api/profiles/projects/tree?preview_limit=2&profile=work'
   ])
-  assert.deepEqual(result.projects.map((p: any) => p.label ?? p.id), ['Declared', '__no_project__'])
+  assert.deepEqual(
+    result.projects.map((p: any) => p.label ?? p.id),
+    ['Declared', '__no_project__']
+  )
   const repo = result.projects[0]
   assert.equal(repo.sessionCount, 3)
   assert.equal(repo.totalTokens, 15)
   assert.equal(repo.totalCostUsd, 1.5)
   assert.equal(repo.lastActive, 9)
-  assert.deepEqual(repo.previewSessions.map((s: any) => s.id), ['w1', 'd1'])
+  assert.deepEqual(
+    repo.previewSessions.map((s: any) => s.id),
+    ['w1', 'd1']
+  )
   assert.equal(repo.repos.length, 1)
   assert.equal(repo.repos[0].sessionCount, 3)
-  assert.deepEqual(repo.repos[0].groups[0].sessions.map((s: any) => s.id), ['w1', 'd1'])
+  assert.deepEqual(
+    repo.repos[0].groups[0].sessions.map((s: any) => s.id),
+    ['w1', 'd1']
+  )
   assert.deepEqual(result.scoped_session_ids, ['d1', 'w1'])
   assert.equal(result.active_id, null)
   assert.deepEqual(result.errors, [{ profile: 'broken', error: '403: denied' }])
@@ -1889,19 +2075,30 @@ test('all-profiles cron list merges one read per profile like the gateway', asyn
     ]
   }
 
-  const jobs = (await fetchAllProfilesAggregatePerProfile('/api/cron/jobs?profile=all', ['work', 'default', 'broken'], async (profile, path) => {
-    reads.push(path)
+  const jobs = (await fetchAllProfilesAggregatePerProfile(
+    '/api/cron/jobs?profile=all',
+    ['work', 'default', 'broken'],
+    async (profile, path) => {
+      reads.push(path)
 
-    if (profile === 'broken') {
-      throw new Error('denied')
+      if (profile === 'broken') {
+        throw new Error('denied')
+      }
+
+      return structuredClone(pages[profile])
     }
+  )) as any[]
 
-    return structuredClone(pages[profile])
-  })) as any[]
-
-  assert.deepEqual(reads.sort(), ['/api/cron/jobs?profile=broken', '/api/cron/jobs?profile=default', '/api/cron/jobs?profile=work'])
+  assert.deepEqual(reads.sort(), [
+    '/api/cron/jobs?profile=broken',
+    '/api/cron/jobs?profile=default',
+    '/api/cron/jobs?profile=work'
+  ])
   // A duplicate keeps its first position but the default profile's copy; id-less jobs never fold.
-  assert.deepEqual(jobs.map(job => `${job.id}:${job.profile ?? job.name}`), ['shared:default', 'w:work', 'unknown:w-orphan', 'unknown:d-orphan'])
+  assert.deepEqual(
+    jobs.map(job => `${job.id}:${job.profile ?? job.name}`),
+    ['shared:default', 'w:work', 'unknown:w-orphan', 'unknown:d-orphan']
+  )
 })
 
 test('the primary aggregate names this device only for a local backend', async () => {

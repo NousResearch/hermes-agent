@@ -64,8 +64,7 @@ export const zhGatewayHost: GatewayHostTranslations = {
       '允许你其他机器上和 Hermes Cloud 中的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。Hermes 的命令审批仍然适用。',
     modes: { off: '关闭', ask: '每次询问', always: '始终允许' },
     status: (os, shell) => `${os} · ${shell}`,
-    noGitBash:
-      '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',
+    noGitBash: '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',
     computerUseOn: '电脑操控可用。',
     computerUseOff: '此电脑未安装电脑操控。',
     failed: '无法更改此设置'

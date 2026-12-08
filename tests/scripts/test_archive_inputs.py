@@ -271,3 +271,23 @@ def test_ci_toolchain_seed_runs_before_the_tool_installer(tmp_path, upstream, r2
     store = Store(home / "tools")
     with store.scratch() as scratch:
         assert store.fetch(row["url"], digest, scratch).read_bytes() == body
+
+
+def test_archive_fetch_stays_single_stream_for_large_inputs(tmp_path, request, monkeypatch):
+    import os
+    from scripts.releases import r2_multipart
+
+    server = request.getfixturevalue("r2_server")
+    body = os.urandom(3 * 1024 + 55)
+    digest = hashlib.sha256(body).hexdigest()
+    key = object_key(digest)
+    server.store[key] = (body, '"large"')
+    monkeypatch.setattr(r2_multipart, "DOWNLOAD_PART_SIZE", 1024)
+
+    dest = tmp_path / "large.bin"
+    pin = inputs.InputPin("large-tool", "https://upstream.test/large.bin", digest, "tool")
+    assert inputs.Archive(*r2.credentials()).fetch(pin, dest) == "R2"
+    assert dest.read_bytes() == body
+    get_requests = [headers for method, _, headers in server.requests if method == "GET"]
+    assert len(get_requests) == 1
+    assert "Range" not in get_requests[0]

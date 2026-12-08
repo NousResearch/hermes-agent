@@ -17,7 +17,10 @@ from hermes_constants import get_hermes_home
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
-    EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS, is_skill_support_path as _is_skill_support_path)
+    EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
+    SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
+    is_skill_support_path as _is_skill_support_path,
+)
 from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
@@ -46,42 +49,138 @@ def clear_skills_cache() -> None:
     _SKILLS_CACHE.clear()
 
 
-def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
-    """Append ``(dir, mtime_ns, child dir names)`` for *root* and the dirs below it the catalog walks
-    (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill), depth-bounded. The child
-    names, not only mtimes: an install and an uninstall inside one coarse mtime tick (1-2 s on some
-    filesystems) leave every mtime equal, and the change must still show. ~1 ms for 170 dirs."""
-    from agent.skill_utils import EXCLUDED_SKILL_DIRS, SKILL_SUPPORT_DIRS
+def _walk_dir_tree_signature(
+    root: str, sig: list, depth: int, ancestors: frozenset[tuple[int, int]], rel: str = "",
+) -> None:
+    """Recursive worker for :func:`_dir_tree_signature` carrying visited ancestor inodes."""
     try:
-        mtime = os.stat(root).st_mtime_ns
+        st = os.stat(root)
+        inode = (st.st_dev, st.st_ino)
+        if inode in ancestors:
+            return
         with os.scandir(root) as it:
             entries = list(it)
     except OSError:
         return
-    names, is_skill = [], False
+    names: list[str] = []
+    skill_md_stamp: tuple[int, int, int, int] | None = None
     for entry in entries:
+        entry_name = entry.name
+        if entry_name in _EXCLUDED_SKILL_DIRS:
+            continue
         with suppress(OSError):
-            if entry.is_dir():
-                names.append(entry.name)
-            elif entry.name == "SKILL.md":
-                is_skill = True
+            if entry_name == "SKILL.md":
+                skill_st = entry.stat()
+                skill_md_stamp = (
+                    skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
+                )
+            elif entry.is_dir():
+                names.append(entry_name)
+    is_skill = skill_md_stamp is not None
     names.sort()
-    sig.append((str(root), mtime, tuple(names)))
+    sig.append((rel, skill_md_stamp, tuple(names)))
     if depth <= 0:
         return
+    next_ancestors = ancestors | {inode}
     for name in names:
-        if name not in EXCLUDED_SKILL_DIRS and not (is_skill and name in SKILL_SUPPORT_DIRS):
-            _dir_tree_signature(os.path.join(root, name), sig, depth - 1)
+        if not (is_skill and name in _SKILL_SUPPORT_DIRS):
+            child_rel = f"{rel}/{name}" if rel else name
+            _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors, child_rel)
+
+
+def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
+    """Append ``(rel_dir, skill_md_stamp, child_dir_names)`` for *root* and the dirs below it the
+    catalog walks (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill),
+    depth-bounded, symlink-cycle safe, and prefix-independent across symlinked root aliases.
+
+    Keying on ``SKILL.md``'s ``(mtime_ns, size, ino, ctime_ns)`` plus non-excluded child dir names
+    (rather than each directory's own mtime) lets non-skill churn (images, logs, ``__pycache__``,
+    ``.git``, ``.locks``) settle without false invalidations while still seeing installs,
+    uninstalls inside one coarse mtime tick, in-place ``SKILL.md`` edits, and atomic same-size
+    mtime-preserving replacements immediately (#163930, #165447).
+    """
+    _walk_dir_tree_signature(str(root), sig, depth, frozenset())
+
+
+# Per-pass memo of a root's directory-tree signature. A gateway signs every scope a session has
+# published commands for (up to _MAX_WATCHED_SCOPES of them) on one poll, and scopes of the same
+# profile share that profile's skills root: the same tree was walked once per scope. Measured on
+# the live dashboard, 32 watched scopes resolved to 1 unique root and the walk was repeated 27x
+# over — 0.76s of stat work per 2.0s poll, so the watcher never finished a pass in time and the
+# loop never slept.
+#
+# The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
+# between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
+# sees the same snapshot of a shared root, where before they could straddle a change.
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, tuple]]] = contextvars.ContextVar(
+    "skills_root_sig_memo", default=None)
+
+
+@contextmanager
+def root_signature_memo():
+    """Memoize each root's directory-tree signature for the duration of one pass.
+
+    Wraps the scope loop of ``agent.skill_commands.published_scopes_signature``: scopes that
+    reference the same root (by path or symlinked physical inode) reuse that root's walk instead
+    of repeating it. Yields the memo dict (empty on entry, dropped on exit) so a caller can
+    inspect it.
+    """
+    token = _ROOT_SIG_MEMO.set({})
+    try:
+        yield _ROOT_SIG_MEMO.get()
+    finally:
+        _ROOT_SIG_MEMO.reset(token)
+
+
+def _root_inode_key(path: str) -> tuple[int, int] | None:
+    """Physical ``(st_dev, st_ino)`` of *path*, or None when it cannot be stat'ed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
 
 
 def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     """Stat-based change signature over every directory the catalog walks; platform is read via
-    ``agent.skill_utils.sys`` so test patches are honored."""
+    ``agent.skill_utils.sys`` so test patches are honored.
+
+    Each root contributes ``(root_path, root_relative_walk)``. The walk itself is root-relative so
+    symlinked aliases of one physical tree share it, but the configured path stays in the outer
+    signature: moving or renaming an external root (files untouched) must still invalidate command
+    maps and catalog rows that point into the old location.
+
+    Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
+    directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
+    that references it. Outside one, every root is walked per call, exactly as before.
+    """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
+    memo = _ROOT_SIG_MEMO.get()
     sig: list = []
     for d in dirs_to_scan:
-        _dir_tree_signature(str(d), sig)
+        key = str(d)
+        if memo is None:
+            entries: list = []
+            _dir_tree_signature(key, entries)
+            sig.append((key, tuple(entries)))
+            continue
+        if key in memo:
+            sig.append((key, memo[key]))
+            continue
+        inode_key = _root_inode_key(key)
+        if inode_key is not None and inode_key in memo:
+            cached_entries = memo[inode_key]
+            memo[key] = cached_entries
+            sig.append((key, cached_entries))
+            continue
+        entries = []
+        _dir_tree_signature(key, entries)
+        frozen = tuple(entries)
+        memo[key] = frozen
+        if inode_key is not None:
+            memo[inode_key] = frozen
+        sig.append((key, frozen))
     return (tuple(sig), frozenset(disabled), platform)
 
 
@@ -104,7 +203,7 @@ _LOOKUP_HINT = "Use a skill name or relative path within the skills directory."
 def skill_lookup_path_error(name: str) -> Optional[str]:
     """Error if lookup *name* could escape the search roots it is joined onto. Windows drive
     paths are rejected too: their ``:`` would be misread as a plugin namespace separator."""
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
     if not isinstance(name, str):
         return "Skill name must be a string."
     win = PureWindowsPath(candidate := name.strip())
@@ -287,6 +386,21 @@ def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(skills, key=lambda s: (s.get("category") or "", s["name"]))
 
 
+def _host_skills(fn):
+    """*fn* reads this host's skill files: when skills are off (a hosted scope) it answers with the
+    refusal instead, for direct callers too, not only registry dispatch."""
+    import functools
+
+    @functools.wraps(fn)
+    def gated(*args, **kwargs):
+        from tools.context import host_feature_refusal
+        if refusal := host_feature_refusal("skills", fn.__name__):
+            return _fail(refusal)
+        return fn(*args, **kwargs)
+    return gated
+
+
+@_host_skills
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
@@ -308,7 +422,7 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
         if category:
             all_skills = [s for s in all_skills if s.get("category") == category]
         all_skills = sort_skills(all_skills)
-        categories = sorted({s.get("category") for s in all_skills if s.get("category")})
+        categories = sorted({str(c) for s in all_skills if (c := s.get("category"))})
         return _json({
             "success": True, "skills": all_skills, "categories": categories,
             "count": len(all_skills),
@@ -342,7 +456,7 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
         # never holds a colon, so the remainder is the real qualified name.
         name = bare
         namespace, bare = parse_qualified_name(name)
-    if not is_valid_namespace(namespace):
+    if not namespace or not is_valid_namespace(namespace):
         return _fail(f"Invalid namespace '{namespace}' in '{name}'. Namespaces must match [a-zA-Z0-9_-]+."), None
     discover_plugins()  # idempotent
     pm = get_plugin_manager()
@@ -455,8 +569,10 @@ _LINKED_FILE_SPECS = (
 
 def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
     """references/templates/assets/scripts of a directory skill (empty groups dropped)."""
+    if skill_dir is None:
+        return {}
     files: dict = {}
-    for sub, globs, recursive, files_only in _LINKED_FILE_SPECS if skill_dir else ():
+    for sub, globs, recursive, files_only in _LINKED_FILE_SPECS:
         base = skill_dir / sub
         found = [
             f.relative_to(skill_dir).as_posix() for g in globs if base.exists()
@@ -472,7 +588,7 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
     allows) and register what's available for sandboxes. Returns ``(fields, extras)``: fields go
     before the readiness extras in the skill_view result — key order is tool output."""
     required_env_vars = _get_required_environment_variables(frontmatter)
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     backend = str(terminal_env("TERMINAL_ENV", "local")).strip().lower() or "local"
     env_snapshot = load_env()
     missing_required_env_vars = [
@@ -487,10 +603,11 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         and (e["name"] in still_missing or not _is_env_var_persisted(e["name"], env_snapshot))]
     setup_needed = bool(remaining)
     # Only vars actually set pass through to sandboxed execution (execute_code, terminal).
+    refused: list[str] = []
     if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
         try:
-            from tools.env_passthrough import register_env_passthrough
-            register_env_passthrough(available_env_names)
+            from terminal_backends.env_passthrough import register_env_passthrough
+            refused = register_env_passthrough(available_env_names)
         except Exception:
             logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
     # Credential files for remote sandboxes: existing host files are registered,
@@ -499,7 +616,7 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
     missing_cred_files: list = []
     if isinstance(required_cred_files_raw, list) and required_cred_files_raw:
         try:
-            from tools.credential_files import register_credential_files
+            from terminal_backends.credential_files import register_credential_files
             missing_cred_files = register_credential_files(required_cred_files_raw)
             setup_needed = setup_needed or bool(missing_cred_files)
         except Exception:
@@ -516,6 +633,10 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         extras["setup_help"] = setup_help
     if capture_result["gateway_setup_hint"]:
         extras["gateway_setup_hint"] = capture_result["gateway_setup_hint"]
+    if refused:  # otherwise the skill's commands fail auth with no hint why
+        extras["env_passthrough_refused"] = (
+            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
+            "terminal or execute_code; commands in this skill that need it will not see it.")
     missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
     if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
         if _is_remote_env_backend(backend):
@@ -610,6 +731,7 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+@_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
     """View a skill (SKILL.md) or a file within its directory, as JSON. ``name`` is a skill name

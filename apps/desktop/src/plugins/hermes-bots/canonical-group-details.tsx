@@ -1,12 +1,10 @@
-import { atom, Button, Codicon, Tip } from '@hermes/plugin-sdk'
+import { atom, Button } from '@hermes/plugin-sdk'
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
-import { canonicalMemberName } from './canonical-group-activity'
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod } from './canonical-group-capabilities'
-import type { CanonicalGroupRoute, CanonicalPendingAction, CanonicalRoom } from './canonical-groups'
-import type { MemberStatus } from './group-room-status'
-import { AvatarStack, fill, memberStatusText, type RoomStatusLabels } from './group-room-ui'
+import type { CanonicalGroupRoute, CanonicalPendingAction } from './canonical-groups'
+import { fill } from './group-room-ui'
 
 /** What an open room last saw, for its row in the Bots list. */
 export interface CanonicalRoomLive { working: boolean; failed: boolean; needsYou: boolean }
@@ -160,50 +158,4 @@ export function CanonicalPendingCard({ action, avatar, busy, labels, methods, na
       </div>
     </div>
   </div>
-}
-
-interface DetailsLabels extends RoomStatusLabels {
-  close: string
-  groupDetails: string
-  members: string
-  membersFixed: string
-}
-
-/** The side panel the room title opens: picture (member faces), name, and every member's
- *  live status with its full detail. */
-export function CanonicalGroupDetails({ avatarFor, children, labels, onClose, room, statuses }: {
-  avatarFor: (name: string, size: number) => ReactNode; labels: DetailsLabels; onClose: () => void; room: CanonicalRoom
-  statuses: Map<string, MemberStatus>
-  /** Room settings (purpose, notes, lead) mount here. */
-  children?: ReactNode
-}) {
-  const faceName = (member: CanonicalRoom['members'][number]) => member.profile || member.handle || member.member_id
-
-  return <aside aria-label={labels.groupDetails} className="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto border-l border-(--ui-stroke-tertiary) px-4 py-3">
-    <div className="flex items-center justify-between">
-      <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">{labels.groupDetails}</span>
-      <Button aria-label={labels.close} onClick={onClose} size="icon-xs" variant="ghost"><Codicon name="close" /></Button>
-    </div>
-    <div className="flex flex-col items-center gap-2 text-center">
-      <AvatarStack avatars={room.members.map(member => ({ key: member.member_id, node: avatarFor(faceName(member), 40) }))} max={4} />
-      <span className="text-sm font-semibold text-foreground">{room.name}</span>
-    </div>
-    <div className="grid gap-1">
-      <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">{labels.members} · {room.members.length}</span>
-      {room.members.map(member => {
-        const status = statuses.get(member.member_id) ?? { kind: 'idle' as const }
-        const detail = 'detail' in status ? status.detail : undefined
-
-        return <div className="flex items-center gap-2 py-1" data-member-status={status.kind} key={member.member_id}>
-          {avatarFor(faceName(member), 24)}
-          <div className="min-w-0">
-            <div className="truncate text-xs font-medium text-foreground">{canonicalMemberName(member)} <span className="font-normal text-(--ui-text-quaternary)">@{member.handle}</span></div>
-            <Tip label={detail}><div className="truncate text-[0.6875rem] text-(--ui-text-tertiary)">{memberStatusText(status, labels)}</div></Tip>
-          </div>
-        </div>
-      })}
-      <p className="text-[0.6875rem] text-(--ui-text-quaternary)">{labels.membersFixed}</p>
-    </div>
-    {children}
-  </aside>
 }

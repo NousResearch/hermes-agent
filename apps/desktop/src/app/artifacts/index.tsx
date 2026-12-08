@@ -30,14 +30,15 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
-import { downloadGatewayMediaFile, isArtifactFilePath, isRemoteGateway } from '@/lib/media'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
+import { LibraryPage } from '../library/library-page'
 import { openSessionFromPicker } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
@@ -47,7 +48,9 @@ import {
   type ArtifactFilter,
   artifactImageSrc,
   type ArtifactRecord,
-  loadArtifactsForSessions
+  loadArtifactsForSessions,
+  openArtifactRecord,
+  paginationItems
 } from './artifact-utils'
 
 function formatArtifactTime(timestamp: number): string {
@@ -63,32 +66,6 @@ function pageRangeLabel(total: number, page: number, pageSize: number, a: Transl
   const end = Math.min(total, page * pageSize)
 
   return a.rangeOf(start, end, total)
-}
-
-function paginationItems(page: number, pageCount: number): Array<number | 'ellipsis'> {
-  if (pageCount <= 7) {
-    return Array.from({ length: pageCount }, (_, index) => index + 1)
-  }
-
-  const pages: Array<number | 'ellipsis'> = [1]
-  const start = Math.max(2, page - 1)
-  const end = Math.min(pageCount - 1, page + 1)
-
-  if (start > 2) {
-    pages.push('ellipsis')
-  }
-
-  for (let nextPage = start; nextPage <= end; nextPage += 1) {
-    pages.push(nextPage)
-  }
-
-  if (end < pageCount - 1) {
-    pages.push('ellipsis')
-  }
-
-  pages.push(pageCount)
-
-  return pages
 }
 
 type CellCtx = {
@@ -111,7 +88,12 @@ interface ArtifactsViewProps extends React.ComponentProps<'section'> {
   setStatusbarItemGroup?: SetStatusbarItemGroup
 }
 
+/** The Library route: the redesign's page (app/library), or classic's Artifacts page as on main. */
 export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: ArtifactsViewProps) {
+  return usePortalShell() ? <LibraryPage {...props} /> : <ClassicArtifactsView {...props} />
+}
+
+function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const { t } = useI18n()
   const a = t.artifacts
   const navigate = useNavigate()
@@ -124,8 +106,11 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
   const [imagePage, setImagePage] = useState(1)
   const [filePage, setFilePage] = useState(1)
 
-  const [refreshing, setRefreshing] = useState(false)
+  // 'progressive' publishes each finished session; 'replace' keeps the last
+  // complete index visible until its replacement is ready.
+  const [refreshing, setRefreshing] = useState<false | 'progressive' | 'replace'>(false)
   const refreshInFlightRef = useRef(false)
+  const indexedRef = useRef(false)
 
   const refreshArtifacts = useCallback(async () => {
     if (refreshInFlightRef.current) {
@@ -133,17 +118,21 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
     }
 
     refreshInFlightRef.current = true
-    setRefreshing(true)
+    const progressive = !indexedRef.current
+    setRefreshing(progressive ? 'progressive' : 'replace')
+    setImagePage(1)
+    setFilePage(1)
 
     try {
       const sessions = (await listAllProfileSessions(30, 1)).sessions
 
-      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(sessions, (session, page) =>
-        getSessionMessages(session.id, session.profile, {
-          ...page,
-          includeCompacted: true,
-          order: 'oldest'
-        })
+      const publish = (records: ArtifactRecord[]) =>
+        setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
+      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
+        sessions,
+        (session, page) =>
+          getSessionMessages(session.id, session.profile, { ...page, includeCompacted: true, order: 'oldest' }),
+        { onProgress: progressive ? publish : undefined }
       )
 
       if (failures.length > 0) {
@@ -170,7 +159,8 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
         })
       }
 
-      setArtifacts(nextArtifacts.sort((left, right) => right.timestamp - left.timestamp))
+      publish(nextArtifacts)
+      indexedRef.current = true
     } catch (err) {
       notifyError(err, a.failedLoad)
       setArtifacts([])
@@ -189,7 +179,7 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
   useEffect(() => {
     setImagePage(1)
     setFilePage(1)
-  }, [artifacts, kindFilter, query])
+  }, [kindFilter, query])
 
   const visibleArtifacts = useMemo(() => {
     if (!artifacts) {
@@ -273,31 +263,8 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
   }, [artifacts])
 
   const openArtifact = useCallback(
-    async (artifact: ArtifactRecord) => {
-      const { href } = artifact
-
-      try {
-        // A gateway-local file resolves to file:// in remote mode (the file
-        // lives on the gateway, not this disk). Opening that locally fails —
-        // and an OAuth remote connection has no query token to build a download
-        // URL. Fetch the bytes over the authenticated fs bridge instead.
-        // Tilde/relative hrefs have no file URL form. Keep them gateway-owned:
-        // expanding them on the client would target the wrong home or cwd.
-        if (isRemoteGateway() && isArtifactFilePath(artifact.value)) {
-          await downloadGatewayMediaFile(artifact.value, { sessionId: artifact.sessionId, profile: artifact.profile })
-
-          return
-        }
-
-        if (window.hermesDesktop?.openExternal) {
-          await window.hermesDesktop.openExternal(href)
-        } else {
-          window.open(href, '_blank', 'noopener,noreferrer')
-        }
-      } catch (err) {
-        notifyError(err, a.openFailed)
-      }
-    },
+    (artifact: ArtifactRecord) =>
+      openArtifactRecord(artifact, { sessionId: artifact.sessionId, profile: artifact.profile }, a.openFailed),
     [a]
   )
 
@@ -332,7 +299,7 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
           <Button
             aria-label={refreshing ? a.refreshing : a.refresh}
             className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
+            disabled={refreshing !== false}
             onClick={() => void refreshArtifacts()}
             size="icon-titlebar"
             variant="ghost"
@@ -349,7 +316,7 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
         { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
       ]}
     >
-      {!artifacts ? (
+      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">

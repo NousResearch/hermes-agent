@@ -54,3 +54,46 @@ export function goneSessionVerdict(options: {
 export function resolveResumedBusy(snapshotRunning: boolean | null | undefined, liveBusy: boolean): boolean {
   return Boolean(snapshotRunning) || liveBusy
 }
+
+/**
+ * True when a runtime's live busy claim was newly armed while a resume or
+ * activate RPC was in flight (#70449), as opposed to a stale pre-disconnect
+ * `busy: true` already present before the RPC started (#159809).
+ */
+export function busyChangedDuringResume(
+  latest:
+    | {
+        busy?: boolean
+        streamId?: string | null
+        streamTurnId?: string | null
+        turnLive?: boolean
+        turnStartedAt?: number | null
+      }
+    | null
+    | undefined,
+  baseline:
+    | {
+        busy?: boolean
+        streamId?: string | null
+        streamTurnId?: string | null
+        turnLive?: boolean
+        turnStartedAt?: number | null
+      }
+    | null
+    | undefined
+): boolean {
+  if (!latest?.busy) {
+    return false
+  }
+
+  if (!baseline?.busy) {
+    return true
+  }
+
+  return (
+    latest.turnStartedAt !== baseline.turnStartedAt ||
+    Boolean(latest.turnLive && !baseline.turnLive) ||
+    Boolean(latest.streamTurnId && latest.streamTurnId !== baseline.streamTurnId) ||
+    Boolean(latest.streamId && latest.streamId !== baseline.streamId)
+  )
+}

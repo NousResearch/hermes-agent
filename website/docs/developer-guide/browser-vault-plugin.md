@@ -41,7 +41,7 @@ def register(ctx):
     ctx.register_login_backend(KeePassBackend())
 ```
 
-The backend stays off until the user turns it on for the profile:
+The backend stays off until the user turns it on for the agent:
 
 ```yaml
 vault:
@@ -49,8 +49,8 @@ vault:
     enabled: true   # exactly true; installed code is never enabled automatically
 ```
 
-Construct the backend without fetching credentials or reading profile state, and read the active
-profile's configuration lazily. Registration is profile-scoped and removed when the plugin unloads.
+Construct the backend without fetching credentials or reading agent state, and read the active
+agent's configuration lazily. Registration is agent-scoped and removed when the plugin unloads.
 
 ## Who can register a backend
 
@@ -83,7 +83,7 @@ hold however the plugin implements its class:
 | **Own namespace only** | Your handles are `<name>:…`. Hermes decides ownership from the registered name, so it never calls your `owns()` and never passes you a `vault_…` (Hermes vault), `op:…`, `bw:…` or another plugin's handle. Items your `list_items()` returns with an id outside your namespace are dropped, and a `get_meta()` answer whose id is not the requested handle is ignored. |
 | **Handle in, value out** | `list_items()` gets no arguments; `get_meta()`, `resolve_password()`, `resolve_otp()` and `resolve_secret()` get your handle and nothing else. You never receive the page, the CDP/browser session, the task, other vault entries, or decrypted values from any other backend. |
 | **No master-password prompt** | Hermes' unlock prompt is reserved for built-in managers. A backend with `needs_unlock = True` is refused at registration, and a plugin backend is never offered the `unlock` action, so the user is never asked to type a master password into a dialog a plugin labelled. Authenticate through your manager's own agent, session or OS keychain. |
-| **Reserved namespaces** | The names `local`, `onepassword`, `bitwarden`, `vault`, `op` and `bw`, and any prefix inside a built-in prefix (`vault_x:`), are refused. So is a name another plugin already holds in the profile: no backend, built-in or plugin, can be replaced or shadowed. `name` and `prefix` must be plain string attributes, not properties, and the class may not override `__getattribute__` or `__class__`: Hermes judges the registration without running your code. |
+| **Reserved namespaces** | The names `local`, `onepassword`, `bitwarden`, `vault`, `op` and `bw`, and any prefix inside a built-in prefix (`vault_x:`), are refused. So is a name another plugin already holds in the agent: no backend, built-in or plugin, can be replaced or shadowed. `name` and `prefix` must be plain string attributes, not properties, and the class may not override `__getattribute__` or `__class__`: Hermes judges the registration without running your code. |
 | **Off by default** | Only `vault.<name>.enabled: true` turns a backend on. |
 | **In-process only** | `ctx.register_login_backend` is refused under `plugins.isolation: host`, because `fill_context()` is a server-local context manager. |
 | **Same fill path** | Plugin items (passwords and automatic one-time codes) go through the same exact-origin pre-check, in-page origin re-assertion, supervisor CDP secret evaluation (never argv) and payment confirmation as built-in items. |

@@ -1,3 +1,4 @@
+import { atom, type WritableAtom } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
@@ -29,6 +30,9 @@ export interface MicRecording {
   /** The level meter failed during this take, so `heardSpeech` is unknown
    *  rather than false. */
   meterFailed?: boolean
+  /** Epoch ms the level meter first heard speech; absent when it never did
+   *  (or the meter failed first). */
+  speechStartedAt?: number
 }
 
 export interface MicRecorderErrorCopy {
@@ -129,10 +133,19 @@ function startPcmTap(audioContext: AudioContext, source: MediaStreamAudioSourceN
 
 export function useMicRecorder(copy: MicRecorderErrorCopy): {
   handle: MicRecorderHandle
-  level: number
+  /** Audio level mirrored outside React. The meter reports at the audio rate
+   *  (60 Hz); subscribing the composer to that is a re-render per frame, so
+   *  only the meter component reads this atom. */
+  levelStore: WritableAtom<number>
   recording: boolean
 } {
-  const [level, setLevel] = useState(0)
+  // One atom per recorder instance: two engines (and two compositors) can be
+  // mounted at once, so this must not be module-global.
+  const levelStoreRef = useRef<WritableAtom<number> | null>(null)
+  levelStoreRef.current ??= atom(0)
+
+  const levelStore = levelStoreRef.current
+  const setLevel = levelStore.set
   const [recording, setRecording] = useState(false)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
@@ -143,6 +156,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const stopMeterRef = useRef<(() => void) | null>(null)
   const startedAtRef = useRef(0)
   const heardSpeechRef = useRef(false)
+  const speechStartedAtRef = useRef<number | undefined>(undefined)
   const meterFailedRef = useRef(false)
   const silenceTriggeredRef = useRef(false)
   const silenceStartedAtRef = useRef<number | null>(null)
@@ -241,6 +255,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
           if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
             if (normalized >= speechThreshold) {
               heardSpeechRef.current = true
+              speechStartedAtRef.current ??= Date.now()
               silenceStartedAtRef.current = null
 
               return
@@ -331,6 +346,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     streamRef.current = stream
     recorderRef.current = recorder
     heardSpeechRef.current = false
+    speechStartedAtRef.current = undefined
     meterFailedRef.current = false
     silenceTriggeredRef.current = false
     silenceStartedAtRef.current = null
@@ -352,6 +368,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const durationMs = Date.now() - startedAtRef.current
       const heardSpeech = heardSpeechRef.current
       const meterFailed = meterFailedRef.current
+      const speechStartedAt = speechStartedAtRef.current
 
       chunksRef.current = []
       cleanup()
@@ -369,7 +386,8 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         audio: new Blob(chunks, { type: recordingType }),
         durationMs,
         heardSpeech,
-        meterFailed
+        meterFailed,
+        speechStartedAt
       })
     }
 
@@ -435,5 +453,5 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
   const handle: MicRecorderHandle = { start, stop, cancel }
 
-  return { handle, level, recording }
+  return { handle, levelStore, recording }
 }

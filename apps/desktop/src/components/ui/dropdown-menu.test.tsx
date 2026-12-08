@@ -135,6 +135,68 @@ describe('DropdownMenuSearch hover focus', () => {
   })
 })
 
+describe('DropdownMenuSub list scroll', () => {
+  it('closes an open submenu when the list holding its row scrolls, not when the submenu scrolls (#158986)', () => {
+    vi.useFakeTimers()
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <DropdownMenuSearch aria-label="Search" />
+          <div data-testid="model-list" style={{ maxHeight: 40, overflowY: 'auto' }}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Model row</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem>Effort</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuItem>Other model</DropdownMenuItem>
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    screen.getByRole('textbox', { name: 'Search' }).focus()
+    hover(screen.getByRole('menuitem', { name: 'Model row' }))
+    act(() => vi.advanceTimersByTime(200))
+
+    const effort = screen.getByRole('menuitem', { name: 'Effort' })
+    fireEvent.scroll(effort.closest('[data-slot="dropdown-menu-sub-content"]')!)
+    expect(screen.queryByRole('menuitem', { name: 'Effort' })).not.toBeNull()
+
+    fireEvent.scroll(screen.getByTestId('model-list'))
+    act(() => vi.advanceTimersByTime(500))
+    expect(screen.queryByRole('menuitem', { name: 'Effort' })).toBeNull()
+  })
+
+  it('drops a pending hover-open when the list holding its row scrolls before the delay (#158986)', () => {
+    vi.useFakeTimers()
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <DropdownMenuSearch aria-label="Search" />
+          <div data-testid="model-list" style={{ maxHeight: 40, overflowY: 'auto' }}>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Model row</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem>Effort</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuItem>Other model</DropdownMenuItem>
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    screen.getByRole('textbox', { name: 'Search' }).focus()
+    hover(screen.getByRole('menuitem', { name: 'Model row' }))
+    act(() => vi.advanceTimersByTime(50))
+    fireEvent.scroll(screen.getByTestId('model-list'))
+    act(() => vi.advanceTimersByTime(500))
+
+    expect(screen.queryByRole('menuitem', { name: 'Effort' })).toBeNull()
+  })
+})
+
 describe('DropdownMenuSubContent portal', () => {
   function OpenSubmenu({ portalContainer }: { portalContainer?: HTMLElement | null }) {
     return (

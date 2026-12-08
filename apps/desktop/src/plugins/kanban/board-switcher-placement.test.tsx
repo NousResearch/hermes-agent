@@ -12,18 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The placement under test lives in core: the route tile, the page-header host
 // and the Slot that reads the area. Plugins can't reach those at runtime.
-// eslint-disable-next-line no-restricted-imports
 import { RouteTilePane } from '@/app/chat/route-tile'
-// eslint-disable-next-line no-restricted-imports
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
-// eslint-disable-next-line no-restricted-imports
 import { WORKSPACE_PAGE_HEADER_AREA } from '@/app/routes'
-// eslint-disable-next-line no-restricted-imports
 import { Slot } from '@/contrib/react/slot'
-// eslint-disable-next-line no-restricted-imports
 import { registry } from '@/contrib/registry'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
 
 import type * as KanbanApi from './api'

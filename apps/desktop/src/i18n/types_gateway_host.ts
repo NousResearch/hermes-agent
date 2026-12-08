@@ -10,6 +10,21 @@ export interface GatewayHostTranslations {
   /** Finishing a saved gateway's sign-in from the address a browser on another machine landed on. */
   webappOauthPaste: { title: string; description: string; placeholder: string; finish: string; failed: string }
   webAccess: WebAccessTranslations
+  userDevice: UserDeviceSettingsTranslations
+}
+
+/** Settings ▸ Machines ▸ Your computer: whether agents on other machines may act on this one. */
+export interface UserDeviceSettingsTranslations {
+  section: string
+  title: string
+  description: string
+  modes: { off: string; ask: string; always: string }
+  /** The detected OS and the shell commands run with. */
+  status: (os: string, shell: string) => string
+  noGitBash: string
+  computerUseOn: string
+  computerUseOff: string
+  failed: string
 }
 
 export interface WebAccessTranslations {
@@ -49,4 +64,8 @@ export interface WebAccessTranslations {
   noLan: string
   modePublic: string
   modePublicDetail: (port: number) => string
+  /** The served sign-in can admit more than one account (`providers`: their names, comma-joined). */
+  multiAccount: (providers: string) => string
+  /** Label of the docs link on that warning. */
+  multiAccountDocs: string
 }

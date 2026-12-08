@@ -166,6 +166,22 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         image_url, reference_image_urls, task_id)
     if confine_error is not None:
         return confine_error
+    # No video API reads our disk, so local paths become data: URLs (guarded read) for every
+    # backend; only a provider declaring an inline body budget gets its sources downscaled.
+    sources = ([image_url] if image_url else []) + (reference_image_urls or [])
+    provider = _resolve_active_provider()
+    if sources:
+        from tools.image_generation_tool import _fit_inline_budget, _inline_local_sources
+        try:
+            inlined = _inline_local_sources(sources)
+        except ValueError as exc:
+            return tool_error(str(exc))
+        budget = _provider_call(provider, "capabilities", {}).get("max_inline_image_chars")
+        if budget:
+            inlined = _fit_inline_budget(inlined, int(budget))
+        if image_url:
+            image_url, inlined = inlined[0], inlined[1:]
+        reference_image_urls = inlined or None
     # Coerced BEFORE validation (ordering parity: a bad value raises before a missing prompt).
     optional = {
         "duration": _coerce_int(args.get("duration")),
@@ -184,7 +200,6 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
             "video_generate only supports text-to-video, image-to-video, and "
             "reference-to-video; use a provider-specific tool for video edit/extend")
     configured = _read_configured_video_provider()
-    provider = _resolve_active_provider()
     if provider is None:
         return _missing_provider_error(configured)
 
@@ -218,7 +233,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
 
 
 # Dynamic schema — reflects the active backend's actual capabilities so the model usually gets
-# the call right first try. model_tools.get_tool_definitions() keys its cache on config.yaml
+# the call right first try. tools.schemas.get_tool_definitions() keys its cache on config.yaml
 # mtime, so the schema rebuilds on provider/model change. Optional params below are advertised
 # only when the provider's capabilities() sets the flag (order = schema property order).
 _CAPABILITY_PARAMS = (
@@ -307,26 +322,14 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         parts.append("- image-to-video only: image_url is REQUIRED")
     elif not can_i2v:
         parts.append("- text-to-video only (no image input)")
-    if provider.name == "xai":
-        parts.append(
-            "- chaining: for edit/extend pass the public HTTPS MP4 in `video` "
-            "or `public_url` from the prior Imagine result (files-cdn). For "
-            "image-to-video / reference-to-video pass public image URLs the "
-            "same way")
-        try:
-            from tools.xai_http import xai_storage_notice_text
-            notice = xai_storage_notice_text("video_gen")
-        except Exception:
-            notice = ""
-        if notice:
-            parts.append(f"- storage: {notice}")
+    parts.extend(f"- {note}" for note in caps.get("description_notes") or ())
     properties: dict[str, Any] = {"prompt": static_props["prompt"]}
     if can_i2v:
         properties["image_url"] = {
             "type": "string",
             "description": (
-                "Public HTTPS URL of a still image to animate "
-                "(image-to-video). Omit for text-to-video.")}
+                "Still image to animate (image-to-video): a public HTTPS URL "
+                "or a local file path. Omit for text-to-video.")}
         max_refs = int(caps.get("max_reference_images") or 0)
         if max_refs > 0:
             properties["reference_image_urls"] = {
@@ -334,17 +337,15 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "maxItems": max_refs,
                 "description": (
-                    f"Up to {max_refs} public HTTPS reference image URLs "
-                    "(style or character refs).")}
+                    "Reference images, as public HTTPS URLs "
+                    "or local file paths (style or character refs).")}
     min_duration = model_meta.get("min_duration", caps.get("min_duration"))
     max_duration = model_meta.get("max_duration", caps.get("max_duration"))
     duration_param = dict(static_props["duration"])
     if min_duration and max_duration:
         duration_param["minimum"] = int(min_duration)
         duration_param["maximum"] = int(max_duration)
-        duration_param["description"] = (
-            f"Video duration in seconds ({min_duration}-{max_duration}). "
-            "Omit for the provider default.")
+        duration_param["description"] = "Video duration in seconds. Omit for the provider default."
     properties["duration"] = duration_param
 
     # Tighten enums to the active backend's actual sets when declared.
@@ -373,4 +374,8 @@ registry.register(
     requires_env=[],
     is_async=False,
     emoji="🎬",
-    dynamic_schema_overrides=_build_dynamic_video_schema)
+    dynamic_schema_overrides=_build_dynamic_video_schema,
+    # ``operation``/``video_url`` are refused by the handler (edit/extend unsupported); the
+    # rest are advertised only for backends that support them.
+    compat_args=("operation", "video_url", "image_url", "reference_image_urls", "negative_prompt",
+                 "audio", "seed", "upscale"))

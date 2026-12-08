@@ -1,6 +1,6 @@
 # agent/ — AIAgent, turn loop, prompt, compression
 
-Applies on top of the root `AGENTS.md` (prompt-caching invariant, facade + siblings rules).
+Applies on top of the root `AGENTS.md` (prompt-caching invariant, package and Python-shape rules).
 
 ## Shape
 
@@ -43,7 +43,7 @@ Each phase of an iteration is its own sibling, so a change to (say) overflow han
 call), `turn_context_compaction`, `turn_recovery`, `turn_recovery_autorecover`
 (post-exhaustion wait-and-retry ladder), `turn_retry_state`,
 `turn_stop_gates`, `turn_liveness`, `turn_usage`, `turn_final_response`, `turn_finalizer`,
-`turn_summary`. Find the phase with `grep -rn "def X" agent/turn_*.py`.
+`turn_summary`. Find the phase with `search_files` for `def X`, `file_glob="turn_*.py"`, in `agent/`.
 
 Messages use OpenAI format `{"role": "system|user|assistant|tool", ...}`; reasoning content is stored
 in `assistant_msg["reasoning"]`.
@@ -70,8 +70,8 @@ Adding one: register in that table (no `if name == ...` chain); `tools/todo_tool
   (`CONTEXT_FILE_MAX_CHARS` / dynamic cap from the context window / `context_file_max_chars`).
   Never load an install-tree `AGENTS.md` as project context (PR #64611); subdirectory hints reject
   paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in.
-- **`_last_resolved_tool_names` is a process-global in `model_tools.py`.** `_run_single_child()`
-  in `tools/delegate_tool.py` saves/restores it around subagent execution; code reading it may see
+- **`_last_resolved_tool_names` is a process-global in `tools/schemas.py`.** `_run_single_child()`
+  in `agent/subagents/spawn.py` saves/restores it around subagent execution; code reading it may see
   a temporarily stale value during child runs.
 
 ## Compression (`agent/compression_facade.py`, `conversation_compression.py`, `turn_context_compaction.py`)
@@ -142,8 +142,7 @@ providers intentionally do not run during cron.
 
 ## Tests
 
-Loop/phase tests go in `tests/agent/`; patch the binding the phase actually reads (siblings often
-`from run_agent import X` inside the function — root "patch where production reads"). Assert
+Loop/phase tests go in `tests/agent/`; patch the binding the phase actually reads. Assert
 message-shape invariants (alternation, byte-stable system prompt) rather than snapshotting prompt
 text.
 

@@ -12,8 +12,9 @@ import json
 import re
 import sqlite3
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Mapping
 
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
@@ -94,14 +95,6 @@ def clock(now: float | None) -> float:
     return time.time() if now is None else float(now)
 
 
-def open_sqlite(path: DbPath, *, timeout: float = 10) -> sqlite3.Connection:
-    """Row-factory connection with foreign keys on; no journal or schema work (steady-state readers)."""
-    from hermes_cli.sqlite_util import open_db
-
-    return open_db(path, db_label="shared-state.db", busy_timeout_ms=int(timeout * 1000), wal=False,
-                   foreign_keys=True)
-
-
 def connect(
     db_path: DbPath, *, db_label: str, ready: Callable[[sqlite3.Connection], bool],
     initialize: Callable[[sqlite3.Connection], None], lock_retries: int = 1) -> sqlite3.Connection:
@@ -144,7 +137,7 @@ def table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
 
 def transaction(
     connect: Callable[[DbPath], sqlite3.Connection], db_path: DbPath, *, immediate: bool
-) -> Iterator[sqlite3.Connection]:
+) -> AbstractContextManager[sqlite3.Connection]:
     """Open via ``connect``, optionally ``BEGIN IMMEDIATE``, commit on success, always close."""
     from hermes_cli.sqlite_util import transaction as _transaction
 

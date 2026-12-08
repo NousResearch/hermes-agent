@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from hermes_agent.compat.paths import original_path
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MODULE_MARKER = "<module>"
 _RESOLUTION_ALLOWLIST_PATH = REPO_ROOT / "tests/fixtures/resolution_allowlist.json"
@@ -73,7 +75,7 @@ _EXEMPT_DIRS = (
 # (path, command) -> why. Keep this list short and justified — the default
 # answer for a new call site is a managed-aware helper, not a new exemption.
 _ALLOWED: dict[tuple[str, str], str] = {
-    ("tools/env_probe.py", "uv"): (
+    ("agent/environment_probe.py", "uv"): (
         "Reports the environment the MODEL sees in the terminal tool. The model "
         "can only run what is on that subshell's PATH, which local.py populates "
         "with the managed dirs — so PATH is the correct question to ask here."
@@ -228,7 +230,8 @@ def _source_files() -> list[Path]:
         for fname in filenames:
             if fname.endswith(".py"):
                 files.append(Path(dirpath) / fname)
-    return files
+    # A moved exempt tree (plugins/) is exempt where it lives now.
+    return [f for f in files if original_path(f.relative_to(REPO_ROOT).as_posix()).split("/", 1)[0] not in _EXEMPT_DIRS]
 
 
 @functools.cache
@@ -256,7 +259,7 @@ def _findings() -> list[tuple[str, str, int]]:
             tree = ast.parse(source)
         except SyntaxError:
             continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
+        rel = original_path(path.relative_to(REPO_ROOT).as_posix())
         for command, lineno in _iter_which_calls(tree):
             found.append((rel, command, lineno))
     return found
@@ -266,7 +269,7 @@ def _resolution_sites() -> set[tuple[str, str, str]]:
     """Return (path, symbol, kind) for the resolution sites under review."""
     sites: set[tuple[str, str, str]] = set()
     for path in _source_files():
-        rel = path.relative_to(REPO_ROOT).as_posix()
+        rel = original_path(path.relative_to(REPO_ROOT).as_posix())
         if rel == "hermes_platform" or rel.startswith("hermes_platform/"):
             continue
         try:

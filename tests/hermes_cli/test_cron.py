@@ -699,3 +699,158 @@ class TestSlashCronRunSkipped:
         out = capsys.readouterr().out
         assert "Job is paused/disabled; resume it before running." in out
         assert "Triggered" not in out and "next scheduler tick" not in out
+
+
+class TestRunningCronJobNotOverdue:
+    """#165767: a job with a live execution must show as Running and not be
+    reported as 'has not fired' / overdue once it runs past the 15-minute grace."""
+
+    def _setup_ledger(self, tmp_cron_dir, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_cron_dir))
+        monkeypatch.setattr("cron.executions.EXECUTIONS_FILE", tmp_cron_dir / "cron" / "executions.db")
+
+    def _dead_gateway(self, monkeypatch, lock_dir):
+        lock_dir.mkdir(exist_ok=True)
+        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(lock_dir))
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", list)
+        monkeypatch.setattr(
+            "hermes_cli.gateway.named_profile_served_by_running_multiplexer", lambda: None
+        )
+        monkeypatch.setattr("gateway.status.is_gateway_runtime_lock_active", lambda: False)
+
+    def _park_next_run(self, job_id, when):
+        jobs = load_jobs()
+        jobs[[j["id"] for j in jobs].index(job_id)]["next_run_at"] = when.isoformat()
+        save_jobs(jobs)
+
+    def test_running_oneshot_past_grace_shows_running_and_not_overdue(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        from cron import executions
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+        self._setup_ledger(tmp_cron_dir, monkeypatch)
+        self._dead_gateway(monkeypatch, tmp_cron_dir / "locks")
+
+        future = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+        job = create_job(prompt="Long one-shot", schedule=future)
+        self._park_next_run(job["id"], datetime.now(UTC) - timedelta(minutes=27))
+
+        exec_row = executions.create_execution(job["id"], source="test")
+        executions.mark_execution_running(exec_row["id"])
+
+        cron_command(Namespace(cron_command="list", all=True, json=False))
+        list_out = capsys.readouterr().out
+        assert "Running:" in list_out
+        assert "Overdue:" not in list_out
+        assert "has not fired" not in list_out
+
+        class _Host(CLICommandsMixin):
+            pass
+
+        _Host()._handle_cron_command("/cron list --all")
+        slash_out = capsys.readouterr().out
+        assert "Running:" in slash_out
+        assert "Overdue:" not in slash_out
+        assert "has not fired" not in slash_out
+
+        cron_command(Namespace(cron_command="status"))
+        status_out = capsys.readouterr().out
+        assert "1 active job(s)" in status_out
+        assert "Running:" in status_out
+        assert "OVERDUE" not in status_out
+        assert "has not fired" not in status_out
+
+        rc = cron_command(Namespace(cron_command="doctor"))
+        doctor_out = capsys.readouterr().out
+        assert rc == 0
+        assert "overdue" not in doctor_out.lower()
+        assert "not firing" not in doctor_out.lower()
+
+    def test_unwritable_store_excludes_live_running_job_from_not_fired_count(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        from cron import executions
+
+        self._setup_ledger(tmp_cron_dir, monkeypatch)
+        self._dead_gateway(monkeypatch, tmp_cron_dir / "locks")
+
+        future = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+        running_job = create_job(prompt="Long one-shot", schedule=future)
+        stale_job = create_job(prompt="Stuck one-shot", schedule=future)
+        past = datetime.now(UTC) - timedelta(minutes=27)
+        self._park_next_run(running_job["id"], past)
+        self._park_next_run(stale_job["id"], past)
+
+        exec_row = executions.create_execution(running_job["id"], source="test")
+        executions.mark_execution_running(exec_row["id"])
+
+        monkeypatch.setattr(
+            cron_cli,
+            "_store_unwritable_report",
+            lambda: {"store": str(tmp_cron_dir / "cron"), "error": "read-only", "since": "1m ago", "fix": "chmod"},
+        )
+
+        cron_command(Namespace(cron_command="status"))
+        out = capsys.readouterr().out
+        assert "1 due run(s) not fired" in out
+
+    def test_non_running_oneshot_past_grace_still_reports_overdue(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        self._setup_ledger(tmp_cron_dir, monkeypatch)
+        self._dead_gateway(monkeypatch, tmp_cron_dir / "locks")
+
+        future = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+        job = create_job(prompt="Missed one-shot", schedule=future)
+        self._park_next_run(job["id"], datetime.now(UTC) - timedelta(minutes=27))
+
+        cron_command(Namespace(cron_command="list", all=True, json=False))
+        list_out = capsys.readouterr().out
+        assert "Overdue:" in list_out
+        assert "has not fired" in list_out
+
+        cron_command(Namespace(cron_command="status"))
+        status_out = capsys.readouterr().out
+        assert "OVERDUE" in status_out
+        assert "has not fired" in status_out
+
+        rc = cron_command(Namespace(cron_command="doctor"))
+        doctor_out = capsys.readouterr().out
+        assert rc == 1
+        assert "overdue" in doctor_out.lower()
+
+    def test_mixed_running_and_sibling_jobs_in_status(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        from cron import executions
+
+        self._setup_ledger(tmp_cron_dir, monkeypatch)
+        self._dead_gateway(monkeypatch, tmp_cron_dir / "locks")
+
+        future_dt = datetime.now(UTC) + timedelta(hours=2)
+        running_job = create_job(prompt="Long one-shot", schedule=(datetime.now(UTC) + timedelta(minutes=30)).isoformat())
+        future_job = create_job(prompt="Upcoming", schedule=future_dt.isoformat())
+        self._park_next_run(running_job["id"], datetime.now(UTC) - timedelta(minutes=27))
+
+        exec_row = executions.create_execution(running_job["id"], source="test")
+        executions.mark_execution_running(exec_row["id"])
+
+        cron_command(Namespace(cron_command="status"))
+        out1 = capsys.readouterr().out
+        assert "2 active job(s)" in out1
+        assert "Running: 1 job(s) in progress" in out1
+        assert f"Next run: {future_job['next_run_at']}" in out1
+        assert "OVERDUE" not in out1
+
+        overdue_job = create_job(prompt="Actually wedged", schedule=(datetime.now(UTC) + timedelta(minutes=30)).isoformat())
+        overdue_when = datetime.now(UTC) - timedelta(minutes=35)
+        self._park_next_run(overdue_job["id"], overdue_when)
+
+        cron_command(Namespace(cron_command="status"))
+        out2 = capsys.readouterr().out
+        assert "3 active job(s)" in out2
+        assert "Running: 1 job(s) in progress" in out2
+        assert "OVERDUE" in out2
+        assert overdue_when.isoformat() in out2
+

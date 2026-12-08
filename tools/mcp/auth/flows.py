@@ -1059,6 +1059,25 @@ def _positive_seconds(value, label):
     return value
 
 
+def _device_prompt(verification: str, authorization: dict) -> str:
+    """Instructions for the device login, leading with ``verification_uri_complete`` when sent.
+
+    RFC 8628 §3.3.1: the complete URI carries the user code, so opening it skips typing
+    the code. Over SSH the printed link is clicked in the person's own terminal, so one
+    click opens the filled-in page on the machine that has the browser.
+    """
+    code = authorization["user_code"]
+    complete = authorization.get("verification_uri_complete")
+    parsed = urlparse(complete) if isinstance(complete, str) else None
+    if parsed is not None and parsed.scheme in {"http", "https"} and parsed.netloc:
+        return (
+            f"\n  MCP OAuth: open {complete} on any device\n"
+            f"  (or open {verification} and enter code {code}).\n"
+            "  Waiting for approval...\n"
+        )
+    return f"\n  MCP OAuth: open {verification} on any device.\n  Code: {code}\n  Waiting for approval...\n"
+
+
 async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1082,12 +1101,7 @@ async def _authorize(client, provider, cfg):
         _positive_seconds(authorization["expires_in"], "expires_in"),
         _positive_seconds(cfg.get("timeout", 300), "timeout"),
     )
-    print(
-        f"\n  MCP OAuth: open {verification} on any device.\n  Code: {authorization['user_code']}\n"
-        "  Waiting for approval...\n",
-        file=sys.stderr,
-        flush=True,
-    )
+    print(_device_prompt(str(verification), authorization), file=sys.stderr, flush=True)
     token_data = {
         "client_id": context.client_info.client_id,
         "device_code": authorization["device_code"],

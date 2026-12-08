@@ -37,7 +37,13 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    _device_prompt,
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+    _pick_cimd_port,
+)
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -239,7 +245,7 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         assert updated is not None and updated.access_token == oauth_srv.config.refreshed_token
 
 
-def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
+def test_oauth_device_flow_success_and_error_outcomes(hermes_home, capsys) -> None:
     cfg = OAuthServerConfig(device_pending_polls=2)
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
         oauth_srv.config.resource_url = mcp_srv.url
@@ -249,6 +255,9 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
         asyncio.run(login_device("dev_srv", mcp_srv.url, {}))
         stored = asyncio.run(HermesTokenStorage("dev_srv", hermes_home=hermes_home.path).get_tokens())
         assert stored is not None and stored.access_token == oauth_srv.config.access_token
+        printed = capsys.readouterr().err
+        assert f"open {oauth_srv.issuer}/activate?user_code=HERM-1234 on any device" in printed
+        assert "enter code HERM-1234" in printed
 
     denied_cfg = OAuthServerConfig(device_pending_polls=0, device_final_error="access_denied")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(denied_cfg) as oauth_srv:
@@ -257,6 +266,15 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
         mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
         with pytest.raises(Exception):
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
+
+
+def test_device_prompt_falls_back_without_a_usable_complete_uri() -> None:
+    plain = {"user_code": "ABCD-1234"}
+    assert "open https://as.example/device on any device.\n  Code: ABCD-1234" in _device_prompt(
+        "https://as.example/device", plain)
+    for bad in ("", "javascript:alert(1)", "/relative?code=x", None, 5):
+        prompt = _device_prompt("https://as.example/device", {**plain, "verification_uri_complete": bad})
+        assert "Code: ABCD-1234" in prompt and "enter code" not in prompt
 
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:

@@ -239,7 +239,14 @@ describe('createGatewayEventHandler', () => {
 
     onEvent({
       session_id: 'focused',
-      payload: { deadline_at: 11, op_id: 'op-1', owner: { type: 'session', session_id: 'focused' }, seq: 1, settled: false, targets: [{ ...target, state: 'failed' }] },
+      payload: {
+        deadline_at: 11,
+        op_id: 'op-1',
+        owner: { type: 'session', session_id: 'focused' },
+        seq: 1,
+        settled: false,
+        targets: [{ ...target, state: 'failed' }]
+      },
       type: 'connection.update'
     })
     expect($connectionOperation.get()).toMatchObject({ seq: 2, targets: [target] })
@@ -262,7 +269,14 @@ describe('createGatewayEventHandler', () => {
 
     onEvent({
       session_id: 'focused',
-      payload: { deadline_at: 12, op_id: 'op-1', owner: { type: 'session', session_id: 'focused' }, seq: 3, settled: true, targets: [{ ...target, state: 'connected' }] },
+      payload: {
+        deadline_at: 12,
+        op_id: 'op-1',
+        owner: { type: 'session', session_id: 'focused' },
+        seq: 3,
+        settled: true,
+        targets: [{ ...target, state: 'connected' }]
+      },
       type: 'connection.update'
     })
     expect(ctx.system.sys.mock.calls.map((call: unknown[]) => call[0])).toEqual(['asana: connected'])
@@ -1262,7 +1276,12 @@ describe('createGatewayEventHandler', () => {
     const newSession = vi.fn()
     const resumeById = vi.fn()
     let resolveResumed!: () => void
-    const resumed = { promise: new Promise<void>(r => { resolveResumed = r }), resolve: () => resolveResumed() }
+    const resumed = {
+      promise: new Promise<void>(r => {
+        resolveResumed = r
+      }),
+      resolve: () => resolveResumed()
+    }
     const ctx = buildCtx(appended)
 
     ctx.session.newSession = newSession

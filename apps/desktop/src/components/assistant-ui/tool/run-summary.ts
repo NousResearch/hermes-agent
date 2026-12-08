@@ -32,7 +32,16 @@ export function isToolCallPart<T extends { type: string }>(part: T): part is Ext
 }
 
 type RunCategory =
-  'analyze' | 'browse' | 'delegate' | 'edit' | 'explore' | 'interact' | 'other' | 'read' | 'run' | 'search'
+  | 'analyze'
+  | 'browse'
+  | 'delegate'
+  | 'edit'
+  | 'explore'
+  | 'interact'
+  | 'other'
+  | 'read'
+  | 'run'
+  | 'search'
 
 // Clause order is fixed so the same run always reads the same way, whichever
 // category happens to be live.

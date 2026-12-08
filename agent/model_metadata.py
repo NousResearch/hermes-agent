@@ -25,6 +25,7 @@ from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, reme
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
+from agent.model_metadata_fallback import _FALLBACK_WARNED, _warn_catalog_context_length_fallback, _warn_context_length_fallback
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
@@ -264,19 +265,6 @@ def _endpoint_disk_cache_put(normalized: str, cache: dict[str, dict[str, Any]]) 
 # Descending probe tiers for unknown models; tier[0] is also the default fallback.
 CONTEXT_PROBE_TIERS = [256_000, 128_000, 64_000, 32_000, 16_000, 8_000]
 DEFAULT_FALLBACK_CONTEXT = CONTEXT_PROBE_TIERS[0]
-_FALLBACK_WARNED: set = set()  # the fallback is never cached, so dedupe its warning per (model, base_url)
-
-
-@model_metadata_http.offline_skip(lambda *_args: mark_context_defaulted())
-def _warn_context_length_fallback(model: str, base_url: str) -> None:
-    """Warn once per model+endpoint that detection failed and the hard default is used,
-    so small-context models (8K, 32K) don't silently get 256K and fail at the API."""
-    mark_context_defaulted()  # the "fallback" label reads this, not a re-derivation (agent.context_default_record)
-    key = (model, base_url or "")
-    if key not in _FALLBACK_WARNED:
-        _FALLBACK_WARNED.add(key)
-        logger.warning("Could not determine context length for model %r (base_url=%s) — falling back to %s tokens. "
-                       "Set model.context_length in config.yaml to override.", model, base_url or "default", f"{DEFAULT_FALLBACK_CONTEXT:,}")
 
 
 # Sessions, model switches and cron jobs reject models below this (too little working memory).
@@ -2045,10 +2033,9 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
     its model name still matches DEFAULT_CONTEXT_LENGTHS), else the warned 256K default."""
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:
-        (logger.debug if model_metadata_http.is_offline() else logger.info)(
-            "Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
+        _warn_catalog_context_length_fallback(model, base_url, hit[1], hit[0])
         return hit[1]
-    _warn_context_length_fallback(model, base_url)  # same silent-256K bug class as the step-9 fallback
+    _warn_context_length_fallback(model, base_url, DEFAULT_FALLBACK_CONTEXT)  # same silent-256K bug class as the step-9 fallback
     return DEFAULT_FALLBACK_CONTEXT
 
 
@@ -2293,7 +2280,7 @@ def get_model_context_length(
     if hit:
         return hit[1]
     # 9. Default fallback — warn (deduped) so small-context models don't silently get 256K.
-    _warn_context_length_fallback(model, base_url)
+    _warn_context_length_fallback(model, base_url, DEFAULT_FALLBACK_CONTEXT)
     return DEFAULT_FALLBACK_CONTEXT
 
 

@@ -809,6 +809,28 @@ class TestGetModelContextLengthLocalFallback:
         assert result == CONTEXT_PROBE_TIERS[0]
 
 
+    def test_custom_endpoint_catalog_fallback_warns(self, caplog):
+        """A catalog match after a failed endpoint probe must be identified as a guess."""
+        import logging
+
+        from agent.model_metadata import _resolve_custom_endpoint_context_length
+
+        with patch("agent.model_metadata._resolve_endpoint_context_length", return_value=None), \
+             patch("agent.model_metadata._is_local_server", return_value=True), \
+             patch("agent.model_metadata._probe_local_context_length", return_value=None), \
+             patch("agent.model_metadata._query_ollama_api_show", return_value=None):
+            with caplog.at_level(logging.WARNING, logger="agent.model_metadata"):
+                result = _resolve_custom_endpoint_context_length(
+                    "qwen", "http://localhost:9999/v1", "", "custom:localllama",
+                )
+
+        assert result == 131072
+        warning_msgs = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+        assert any("qwen" in message for message in warning_msgs)
+        assert any("131,072" in message for message in warning_msgs)
+        assert any("model.context_length" in message for message in warning_msgs)
+
+
     def test_cached_result_skips_local_query(self):
         """Cached context length is returned without querying the local server."""
         from agent.model_metadata import get_model_context_length

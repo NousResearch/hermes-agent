@@ -413,3 +413,67 @@ def test_own_platform_target_resolves_through_own_adapter_and_config():
     resolved, error = _resolve_target_transport(
         {"id": "j1"}, Platform.SLACK, "slack", {"chat_id": "S1"}, dropped, config)
     assert resolved is None or resolved[2] is not primary
+
+
+def test_shared_route_serves_checks_per_platform_ownership(tmp_path, monkeypatch):
+    """``shared_route_serves`` borrows the primary route for ``target["platform"]`` unless this
+    profile owns a connected bot on that same platform; owning a bot on another platform (or only
+    LOCAL) must not block the routed target."""
+    from cron.scheduler_preflight import shared_route_serves
+
+    sat_home = _sat_root(tmp_path, monkeypatch)
+    target = {"platform": "discord", "chat_id": "C1"}
+    unrouted = {"platform": "discord", "chat_id": "unmapped"}
+
+    def _cfg(platforms):
+        cfg = MagicMock()
+        cfg.get_connected_platforms.return_value = platforms
+        return cfg
+
+    token = set_hermes_home_override(str(sat_home))
+    try:
+        with patch("gateway.config.load_gateway_config", return_value=_cfg([Platform.SLACK])):
+            assert shared_route_serves(target) is True
+            assert shared_route_serves(unrouted) is False
+        with patch("gateway.config.load_gateway_config", return_value=_cfg([Platform.LOCAL])):
+            assert shared_route_serves(target) is True
+        with patch("gateway.config.load_gateway_config", return_value=_cfg([Platform.SLACK, Platform.DISCORD])):
+            assert shared_route_serves(target) is False
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_cron_fire_delivery_adapters_lends_routed_platform_when_profile_owns_another_bot(
+    tmp_path, monkeypatch,
+):
+    """``gateway.cron_fire._delivery_adapters`` (via ``profile_delivery_adapters``) uses the same
+    per-platform ``SharedRouteAdapters`` view as the multiplex ticker."""
+    from types import SimpleNamespace
+
+    from gateway.cron_fire import _delivery_adapters
+
+    sat_home = _sat_root(tmp_path, monkeypatch)
+    primary, own_slack = _primary_adapter(), object()
+    runner = SimpleNamespace(
+        adapters={Platform.DISCORD: primary},
+        _primary_profile_name="default",
+        _profile_adapters={"sat": {Platform.SLACK: own_slack}},
+        _profile_bot_platforms={"sat": {Platform.SLACK}},
+    )
+
+    token = set_hermes_home_override(str(sat_home))
+    try:
+        adapters = _delivery_adapters(runner, "sat")
+        assert isinstance(adapters, SharedRouteAdapters)
+        assert adapters.get(Platform.DISCORD, {"chat_id": "C1"}) is primary
+        assert adapters.get(Platform.DISCORD, {"chat_id": "unmapped"}) is None
+        assert adapters.get(Platform.SLACK) is own_slack
+
+        # If the profile also owns a (dropped) Discord bot, it never borrows the primary on Discord.
+        runner._profile_bot_platforms = {"sat": {Platform.SLACK, Platform.DISCORD}}
+        dropped = _delivery_adapters(runner, "sat")
+        assert isinstance(dropped, SharedRouteAdapters)
+        assert dropped.get(Platform.DISCORD, {"chat_id": "C1"}) is None
+        assert dropped.get(Platform.SLACK) is own_slack
+    finally:
+        reset_hermes_home_override(token)

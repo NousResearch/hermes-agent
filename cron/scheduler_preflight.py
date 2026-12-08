@@ -336,7 +336,10 @@ class SharedRouteAdapters:
     def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES,
                  own_adapters=None, owned=None) -> None:
         self._own = {p: a for p, a in (own_adapters or {}).items() if _platform_key(p) != "local"}
-        self._owned = {_platform_key(p) for p in (owned or ())} | {_platform_key(p) for p in self._own}
+        self._owned = (
+            {_platform_key(p) for p in (owned or ()) if _platform_key(p) != "local"}
+            | {_platform_key(p) for p in self._own}
+        )
         self._primary = dict(primary_adapters or {})
         self._routes = list(routes or [])
         if dispatch_routes is _READ_DISPATCH_ROUTES:
@@ -359,9 +362,9 @@ class SharedRouteAdapters:
     def serves(self, platform, target) -> bool:
         """True when an exact route maps *target* to this profile and dispatch would pick it too;
         the adapter-free half of ``get``, so preflight asks the same question delivery does."""
-        if not target or self._dispatch_routes is None:
+        if not target or self._dispatch_routes is None or self.owns(platform):
             return False
-        platform_key = str(getattr(platform, "value", platform)).lower()
+        platform_key = _platform_key(platform)
         chat_id = str(target.get("chat_id") or "") or None
         thread_id = target.get("thread_id")
         thread_id = str(thread_id) if thread_id else None
@@ -442,8 +445,9 @@ def has_credential_platform(adapters, owned=None) -> bool:
 
 def shared_route_serves(target: dict) -> bool:
     """The primary's bot serves *target* for the profile being served: an exact primary route maps it here
-    (``SharedRouteAdapters.serves``) and the profile has no bot of its own, so cron rides the primary's
-    adapters (``has_credential_platform`` on the configured platforms, as the ticker reads the live ones)."""
+    (``SharedRouteAdapters.serves``) and the profile has no connected bot of its own on
+    ``target["platform"]``, so cron rides the primary's adapter for that platform (per-platform
+    ownership, matching ``cron_delivery_adapters``)."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
     if not SharedRouteAdapters({}, routes, dispatch_routes=dispatch_routes).serves(target["platform"], target):
         return False
@@ -453,7 +457,10 @@ def shared_route_serves(target: dict) -> bool:
     except Exception:
         logger.debug("shared-route check: gateway config unavailable", exc_info=True)
         return True  # the route decides, as when nothing reads this profile's bots
-    return not has_credential_platform(connected)
+    platform_key = _platform_key(target["platform"])
+    return platform_key not in {
+        _platform_key(p) for p in (connected or ()) if _platform_key(p) != "local"
+    }
 
 
 def _preflight_check_delivery(job: dict) -> Optional[str]:

@@ -135,8 +135,17 @@ describe('remote HTML previews', () => {
       '.badge::before { content: "<b>ok</b> \\<tag> <0> <a < b <"; }',
       `.svg-q { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>"); }`,
       '.svg-u { background-image: url(data:image/svg+xml,<svg></svg>); }',
+      '.svg-u-hex { background-image: url(data:image/svg+xml,<svg>\\3c /svg>); }',
       '.tw-\\[\\<600px\\] { width: 100%; } .tw-\\[\\"q\\"\\] { height: 2px; } /* <div> */ .after-q { display: flex; }',
+      '@import "theme.css" (width<600px);',
+      '@media(width<600px) { .minified { display: block; } }',
       '@media (width<600px) { .narrow { display: block; } }',
+      '@media (width</* <div> */600px) { .narrow-comment { display: grid; } }',
+      '@media (width/* <div> */<600px) { .comment-before { display: inline; } }',
+      '@media (width<calc(600px /* <div> */)) { .math-comment { display: block; } }',
+      '@media (width<abs(-600px)) { .math-abs { display: block; } }',
+      '@media (aspect-ratio<16/9) { .ratio { display: block; } }',
+      '@media (aspect-ratio<16/+9) { .ratio-plus { display: block; } }',
       '@container (300px<width<900px) { .mid { opacity: 1; } }',
       '</style></head>',
       '<body><div class="card"><a href="https://example.test">link</a></div><script>window.ran = 1</script></body></html>'
@@ -152,14 +161,45 @@ describe('remote HTML previews', () => {
     expect(css).toContain('content: "\\3c b>ok\\3c /b> \\3c tag> \\3c 0> \\3c a \\3c  b \\3c ";')
     expect(css).toContain(`url("data:image/svg+xml,\\3c svg xmlns='http://www.w3.org/2000/svg'>\\3c /svg>")`)
     expect(css).toContain('url(data:image/svg+xml,\\3c svg>\\3c /svg>)')
+    expect(css).toContain('.svg-u-hex { background-image: url(data:image/svg+xml,\\3c svg>\\3c /svg>); }')
     expect(css).toContain(
       '.tw-\\[\\3c 600px\\] { width: 100%; } .tw-\\[\\"q\\"\\] { height: 2px; } /**/ .after-q { display: flex; }'
     )
+    expect(css).toContain('@import "theme.css" (width< 600px);')
+    expect(css).toContain('@media(width< 600px)')
     expect(css).toContain('@media (width< 600px)')
+    expect(css).toContain('@media (width< /**/600px)')
+    expect(css).toContain('@media (width/**/< 600px)')
+    expect(css).toContain('@media (width< calc(600px /**/))')
+    expect(css).toContain('@media (width< abs(-600px))')
+    expect(css).toContain('@media (aspect-ratio< 16/9)')
+    expect(css).toContain('@media (aspect-ratio< 16/+9)')
     expect(css).toContain('@container (300px< width< 900px)')
     expect(css).not.toMatch(/<[/\w!]/)
     expect(parsed.querySelector('script')).toBeNull()
     expect(parsed.querySelector('a')?.getAttribute('href')).toBeNull()
+  })
+
+  it('preserves unrelated local rules alongside minified @media and @import range queries without loosening CSP', () => {
+    const html = [
+      '<!doctype html>',
+      '<html><head><style>',
+      '@import "theme.css" (width<600px);',
+      '@media(width<600px){.compact{display:none}}',
+      '.local{color:rgb(114, 241, 184);}',
+      '</style></head><body><p class="local">ok</p></body></html>'
+    ].join('\n')
+
+    const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(html)}`)
+    const parsed = new DOMParser().parseFromString(sanitized ?? '', 'text/html')
+    const css = parsed.querySelector('style')?.textContent ?? ''
+    const csp = parsed.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? ''
+
+    expect(css).toContain('@import "theme.css" (width< 600px);')
+    expect(css).toContain('@media(width< 600px){.compact{display:none}}')
+    expect(css).toContain('.local{color:rgb(114, 241, 184);}')
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("style-src 'unsafe-inline'")
   })
 
   it('keeps comments without tag-like sequences intact and leaves global DOMPurify hooks untouched', () => {
@@ -256,6 +296,42 @@ describe('remote HTML previews', () => {
     [
       'unterminated unquoted url() followed by raw tag on next line',
       '<!doctype html><html><head><style>a { background: url(https://example.test/a\n<img src=x onerror=alert(1)>) }</style></head><body></body></html>'
+    ],
+    [
+      'same-line whitespace inside invalid unquoted url()',
+      '<!doctype html><html><head><style>a { background: url(https://example.test/a <img src=x onerror=alert(1)>) }</style></head><body></body></html>'
+    ],
+    [
+      'same-line whitespace plus quoted tag inside invalid unquoted url()',
+      '<!doctype html><html><head><style>a { background: url(https://example.test/a "<img src=x onerror=alert(1)>") }</style></head><body></body></html>'
+    ],
+    [
+      'raw tag inside non-range CSS function',
+      '<!doctype html><html><head><style>a { width: calc(<img src=x onerror=alert(1)>); }</style></head><body></body></html>'
+    ],
+    [
+      'raw tag after operand inside non-range CSS function',
+      '<!doctype html><html><head><style>a { width: calc(10px <img src=x onerror=alert(1)>); }</style></head><body></body></html>'
+    ],
+    [
+      'raw tag inside bare media parens without range operand',
+      '<!doctype html><html><head><style>@media (<img src=x onerror=alert(1)>) { a { color: red; } }</style></head><body></body></html>'
+    ],
+    [
+      'raw tag after left operand inside media parens',
+      '<!doctype html><html><head><style>@media (10px <img src=x onerror=alert(1)>) { a { color: red; } }</style></head><body></body></html>'
+    ],
+    [
+      'void raw tag after left operand inside media parens',
+      '<!doctype html><html><head><style>@media (10px <br>) { a { color: red; } }</style></head><body></body></html>'
+    ],
+    [
+      'raw tag inside CSS math function in media range',
+      '<!doctype html><html><head><style>@media (width<abs(<img src=x onerror=alert(1)>)) { a { color: red; } }</style></head><body></body></html>'
+    ],
+    [
+      'extra whitespace after hex escape inside invalid unquoted url()',
+      '<!doctype html><html><head><style>a { background: url(data:image/svg+xml,\\3c  <img src=x onerror=alert(1)>) }</style></head><body></body></html>'
     ]
   ])('leaves %s un-neutralized so DOMPurify drops the style block', (_label, html) => {
     const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(html)}`)

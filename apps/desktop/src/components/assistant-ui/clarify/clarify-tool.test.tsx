@@ -527,11 +527,11 @@ describe('ClarifyTool keyboard navigation', () => {
   it('opens its own field in the card when Other is picked; Enter answers with the typed text, the composer untouched', async () => {
     const focusRequests = composerFocusRequests()
     const { request } = renderLiveClarify()
-    const form = document.querySelector('form') as HTMLFormElement
+    const form = window.document.querySelector('form') as HTMLFormElement
 
     fireEvent.keyDown(window, { key: 'c' })
 
-    const field = document.activeElement as HTMLTextAreaElement
+    const field = window.document.activeElement as HTMLTextAreaElement
     expect(field.tagName).toBe('TEXTAREA')
     expect(form.contains(field)).toBe(true)
     expect(field.closest('[data-clarify-other-row]')).toBeTruthy()
@@ -553,10 +553,10 @@ describe('ClarifyTool keyboard navigation', () => {
 
     fireEvent.keyDown(window, { key: '3' })
     const field = screen.getByPlaceholderText(/Other/)
-    expect(document.activeElement).toBe(field)
+    expect(window.document.activeElement).toBe(field)
 
     fireEvent.keyDown(field, { key: 'Escape' })
-    expect(document.activeElement).not.toBe(field)
+    expect(window.document.activeElement).not.toBe(field)
 
     fireEvent.keyDown(window, { key: '2' })
     fireEvent.keyDown(window, { key: 'Enter' })
@@ -1074,7 +1074,7 @@ describe('ClarifyTool batch card', () => {
 
     // Color is still open: Enter moves there instead of sending the set half answered.
     expect(request).not.toHaveBeenCalled()
-    expect(document.activeElement).not.toBe(petOther)
+    expect(window.document.activeElement).not.toBe(petOther)
     expect(screen.getByRole('button', { name: /red/ }).getAttribute('data-highlighted')).toBe('true')
 
     fireEvent.keyDown(window, { key: '2' })

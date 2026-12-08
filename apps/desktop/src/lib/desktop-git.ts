@@ -76,7 +76,9 @@ function expandRemoteScanPath(raw: string, home: string): string {
 }
 
 function repoLabelFromRoot(root: string): string {
-  const segments = cleanPath(root).split(/[/\\]+/).filter(Boolean)
+  const segments = cleanPath(root)
+    .split(/[/\\]+/)
+    .filter(Boolean)
 
   return segments.at(-1) || root
 }
@@ -245,7 +247,7 @@ function remoteGitVia(api: GitApi): GitBridge {
       } catch {
         return []
       }
-    },
+    }
   }
 }
 

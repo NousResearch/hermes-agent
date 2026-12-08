@@ -865,12 +865,16 @@ describe('useSessionTileDelegate resumeTile', () => {
     const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-parked', staleBusyState]]) }
     let latestState: ClientSessionState = staleBusyState
 
-    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-159809'))
-      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+    const updateSessionState = vi.fn(
+      (runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        latestState = updater(
+          sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-159809')
+        )
+        sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
 
-      return latestState
-    })
+        return latestState
+      }
+    )
 
     vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
       messages: [
@@ -890,11 +894,14 @@ describe('useSessionTileDelegate resumeTile', () => {
       session_key: 'stored-159809'
     } as never)
 
-    renderTile(vi.fn(async () => ({}) as never), {
-      runtimeIdByStoredSessionIdRef,
-      sessionStateByRuntimeIdRef,
-      updateSessionState
-    })
+    renderTile(
+      vi.fn(async () => ({}) as never),
+      {
+        runtimeIdByStoredSessionIdRef,
+        sessionStateByRuntimeIdRef,
+        updateSessionState
+      }
+    )
 
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-159809')
 
@@ -934,15 +941,21 @@ describe('useSessionTileDelegate resumeTile', () => {
       turnStartedAt: 10_000
     }
 
-    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-barrier', staleBusyState]]) }
+    const sessionStateByRuntimeIdRef = {
+      current: new Map<string, ClientSessionState>([['rt-barrier', staleBusyState]])
+    }
     let latestState: ClientSessionState = staleBusyState
 
-    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-barrier'))
-      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+    const updateSessionState = vi.fn(
+      (runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        latestState = updater(
+          sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-barrier')
+        )
+        sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
 
-      return latestState
-    })
+        return latestState
+      }
+    )
 
     // Early read: the turn has not committed yet.
     vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
@@ -965,11 +978,14 @@ describe('useSessionTileDelegate resumeTile', () => {
       session_key: 'stored-barrier'
     } as never)
 
-    renderTile(vi.fn(async () => ({}) as never), {
-      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
-      sessionStateByRuntimeIdRef,
-      updateSessionState
-    })
+    renderTile(
+      vi.fn(async () => ({}) as never),
+      {
+        runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+        sessionStateByRuntimeIdRef,
+        updateSessionState
+      }
+    )
 
     expect(await sessionTileDelegate()!.resumeTile('stored-barrier')).toBe('rt-barrier')
     expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
@@ -1015,15 +1031,21 @@ describe('useSessionTileDelegate resumeTile', () => {
     const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-long', idleState]]) }
     let latestState: ClientSessionState = idleState
 
-    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-long'))
-      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+    const updateSessionState = vi.fn(
+      (runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        latestState = updater(
+          sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-long')
+        )
+        sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
 
-      return latestState
-    })
+        return latestState
+      }
+    )
 
     vi.mocked(getLatestSessionMessages).mockResolvedValueOnce(latestPage(0) as never)
-    vi.mocked(getOlderSessionMessages).mockImplementation(async (_id, _scope, offset) => latestPage(offset ?? 0) as never)
+    vi.mocked(getOlderSessionMessages).mockImplementation(
+      async (_id, _scope, offset) => latestPage(offset ?? 0) as never
+    )
 
     vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
       info: { running: false },
@@ -1035,11 +1057,14 @@ describe('useSessionTileDelegate resumeTile', () => {
       session_key: 'stored-long'
     } as never)
 
-    renderTile(vi.fn(async () => ({}) as never), {
-      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
-      sessionStateByRuntimeIdRef,
-      updateSessionState
-    })
+    renderTile(
+      vi.fn(async () => ({}) as never),
+      {
+        runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+        sessionStateByRuntimeIdRef,
+        updateSessionState
+      }
+    )
 
     expect(await sessionTileDelegate()!.resumeTile('stored-long')).toBe('rt-long')
     expect(latestState.messages.map(message => message.rowId)).toEqual(range(1, 320))

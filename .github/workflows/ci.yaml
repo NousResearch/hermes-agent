@@ -103,7 +103,7 @@ jobs:
       # (ls-remote of ~3,800 refs, then a repack), 1-38 s with a 9 s mean, and this job sits
       # in front of every lane. A depth-1 blobless sparse fetch of four paths gains nothing
       # from the mirror.
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
@@ -370,7 +370,7 @@ jobs:
     steps:
       # Upstream sparse checkout of the gate's scripts, for the same reason as detect's: the
       # Blacksmith checkout's post step (1-49 s, 9 s mean) ran last and held this check open.
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false

@@ -228,7 +228,7 @@ jobs:
       - name: Set up Docker Buildx
         id: buildx
         continue-on-error: true
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
         with:
           # PR builds only. Blacksmith commits a sticky disk from any job unless its branch
           # protection is on, so a trusted build must not read a cache a PR can write; the
@@ -237,7 +237,7 @@ jobs:
 
       - name: Set up Docker Buildx (retry)
         if: steps.buildx.outcome == 'failure'
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
         with:
           # PR builds only. Blacksmith commits a sticky disk from any job unless its branch
           # protection is on, so a trusted build must not read a cache a PR can write; the
@@ -414,11 +414,11 @@ jobs:
       - name: Set up Docker Buildx
         id: buildx
         continue-on-error: true
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
 
       - name: Set up Docker Buildx (retry)
         if: steps.buildx.outcome == 'failure'
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -590,11 +590,11 @@ jobs:
       - name: Set up Docker Buildx
         id: buildx
         continue-on-error: true
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
 
       - name: Set up Docker Buildx (retry)
         if: steps.buildx.outcome == 'failure'
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
 
       - name: Load tested image
         run: |

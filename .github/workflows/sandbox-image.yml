@@ -72,7 +72,7 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
 
       - name: Set up Docker Buildx
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
         with:
           # PR builds only; trusted builds keep the local fallback builder (see docker.yml build).
           cache-key: ${{ github.event_name == 'pull_request' && format('hermes-sandbox/pr-desktop-{0}', matrix.arch) || '' }}
@@ -120,7 +120,7 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
 
       - name: Set up Docker Buildx
-        uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d  # v2
+        uses: useblacksmith/setup-docker-builder@2606bafece1f8fa112287a41dd3cb66f247b649b  # v2
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

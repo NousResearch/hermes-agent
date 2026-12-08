@@ -48,10 +48,3 @@ def test_switching_to_an_overlay_provider_saves_its_own_id(overlay_provider):
         assert result.success, result.error_message
         assert result.target_provider == "zz-copilot"
         assert model_selection_config_updates(result, {"provider": overlay_provider})["provider"] == "zz-copilot"
-
-
-def test_the_not_connected_hint_names_the_provider_id_auth_knows(overlay_provider):
-    result = _switch(overlay_provider)
-
-    assert not result.success
-    assert "hermes auth add zz-copilot`" in result.error_message

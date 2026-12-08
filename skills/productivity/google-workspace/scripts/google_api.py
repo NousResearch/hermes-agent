@@ -1106,10 +1106,7 @@ def _line_index(axis: str, at: str) -> int:
     if at.isdigit() and int(at) >= 1:
         return int(at) - 1
     if axis == "COLUMNS" and at.isalpha():
-        number = 0
-        for char in at.upper():
-            number = number * 26 + ord(char) - ord("A") + 1
-        return number - 1
+        return _col_number(at) - 1
     noun = "a column letter or 1-based number" if axis == "COLUMNS" else "a 1-based row number"
     raise SystemExit(f"--at {at!r} is not {noun}")
 
@@ -1127,6 +1124,144 @@ def sheets_lines(args):
     _sheets_batch_update(args.sheet_id, [request])
     print(json.dumps({"status": "inserted" if args.op == "insert" else "deleted", "tab": tab["title"],
                       "dimension": args.axis, "at": args.at, "count": args.count}, indent=2, ensure_ascii=False))
+
+
+def _col_number(letters: str) -> int:
+    number = 0
+    for char in letters.upper():
+        number = number * 26 + ord(char) - ord("A") + 1
+    return number
+
+
+def _col_letters(index: int) -> str:
+    letters, index = "", index + 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(ord("A") + rem) + letters
+    return letters
+
+
+def _grid_range(sheet_id: int, a1: str) -> dict:
+    """GridRange for an in-tab A1 range: ``B2``, ``A1:C9``, ``C:C`` (whole column), ``3:4`` (rows)."""
+    import re
+
+    match = re.fullmatch(r"([A-Za-z]*)(\d*)(?::([A-Za-z]*)(\d*))?", a1.strip())
+    if not match or not (match[1] or match[2]):
+        raise SystemExit(f"range {a1!r} is not A1 notation inside one tab (e.g. A1:C9, C:C, 3:4)")
+    c1, r1, c2, r2 = match.groups()
+    if match[0].count(":") == 0:
+        c2, r2 = c1, r1
+    if bool(c1) != bool(c2) or bool(r1) != bool(r2) or (r1 and int(r1) < 1) or (r2 and int(r2) < 1):
+        raise SystemExit(f"range {a1!r} is not A1 notation inside one tab (e.g. A1:C9, C:C, 3:4)")
+    grid = {"sheetId": sheet_id}
+    if c1:
+        lo, hi = sorted((_col_number(c1), _col_number(c2)))
+        grid.update(startColumnIndex=lo - 1, endColumnIndex=hi)
+    if r1:
+        lo, hi = sorted((int(r1), int(r2)))
+        grid.update(startRowIndex=lo - 1, endRowIndex=hi)
+    return grid
+
+
+def _hex_color(value: str) -> dict:
+    text = value.strip().lstrip("#")
+    if len(text) != 6 or any(c not in "0123456789abcdefABCDEF" for c in text):
+        raise SystemExit(f"color {value!r} is not #RRGGBB")
+    return {"rgbColor": {k: int(text[i:i + 2], 16) / 255 for k, i in (("red", 0), ("green", 2), ("blue", 4))}}
+
+
+def _color_hex(style: dict) -> str:
+    rgb = (style or {}).get("rgbColor") or {}
+    return "#" + "".join(f"{round(rgb.get(k, 0) * 255):02X}" for k in ("red", "green", "blue"))
+
+
+def _format_request(args) -> tuple[dict, list[str]]:
+    """userEnteredFormat + the exact field mask for the options given; untouched
+    properties stay as they are (a bare ``userEnteredFormat`` mask would reset them)."""
+    fmt, fields, text = {}, [], {}
+    for flag, key in (("bold", "bold"), ("italic", "italic"), ("strikethrough", "strikethrough")):
+        if getattr(args, flag) is not None:
+            text[key] = getattr(args, flag)
+    if args.font_size:
+        text["fontSize"] = args.font_size
+    if args.color:
+        text["foregroundColorStyle"] = _hex_color(args.color)
+    if text:
+        fmt["textFormat"] = text
+        fields += [f"textFormat.{key}" for key in text]
+    if args.bg_color:
+        fmt["backgroundColorStyle"] = _hex_color(args.bg_color)
+        fields.append("backgroundColorStyle")
+    if args.number_format or args.number_type:
+        fmt["numberFormat"] = {"type": args.number_type or "NUMBER"}
+        if args.number_format:
+            fmt["numberFormat"]["pattern"] = args.number_format
+        fields.append("numberFormat")
+    for opt, key in (("align", "horizontalAlignment"), ("valign", "verticalAlignment"), ("wrap", "wrapStrategy")):
+        if getattr(args, opt):
+            fmt[key] = getattr(args, opt)
+            fields.append(key)
+    return fmt, ["userEnteredFormat." + f for f in fields]
+
+
+def sheets_format(args):
+    """Format a range in one batchUpdate: repeatCell for cell formats, updateBorders for borders."""
+    tab = _resolve_sheet_tab(_sheets_tabs(args.sheet_id), args.tab)
+    grid = _grid_range(tab["sheetId"], args.range)
+    fmt, fields = _format_request(args)
+    requests = []
+    if fields:
+        requests.append({"repeatCell": {"range": grid, "cell": {"userEnteredFormat": fmt},
+                                        "fields": ",".join(fields)}})
+    if args.borders:
+        line = {"style": "NONE"} if args.borders == "NONE" else {"style": args.borders}
+        requests.append({"updateBorders": {"range": grid, **{side: line for side in (
+            "top", "bottom", "left", "right", "innerHorizontal", "innerVertical")}}})
+    if not requests:
+        raise SystemExit("nothing to change: pass at least one formatting option (see --help)")
+    _sheets_batch_update(args.sheet_id, requests)
+    print(json.dumps({"status": "formatted", "tab": tab["title"], "range": args.range,
+                      "fields": fields + (["borders"] if args.borders else [])}, indent=2, ensure_ascii=False))
+
+
+def _format_summary(fmt: dict) -> dict:
+    text = fmt.get("textFormat", {})
+    out = {k: text[k] for k in ("bold", "italic", "strikethrough", "fontSize", "fontFamily") if k in text}
+    if text.get("foregroundColorStyle"):
+        out["color"] = _color_hex(text["foregroundColorStyle"])
+    if fmt.get("backgroundColorStyle"):
+        out["bgColor"] = _color_hex(fmt["backgroundColorStyle"])
+    if fmt.get("numberFormat"):
+        out["numberFormat"] = fmt["numberFormat"]
+    for key, name in (("horizontalAlignment", "align"), ("verticalAlignment", "valign"), ("wrapStrategy", "wrap")):
+        if key in fmt:
+            out[name] = fmt[key]
+    if fmt.get("borders"):
+        out["borders"] = {side: b.get("style") for side, b in fmt["borders"].items()}
+    return out
+
+
+def sheets_formats(args):
+    """Read each cell's user-entered format in a range (cells with neither value nor format are skipped)."""
+    tab = _resolve_sheet_tab(_sheets_tabs(args.sheet_id), args.tab)
+    _grid_range(tab["sheetId"], args.range)  # same validation as writes
+    quoted = "'" + tab["title"].replace("'", "''") + "'"
+    params = {"spreadsheetId": args.sheet_id, "ranges": [f"{quoted}!{args.range}"],
+              "fields": "sheets(data(startRow,startColumn,rowData(values(formattedValue,userEnteredFormat))))"}
+    if _gws_binary():
+        data = _run_gws(["sheets", "spreadsheets", "get"], params=params)
+    else:
+        data = build_service("sheets", "v4").spreadsheets().get(**params).execute()
+    cells = []
+    for grid in (data.get("sheets") or [{}])[0].get("data", []):
+        row0, col0 = grid.get("startRow", 0), grid.get("startColumn", 0)
+        for r, row in enumerate(grid.get("rowData", [])):
+            for c, cell in enumerate(row.get("values", [])):
+                fmt = _format_summary(cell.get("userEnteredFormat", {}))
+                if fmt or cell.get("formattedValue"):
+                    cells.append({"cell": f"{_col_letters(col0 + c)}{row0 + r + 1}",
+                                  "value": cell.get("formattedValue", ""), "format": fmt})
+    print(json.dumps({"tab": tab["title"], "range": args.range, "cells": cells}, indent=2, ensure_ascii=False))
 
 
 # =========================================================================
@@ -1452,6 +1587,31 @@ def main():
                            help="First row number, or column letter/number" + (" (inserts go before it)" if op == "insert" else ""))
             p.add_argument("--count", type=int, default=1)
             p.set_defaults(func=sheets_lines, op=op, axis=axis.upper())
+
+    for name, func, help_text in (
+        ("format", sheets_format, "Format a range: text style, colors, number format, alignment, wrap, borders"),
+        ("formats", sheets_formats, "Read each cell's format in a range"),
+    ):
+        p = sh_sub.add_parser(name, help=help_text)
+        p.add_argument("sheet_id")
+        p.add_argument("tab", help="Tab title or sheetId")
+        p.add_argument("range", help="A1 range inside the tab: B2, A1:C9, C:C, 3:4")
+        p.set_defaults(func=func)
+        if name == "formats":
+            continue
+        for flag in ("bold", "italic", "strikethrough"):
+            p.add_argument(f"--{flag}", action=argparse.BooleanOptionalAction, default=None)
+        p.add_argument("--font-size", type=int, default=0)
+        p.add_argument("--color", default="", help="Text color #RRGGBB")
+        p.add_argument("--bg-color", default="", help="Fill color #RRGGBB")
+        p.add_argument("--number-format", default="", help="Pattern, e.g. '#,##0.00', '0%%', 'yyyy-mm-dd'")
+        p.add_argument("--number-type", default="", choices=["", "TEXT", "NUMBER", "PERCENT", "CURRENCY",
+                                                             "DATE", "TIME", "DATE_TIME", "SCIENTIFIC"])
+        p.add_argument("--align", default="", choices=["", "LEFT", "CENTER", "RIGHT"])
+        p.add_argument("--valign", default="", choices=["", "TOP", "MIDDLE", "BOTTOM"])
+        p.add_argument("--wrap", default="", choices=["", "OVERFLOW_CELL", "CLIP", "WRAP"])
+        p.add_argument("--borders", default="", choices=["", "SOLID", "SOLID_MEDIUM", "SOLID_THICK", "DASHED", "DOTTED", "NONE"],
+                       help="Set every outer and inner border of the range")
 
     # --- Docs ---
     docs = sub.add_parser("docs")

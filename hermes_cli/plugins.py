@@ -112,7 +112,8 @@ _install_plugin_debug_handler()
 # The function that fires each name is listed in website/docs/developer-guide/plugins/index.md
 # ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
-    "pre_tool_call", "post_tool_call", "transform_terminal_output", "transform_tool_result",
+    # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
+    "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
     "transform_llm_output", "pre_llm_call", "post_llm_call",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
@@ -311,6 +312,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
         self._hooks: dict[str, list[Callable]] = {}
+        self._hook_owners: dict[tuple[str, int], str] = {}
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
         self._middleware: dict[str, list[Callable]] = {}

@@ -93,6 +93,23 @@ def _tool_result_observer_fields(tool_name: str, result: Any) -> tuple[str, Opti
     return "ok", None, None
 
 
+def _emit_on_tool_start_hook(
+    *, function_name: str, function_args: dict[str, Any], ids: CallIds,
+    middleware_trace: Optional[list[dict[str, Any]]] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook right after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook  # health: allow PLC0415 -- keep hermes_cli.lifecycle lazy, matching _emit_post_tool_call_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start", tool_name=function_name, args=function_args,
+            **ids.hook_kwargs(), middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as _hook_err:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", _hook_err)
+
+
 def _emit_post_tool_call_hook(
     *, function_name: str, function_args: dict[str, Any], result: Any,
     task_id: Optional[str] = None, session_id: Optional[str] = None, tool_call_id: Optional[str] = None,
@@ -453,6 +470,9 @@ def handle_function_call(
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        if not skip_pre_tool_call_hook:
+            _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                     middleware_trace=trace)
 
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:

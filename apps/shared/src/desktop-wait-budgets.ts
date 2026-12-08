@@ -20,3 +20,10 @@ export const BACKEND_BOOT_WAIT_TIMEOUT_MS = 180_000
  * (SSH_GATEWAY_CONNECT_DEADLINE_MS in electron/ssh-gateway-attach.ts).
  */
 export const SOURCE_SWITCH_DIAL_TIMEOUT_MS = 135_000
+
+/**
+ * The longest a user's own open of a scale-to-zero Hermes Cloud machine waits for its cold start, on
+ * both shells: the Webapp relay's wake read (src/lib/browser-cloud-open.ts) and Desktop's dial and
+ * ticket mint (src/store/gateway.ts, electron/oauth-rest-request.ts). A background read never waits.
+ */
+export const CLOUD_WAKE_TIMEOUT_MS = 120_000

@@ -33,6 +33,14 @@
   padding-bottom: var(--portal-composer-dock-floor);
 }
 
+/* The simplified composer (HADESK-378) sits closer to the floor: its 54px card
+   is the dock's only content, so a compact 12px floor anchors it near the window
+   bottom without leaving the old 30px of dead space under it. */
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has([data-portal-composer]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
   content: '';
   position: absolute;
@@ -121,7 +129,7 @@
   padding: 0.1875rem 0.4375rem;
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);

@@ -1,24 +1,28 @@
 ---
 sidebar_position: 15
 title: "Hermes Web Dashboard"
-description: "Browser-based administration panel for managing configuration, API keys, MCP servers, messaging pairing, webhooks, the gateway, memory, credentials, sessions, logs, analytics, cron jobs, and skills"
+sidebar_label: "Web Dashboard (Deprecated)"
+description: "Deprecated browser-based administration panel — replaced by the gateway Webapp (hermes webapp) and Hermes Desktop"
 ---
 
 # Hermes Web Dashboard
 
-The web dashboard is a browser-based UI for managing your Hermes Agent installation. Instead of editing YAML files or running CLI commands, you can configure settings, manage API keys, and monitor sessions from a clean web interface.
+:::warning Deprecated — slated for removal
+The standalone web dashboard (`hermes dashboard`) is **deprecated and being removed**. Use the gateway's
+[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) (`hermes webapp`) or [Hermes Desktop](../desktop.md)
+instead, and configure remote sign-in with [Webapp Authentication](./webapp-auth.md) (`hermes webapp register` /
+`hermes webapp password`).
 
-:::warning Deprecated
-`hermes dashboard` is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a
-move would do with `hermes gateway migrate --backends --apply --dry-run` (see
-[Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)). `hermes serve` is
-deprecated as a way to host chats: the gateway is the supported backend for Hermes Desktop, the Webapp and the
-mobile apps. Both commands say so once, after their ready line, when started in a terminal, and in `--help`, and the
-dashboard shows a banner; nothing else about them changes.
+To migrate an existing dashboard backend to the gateway, preview the move with
+`hermes gateway migrate --backends --apply --dry-run` (see
+[Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway)). `hermes serve` is also
+deprecated for hosting chats: the gateway is the supported backend for Hermes Desktop, the Webapp, and the mobile apps.
 :::
 
+The web dashboard is a legacy browser-based UI for managing your Hermes Agent installation.
+
 :::tip
-Hosted-mode auth uses Nous Portal OAuth; if you also want the dashboard to talk to a real backend, `hermes setup --portal` wires up the model and tool gateway too. See [Nous Portal](../../integrations/nous-portal.md).
+For remote sign-in on new setups, use [Webapp Authentication](./webapp-auth.md) (`hermes webapp register`). If you also want Nous Portal to wire up the model and tool gateway, see [Nous Portal](../../integrations/nous-portal.md).
 :::
 
 ## Quick Start
@@ -37,34 +41,33 @@ This starts a local web server and opens `http://127.0.0.1:9119` in your browser
 | `--host` | `127.0.0.1` | Bind address |
 | `--no-open` | — | Don't auto-open the browser |
 | `--insecure` | off | **Deprecated / no-op.** Formerly bypassed auth on a non-loopback bind; it no longer disables authentication — a public bind always requires an auth provider (password or OAuth) |
-| `--isolated` | off | When launched from a named profile (`worker dashboard`), run a dedicated per-profile server instead of routing to the machine dashboard. It lists only that profile; this is not a security boundary (see [Managing multiple profiles](#managing-multiple-profiles)) |
+| `--isolated` | off | When launched from a named agent (`worker dashboard`), run a dedicated per-agent server instead of routing to the machine dashboard. It lists only that agent; this is not a security boundary (see [Managing multiple agents](#managing-multiple-profiles)) |
 
 ```bash
 # Custom port
 hermes dashboard --port 8080
 
-# Bind to all interfaces (use with caution on shared networks)
-hermes dashboard --host 0.0.0.0
-
 # Start without opening browser
 hermes dashboard --no-open
 ```
 
-## Managing multiple profiles
+For remote/non-loopback browser access, use the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md).
+
+## Managing multiple agents {#managing-multiple-profiles}
 
 The dashboard is a **machine-level** management surface: one server manages
-every [profile](../profiles.md) on the machine. A profile switcher in the
-sidebar (visible whenever more than one profile exists) decides which
-profile the management pages read and write — Config, API Keys, Skills,
-MCP, Models, and the Chat tab all follow it. While a profile other than
-the dashboard's own is selected, an amber banner names the managed profile
+every [agent](../profiles.md) on the machine. An agent switcher in the
+sidebar (visible whenever more than one agent exists) decides which
+agent the management pages read and write — Config, API Keys, Skills,
+MCP, Models, and the Chat tab all follow it. While an agent other than
+the dashboard's own is selected, an amber banner names the managed agent
 so the write target is never ambiguous.
 
 The selection lives in the URL (`?profile=<name>`), so deep links like
 `http://127.0.0.1:9119/skills?profile=worker` land with the switcher
 preselected and survive refresh.
 
-Launching the dashboard from a profile alias routes to the machine
+Launching the dashboard from an agent alias routes to the machine
 dashboard instead of starting a second server:
 
 ```bash
@@ -76,39 +79,39 @@ worker dashboard
 A dashboard started this way keeps `worker` as its fallback scope for the
 whole server lifetime: a deep link that omits `?profile=` (for example a
 `/chat?resume=<id>` link) still opens under `worker`, so the embedded chat
-sees that profile's MCP servers, model and skills. An explicit `?profile=`
+sees that agent's MCP servers, model and skills. An explicit `?profile=`
 in the URL always wins.
 
-Pass `--isolated` to opt out and run a dedicated server for that profile
-(the pre-unification behavior). Its profile list, `/api/status` profile
-names, unified session sidebar and the Desktop profile rail (and so its
-SOUL editor) show only the launch profile.
+Pass `--isolated` to opt out and run a dedicated server for that agent
+(the pre-unification behavior). Its agent list, `/api/status` agent
+names, unified session sidebar and the Desktop agent rail (and so its
+SOUL editor) show only the launch agent.
 
 :::warning `--isolated` is not a security boundary
 `--isolated` is a routing and operations convenience, not tenant isolation.
-Every profile under one OS user can read every other profile's files: on
-the dedicated server, routes that take a profile selector, `/api/fs/*` and
-the agent's own terminal and file tools can still reach sibling profiles
-(`~/.hermes/profiles/*`). Different auth per profile's server
+Every agent under one OS user can read every other agent's files: on
+the dedicated server, routes that take an agent selector, `/api/fs/*` and
+the agent's own terminal and file tools can still reach sibling agents
+(`~/.hermes/profiles/*`). Different auth per agent's server
 does not change that. To keep people's data apart (family members,
 customers, teams), run each tenant's Hermes as a **separate OS user** or in
 a **separate container**. See [SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.2.
 :::
 
 The **Chat** tab follows the switcher too: a scoped chat spawns its PTY
-child with the selected profile's `HERMES_HOME`, so the conversation runs
-with that profile's model, skills, memory, and session history. Switching
-profiles starts a fresh terminal session.
+child with the selected agent's `HERMES_HOME`, so the conversation runs
+with that agent's model, skills, memory, and session history. Switching
+agents starts a fresh terminal session.
 
 Hub actions (skill install/update/uninstall, MCP add, toolset setup)
-run with the target profile's own secret scope — its `.env` and configured
+run with the target agent's own secret scope — its `.env` and configured
 secret sources — not the dashboard process's environment; this includes
-actions targeting the `default` profile from the machine dashboard.
+actions targeting the `default` agent from the machine dashboard.
 
-What stays per-profile and is *not* absorbed by the switcher: gateway
-processes (manage them via `hermes -p <name> gateway …`), each profile's
+What stays per-agent and is *not* absorbed by the switcher: gateway
+processes (manage them via `hermes -p <name> gateway …`), each agent's
 session database, and cron schedulers (the Cron page already aggregates
-across profiles with its own filter).
+across agents with its own filter).
 
 ## Prerequisites
 
@@ -173,9 +176,9 @@ The **Chat** tab embeds the full Hermes TUI (the same interface you get from `he
 
 **Resume an existing session:** from the **Sessions** tab, click the play icon (▶) next to any session. That jumps to `/chat?resume=<id>` and launches the TUI with `--resume`, loading the full history.
 
-**Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active profile — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
+**Session switcher (right rail):** the Chat tab carries its own ChatGPT-style conversation list in a thin right rail beside the terminal, so you can swap conversations without leaving the page. The rail stacks the model picker on top and the session list directly below it; the terminal takes up most of the screen. The list shows your most recent sessions for the active agent — title (falling back to a message preview), relative last-active time, message count, and the source channel for non-CLI sessions. Click any row to resume it in place (the terminal respawns with that conversation's history); the active session is highlighted. **New chat** starts a fresh session, and a refresh control re-pulls the list. The rail is read-only for switching — delete, rename, export, and bulk cleanup still live on the **Sessions** tab. On narrow screens it folds into a slide-over panel.
 
-**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per profile and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
+**Workspace picker:** a fresh chat starts wherever the dashboard process was launched — useless when you are driving Hermes from a phone and want it in `~/code/foo`. The rail's **workspace** selector lists the same directories the Desktop sidebar knows: your explicit projects (`hermes projects`) and every discovered git repository (session-derived plus the `desktop.repo_scan_roots` scan), most recently active first, with an **Other path…** entry for anything else. The choice is remembered per agent and applies to the next **New chat** (a resumed session keeps its own working directory); the rescan button re-walks the discovery roots on the host, so a repo you just cloned over SSH shows up without a restart. A path that no longer exists is refused with an error instead of silently starting in the launch directory. Backed by `GET /api/chat/workspaces` and the `cwd` parameter of the `/api/pty` WebSocket.
 
 **Prerequisites:**
 
@@ -189,7 +192,7 @@ To point [Hermes Desktop](#connecting-hermes-desktop-to-a-remote-backend) at a d
 
 ### Connecting Hermes Desktop to a remote backend
 
-Hermes Desktop normally launches its own local backend, but it can also attach to a dashboard running on a remote machine (a VM, a homelab box, etc.) via **Settings → Gateways → Remote gateway**. This is the most common source of "Desktop says the backend is ready but chat never works" reports, because Desktop's readiness check verifies less than the live chat connection actually needs.
+Hermes Desktop normally launches its own local backend, but it can also attach to a dashboard running on a remote machine (a VM, a homelab box, etc.) via **Settings → Machines → Remote machine**. This is the most common source of "Desktop says the backend is ready but chat never works" reports, because Desktop's readiness check verifies less than the live chat connection actually needs.
 
 :::info Prerequisite: a `hermes dashboard` must be running on the remote host
 The "remote backend" Desktop connects to **is** a `hermes dashboard` process running on the remote machine — the same server this page documents. It has to be up and reachable before any of the steps below matter; Desktop attaches to it, it doesn't start it for you. Keep it running under `systemd`/`tmux`/etc. so it survives logout and reboots. The **gateway** (Telegram/Discord/Slack/etc.) is a *separate* long-running process — start it independently if you rely on messaging channels; it is not the thing the desktop app connects to.
@@ -197,12 +200,14 @@ The "remote backend" Desktop connects to **is** a `hermes dashboard` process run
 
 Desktop's "remote backend is ready" probe only hits `GET /api/status`, which is a public endpoint — it answers as soon as *any* dashboard is running on the host. The live chat connection is a **separate** WebSocket to `/api/ws` (and `/api/pty`), and that socket is gated by two more checks the status probe never touches:
 
-1. **You must be authenticated.** When the dashboard is bound to a non-loopback address it engages its auth gate. Protect it with a username and password (the bundled [username/password provider](#usernamepassword-provider-no-oauth-idp)); Desktop signs in once and reuses the resulting session for the WebSocket via a single-use ticket. Without a configured provider, a non-loopback dashboard **fails closed at startup**.
-2. **The bind host must allow the client and match the Host header.** A loopback bind (`127.0.0.1`) only accepts loopback clients, so a remote machine is rejected at the socket layer regardless of credentials. Bind to a non-loopback address (`--host 0.0.0.0`) so the peer-IP guard lets the remote client through. The remote URL you enter in Desktop must reach the dashboard by the same host it bound to — the DNS-rebinding guard requires the Host header to match.
+1. **You must be authenticated.** When bound to a non-loopback address it engages the sign-in gate (see [Webapp Authentication](./webapp-auth.md)). Desktop signs in once and reuses the resulting session for the WebSocket via a single-use ticket. Without a configured provider, a non-loopback listener **fails closed at startup**.
+2. **The bind host must allow the client and match the Host header.** A loopback bind (`127.0.0.1`) only accepts loopback clients, so a remote machine is rejected at the socket layer regardless of credentials. Bind to a non-loopback address (`--host 0.0.0.0`) so the peer-IP guard lets the remote client through. The remote URL you enter in Desktop must reach the server by the same host it bound to — the DNS-rebinding guard requires the Host header to match.
 
 #### Remote dashboard setup
 
-Set a username and password, then run the dashboard bound to a reachable address. For a `systemd` service:
+For new remote setups, prefer the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md) and [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend).
+
+If you still run a legacy `hermes dashboard` under `systemd`:
 
 ```ini
 [Service]
@@ -221,15 +226,7 @@ serve your typed `--host`/`--port` with, it refuses with exit 78 and names the o
 backend, or give the service its own dedicated server with `--isolated`. The Desktop app's own
 loopback backends never claim host ownership, so the two can coexist without either flag.
 
-with `~/.hermes/.env` containing:
-
-```bash
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=choose-a-strong-password
-HERMES_DASHBOARD_BASIC_AUTH_SECRET=<32+ random bytes; openssl rand -base64 32>
-```
-
-Then in Desktop enter the **Remote URL** (e.g. `http://VM_IP:9119`) and **Sign in** with that username and password. See the [username/password provider](#usernamepassword-provider-no-oauth-idp) section for the full configuration surface.
+Configure a sign-in provider (`hermes webapp password` or `HERMES_DASHBOARD_BASIC_AUTH_*` in `~/.hermes/.env`), then in Desktop enter the **Remote URL** (e.g. `http://VM_IP:9119`) and **Sign in**. See [Webapp Authentication → Username and password](./webapp-auth.md#username-password) for the full configuration surface.
 
 :::tip Verify the gate is on before retrying Desktop
 From any machine, check that the dashboard advertises the username/password provider:
@@ -245,22 +242,28 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 - `auth_required: true` but no `"basic"` provider → the username/password env vars aren't loaded. Fix those first.
 :::
 
-If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateways → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
+If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Machines → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
-#### Letting the gateway run dashboard chats (`dashboard.sessions`)
+#### Dashboard chats run in the gateway (`dashboard.sessions`)
 
-By default (`dashboard.sessions: legacy`, or unset) a standalone `hermes serve` / `hermes dashboard` runs each `/api/ws` chat turn in its own process, beside the gateway that owns the same profile. Set it in `config.yaml` to hand those turns to the gateway instead:
+By default (`dashboard.sessions: gateway`, or unset) a standalone `hermes serve` / `hermes dashboard` hands each `/api/ws` chat to the gateway that owns the same agent instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
 
 ```yaml
 dashboard:
-  sessions: gateway   # legacy (default) | gateway; read once when serve starts
+  sessions: legacy   # gateway (default) | legacy (false/off/no also mean legacy); read once when serve starts
 ```
 
-With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops. Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
+On an agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) the default is `legacy`: the dashboard keeps running its own chats, as before, unless that agent's config sets `dashboard.sessions: gateway`.
+
+**Starting the dashboard starts a sessions-only gateway.** With the default, starting `hermes dashboard` or `hermes serve` starts this agent's gateway if none is running. A gateway the dashboard starts this way serves chats only: it does not connect the messaging platforms configured for the agent (Telegram, Discord, Slack and the rest) and does not run scheduled (cron) jobs on their schedule. **Run now** on the Cron page still works through it. It exits on its own once idle after the dashboard stops. If a gateway is already running (an installed gateway service, `hermes gateway run`, or the one Hermes Desktop starts), the dashboard uses it as it is, and if a gateway service is installed but stopped, the dashboard starts that service, which is the full gateway. Starting the full gateway later (an installed gateway service, `hermes gateway run`, Hermes Desktop, or `hermes webapp`) replaces the sessions-only one, so your bots and scheduled jobs come up. Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
+
+With `gateway`, each `/api/ws` socket is piped to that agent's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops (except with `local_runtime.enabled` when serve started the managed local model server, which stops with serve). Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
 
 - **Cron Run now:** the dashboard's Run now is handed to the gateway too, which runs the job with its live messaging connections. When no gateway answers, it returns `503` naming the relay's reason (the one `session_relay` shows on `GET /api/status`) and runs nothing.
-- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that profile. With `legacy` the in-process path ignores it and they land in serve's own profile, so a client that already sends it will see its new chats move once you switch.
+- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that agent. With `legacy` the in-process path ignores it and they land in serve's own agent.
 - **Unreachable gateway:** the socket closes with code `4513` and a named reason, also shown as `session_relay` on `GET /api/status`. `4514` means the gateway's socket ended without a close frame.
+- **Session maintenance:** while a gateway owns the agent, the Sessions page's bulk delete, **Delete empty** and prune are carried out by that gateway; serve never writes the session store beside it. A backup import still needs the gateway stopped.
+- **Not relayed:** the terminal socket (`/api/console`) still runs in serve's own process.
 - **Hosts where serve may not start a gateway** (an elevated Windows service session, a NixOS / Home Manager install whose gateway is its own unit): while no gateway runs, chats stay in serve's process as with `legacy`, and `session_relay.state` reads `local`.
 - **Older clients:** the old request shapes (a prompt with no submission id, `session.activate`, lazy resumes, old `session.create` options) are rewritten for the gateway, and approval and clarify prompts reach a client that sent one of those old shapes as the request cards it expects. A Desktop app older than v0.23.0 that only watches a session someone else started may not see those prompts; update it.
 - The local backend an older Desktop shell starts for itself always keeps the in-process path.
@@ -361,14 +364,14 @@ Create and manage scheduled cron jobs that run agent prompts on a recurring sche
 
 ### Profiles
 
-Create and manage [profiles](../profiles.md) — isolated Hermes instances with their own config, skills, and sessions.
+Create and manage [agents](../profiles.md) — isolated Hermes instances with their own config, skills, and sessions.
 
 - **Profile cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
 - **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Profile Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
-- **Manage skills & tools** — jumps to the Skills page scoped to that profile (sets the sidebar profile switcher)
-- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the profile switcher's job
-- **Edit model / description / SOUL** — inline editors writing into that profile
-- **Rename / Delete** — named profiles only
+- **Manage skills & tools** — jumps to the Skills page scoped to that agent (sets the sidebar agent switcher)
+- **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the agent switcher's job
+- **Edit model / description / SOUL** — inline editors writing into that agent
+- **Rename / Delete** — named agents only
 
 ### Skills
 
@@ -448,7 +451,7 @@ A consolidated administration panel for installation-wide operations:
 - **Operations** — run `doctor`, a security audit, create a backup, restore from a backup archive, update skills, show the system-prompt size breakdown, generate a support dump, or migrate config for retired settings. Each spawns a background action whose live log streams into the page.
 - **Checkpoints** — see the `/rollback` shadow store size and prune it
 - **Shell hooks** — list configured hooks with their consent + executable status, **create** a hook (event, command, matcher, timeout, with an opt-in consent grant), and remove one. Hooks run arbitrary commands, so the create form carries a security warning and the hook only fires after consent is granted.
-- **Move to a single Hermes** — shown only when an older Hermes server (`hermes dashboard` or `hermes serve`) still serves the selected profile's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
+- **Move to a single Hermes** — shown only when an older Hermes server (`hermes dashboard` or `hermes serve`) still serves the selected agent's home, or when the last move needs reporting. See [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway).
 
 ![System admin page — host stats and Nous Portal status](/img/dashboard/admin-system-top.png)
 
@@ -461,7 +464,7 @@ Creating a shell hook (note the consent checkbox and the run-arbitrary-commands 
 ![New shell hook modal](/img/dashboard/admin-hook-create.png)
 
 :::warning Security
-The web dashboard reads and writes your `.env` file, which contains API keys and secrets. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [auth gate](#authentication-gated-mode): the server refuses to start until an auth provider (username/password or OAuth) is configured.
+The web dashboard reads and writes your `.env` file, which contains API keys and secrets. It binds to `127.0.0.1` by default — only accessible from your local machine, with no login required. Binding to any non-loopback address (including `0.0.0.0`) engages the [sign-in gate](./webapp-auth.md): the server refuses to start until an auth provider (Nous Portal OAuth, username/password, or OIDC) is configured.
 :::
 
 ## Reporting dashboard background services
@@ -537,15 +540,15 @@ gateway would refuse, a public URL it would refuse, or the Webapp already enable
 6 this kind of backend cannot be migrated automatically (Nix, s6 or another container, a systemd
 system unit, Windows, or a host where the gateway cannot be a service). Exit 6 prints the steps to do
 it by hand, one per line, each `hermes` command naming this home (`hermes -p PROFILE ...`; for the default
-home `hermes -p default ...`, so a profile chosen with `hermes profile use` does not redirect it; under a
+home `hermes -p default ...`, so an agent chosen with `hermes profile use` does not redirect it; under a
 Hermes root other than the standard one they also set it, e.g. `HERMES_HOME=/srv/team-hermes hermes -p work ...`, or
 `$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...` in PowerShell). They stop the old backend first, then install, start or restart the gateway by the line `hermes
 gateway status` prints (the steps quote it), and end with `hermes webapp --status`. A gateway that has just
 started takes a few seconds to serve the address; until then that prints "The gateway is not running", so
 wait a few seconds and run it again. A by-hand move passes the same checks as an automatic one: an address the gateway
 would refuse, a Webapp already enabled elsewhere, or a `webapp:` block the gateway would still refuse
-after the move blocks it (exit 3) with no steps printed. A named profile whose gateway is another home's (the live host gateway serves it) is not
-planned: the dry run names that gateway and stops. When it cannot tell which gateway serves the profile
+after the move blocks it (exit 3) with no steps printed. A named agent whose gateway is another home's (the live host gateway serves it) is not
+planned: the dry run names that gateway and stops. When it cannot tell which gateway serves the agent
 (no service of its own and no running gateway serving it), it blocks and asks you to identify it. For a system unit only one line, `sudo
 systemctl disable --now UNIT`, needs root, and the next one shows the unit is no longer active. For Nix
 and containers the steps say what to change in the Nix configuration or the container definition
@@ -596,6 +599,8 @@ How you get in afterwards depends on the address (details in
 
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
 The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
+
+An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
 
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
@@ -691,13 +696,18 @@ backend:
   itself: `HOME`, `PATH`, `HERMES_HOME`, ...), and a private copy of its unit file is kept in
   `backend_migration/`. Bot tokens and pairings live in the home, so no messaging platform signs in again. A
   rollback or `--restore` removes the drop-in and puts the unit back, enabled and running as it was.
-- **A gateway of this home running outside its service** (one a dashboard chat window started, which ends
-  itself when idle, or one started by hand) is stopped right after the old backend, and the gateway service
-  takes over its chats and bots. Like a running turn, this needs consent: without `--force-interrupt` it
-  blocks (exit 3), and one that starts after the check holds the old backend's stop (exit 4, nothing stopped).
+- **A gateway of this home running outside its service** is stopped right after the old backend, and the
+  gateway service takes over its chats and bots. One that was started to end itself when idle (the gateway a
+  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
+  cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
+  interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
+  running, one whose activity cannot be read, and one started by hand need consent like a running turn:
+  without `--force-interrupt` it blocks (exit 3), and one that starts, or work that starts on an idle one,
+  after the check holds the old backend's stop (exit 4, nothing stopped). Work that starts while the old
+  backend is being stopped keeps its gateway: the move is rolled back.
 
 The dashboard's **Move** button is not held by what consent clears (running turns, unreadable turn
-activity, a gateway outside its service): its confirmation lists what is stopped, and confirming sends the
+activity, a gateway outside its service that is not idle): its confirmation lists what is stopped, and confirming sends the
 move with `--force-interrupt`. Every other blocker still holds the button.
 
 Options: `--address HOST:PORT` (pick one backend when several serve this home), `--keep-webapp-address`
@@ -715,7 +725,7 @@ only, such as Windows or a system unit, `--apply --detach` starts nothing and pr
 with JSON `"plan_changed": true`, unless the backend found now is the one whose `expect_token` the
 `--dry-run --json` plan printed; a unit restarting keeps its token, a hand-started process replaced on the
 same port does not), `--json`. Commands the engine prints
-name this profile (`hermes -p NAME ...`). `--status --json`
+name this agent (`hermes -p NAME ...`). `--status --json`
 includes `manual_steps` when a rollback was incomplete. Only one run (apply, restore, or the rollback of an
 interrupted run) can change a home at a time: a second one started meanwhile exits 3 with "already
 running" and changes nothing (the dashboard's buttons answer 409); `--status` and `--dry-run` never wait for it.
@@ -730,11 +740,11 @@ the entry aside before `hermes gateway install`; they run as typed in PowerShell
 browser signs in once more afterwards.
 
 The dashboard's **System** page offers the same move as a **Move to a single Hermes** card. The card
-appears only when an older server serves the home of the profile the dashboard manages, or when the
+appears only when an older server serves the home of the agent the dashboard manages, or when the
 last run needs reporting (rolled back, failed or still running); otherwise the page looks as before. It
 says what was found and what the move changes, shows the blockers in plain words, and asks for a
 confirmation before it starts `hermes -p PROFILE gateway migrate --backends --apply --yes --detach` for
-that profile. The move is bound to the backend and address you confirmed: if the server now finds a
+that agent. The move is bound to the backend and address you confirmed: if the server now finds a
 different one, nothing starts, and the card shows what it found and asks you to confirm again. **Move
 anyway** appears only when the sole blockers are running replies, which the move then interrupts. While
 the move runs, the card follows `--status` across the switch. When the dashboard that served the page
@@ -748,14 +758,14 @@ not report in time), the card says the outcome is not known and gives the
 `hermes -p PROFILE gateway migrate --backends --status` command. It reports that the move did not start
 only when the run recorded why. After a finished move it gives the `--restore` command for undoing it,
 and for a run whose process died part-way it gives the same command as the way back. Every command the
-card shows names the profile. The card asks the server for the plan once per page load. The server
+card shows names the agent. The card asks the server for the plan once per page load. The server
 answers repeated loads for five minutes from one scan of this machine's processes and units, and
 starting a move or an undo always scans again.
 
 The card uses four routes, which other clients (Hermes Desktop's Web Access banner) use too:
 `GET /api/gateway/migrate/backends/plan`, `POST .../apply`, `POST .../restore` and `GET .../status`.
-Each takes `?profile=NAME` and acts on that profile's home, or on the server's own home without it. A
-profile this server does not have gets a 404 with `"error": "unknown_profile"` and never falls back to
+Each takes `?profile=NAME` and acts on that agent's home, or on the server's own home without it. A
+agent this server does not have gets a 404 with `"error": "unknown_profile"` and never falls back to
 another home. They need the same sign-in as the dashboard's other routes, and `apply` and `restore`
 count as writes. `apply` and `restore` answer 200 when the background run confirmed it holds the home's
 run lock, and 202 with `"confirmed": false` when nothing confirmed it either way. A run already going or
@@ -763,7 +773,7 @@ unfinished, a home already migrated, and a run that could not be started outside
 (`not_started`) get a 409, and so does an `apply` whose `expect` (the plan's opaque `expect_token`) no longer
 matches the server's fresh plan (`plan_changed`, with that plan); the background run gets the same token
 as `--expect` and checks it again before it changes anything. A `running` status also says whether the run's process is still
-`alive`. Commands in the answers name the profile, spelled as the CLI prints them (a profile outside
+`alive`. Commands in the answers name the agent, spelled as the CLI prints them (an agent outside
 the standard root keeps its `HERMES_HOME=…` pin; plan and status carry the status and restore commands
 as `commands`), and no answer carries a URL's user name or password.
 
@@ -772,7 +782,7 @@ Where the command exits 6, the move is done by hand: [Docker and Compose](../doc
 [Windows](../windows-native.md#moving-a-dashboard-backend-to-the-gateway). There `--apply --detach` starts nothing
 either: it prints the same steps and exits 6. When the command exits 3 instead, something blocks the move and it
 prints no steps: fix what it names and run it again. After an update, `hermes update` names an old backend that
-still serves this profile and points at the dry run; it changes nothing itself. A backend still running a Hermes
+still serves this agent and points at the dry run; it changes nothing itself. A backend still running a Hermes
 older than v2026.7.30 has no `/api/health`, so the dry run stops and says to restart that backend with the updated
 hermes first, then run the dry run again.
 
@@ -810,17 +820,17 @@ This re-reads `~/.hermes/.env` into the running process's environment. Useful wh
 
 The web dashboard exposes a REST API that the frontend consumes. You can also call these endpoints directly for automation:
 
-:::tip Profile-scoped endpoints
+:::tip Agent-scoped endpoints
 The management endpoint families — `/api/config`, `/api/env`, `/api/skills`,
 `/api/tools/toolsets`, `/api/mcp`,
 `/api/model/{info,options,auxiliary,set,recommended-default}`,
 `/api/cron/{delivery-targets,blueprints}`, `/api/audio/voice-config`,
 `/api/ops/debug-share`, `/api/learning/{graph,node}`, and `/api/dashboard/plugins/hub` —
 accept an optional `?profile=<name>` query parameter (or `"profile"` in the
-JSON body for writes) that scopes the read/write to that profile's
-`HERMES_HOME`. Omitted = the dashboard's own profile. Unknown profile names
+JSON body for writes) that scopes the read/write to that agent's
+`HERMES_HOME`. Omitted = the dashboard's own agent. Unknown agent names
 return `404`. The `/api/pty` WebSocket accepts the same parameter to spawn
-a chat under the selected profile.
+a chat under the selected agent.
 :::
 
 ### GET /api/status
@@ -863,7 +873,7 @@ are coarse (whole MB, whole-percent) since `/api/status` is public.
 
 ### GET /api/chat/workspaces
 
-Directories a fresh Chat-tab session may start in: the profile's projects (with folders) and discovered git repositories (`root`, `label`, `sessions`, `last_active`), plus `default_cwd` (where a chat lands when nothing is picked) and `home`. `?scan=1` rescans `desktop.repo_scan_roots` on the host first. Pair with `/api/pty?cwd=<path>`, which fails closed on a missing directory.
+Directories a fresh Chat-tab session may start in: the agent's projects (with folders) and discovered git repositories (`root`, `label`, `sessions`, `last_active`), plus `default_cwd` (where a chat lands when nothing is picked) and `home`. `?scan=1` rescans `desktop.repo_scan_roots` on the host first. Pair with `/api/pty?cwd=<path>`, which fails closed on a missing directory.
 
 ### GET /api/sessions
 
@@ -883,7 +893,7 @@ Returns a schema describing every config field — type, description, category, 
 
 ### PUT /api/config
 
-Saves a new configuration. Body: `{"config": {...}}`.
+Saves a new configuration. Body: `{"config": {...}}`. The body is deep-merged over the saved file, so a key it leaves out is kept; to remove one, add `"unset"` with its key path, e.g. `{"config": {}, "unset": [["personalities", "poet"]]}`. Only one entry of `personalities` or `agent.personalities` can be unset; any other path refuses the whole request (422). Unset paths are removed before the merge, so unsetting an entry and sending it in `config` replaces it. A key path segment matches a YAML key by its text (`"42"` matches an unquoted `42:`). `GET /api/status` lists those blocks as `config_unset` (empty on a package-managed install); a backend without that field cannot remove keys. On a package-managed install (NixOS) every save is refused with 409, as Hermes does not write that `config.yaml`.
 
 ### GET /api/env
 
@@ -909,16 +919,22 @@ Returns a bounded page of message history, including tool calls and timestamps. 
 
 Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets.
 
+### GET /api/profiles/sessions
+
+The paged session list across agents (or one, with `profile=<name>`), with the same `limit`, `offset`, `archived`, `order`, `min_messages` and source filters as `/api/sessions`. Four filters narrow the rows on the server, so a client pages the matches instead of reading every page: `search` (case-insensitive text in the title, the first-message preview or the id), `active_before` (epoch seconds: rows last active before it), `max_messages` and `exclude_pinned` (drops a row whose delete would remove any pinned session: its own, an earlier or sibling segment of the conversation, or a delegate child). While one is set, `total` counts the matches, and the answer echoes the applied `search` back as `search`.
+
 ### DELETE /api/sessions/\{session_id\}
 
 Deletes a session and its message history. The request must carry the mutation identity
 the client read from `GET /api/sessions/{id}/mutation-snapshot` (`request_id`,
 `expected_revision`, and `expected_generation`); a partial identity is answered `409
 mutation_identity_required`, and a request with none of it (Desktop 0.22.2 and older) `409
-client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the profile's gateway, so a
+client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the agent's gateway, so a
 session with a running or queued turn is refused with `409 session_busy` and one whose
 last turn was lost across a gateway restart with `409 unknown_execution` — nothing is
-removed in either case. Deleting a session that has executed turns leaves small
+removed in either case. With `keep_pinned=true` (Desktop's History clean-up sends it) the delete
+is also refused with `409 session_pinned` when any session it would remove is pinned, checked in
+the delete's own transaction. Deleting a session that has executed turns leaves small
 terminal-receipt tombstones in the `state_meta` table (admission and worker identities
 with the user text and history stripped); they let an exact retry of the same delete —
 or of an API run that targeted the deleted session — return the same answer instead of
@@ -927,10 +943,14 @@ indefinitely (a few hundred bytes per executed turn).
 
 ### Bulk maintenance while a gateway owns the store
 
+A pinned session is kept by every sweep: **Delete empty** and prune skip it (and the
+continuations of a pinned chat), as the idle auto-archive does; bulk delete removes exactly the
+ids it names.
+
 `POST /api/sessions/bulk-delete`, `DELETE /api/sessions/empty`, `POST /api/sessions/prune`
 (non-dry-run) and `POST /api/sessions/owner-backfill` rewrite many rows at once and
 bypass the per-session revision fence, so they are **offline maintenance**: they take the
-profile's exclusive `gateway.lock`. While that profile's gateway is running they return
+agent's exclusive `gateway.lock`. While that agent's gateway is running they return
 `409` with `Exclusive maintenance refused: Gateway runtime already owns profile <home>.
 Drain and stop the gateway, then retry.` and change nothing. Stop the gateway
 (`hermes gateway stop`), run the maintenance call, then start it again. `dry_run` prune
@@ -1021,6 +1041,11 @@ same auth gate as the rest of `/api/`.
 | `GET /api/hermes/update/check` | Report update availability (commits behind, install method) without applying. For git installs that are behind, also returns a `commits` list (`sha`, `summary`, `author`, `at`) of what's changed. `?force=1` busts the 24h cache (the check goes through the GitHub API, never `git fetch`) |
 | `GET /api/curator` · `PUT .../paused` · `POST .../run` | Skill-curator status + pause/resume + run |
 | `GET /api/portal` | Nous Portal auth + Tool Gateway routing (read-only) |
+| `GET /api/cloud/machines` · `POST /api/cloud/machines/refresh` | Hermes Cloud machines of this Hermes's own Nous sign-in (the default agent's: the Nous sign-in is global, so every `/api/cloud/*` route reads it whichever agent the request names): `{portalBaseUrl, canDisconnect: true, accounts: [{account: {id, userId, label, org, canCreate, canConnect, source: install}, machines: [{id, name, status, dashboardUrl, dashboardGatewayState, isSleeping, asleep, health, accountId, connectionId, missing, disconnected, self}], state, error, listedAt}], self: {machineId}}`. The GET reads cached listings and re-lists any older than 60 s in the background; refresh (body `{accountId?}`) re-lists first, joining a re-list already running for the account. A Nous sign-in completed on this gateway lists on its own. The Webapp reaches a saved machine through this gateway's relay for every request (a sleeping one wakes on it); a read marked `X-Hermes-Background: 1` (the Webapp's roster poll) answers `409 {error: "machine_asleep"}` instead of waking it. The header means nothing to this gateway's own routes. Each successful listing saves connectable machines as `cloud` connections (a hand-saved row at the same address is adopted: it keeps its kind and label and gains the machine link; the machine this gateway is, `self`, never; machines listed in `disconnectedCloudMachines` are skipped until reconnected or signed out) |
+| `GET /api/cloud/agents` | Hermes Cloud machines of this Hermes's own Nous sign-in (`?account=`, when given, must name it, else `404 unknown_account`): `{agents, org, account}`, or `{needsOrgSelection, orgs}` (pick with `?org=`). Not signed in → `409 portal_signin_required` |
+| `POST /api/cloud/agents/{id}/start` | Start one machine (`?account=`): `{agent}` with `lastError` / `statusChangedAt`, `200` running or `202` still starting. Portal refusals keep their status and code (`402` carries `minBalanceUsd`) |
+| `POST /api/cloud/agents/{id}/connect` | Reconnect one previously disconnected machine without waking it (`?account=`): clears its `disconnectedCloudMachines` entry and re-saves its connection atomically (re-listing if cached state is cold, errored, or not yet connectable), returning the refreshed `/api/cloud/machines` snapshot (`404 agent_not_found` / `409 not_connectable` / `409 busy` keep suppression intact) |
+| `POST /api/cloud/agents/{id}/token` | A machine pass from the account's sign-in (`?account=`; RFC 8693 exchange; `Cache-Control: no-store`), reused from the relay's pass cache until about 60 s before it expires, so repeat calls cost one portal exchange; body `{rejectedToken}` names a pass the machine just refused, which is re-minted instead of returned. Only for a machine the account's listing names (re-listed once when it does not) → else `404 invalid_target`; a re-list the portal fails is `502`, never `invalid_target`. A portal that does not allow it → `409 exchange_unsupported` |
 | `POST /api/ops/prompt-size` · `/dump` · `/config-migrate` | Diagnostics (backgrounded) |
 | `POST /api/ops/debug-share` | Upload the allowlisted debug summary (no log lines or message text) to a public paste and return the URL (synchronous). Body: `{consent: true, redact?, lines?}`; without `"consent": true` it returns `400` and uploads nothing |
 | `PUT /api/webhooks/{name}/enabled` | Enable / disable a webhook route |
@@ -1032,656 +1057,19 @@ same auth gate as the rest of `/api/`.
 | `POST /api/sessions/prune` | Delete ended sessions older than N days |
 | `PUT /api/cron/jobs/{id}` | Edit a cron job's prompt / schedule / name / deliver |
 
-## Authentication (gated mode)
+## Authentication (gated mode) {#authentication-gated-mode}
 
-When the dashboard is bound to a public or non-loopback address — anything other than `127.0.0.1` / `localhost` — Hermes Agent engages an auth gate. Every request must carry a verified session cookie or it's bounced to the login page. Three providers ship in the box:
+Authentication and remote sign-in setup now live on the dedicated **[Webapp Authentication](./webapp-auth.md)** page.
 
-- **[Username/password](#usernamepassword-provider-no-oauth-idp)** — the simplest way to put auth on a self-hosted / on-prem / homelab dashboard. No external identity provider. **Use it only on a trusted network or behind a VPN — not for public-internet exposure.**
-- **[OAuth (Nous Portal)](#default-provider-nous-research)** — for hosted deployments and any dashboard reachable over the public internet, and the recommended path for a [remote Hermes Desktop connection](#connecting-hermes-desktop-to-a-remote-backend). Every login is verified against your Nous account, so this is the provider suitable for internet-facing use.
-- **[Self-hosted OIDC](#self-hosted-oidc-provider)** — for bringing your own identity provider via standard OpenID Connect (Keycloak, Auth0, Okta, Google, GitHub via an OIDC bridge, etc.). No Nous Portal involved; suitable for public-internet exposure when fronted by a conformant OIDC server.
+Use `hermes webapp` to configure and serve authenticated remote access — do not use `hermes dashboard` for auth setup:
 
-Operator-owned dashboards bound to loopback are unaffected — no auth, no login page.
+- **Nous Portal OAuth (LAN / Tailscale or HTTPS reverse proxy / tunnel):** `hermes webapp register` — see [Webapp Authentication → Nous Research](./webapp-auth.md#nous-research).
+- **Username and password (trusted LAN / VPN only):** `hermes webapp password` — see [Webapp Authentication → Username and password](./webapp-auth.md#username-password).
+- **Self-hosted OIDC (Keycloak, Authentik, Okta, etc.):** see [Webapp Authentication → Self-hosted OIDC](./webapp-auth.md#self-hosted-oidc).
+- **Deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN`):** see [Webapp Authentication → Deployment session token](./webapp-auth.md#deployment-session-token).
+- **Public URL (`webapp.public_url`), `dashboard.trusted_proxies`, custom `DashboardAuthProvider` plugins, bearer/drain auth, and `/api/peer` passes:** see [Webapp Authentication](./webapp-auth.md).
 
-### One owner per Hermes {#one-owner-per-hermes}
-
-Hermes is a personal agent with one owner. Sign-in only decides whether a browser may open the dashboard or the gateway's Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine. There are no per-user chat lists, memories or permissions inside one profile, and none are planned.
-
-To give several people Hermes, give each person their own:
-
-- **[Profile](../profiles.md)**, for people who trust each other on one host: `hermes profile create <name>` gives that person their own config, chats, memory and skills. The machine dashboard has one sign-in for every profile, and anyone signed in can switch between them. So serve each person's profile from its own dashboard with its own sign-in, `hermes -p <name> dashboard --isolated` (see [Managing multiple profiles](#managing-multiple-profiles)). Even then, a profile is a separate agent, not a sandbox: profiles under one OS user can read each other's files through the terminal and file tools.
-- **Instance**, when people must not reach each other's data: a separate OS user, container, VM or machine running its own Hermes with its own sign-in. This is the boundary SECURITY.md §2.2 names for keeping people's data apart.
-
-Which sign-in can admit more than one account:
-
-| Provider | Accounts it admits |
-|---|---|
-| Username/password (`basic`) | One: the configured username |
-| Nous Portal (`nous`) | One: the Nous account that registered this dashboard or Webapp |
-| Deployment session token (`session-token`) | One provisioned token |
-| Self-hosted OIDC (`self-hosted`) | **Every account your IdP lets into the app**; Hermes cannot tell how many |
-| A third-party provider plugin | Unknown, unless the plugin sets `single_account = True` |
-
-When the sign-in engages with a provider that can admit more than one account, `hermes dashboard`, `hermes serve` and the gateway's Webapp log a warning once at startup, `hermes doctor` shows it under **Dashboard Sign-in**, and Desktop's **Web Access** pane shows it while the Webapp is served. The warning stays even when your IdP app is limited to one account, because Hermes cannot see that setting. Restrict the app to yourself in the IdP, or give each person their own profile or instance.
-
-### When the gate engages
-
-| Flags | Auth gate | Use case |
-|-------|-----------|----------|
-| `hermes dashboard` (default — binds to `127.0.0.1`) | OFF | Local development |
-| `hermes dashboard --host 0.0.0.0` | **ON** | Remote / production — protect with the username/password provider or OAuth |
-
-The gate is on if and only if the bind host is not `127.0.0.1`, `::1`, or `localhost`. Binding to `0.0.0.0` (or any RFC1918 / LAN address) engages the gate. The legacy `--insecure` flag **no longer disables it** — it's accepted for backward compatibility but ignored, with a warning.
-
-:::danger `--insecure` is a no-op — it does not disable auth
-Since the June 2026 hardening, `--insecure` no longer bypasses dashboard authentication: a non-loopback bind always requires an auth provider (the username/password provider or OAuth). If you want an auth-free dashboard, bind to `127.0.0.1` and reach it over an SSH tunnel or Tailscale.
-:::
-
-### Fail-closed semantics
-
-If the gate would engage but **no** `DashboardAuthProvider` is registered (no Nous plugin, no custom plugin), `hermes dashboard` refuses to bind with an explicit error message. There is no "default-deny but accept everything" fallback — a misconfigured gated dashboard never starts.
-
-When you run `hermes dashboard --host 0.0.0.0` **interactively** (a real terminal) and no provider is configured yet, Hermes doesn't just fail — it offers to set one up on the spot: pick **username & password** (writes `dashboard.basic_auth` to `config.yaml` and you're running in seconds) or **OAuth** (points you at `hermes dashboard register`). Non-interactive callers — Docker/s6, CI, piped runs — skip the prompt and hit the fail-closed error above, so an unattended deploy still never starts without auth. To set or change the username and password without that prompt (from a script, or before starting a service), run [`hermes dashboard password`](#setting-the-password-from-the-command-line).
-
-### Default provider: Nous Research
-
-The bundled `plugins/dashboard_auth/nous` plugin is **always installed** and auto-loaded. It auto-registers a `DashboardAuthProvider` named `nous` when a client ID is configured.
-
-Because every login is verified against Nous Portal and protected by your Nous account, **the Nous provider is the one suitable for exposing a dashboard to the public internet.**
-
-#### Registering a dashboard
-
-To use the Nous provider you need an OAuth client ID (shape `agent:{id}`). There are two ways to get one:
-
-- **CLI — `hermes dashboard register`.** Run it on the host where the dashboard lives. It resolves your existing Nous login (run `hermes setup` first if you're not logged in), registers a self-hosted OAuth client with the Portal, and writes `HERMES_DASHBOARD_OAUTH_CLIENT_ID` into `~/.hermes/.env` for you. Optional flags: `--name` (a human-readable label, otherwise auto-generated) and `--redirect-uri` (a public HTTPS callback URL for an internet-facing host).
-
-  ```bash
-  hermes dashboard register
-  # ✓ Registered dashboard "swift_falcon"
-  # …writes HERMES_DASHBOARD_OAUTH_CLIENT_ID to ~/.hermes/.env
-  ```
-
-- **GUI — the Local Dashboards page.** Open [`/local-dashboards`](https://portal.nousresearch.com/local-dashboards) in the Nous Portal to register, name, manage, and revoke self-hosted dashboards from the browser. Copy the resulting `agent:{id}` client ID into `HERMES_DASHBOARD_OAUTH_CLIENT_ID` (env) or `dashboard.oauth.client_id` (config.yaml). This is also where you revoke a dashboard registered via the CLI.
-
-#### Configuration
-
-The plugin reads from two surfaces, with the environment variable winning when set non-empty:
-
-**`config.yaml`** — the canonical surface:
-
-```yaml
-dashboard:
-  oauth:
-    client_id: agent:01HXYZ…             # required to engage the gate
-    token_leeway: 60                     # optional; seconds of clock-skew tolerance
-```
-
-**Environment variables** — operator overrides:
-
-| Env var | Overrides | Format | Provisioned by |
-|---------|-----------|--------|----------------|
-| `HERMES_DASHBOARD_OAUTH_CLIENT_ID` | `dashboard.oauth.client_id` | `agent:{instance_id}` | `hermes dashboard register` |
-
-Per the Hermes Agent convention (`~/.hermes/.env` is for API keys / secrets only), **`config.yaml` is the recommended place to set these values** for local dev, on-prem, and any deployment you control directly. The environment-variable path exists so a hosting platform's secret injection can push per-deploy `client_id`s without anyone having to edit `config.yaml` inside the image — that's its primary purpose.
-
-Empty environment values are treated as unset, so a provisioned-but-not-populated platform secret can't accidentally shadow a valid `config.yaml` entry.
-
-`dashboard.oauth.token_leeway` (config.yaml only) is the clock-skew tolerance — in seconds — applied to the Portal access token's `exp`/`nbf`/`iat` claims during JWT verification. The default is `60` (RFC 7519 §4.1.4-4.1.6), so a host whose clock lags the Portal's doesn't fail login; `0` restores strict verification, and an invalid value (unparseable / negative / non-finite) fails closed to `0`. The self-hosted OIDC provider has the equivalent `dashboard.oauth.self_hosted.id_token_leeway` knob.
-
-If neither source provides a client_id, the plugin reports the specific reason and the dashboard's fail-closed bind error tells you exactly what to fix:
-
-```
-Refusing to bind dashboard to 0.0.0.0 — the auth gate engages on
-non-loopback binds, but no auth providers are registered.
-
-Bundled providers reported these issues:
-  • nous: HERMES_DASHBOARD_OAUTH_CLIENT_ID is not set (and
-    dashboard.oauth.client_id in config.yaml is empty). …
-
-Configure an auth provider before exposing the dashboard:
-  • Password: set dashboard.basic_auth.username + password_hash in config.yaml
-  • OAuth: run `hermes dashboard register` (Nous Portal) or install a
-    DashboardAuthProvider plugin.
-There is no unauthenticated public-bind option — to keep it local, bind
-127.0.0.1 and tunnel in (SSH / Tailscale).
-```
-
-A gateway hosts the same dashboard routes, so the same refusal applies to it, and it reads the provider configuration from **its own** environment and `config.yaml`: credentials provided only to a separate dashboard service (its `EnvironmentFile`, say) do not reach the gateway. When the refusal stops the gateway from starting any listener (its private loopback listener is gated by `dashboard.public_url`; a refused Webapp listener alone falls back to that one and the gateway keeps running), the gateway prints this message on stderr (the journal, or launchd's log file) and exits with one of two codes:
-
-- `78` (EX_CONFIG) when the configuration decided the refusal. The generated systemd unit stops restarting it (`RestartPreventExitStatus=78`) and the generated launchd service does not relaunch it. Fix the configuration, then `hermes gateway start`.
-- `1` when a restart may register a provider: a plugin that could provide sign-in failed to load (any non-bundled plugin counts, since any of them can register a provider), or plugin loading had not finished. The message lists these under "A restart may register a provider", and the generated units restart the gateway.
-
-#### Worked example: Nous Research
-
-From a logged-in Hermes install to a Nous-gated dashboard in three steps.
-
-**1. Log in and register the dashboard.** `hermes dashboard register` uses your existing Nous login to provision an OAuth client and writes `HERMES_DASHBOARD_OAUTH_CLIENT_ID` into `~/.hermes/.env` for you:
-
-```bash
-hermes setup            # if you're not already logged into Nous Portal
-hermes dashboard register
-# ✓ Registered dashboard "swift_falcon"
-# …writes HERMES_DASHBOARD_OAUTH_CLIENT_ID to ~/.hermes/.env
-```
-
-**2. Run the dashboard on a reachable address.** A non-loopback bind engages the OAuth gate, and the `client_id` just written activates the `nous` provider:
-
-```bash
-hermes dashboard --host 0.0.0.0 --port 9119 --no-open
-```
-
-**3. Log in.** Open `http://<host>:9119/`, you'll be bounced to `/login`. Click **Sign in with Nous Research** → authenticate at the Portal → land back on the authenticated dashboard. Verify the gate from any machine:
-
-```bash
-curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'
-# true
-# ["nous"]
-```
-
-`GET /api/auth/me` then returns the verified session (`provider: nous`). For an internet-facing host, register with `--redirect-uri https://hermes.example.com/auth/callback` and set `HERMES_DASHBOARD_PUBLIC_URL` so the OAuth callback resolves to your public URL (see [Public URL override](#public-url-override)).
-
-### Username/password provider (no OAuth IDP)
-
-If you don't want to wire up an OAuth identity provider — a self-hosted "just put a password on my dashboard" deployment — the bundled `plugins/dashboard_auth/basic` plugin registers a `DashboardAuthProvider` named `basic` that authenticates with a **username and password** instead of an OAuth redirect.
-
-It plugs into the same gate as the OAuth provider: the gate engages on a non-loopback bind, the login page renders a credential form for this provider (instead of a "Log in with X" button), and everything downstream of login — session cookies, transparent refresh, WS tickets, logout, the audit log — is identical to the OAuth path. Sessions are HMAC-signed tokens the provider mints itself, so there's **no database and no external IDP**. The signing key is bound to the configured username and password, so changing either ends every existing session; logout revokes that login (and its renewals) via a small `dashboard_auth/basic-revoked-sessions.json` file in the Hermes home. Password hashing uses stdlib `scrypt` (no third-party dependency).
-
-:::warning Use this on trusted networks only — not the public internet
-The username/password provider is intended for self-hosted / on-prem / homelab dashboards on a **trusted network**, or reachable only over a **VPN**. It protects a single shared credential with no external identity provider, MFA, or per-user accounts behind it, so it is **not suitable for exposing a dashboard directly to the public internet**. For an internet-facing dashboard, use the [Nous Research provider](#default-provider-nous-research) (or your own [self-hosted OIDC](#self-hosted-oidc-provider) / [custom OAuth](#custom-providers) provider) instead.
-:::
-
-#### Configuration
-
-Like the Nous provider, it reads from `config.yaml` (canonical) with environment variables winning when set non-empty. It activates only when `username` plus either `password_hash` (preferred) or `password` are configured — otherwise it's a no-op, so OAuth users and loopback operators are unaffected.
-
-**`config.yaml`:**
-
-```yaml
-dashboard:
-  basic_auth:
-    username: admin
-    # Preferred — no plaintext at rest. Compute with:
-    #   python -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('PW'))"
-    password_hash: "scrypt$16384$8$1$…$…"
-    # ...or a plaintext password (hashed in-memory at load; less safe at rest):
-    # password: "s3cret"
-    secret: "<32+ random bytes, base64 or hex>"  # token-signing key
-    session_ttl_seconds: 43200                    # optional; access-token lifetime (default 12h)
-```
-
-**Environment overrides:**
-
-| Env var | Overrides | Notes |
-|---------|-----------|-------|
-| `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` | `dashboard.basic_auth.username` | required to activate |
-| `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` | `dashboard.basic_auth.password_hash` | preferred (no plaintext at rest) |
-| `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` | `dashboard.basic_auth.password` | plaintext; **wins over a config `password_hash`** so you can rotate via env |
-| `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `dashboard.basic_auth.secret` | token-signing key |
-| `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | `dashboard.basic_auth.session_ttl_seconds` | access-token lifetime |
-
-:::caution Set an explicit `secret` for stable sessions
-When `secret` is empty, a random per-process signing key is generated. That's fine for a single process, but it means **every session is invalidated on restart** and sessions **don't span multiple workers**. Set an explicit `secret` for restart-surviving / multi-worker deployments.
-:::
-
-#### Setting the password from the command line
-
-`hermes dashboard password` writes `username`, `password_hash` and (when missing) `secret` under `dashboard.basic_auth`, the same fields the interactive prompt writes, and never stores or prints the password. It asks on the terminal, or reads the first line of standard input with `--password-stdin`, so it works in scripts, containers and service setups:
-
-```bash
-hermes dashboard password --username admin --password-stdin < /run/secrets/dashboard_password
-```
-
-The gateway's Webapp and `hermes dashboard` / `hermes serve` all sign in with these credentials. Each reads them when it starts: restart a running one. Starting with a new password ends every earlier sign-in. Add `-p <profile>` for a named profile's own sign-in; it is used by that profile's `--isolated` dashboard and by a gateway the profile runs by itself, while the machine dashboard and a gateway serving several profiles use the credentials of the home they were started from. See the [CLI reference](../../reference/cli-commands.md#hermes-dashboard-password) for every option.
-
-The `/auth/password-login` endpoint is rate-limited per client IP (default 10 attempts/minute → HTTP 429) and returns a single generic `401 Invalid credentials` for both unknown users and wrong passwords, so it can't be used as a username-enumeration oracle.
-
-#### Worked example: username/password
-
-From nothing to a password-gated dashboard on a trusted network in three steps.
-
-**1. Set credentials in `~/.hermes/.env`.** Hash the password so no plaintext sits at rest, and set a stable signing secret so sessions survive restarts:
-
-```bash
-# Compute a scrypt hash of your chosen password:
-HASH=$(python -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('choose-a-strong-password'))")
-
-cat >> ~/.hermes/.env <<EOF
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=$HASH
-HERMES_DASHBOARD_BASIC_AUTH_SECRET=$(openssl rand -base64 32)
-EOF
-chmod 600 ~/.hermes/.env
-```
-
-**2. Run the dashboard on a reachable address.** A non-loopback bind engages the gate, and the username + hash activate the `basic` provider:
-
-```bash
-hermes dashboard --host 0.0.0.0 --port 9119 --no-open
-```
-
-**3. Log in.** Open `http://<host>:9119/`, you'll be bounced to `/login` — a **credential form** (not a "Sign in with X" button). Enter `admin` / your password → land on the authenticated dashboard. Verify the gate from any machine:
-
-```bash
-curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'
-# true
-# ["basic"]
-```
-
-`GET /api/auth/me` then returns the verified session (`provider: basic`). Keep this behind a VPN — see the warning above; for a public host use the [Nous Research](#default-provider-nous-research) or [self-hosted OIDC](#self-hosted-oidc-provider) provider instead.
-
-#### Writing your own password provider
-
-`basic` is just one implementation of an extension point. Any plugin can register a password provider: set `supports_password = True` on your `DashboardAuthProvider` subclass and implement `complete_password_login(*, username, password) -> Session` (raise `InvalidCredentialsError` on rejection, `ProviderError` if your backing store is down). The OAuth `start_login` / `complete_login` methods can be left as `NotImplementedError` stubs for a pure-password provider. This is the path for LDAP-bind, a credentials database, or any other non-redirect auth scheme — the framework handles the form, the route, the cookies, and refresh for you.
-
-### Deployment session-token provider (token-only deployments)
-
-The bundled `plugins/dashboard_auth/session_token` plugin makes the **deployment session token** (`HERMES_DASHBOARD_SESSION_TOKEN`) a first-class gated-mode credential. This is the shape secret-managed deployments already provision — a single shared token (nix/agenix hands it over as a decrypted file; the Nix modules set `HERMES_DASHBOARD_SESSION_TOKEN=file:<path>` from `backend.sessionTokenFile`) that Hermes Desktop's remote-gateway **"Session token"** field presents. Without this provider, a non-loopback bind with only a provisioned token hit the fail-closed gate and pushed the operator into basic-auth or OAuth credentials the deployment never asked for.
-
-When the env var is provisioned, the provider registers automatically and `verify_session` constant-time-compares the presented credential against it. Both legs a token-mode client uses run through that seam — REST, where Desktop's "Session token" connection sends the token in the `X-Hermes-Session-Token` header (a bearer token in the `Authorization` header works too and wins when both are sent; only this provider's token works in the dedicated header), and the `/api/ws` `?token=` upgrade credential — so one provisioned token authorizes both. There is **no browser sign-in flow**: `/login` renders a note explaining the credential channel instead of sign-in buttons, and the provider is never offered by the auto-SSO redirect.
-
-:::warning Treat the token like a password
-The provisioned token grants full dashboard access to whoever holds it. Provision it from a secret manager (never a Nix store path), rotate by redeploying the secret — rotation invalidates every saved client copy, which surfaces as "HTTP reachable but the WebSocket fails" in Desktop until the new token is pasted in. There is no per-user identity behind it: for shared or internet-facing deployments prefer the [Nous Research](#default-provider-nous-research) or [self-hosted OIDC](#self-hosted-oidc-provider) provider.
-:::
-
-**Activation and opt-out.** Registering is driven by the credential itself: the provider is a no-op until `HERMES_DASHBOARD_SESSION_TOKEN` is set (env wins; `file:<path>` is read at startup and fails loudly when missing/empty). To keep the token internal-only (loopback SPA use, desktop-spawned backends) while authenticating the gate with basic-auth/OAuth instead, disable the provider:
-
-```yaml
-dashboard:
-  session_token_auth:
-    enabled: false
-```
-
-Verify a token-gated deployment from any machine:
-
-```bash
-curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'
-# true
-# ["session-token"]
-
-curl -s -o /dev/null -w '%{http_code}\n' \
-  -H "Authorization: Bearer $TOKEN" http://<host>:9119/api/auth/me
-# 200
-```
-
-### Self-hosted OIDC provider
-
-If you run your own identity provider, the bundled `plugins/dashboard_auth/self_hosted` plugin authenticates the dashboard against it using **standard OpenID Connect** — no per-IDP code, no Nous Portal involved. It's verified against and works with any conformant OIDC server:
-
-> **Authentik · Keycloak · Zitadel · Authelia · Auth0 · Okta · Google · …**
-
-Like the Nous provider, it auto-loads and only registers itself once it's configured, so it's a no-op for loopback dashboards.
-
-#### Configuration
-
-Configure an **issuer** and a **client_id** (a public PKCE client — no client secret). The plugin fetches the IDP's `authorization_endpoint`, `token_endpoint`, and `jwks_uri` from `{issuer}/.well-known/openid-configuration`, so you never hardcode endpoint URLs.
-
-**`config.yaml`** — the canonical surface:
-
-```yaml
-dashboard:
-  oauth:
-    provider: self-hosted
-    self_hosted:
-      issuer: https://auth.example.com/application/o/hermes/   # required
-      client_id: hermes-dashboard                              # required
-      scopes: "openid profile email"                           # optional (this is the default)
-      id_token_leeway: 60                                      # optional; seconds of clock-skew tolerance
-```
-
-**Environment variables** — operator overrides (env wins over `config.yaml` when set non-empty; an empty value is treated as unset):
-
-| Env var | Overrides | Notes |
-|---------|-----------|-------|
-| `HERMES_DASHBOARD_OIDC_ISSUER` | `dashboard.oauth.self_hosted.issuer` | OIDC issuer URL — required |
-| `HERMES_DASHBOARD_OIDC_CLIENT_ID` | `dashboard.oauth.self_hosted.client_id` | Public client id — required |
-| `HERMES_DASHBOARD_OIDC_SCOPES` | `dashboard.oauth.self_hosted.scopes` | Defaults to `openid profile email` |
-
-In your IDP, register a **public** application/client with the authorization-code + PKCE (S256) grant and add the dashboard's callback as an allowed redirect URI. The callback is `<dashboard public URL>/auth/callback` (see [Public URL override](#public-url-override) for how the dashboard derives its public URL behind a proxy).
-
-#### What it verifies
-
-Every account that can sign in acts as you, the machine owner ([one owner per Hermes](#one-owner-per-hermes)). With a self-hosted login provider, restrict the app to your own account in the provider (for example Okta app assignment, Microsoft Entra "Assignment required", or a Google Workspace app limited to you); otherwise anyone your provider admits gets full access, as before. Hermes warns at startup and in `hermes doctor` whenever this provider is configured, because it cannot see your IdP's assignment rules.
-
-The provider verifies the OpenID Connect **ID token** (RS256/ES256) against the discovered `jwks_uri`, with the `iss` and `aud` claims pinned to your configured `issuer` and `client_id`. The time claims (`exp`/`nbf`/`iat`) are verified with a 60-second clock-skew leeway (RFC 7519 §4.1.4-4.1.6), so a dashboard host whose clock lags the IDP's doesn't fail login; tune it with `dashboard.oauth.self_hosted.id_token_leeway` in `config.yaml` (any value below `60` tightens it, `0` restores strict verification, and an invalid value fails closed to `0`). Standard OIDC claims map onto the dashboard session:
-
-| Session field | Claim(s) |
-|---------------|----------|
-| `user_id` | `sub` (required) |
-| `email` | `email` |
-| `display_name` | `name` → `preferred_username` → `nickname` → `email` |
-| `org_id` | `org_id` / `organization`, else joined `groups` |
-
-The ID token is what establishes identity — the access token is treated as opaque (the OIDC spec does not require it to be a JWT). Endpoint URLs are required to be HTTPS (loopback `http://` is allowed for local-dev IDPs), and the discovery document's advertised `issuer` must match your configured one (a trailing-slash difference is tolerated). Refresh tokens, when the IDP issues them, are used for silent re-auth via the standard `refresh_token` grant; logout calls the IDP's RFC 7009 `revocation_endpoint` when advertised.
-
-> **Confidential clients** (those with a `client_secret`) are not supported yet — configure a public + PKCE client, which is the typical choice for a browser-facing dashboard.
-
-#### Worked example: Keycloak
-
-[Keycloak](https://www.keycloak.org/) is one of the easiest self-hosted OIDC servers to stand up for a local test — it runs as a single container in dev mode (in-memory DB) and exposes textbook OIDC discovery. This walkthrough gets you from nothing to a working dashboard login in a few minutes.
-
-**1. Run Keycloak with a pre-configured realm.** Save this realm export as `realm-hermes.json` — it defines a `hermes` realm, a **public PKCE client** (`hermes-dashboard`), and a test user, all imported on boot so there's nothing to click in the admin UI:
-
-```json
-{
-  "realm": "hermes",
-  "enabled": true,
-  "clients": [
-    {
-      "clientId": "hermes-dashboard",
-      "name": "Hermes Agent Dashboard",
-      "enabled": true,
-      "publicClient": true,
-      "standardFlowEnabled": true,
-      "protocol": "openid-connect",
-      "redirectUris": ["http://localhost:9119/auth/callback"],
-      "webOrigins": ["http://localhost:9119"],
-      "attributes": { "pkce.code.challenge.method": "S256" }
-    }
-  ],
-  "users": [
-    {
-      "username": "testuser",
-      "enabled": true,
-      "emailVerified": true,
-      "email": "testuser@example.com",
-      "firstName": "Test",
-      "lastName": "User",
-      "credentials": [
-        { "type": "password", "value": "testpassword", "temporary": false }
-      ]
-    }
-  ]
-}
-```
-
-Start it (Keycloak 26+), mounting that file into the import directory:
-
-```bash
-docker run --rm -p 8080:8080 \
-  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
-  -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
-  -v "$PWD/realm-hermes.json:/opt/keycloak/data/import/realm-hermes.json:ro" \
-  quay.io/keycloak/keycloak:26.0 \
-  start-dev --import-realm
-```
-
-Once it's up, the realm advertises standard OIDC discovery at
-`http://localhost:8080/realms/hermes/.well-known/openid-configuration` (issuer
-`http://localhost:8080/realms/hermes`). The admin console is at
-`http://localhost:8080/` (`admin` / `admin`).
-
-**2. Point the dashboard at it.** The self-hosted plugin permits a loopback `http://` issuer (HTTPS is required for any non-loopback issuer), so the local Keycloak works as-is:
-
-```bash
-export HERMES_DASHBOARD_OIDC_ISSUER="http://localhost:8080/realms/hermes"
-export HERMES_DASHBOARD_OIDC_CLIENT_ID="hermes-dashboard"
-export HERMES_DASHBOARD_PUBLIC_URL="http://localhost:9119"
-hermes dashboard --host 0.0.0.0 --port 9119 --no-open
-```
-
-`HERMES_DASHBOARD_PUBLIC_URL` tells the dashboard its OAuth callback is
-`http://localhost:9119/auth/callback` — the redirect URI the realm registered
-above. Binding to `0.0.0.0` (a non-loopback bind) is what
-engages the OAuth gate.
-
-**3. Log in.** Open `http://localhost:9119/`, you'll be bounced to `/login`. Click **Sign in with Self-Hosted OIDC** → authenticate at Keycloak as `testuser` / `testpassword` → land back on the authenticated dashboard. The sidebar shows `Logged in as Test User via self-hosted`, and `GET /api/auth/me` returns the verified session (`provider: self-hosted`, `email: testuser@example.com`).
-
-> If you bind or browse on a different host/port, add that origin's
-> `…/auth/callback` to the client's **Valid redirect URIs** in the Keycloak
-> admin console (Clients → hermes-dashboard → Settings). The same pattern works
-> for Authentik, Zitadel, Authelia, and other OIDC servers — only the issuer
-> URL and client registration UI differ.
-
-### Public URL override
-
-By default, the dashboard reconstructs the OAuth callback URL from the request — `X-Forwarded-Host` + `X-Forwarded-Proto` + `X-Forwarded-Prefix` (when uvicorn is configured with `proxy_headers=True`, which `start_server` enables under the gate). This works out of the box behind a reverse proxy that sets all three headers correctly.
-
-For deploys behind reverse proxies that don't reliably forward those headers (manual nginx setups, on-prem ingresses, custom-domain deploys with partial proxy chains), set `dashboard.public_url` (or `HERMES_DASHBOARD_PUBLIC_URL`) to the **complete public URL** the dashboard is reached at:
-
-```yaml
-dashboard:
-  public_url: "https://dashboard.example.com/hermes"
-  trusted_proxies:
-    - "172.20.0.5"
-```
-
-When set, the OAuth callback URL becomes `<public_url>/auth/callback` verbatim — `X-Forwarded-Prefix` is ignored on that code path because the operator has explicitly declared the public URL. This is intentional: stacking the prefix on top would double-prefix the common case where the prefix is already baked into `public_url`.
-
-Provider sign-in (`/auth/login` and the desktop start, `/auth/native/authorize`) happens on the `public_url` host. The sign-in cookie belongs to the host that set it, and the provider returns to `<public_url>/auth/callback`. So when one of those starts on another name that still reaches the dashboard (an old hostname, an alias), Hermes first redirects it to the same sign-in URL on the `public_url` host, and the browser lands there signed in. To decide which host the browser used, it reads `X-Forwarded-Host`, falling back to `Host`. Behind a proxy that rewrites `Host` and sends no `X-Forwarded-Host`, this costs one extra redirect and never loops.
-
-The hostname in `public_url` is also accepted as an **exact** HTTP `Host` and
-WebSocket `Origin` value. This supports a reverse proxy that preserves the
-browser-facing hostname while forwarding to a dashboard bound to
-`127.0.0.1`. Wildcards and suffix matches are not allowed, so an attacker host
-such as `dashboard.example.com.evil.test` remains rejected by the DNS-rebinding
-guard.
-
-Declaring a non-loopback `public_url` always engages the dashboard auth gate,
-even when the backend binds to loopback. Configure a password or OAuth provider
-first; without one, Hermes fails closed at startup. This prevents the local SPA
-session token from becoming a remote authentication mechanism through the
-proxy. Uvicorn also enables proxy-header processing in this mode. Loopback
-proxies are trusted automatically. If the TLS terminator connects from another
-container or host, add its exact IP address to `dashboard.trusted_proxies`, or
-add a bounded CIDR for a dedicated proxy network when the address is dynamic:
-
-```yaml
-dashboard:
-  public_url: "https://dashboard.example.com/hermes"
-  trusted_proxies:
-    - "172.20.0.0/24"
-```
-
-Only listed peers may supply `X-Forwarded-Proto` and `X-Forwarded-For`.
-Hermes always preserves loopback trust and rejects `*`, `0.0.0.0/0`, and
-`::/0`. Trusting a network means every container or machine on that network
-can supply forwarding metadata, so prefer an exact proxy IP or a dedicated
-proxy-only network. Without a trusted-proxy entry, clients behind that proxy
-share its password-login rate limit and native sign-in cap, and auth audit
-events record the proxy's address.
-
-```bash
-# Backend remains reachable only on this machine.
-hermes dashboard --host 127.0.0.1 --port 9119 --no-open
-```
-
-Point the TLS reverse proxy at `http://127.0.0.1:9119` and use
-the same external origin in `dashboard.public_url`.
-
-Tailscale Serve is one example of this deployment shape: it can terminate
-tailnet-only HTTPS on a `https://<machine>.<tailnet>.ts.net` hostname while
-proxying to the loopback dashboard. Use that exact HTTPS origin as
-`dashboard.public_url`. It is still treated as a non-loopback browser-facing
-origin and therefore requires a dashboard auth provider; this does not require
-making the service reachable from the public internet.
-
-Same precedence as the other dashboard settings — env wins over `config.yaml`:
-
-| Surface | Override path | When to use |
-|---------|---------------|-------------|
-| `dashboard.public_url` in `config.yaml` | `HERMES_DASHBOARD_PUBLIC_URL` | Local dev / on-prem (canonical) |
-| `HERMES_DASHBOARD_PUBLIC_URL` env var | — | Hosting-platform secrets / CI |
-| (unset) | — | Default — reconstruct from `X-Forwarded-*` headers |
-
-Validation rejects values without `http://` / `https://` scheme, without a host, or containing quote / angle / whitespace / control characters. A malformed value silently falls through to header reconstruction so the login flow keeps working rather than dispatching the user to a hostile URL.
-
-> **Note:** `public_url` overrides the OAuth callback URL only. The `Secure` cookie flag is still controlled by `request.url.scheme`, using `X-Forwarded-Proto` only when the connecting peer is loopback or listed in `trusted_proxies`. Pair an HTTPS `public_url` with TLS termination and a bounded trusted-proxy entry when the proxy is not on loopback.
-
-### OAuth flow
-
-The provider implements the [Nous Portal OAuth contract v1](https://github.com/NousResearch/nous-account-service/blob/main/docs/agent-dashboard-oauth-contract.md) — authorization-code grant with PKCE (S256):
-
-1. User hits `/` without a session cookie → gate redirects to `/login`.
-2. Login page shows a "Continue with Nous Research" button → `/auth/login?provider=nous`.
-3. Server stashes PKCE state in a short-lived cookie, redirects user to `https://portal.nousresearch.com/oauth/authorize?…`.
-4. User authenticates with Portal, lands at `/auth/callback?code=…&state=…`.
-5. Server exchanges the code for an access token at `POST /api/oauth/token`, verifies the JWT signature against the Portal's JWKS (`/.well-known/jwks.json`), and sets the `hermes_session_at` cookie.
-6. User is redirected to `/` (or to the original deep-link path via the `next=` query parameter).
-
-Access tokens have a 15-minute TTL. **There is no refresh token in contract v1** — when the token expires, the SPA's fetch wrapper detects the 401 envelope and full-page-navigates back to `/login` to re-run the flow.
-
-### Cookies set
-
-| Name | Lifetime | Notes |
-|------|----------|-------|
-| `hermes_session_at` | Token TTL (15 min) | HttpOnly, SameSite=Lax, Secure-when-HTTPS |
-| `hermes_session_pkce` | 10 min | HttpOnly; holds the PKCE verifier + provider hint during the round trip. SameSite=None + Secure over HTTPS (must survive the cross-site IDP redirect chain — Chromium drops SameSite=Lax cookies set on a 302 in a cross-site chain); SameSite=Lax on loopback HTTP |
-| `hermes_session_rt` | unused in v1 | Reserved for forward-compat; not written when `refresh_token` is empty |
-
-All three are `Path=/`. The session cookies are `SameSite=Lax`; the PKCE cookie is `SameSite=None` when set over HTTPS (see table). The `Secure` flag is set when the dashboard is reached over HTTPS (detected via the request URL scheme — honours `X-Forwarded-Proto` from an upstream TLS terminator under `proxy_headers=True`).
-
-### Logout
-
-The sidebar widget shows `Logged in as <user_id…> via nous` with a logout icon. Clicking it POSTs `/auth/logout`, which clears all dashboard-auth cookies and redirects back to `/login`.
-
-### Audit log
-
-Every login start, success, failure, and session-verify failure is written as a JSON line to `$HERMES_HOME/logs/dashboard-auth.log`. Sensitive fields (`access_token`, `refresh_token`, `code`, `code_verifier`, `state`, `Authorization` header) are redacted before logging.
-
-### Custom providers
-
-To plug a non-Nous OAuth provider (e.g. Google, GitHub, custom OIDC), create a plugin that registers a `DashboardAuthProvider`:
-
-```python
-# ~/.hermes/plugins/dashboard-auth-myidp/__init__.py
-from hermes_cli.dashboard_auth import DashboardAuthProvider, Session, LoginStart
-
-class MyIdPProvider(DashboardAuthProvider):
-    name = "myidp"
-    display_name = "My Identity Provider"
-
-    def start_login(self, *, redirect_uri): ...
-    def complete_login(self, *, code, state, code_verifier, redirect_uri): ...
-    def verify_session(self, *, access_token): ...
-    def refresh_session(self, *, refresh_token): ...
-    def revoke_session(self, *, refresh_token): ...
-
-def register(ctx):
-    ctx.register_dashboard_auth_provider(MyIdPProvider())
-```
-
-The login page lists all registered providers; multiple providers can be stacked and the user picks one at `/login`.
-
-Two optional hooks cover logout for providers whose tokens are not revoked at the IdP: override `revoke_access_session(access_token=...)` when an access token can outlive its refresh token (logout passes the access-token cookie too), and set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation that a logout has since revoked.
-
-Set `single_account = True` only when the provider itself can never admit more than one account (one configured credential, or an IdP that refuses every other account for this client). Left unset, Hermes warns at startup, in `hermes doctor` and in Desktop's Web Access pane that everyone the provider admits acts as the owner ([one owner per Hermes](#one-owner-per-hermes)).
-
-### Non-interactive (bearer-token) auth
-
-Alongside interactive human login (session cookies + refresh), the `DashboardAuthProvider` ABC supports a **non-interactive, service-to-service** capability via `supports_token = True` + `verify_token(token=...)`. When a provider opts in, an inbound `Authorization: Bearer <token>` is verified and, on success, a `TokenPrincipal` is attached to the request (`request.state.token_principal`) for the endpoints that provider marks token-authable — no cookie, no redirect, no refresh.
-
-The bundled first consumer is the **drain** provider (`plugins/dashboard_auth/drain`): `nous-account-service` provisions a per-agent secret via `HERMES_DASHBOARD_DRAIN_SECRET`, and the provider verifies inbound bearer tokens against it with a constant-time compare, registering `/api/gateway/drain` as token-authable. It **fails closed** — a weak/short secret (< 256 bits) is rejected at registration and the endpoint stays disabled; it's a no-op when the env var is unset. Behavioural knobs (`scope`, `min_secret_chars`) live under `dashboard.drain_auth` in `config.yaml`.
-
-Custom providers can implement `supports_token`/`verify_token` the same way to expose their own machine-authable endpoints.
-
-### Peer passes (`/api/peer`)
-
-A provider can also accept **peer passes** (`supports_peer_pass = True` + `verify_peer_pass(token=...)`): short-lived tokens minted for one agent that let another Hermes agent call this agent's API server through the dashboard, without the agent's `API_SERVER_KEY`.
-
-- `/api/peer/<path>` forwards to the gateway API server on loopback and adds the API server key on the way; `/api/peer/p/<profile>/<path>` reaches one profile, named as the API server's `/p/<profile>/` prefix names it (`hermes` is the default profile unless a profile has that name).
-- Each path needs a permission the pass carries.
-  `agents:message` covers what `hermes peer` uses, in the agent's Bot Chat only (the one session every peer message lands in): health, capabilities, finding and creating the Bot Chat, reading it, chat turns (plain and streaming), runs in it (start, status, events, stop).
-  Each turn runs with the agent's tools, terminal included, so a messaging pass lets its holder have the agent carry out tasks.
-  A messaging turn carries only its message (and, for a run, the Bot Chat's session id); choosing the model, the system prompt or the history needs `agents:control`.
-  `agents:control` includes messaging in any session and adds the rest of the user-facing API: run approvals, clarify, steer and resolve-unknown; session listing, fork, messages, model, rename and delete; scheduled jobs, which keep running after the pass expires; models, skills and toolsets; chat completions and responses.
-  Only `agents:control` may set or receive `X-Hermes-Session-Key`, which picks the API server's memory scope.
-- Every chat turn and run is credited to the pass holder: the turn author's id is set to the verified holder, whatever the request body says.
-- Any other path is never forwarded, including `/api/cron/fire`, platform event intake, RoomLink grants and `/health/detailed`.
-- A gateway that is asleep or restarting answers 503 with `Retry-After`. A request the gateway dropped after receiving it answers 502 `peer_gateway_dropped` with no retry hint, because it may have run.
-- Only a peer pass opens `/api/peer`. It is checked apart from `verify_token`, so a pass never authorises another provider's token routes, and a pass without the dashboard scope never opens a dashboard session.
-- `/api/status` reports `peer_access`: the peer-pass contract this agent takes (currently `1`), or `0` when no registered provider takes peer passes. A pass issuer should mint passes only for agents that report it, because an agent without `/api/peer` reads a pass as a dashboard sign-in.
-- Control actions are written to `logs/dashboard-auth.log` as `peer_control` events with the pass holder, and jobs created through the route record the holder as `peer_principal` in their origin.
-
-The bundled Nous provider verifies peer passes with the same Portal keys and audience as dashboard sign-ins; dashboard sign-ins carry `agent_dashboard:access`, peer passes carry only the peer permissions.
-A Portal token without `agent_dashboard:access`, including one with no `scope` claim at all, never opens a dashboard session.
-
-### Verifying the gate is on
-
-```bash
-# Quick env-var path.
-HERMES_DASHBOARD_OAUTH_CLIENT_ID=agent:test \
-  hermes dashboard --host 0.0.0.0
-
-# Or the equivalent via config.yaml (recommended for local dev / on-prem):
-#
-#   dashboard:
-#     oauth:
-#       client_id: agent:test
-#
-# then just:
-hermes dashboard --host 0.0.0.0
-
-# Hit /api/status to see the gate state:
-curl -s http://127.0.0.1:9119/api/status | jq '.auth_required, .auth_providers'
-# true
-# ["nous"]
-```
-
-The dashboard's React StatusPage shows the same fields under "Web server". A sidebar AuthWidget surfaces the current identity once you've signed in.
-
-## Connecting Hermes Desktop to a remote backend
-
-Hermes Desktop can drive a Hermes backend running on another machine (a VPS, a home server, a Mini behind Tailscale). In the app this lives under **Settings → Gateways**: add it under **Saved connections → Add connection → Remote gateway**, or make it the app's own backend under **Primary gateway → Connection mode → Remote gateway**. (For the desktop app itself — install, settings, chat — see the [Hermes Desktop](../desktop.md) page.)
-
-You protect the remote dashboard with one of the bundled auth providers, and the desktop app signs in against whichever one the backend advertises. For a backend reachable beyond your own machine — a VPS, a public host, anything internet-facing — the recommended provider is **OAuth (Nous Portal)** (register it with [`hermes dashboard register`](#registering-a-dashboard) and sign in with *Sign in with Nous Research*). The bundled [username/password provider](#usernamepassword-provider-no-oauth-idp) is the quickest option when the backend is on a trusted LAN or reachable only over a VPN, but is **not suitable for direct public-internet exposure**. Binding the dashboard to a non-loopback address engages its auth gate; once signed in, Desktop reuses the session for the chat WebSocket automatically — there is no token to copy or paste.
-
-The recipe below uses the username/password path because it's the quickest to stand up on a trusted network; for the OAuth path see [Default provider: Nous Research](#default-provider-nous-research).
-
-### On the backend (the remote machine)
-
-```bash
-# 1. Set the dashboard login credentials in ~/.hermes/.env (secrets file, 0600).
-cat >> ~/.hermes/.env <<'EOF'
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=choose-a-strong-password
-EOF
-# Recommended: a stable signing secret so sessions survive restarts.
-# This runs openssl, so the secret is unique to you.
-echo "HERMES_DASHBOARD_BASIC_AUTH_SECRET=$(openssl rand -base64 32)" >> ~/.hermes/.env
-chmod 600 ~/.hermes/.env
-
-# 2. Run the dashboard bound to a reachable address. The non-loopback bind
-#    engages the auth gate; the username/password provider handles login.
-hermes dashboard --no-open --host 0.0.0.0 --port 9119
-```
-
-An earlier version of this recipe wrote the secret line inside the quoted heredoc, which stores the text `$(openssl rand -base64 32)` instead of a random value. If `grep BASIC_AUTH_SECRET ~/.hermes/.env` shows that text, replace the line with a freshly generated secret and restart the dashboard.
-
-Prefer no plaintext at rest? Use `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` with a scrypt hash instead — see [Username/password provider](#usernamepassword-provider-no-oauth-idp) for the full surface.
-
-If you run the dashboard as a systemd service, `~/.hermes/.env` is picked up automatically when the unit has `EnvironmentFile=%h/.hermes/.env`, so the credentials are in the environment at boot.
-
-:::warning
-The dashboard reads and writes your `.env` (API keys, secrets) and can run agent commands. The **username/password** setup shown here is for a trusted network — never expose a password-protected dashboard directly to the open internet. Put it behind a VPN. [Tailscale](https://tailscale.com/) is the clean option: bind to the machine's tailscale IP (`--host <tailscale-ip>`) and use `http://<tailscale-ip>:9119` as the Remote URL. Only devices on your tailnet can reach it. To reach a backend over the public internet, use the **OAuth (Nous Portal)** provider instead.
-:::
-
-### In Hermes Desktop
-
-**Settings → Gateways → Saved connections → Add connection → Remote gateway**. Authentication offers exactly two controls — **Session token** (the default) or **Sign in** — and there are no username/password fields on the form:
-
-- **Session token** — paste the dashboard session token used for REST and WebSocket access. When editing a saved connection, leave the field blank to keep its existing token.
-- **Sign in** (the OAuth path) — the app probes the gateway's advertised providers and labels the action accordingly: a username/password-only backend keeps the generic **Sign in** label, which opens the backend's `/login` page in an app window (enter the credentials from step 1); an OAuth backend gets **Sign in with `<provider>`** for its browser flow.
-
-**Primary gateway → Connection mode → Remote gateway** takes a **Remote URL**, probes it and shows the matching **Sign in** button or **Session token** field by itself, then **Save and reconnect**. The full walkthrough (both entry points, the generic identity-provider label, and the **Test** button) is in [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend).
-
-The session refreshes automatically and survives restarts when `HERMES_DASHBOARD_BASIC_AUTH_SECRET` is set on the backend.
-
-### Environment-variable override
-
-Instead of the in-app setting, you can point the desktop at a backend with env vars before launching it. Set **both** variables below: the pair connects with session-token auth and overrides the saved connection, the Gateways settings panel shows an "env override" badge, and its connection controls are read-only (there is no in-app sign-in in this mode). Setting only the URL is an error.
-
-| Env var | Value |
-|---------|-------|
-| `HERMES_DESKTOP_REMOTE_URL` | `http://<backend-host>:9119` |
-| `HERMES_DESKTOP_REMOTE_TOKEN` | the backend's dashboard session token |
-
-### Troubleshooting
-
-- **"Remote gateway incomplete"** — you haven't entered a remote URL.
-- **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` / `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. The backend returns the same generic error for unknown user and wrong password, so check both. Confirm the gate with `curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
-- **No generic `Sign in` action — the label says "Sign in with your identity provider" instead** — the provider probe failed or returned no providers, so the app kept the generic identity-provider label rather than guessing password auth (a display fallback; the backend still requires sign-in). Check the URL and reachability, then re-open the editor. Once the probe succeeds against a backend whose only provider is username/password (`"basic"` in `auth_providers`), the button reads plain **Sign in**.
-- **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value; otherwise the signing key is regenerated per boot.
-- **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) instead of a reachable address, or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
-
+For connecting Hermes Desktop to a remote machine, see [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend) and [Webapp Authentication](./webapp-auth.md).
 ## CORS
 
 The web server grants CORS, and accepts browser WebSocket upgrades, only for its own origin: a

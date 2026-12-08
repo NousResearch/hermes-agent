@@ -22,10 +22,10 @@ from dataclasses import dataclass, field
 from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
+from hermes_cli.auth_device_flow import LoopbackHTTPServer
 from tools.mcp.auth.storage import (
     _OAUTH_AVAILABLE,
     HermesTokenStorage,
@@ -506,20 +506,12 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
     return _redirect_handler
 
 
-class _CallbackServer(ThreadingMixIn, HTTPServer):
-    """One thread per connection: a single-threaded server parked on an idle browser preconnect (Chrome
-    holds one ~60 s) delayed the redirect behind it, and a short read timeout instead dropped slow but
-    real clients (SSH-tunnelled callbacks). Daemon threads: ``server_close()`` never joins an idle one."""
-
-    daemon_threads = True
-
-
 def _start_callback_server(port: int, handler_cls: type) -> HTTPServer:
     """Bind the callback listener on *port*, adopting a parked reserved socket (closes the select→bind
     TOCTOU window). ``allow_reuse_address`` is set BEFORE binding (a no-op afterwards) so a lingering
     TIME_WAIT socket from a previous flow cannot block the next."""
     try:
-        server = _CallbackServer(("127.0.0.1", port), handler_cls, bind_and_activate=False)
+        server = LoopbackHTTPServer(("127.0.0.1", port), handler_cls, bind_and_activate=False)
         reserved = _reserved_sockets.pop(port, None)
         if reserved is not None:
             server.socket.close()

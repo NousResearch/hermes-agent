@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli.memory_provider_migration import (
     _failed_recently, _home_consent, _home_label, _install_command, _interactive, _note_failure, _unattended_consent,
@@ -27,31 +27,54 @@ from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
 logger = logging.getLogger(__name__)
 
 
+def _implicit_provider_feature(home: Path, get_provider_profile: Callable[[str], Any]) -> Optional[LeftCoreFeature]:
+    """A left-core provider row *home* uses implicitly (env-key auto-detection or a custom route on its
+    native host) whose plugin is absent and unserved."""
+    return next((
+        f for f in table.LEFT_CORE
+        if f.providers and not plugin_present(f.plugin, home)
+        and all(get_provider_profile(p) is None for p in f.providers)
+        and feature_in_use(f, home, process_env=True)
+    ), None)
+
+
 def recover_for_provider(name: Optional[str]) -> None:
     """Runtime resolution of *name*, a provider a left-core plugin supplies, in a home that uses it and lacks
     the plugin: run :func:`recover_at_startup` now. The CLI and Desktop resolve the provider before the agent
     (whose start runs the migration) exists, so they would otherwise stop at "unknown provider" on a home no
     ``hermes update`` migrated. Outcomes print in a declared terminal front end (:func:`serve_notices_on_stderr`),
     else wait for the home's next turn someone sees."""
+    from agent.safe_worker_policy import worker_config_snapshot
     from hermes_constants import get_hermes_home, hermes_home_key
     from providers import get_provider_profile
+    if _installs_held.get() or worker_config_snapshot() is not None:  # held or frozen worker: read no profile YAML
+        return
     home = Path(get_hermes_home())
-    name = str(name or "").strip().lower()
-    if name in ("", "auto"):  # the auto rung follows auth.json's active_provider (a core-era choice)
-        name = str(_auth_store(home).get("active_provider") or "").strip().lower()
-    feature = _provider_feature(name)
-    if feature is None or _installs_held.get():  # held: a read-only diagnostic consumes no kept notice either
+    raw = str(name or "").strip().lower()
+    resolved = str(_auth_store(home).get("active_provider") or "").strip().lower() if raw in ("", "auto") else raw
+    feature = _provider_feature(resolved)
+    implicit = feature is None and raw in ("", "auto", "custom")
+    if feature is None and not implicit:
         return
     # A terminal front end shows outcomes now, also those another process (the gateway this CLI started) kept;
     # otherwise (Desktop, gateway, a detached turn) the home's next watched turn in any process gets them. Never
     # inferred from a TTY: a foreground `hermes gateway run` has one, and its resolutions serve the chat user.
     say = (lambda message: print(message, file=sys.stderr)) if _terminal_front_end else None
-    if say is not None:
+    if feature is not None and say is not None:
         for message in _claim_notices(home):
             say(message)
     if hermes_home_key(home) in _attempted:  # this process already tried: skip the config/auth/.env reads
         return
-    if plugin_present(feature.plugin, home) or get_provider_profile(name) is not None:
+    if feature is None:
+        feature = _implicit_provider_feature(home, get_provider_profile)
+        if feature is None:
+            return
+        if say is not None:
+            for message in _claim_notices(home):
+                say(message)
+        recover_at_startup(say=say)
+        return
+    if plugin_present(feature.plugin, home) or get_provider_profile(resolved) is not None:
         return
     if feature_in_use(feature, home, process_env=True):
         recover_at_startup(say=say)
@@ -159,12 +182,14 @@ def _turn_off_replaced(config: dict, feature: LeftCoreFeature) -> None:
     from hermes_cli.toolset_validation import parse_platform_toolsets_value
     replaced = set(feature.replaces_toolsets)
     saved = config.get("platform_toolsets")
-    for platform, value in (saved.items() if isinstance(saved, dict) else ()):
-        selection = parse_platform_toolsets_value(value)
-        if selection is not None and replaced & set(map(str, selection)):
-            kept = [item for item in selection if str(item) not in replaced]
-            saved[platform] = kept + [ts for ts in feature.toolsets if ts not in map(str, kept)]
-    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    if isinstance(saved, dict):
+        for platform, value in saved.items():
+            selection = parse_platform_toolsets_value(value)
+            if selection is not None and replaced & set(map(str, selection)):
+                kept = [item for item in selection if str(item) not in replaced]
+                saved[platform] = kept + [ts for ts in feature.toolsets if ts not in map(str, kept)]
+    raw_agent = config.get("agent")
+    agent: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
     disabled = parse_config_string_list(agent.get("disabled_toolsets")) if agent.get("disabled_toolsets") else []
     turned_off = replaced if replaced.isdisjoint(disabled) else replaced | set(feature.toolsets)
     agent["disabled_toolsets"] = [*disabled, *sorted(turned_off - set(disabled))]
@@ -174,7 +199,8 @@ def _turn_off_replaced(config: dict, feature: LeftCoreFeature) -> None:
 def _keep_legacy_disable(config: dict, feature: LeftCoreFeature) -> None:
     """``agent.disabled_toolsets`` naming one of *feature*'s ``legacy_toolsets`` also names its toolsets."""
     from agent.skill_utils import parse_config_string_list
-    agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+    raw_agent = config.get("agent")
+    agent: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
     disabled = parse_config_string_list(agent.get("disabled_toolsets")) if agent.get("disabled_toolsets") else []
     if set(feature.legacy_toolsets).isdisjoint(disabled):
         return

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { createElement, type ReactElement, type ReactNode } from 'react'

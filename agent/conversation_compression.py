@@ -41,6 +41,7 @@ from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
+from agent.manual_compression_feedback import compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
@@ -2141,26 +2142,8 @@ def _message_contains_busy_steer(message: Any) -> bool:
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:
     """Extract the inner user text from a steer marker, or None."""
-    text = _message_text(message)
-    if not text:
-        return None
-    open_marker, close_marker = _steer_markers()
-    start = text.find(open_marker)
-    if start == -1:
-        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
-        start = text.find(_STEER_FALLBACK_OPEN)
-        if start == -1:
-            return None
-        nl = text.find("\n", start)
-        start = nl + 1 if nl != -1 else start + len(_STEER_FALLBACK_OPEN)
-    else:
-        start += len(open_marker)
-    end = text.find(close_marker, start)
-    if end == -1:
-        end = text.find(_STEER_FALLBACK_CLOSE, start)
-        if end == -1:
-            return None
-    return text[start:end].strip() or None
+    from session_rules.turns import steer_marker_text
+    return steer_marker_text(_message_text(message))
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:
@@ -2234,7 +2217,8 @@ def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
     record_absorbed_message(target, anchor, dropped_leads=True)
 
 
-CompressedUserTurnOutcome = Literal["inserted", "merged", "already_present", "placeholder_appended"]
+CompressedUserTurnOutcome = Literal[
+    "inserted", "merged", "already_present", "nothing_in_flight", "placeholder_appended"]
 
 
 def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurnOutcome:
@@ -2280,9 +2264,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked
     # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
     # every compaction (~58K → ~512K tokens in production).
-    from agent.context_compressor import (
-        ContextCompressor, COMPRESSION_CONTINUATION_USER_CONTENT, _fresh_compaction_message_copy,
-    )
+    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
@@ -2299,9 +2281,8 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
-    from agent.message_metadata import append_message
-    append_message(compressed, {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT})
-    return "placeholder_appended"
+    from agent.conversation_compression_reply_anchor import _continuation_marker_outcome
+    return _continuation_marker_outcome(original_messages, compressed)
 
 
 def _messages_match_scoped_identity(left: Any, right: Any) -> bool:
@@ -3400,11 +3381,7 @@ def _candidate_rejected(
         _err = _summary_error or "unknown error"
         if getattr(agent, "_last_compression_summary_warning", None) != _err:
             agent._last_compression_summary_warning = _err
-            agent._emit_warning(
-                f"⚠ Compression aborted: {_err}. "
-                "No messages were dropped — conversation continues unchanged. "
-                "Run /compress to retry, or /new to start a fresh session."
-            )
+            agent._emit_warning(compression_aborted_warning(_summary_error))
         _emit_aborted_attempt_telemetry(
             agent, attempt.started_at, _summary_error and "summary_generation_aborted", attempt.seed
         )

@@ -436,7 +436,6 @@
  "tests/scripts/test_commit_claim_icons.py": 16,
  "tests/scripts/test_desktop_update_target.py": 64,
  "tests/scripts/test_fresh_source_install.py": 32,
- "tests/scripts/test_icon_flavors.py": 32,
  "tests/scripts/test_release_artifacts.py": 16,
  "tests/scripts/test_release_channels.py": 8,
  "tests/scripts/test_release_handoff.py": 32,

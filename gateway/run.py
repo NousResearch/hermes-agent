@@ -210,7 +210,7 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
         return None
     lock = getattr(gateway, "_agent_cache_lock", None)
     try:
-        with (lock or suppress()):
+        with (lock or nullcontext()):
             entry = cache.get(session_key)
     except Exception:
         entry = None
@@ -1285,14 +1285,13 @@ def _build_gateway_agent_history(
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
+                # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
+                sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
+                if rendered != content and sidecar and not (sidecar == rendered or sidecar.startswith(
+                        rendered + "\n\n") or (stamp != rendered and stamp in sidecar)):
                     entry.pop("api_content", None)
+                    if "[The user sent an image" in sidecar:  # run_inbound._enrich_message_with_vision
+                        entry["api_content"] = _render_msg_ts(_strip_msg_ts(sidecar, tz=_msg_tz)[0], replay_timestamp, tz=_msg_tz)
                 entry["content"] = rendered
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
@@ -1492,7 +1491,7 @@ def _current_max_iterations() -> int:
     return _resolve_turn_limit(os.getenv("HERMES_MAX_ITERATIONS"))
 
 
-from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, suppress
+from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, nullcontext, suppress
 
 
 class MultiplexConfigError(RuntimeError):
@@ -1549,8 +1548,8 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     bare ``_check_gateway_running`` reports "running" for every home we serve — standing us down
     from all of them and stopping cron host-wide.
     """
+    from gateway.run_sessions_only import owner_is_sessions_only as sessions_only  # it runs no ticker
     from gateway.status import get_running_pid, resolve_gateway_liveness
-
     try:
         liveness = resolve_gateway_liveness(
             profile_dir=Path(home), use_cache=False,
@@ -1558,7 +1557,7 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     except Exception as exc:
         logger.debug("Cron profile gate probe failed for %s (ticking it): %s", name, exc)
         return True
-    return not (liveness.running and liveness.pid is not None and liveness.pid != os.getpid())
+    return not liveness.running or liveness.pid in (None, os.getpid()) or sessions_only(Path(home), liveness.pid)
 
 
 def _enable_multiplex_log_routing(config: object) -> bool:
@@ -4077,13 +4076,6 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
             fut.result(timeout=30)
 
 
-def _housekeeping_paste_sweep() -> None:
-    from hermes_cli.debug import _sweep_expired_pastes
-    deleted, remaining = _sweep_expired_pastes()
-    if deleted:
-        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
-
-
 def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
     """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
     loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
@@ -4183,9 +4175,8 @@ def _housekeeping_deferred_fts_retry() -> None:
     with live_stores() as stores:
         for store in stores:
             if store.search.retry_deferred_search_recovery():
-                logger.info(
-                    "Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
-                    store_location(store.scope))
+                logger.info("Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
+                            store_location(store.scope))
 
 
 def _housekeeping_memory_trim() -> None:
@@ -4236,7 +4227,9 @@ def _start_gateway_housekeeping(
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
-    from gateway.run_housekeeping_disk import housekeeping_media_caches, maybe_post_auto_prune_prompt
+    from gateway.run_housekeeping_disk import (
+        housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4251,7 +4244,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", _housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
@@ -4273,8 +4266,12 @@ def _start_gateway_housekeeping(
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
         (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
+        (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
+        # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
+        # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
+        (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
         # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
         (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
 
@@ -4818,11 +4815,11 @@ async def _host_attach_or_none(replace: bool, force: bool = False) -> Optional[b
     return None
 
 
-async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
-                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False, verbosity: Optional[int] = 0,
+                        force: bool = False, idle_exit: bool = False, sessions_only: bool = False) -> bool:
     """Run the process lifecycle; the runner facade remains the public entrypoint."""
     from gateway.run_bootstrap import start_gateway as bootstrap
-    return await bootstrap(config, replace, verbosity, force, idle_exit)
+    return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
 def _guard_corrupt_user_config() -> None:
@@ -4903,8 +4900,6 @@ def main():
         from hermes_cli.gateway_multiplex_mode import log_multiplex_decision, resolve_multiplex_mode
         log_multiplex_decision(resolve_multiplex_mode(config))
 
-    # start_gateway() completes teardown before returning/raising SystemExit; force-exit after so a
-    # wedged non-daemon worker can't block Py_FinalizeEx's join. SystemExit caught so EVERY path exits.
     try:
         # start_gateway() performs the full graceful teardown (adapters disconnected, sessions saved +
         # flushed, SQLite closed, cron/MCP stopped, PID file + runtime lock released) before it returns OR
@@ -4915,8 +4910,9 @@ def main():
         # SystemExit is caught explicitly: start_gateway raises it on the clean-fatal-config (#51228),
         # planned-restart, and service-restart paths, all of which complete teardown first. Routing those
         # codes through the same os._exit backstop means EVERY exit path is wedge-proof, not just the
-        # boolean-return ones.
-        success = asyncio.run(start_gateway(config))
+        # boolean-return ones. exit_after_teardown bounds asyncio.run's own cleanup too (#165416).
+        from gateway.run_exit_backstop import exit_after_teardown
+        success = asyncio.run(exit_after_teardown(start_gateway, config))
         exit_code = 0 if success else 1
     except SystemExit as e:
         # e.code may be None (→ 0), an int, or a str (→ 1, like CPython).

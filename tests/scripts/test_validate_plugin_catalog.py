@@ -179,6 +179,34 @@ def test_source_fields_the_pinned_gate_joins_or_echoes(tmp_path, field, value, o
         _expect_error(tmp_path, {field: value}, field)
 
 
+_REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "lines": [78, 222],
+             "reason": "vendor key to vendor API"}
+
+
+@pytest.mark.parametrize("value, ok", [
+    ([_REVIEWED], True),
+    ([{**_REVIEWED, "reason": ""}], False),            # the reason is the review: required
+    ([{k: v for k, v in _REVIEWED.items() if k != "reason"}], False),
+    ([{**_REVIEWED, "file": "skills/*/SKILL.md"}], False),   # exact paths only, never a pattern
+    ([{**_REVIEWED, "file": "../SKILL.md"}], False),
+    ([{**_REVIEWED, "pattern_id": "*"}], False),
+    ([{**_REVIEWED, "line": 78}], False),              # unknown keys are not silently ignored
+    ([{k: v for k, v in _REVIEWED.items() if k != "lines"}], False),  # the reviewed lines: required
+    ([{**_REVIEWED, "lines": []}], False),
+    ([{**_REVIEWED, "lines": [0]}], False),
+    ([{**_REVIEWED, "lines": [78, 78]}], False),
+    ([{**_REVIEWED, "lines": [True]}], False),
+    ([{**_REVIEWED, "lines": 78}], False),
+    ([_REVIEWED, _REVIEWED], False),
+    (_REVIEWED, False),
+])
+def test_reviewed_scan_findings_shape(tmp_path, value, ok):
+    result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "reviewed_scan_findings": value})))
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    if not ok:
+        assert "reviewed_scan_findings" in result.stdout + result.stderr
+
+
 def test_bad_tier_fails(tmp_path):
     _expect_error(tmp_path, {"tier": "platinum"}, "tier")
 

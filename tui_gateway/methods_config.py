@@ -4,10 +4,12 @@
 
 import atexit
 import concurrent.futures
+import contextlib
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
 from ._env import env_int
+from .methods_projects import _coalesced_tree_build
 
 from hermes_constants import DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES
 from hermes_constants import display_hermes_home as _display_hermes_home
@@ -126,12 +128,44 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"repos": repos, "accepted": accepted, "discovery_policy": policy})
 
 
+@contextlib.contextmanager
+def _project_tree_reader(db):
+    """A dedicated reader for a writable store's existing file, else ``db``; ``db`` too when that reader can't
+    open. ``check_drift`` reports a failed open to this caller only instead of recording it as the store's
+    init error."""
+    import sqlite3
+
+    from persistence.core.errors import PersistenceError
+    from persistence_assembly import Persistence, open_persistence_reader, store_location
+
+    path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
+    if path is None or not path.is_file():
+        yield db
+        return
+    with contextlib.ExitStack() as handles:
+        try:
+            reader = handles.enter_context(open_persistence_reader(path, check_drift=True))
+            reader.ready()
+        except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
+            logger.debug("projects reader for %s unavailable, reading the shared store: %s", path, exc)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            yield db
+        else:
+            yield reader
+
+
 def _stamped_project_tree(db, params, **kwargs):
-    """``_build_project_tree`` + profile stamping shared by the two tree RPCs."""
+    """``_build_project_tree`` + profile stamping shared by the two tree RPCs; identical
+    concurrent requests share one build (``_coalesced_tree_build``)."""
+    from hermes_constants import get_hermes_home
     from tui_gateway.project_tree import stamp_profile
-    tree, active_id = _build_project_tree(db, **kwargs)
-    stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
-    return tree, active_id
+
+    def build():
+        with _project_tree_reader(db) as reader:
+            tree, active_id = _build_project_tree(reader, **kwargs)
+        stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
+        return tree, active_id
+    key = (str(get_hermes_home()), str(params.get("profile") or ""), tuple(sorted(kwargs.items())))
+    return _coalesced_tree_build(key, build)
 
 
 @_projects_handler("projects.tree")
@@ -142,6 +176,10 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
+        if params.get("per_project_limit") is not None:
+            from tui_gateway.project_tree_paging import handle_projects_tree_paged
+            with _project_tree_reader(db) as reader:
+                return handle_projects_tree_paged(rid, params, reader)
         tree, active_id = _stamped_project_tree(
             db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
             session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
@@ -158,11 +196,16 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"project": None})
+        if params.get("limit") is not None or params.get("cursor") is not None:
+            from tui_gateway.project_tree_paging import handle_project_sessions_paged
+            with _project_tree_reader(db) as reader:
+                return handle_project_sessions_paged(rid, params, reader, project_id)
         # Drill-in only needs the entered project: skip the zero-session discovery tier.
         tree, _active = _stamped_project_tree(
             db, params, preview_limit=0, hydrate=True,
-            session_limit=int(params.get("session_limit") or 5000), include_discovered=False)
-        return _ok(rid, {"project": next((p for p in tree["projects"] if p["id"] == project_id), None)})
+            session_limit=int(params.get("session_limit") or 5000), include_discovered=False,
+            only_project_id=project_id)
+        return _ok(rid, {"project": next(iter(tree["projects"]), None)})
 
 
 # ── config.get — one getter per key returning the result payload.

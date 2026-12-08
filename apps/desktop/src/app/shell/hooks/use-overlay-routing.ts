@@ -10,12 +10,15 @@ import {
   NEW_CHAT_ROUTE,
   STARMAP_ROUTE
 } from '@/app/routes'
+import { commandCenterRedirectTarget } from '@/app/settings/command-center-redirect'
+import { usePortalShell } from '@/store/shell-variant'
 
 const SECTIONS = ['sessions', 'system', 'usage'] as const
 
 export function useOverlayRouting() {
   const location = useLocation()
   const navigate = useNavigate()
+  const portal = usePortalShell()
 
   const currentView = appViewForPath(location.pathname)
   const settingsOpen = currentView === 'settings'
@@ -45,8 +48,17 @@ export function useOverlayRouting() {
   )
 
   const openCommandCenterSection = useCallback(
-    (section: CommandCenterSection) => navigate(`${COMMAND_CENTER_ROUTE}?section=${section}`),
-    [navigate]
+    (section: CommandCenterSection) => {
+      // The redesign has no Command Center: its panels live in Settings (and Sessions → Chats).
+      if (portal) {
+        void navigate(commandCenterRedirectTarget(`?section=${section}`))
+
+        return
+      }
+
+      void navigate(`${COMMAND_CENTER_ROUTE}?section=${section}`)
+    },
+    [navigate, portal]
   )
 
   const resetOverlayReturnRoute = useCallback(() => {

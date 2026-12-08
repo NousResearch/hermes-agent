@@ -50,7 +50,7 @@ Full configuration reference (env vars, config.yaml, transport modes, access con
 - **Running a community relay and want an agent identity managed by Buzz** → ②.
 - **You already run Hermes as your agent and want Buzz as another channel** → ③. This is the deepest integration and the one that keeps every Hermes feature.
 
-①/② and ③ use different identities and transports; run ③ with its own dedicated Nostr keypair. The adapter takes a scoped lock on the relay+pubkey pair, so two Hermes profiles cannot accidentally drive one Buzz identity.
+①/② and ③ use different identities and transports; run ③ with its own dedicated Nostr keypair. The adapter takes a scoped lock on the relay+pubkey pair, so two Hermes agents cannot accidentally drive one Buzz identity.
 
 ## Credits
 

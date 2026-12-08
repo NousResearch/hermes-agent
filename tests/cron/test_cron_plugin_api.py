@@ -207,6 +207,8 @@ def test_provider_registers_under_that_profiles_secrets(target, caller_scope, mo
     slots: list[str | None] = []
     provider = make_cron_provider(register_job=lambda job: slots.append(get_secret("REVIEW_SLOT")))
     monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: provider)
+    # Pins the scope the provider registers in, not the multi-profile fallback to the built-in ticker.
+    monkeypatch.setattr("cron.scheduler_provider.cron_registry_profile_count", lambda *_a, **_k: 1)
 
     ensure_named_job("follow-up", prompt="check in", schedule="every 1h", home=target)
 

@@ -27,6 +27,7 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  MESSAGING_SECTION_LIMIT,
   setConnection,
   setCronSessions,
   setMessagingPlatformTotals,
@@ -45,6 +46,7 @@ import {
   publishSessionState,
   recordSessionEventScope
 } from '@/store/session-states'
+import { resetSidebarSnapshotLiveState } from '@/store/sidebar-snapshot'
 
 import { deferred } from '../../../test/deferred'
 
@@ -139,6 +141,9 @@ beforeEach(() => {
   listSidebarSessions.mockReset()
   listAllProfileSessions.mockReset()
   removed.ids = new Set()
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -153,6 +158,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setConnection(null)
+  setApiRequestConnection(null)
+  resetSidebarSnapshotLiveState()
   setCronJobs([])
   setSessions([])
   setCronSessions([])
@@ -161,6 +169,7 @@ afterEach(() => {
   setMessagingTruncated(false)
   setSessionProfilesTruncated({})
   setSessionProfilesUsage({})
+  setSessionProfilesFailed([])
   setSessionsLoading(false)
   setSessionsLoadError(false)
 })
@@ -224,6 +233,23 @@ describe('refreshSessions cold-start load error', () => {
 
     expect($sessionsLoadError.get()).toBe(false)
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
+  })
+
+  // A Cloud primary parked on a refused Nous login: the read rejects with the typed refusal, which
+  // is the one Sign in again prompt, so the list is empty, never the "Could not load chats" error.
+  it('a refused Cloud sign-in is not a list load error', async () => {
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    listSidebarSessions.mockImplementationOnce(async () =>
+      unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionsLoading.get()).toBe(false)
   })
 
   it('flags a reported scan failure that leaves the list empty', async () => {
@@ -1517,5 +1543,165 @@ describe('live rows stay on the backend that runs them', () => {
         .map(s => s.id)
         .sort()
     ).toEqual(['local-running', 'remote-idle'])
+  })
+})
+
+describe('a sidebar refresh keeps messaging rows paged in with Load more', () => {
+  it('a capped messaging seed does not collapse a platform the user paged deeper', async () => {
+    // One recency page across platforms: Telegram traffic fills it, so only
+    // the 3 newest Signal rows make the seed.
+    const signal = Array.from({ length: 13 }, (_, i) => row(`signal-${i}`, { last_active: 2000 - i, source: 'signal' }))
+
+    const telegram = Array.from({ length: MESSAGING_SECTION_LIMIT - 3 }, (_, i) =>
+      row(`tg-${i}`, { last_active: 3000 - i, source: 'telegram' })
+    )
+
+    listAllProfileSessions.mockResolvedValueOnce({ limit: 113, offset: 0, sessions: signal, total: 13 })
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], [...telegram, ...signal.slice(0, 3)]))
+    setMessagingSessions(signal.slice(0, 3))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('signal')
+    })
+    expect($messagingSessions.get().filter(s => s.source === 'signal')).toHaveLength(13)
+
+    // Every finished turn re-reads the sidebar.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $messagingSessions
+        .get()
+        .filter(s => s.source === 'signal')
+        .map(s => s.id)
+    ).toEqual(signal.map(s => s.id))
+    expect($messagingSessions.get().filter(s => s.source === 'telegram')).toHaveLength(telegram.length)
+  })
+
+  it('keeps a paged chat older than a one-platform seed window through the next refresh', async () => {
+    // 100 newer Telegram chats fill the combined seed window; the paged one is older than all of them.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, source: 'telegram', started_at: 4000 - i })
+    )
+
+    const paged = row('work-tg', { last_active: 100, profile: 'work', source: 'telegram', started_at: 90 })
+    const gone = row('gone-tg', { last_active: 4990, source: 'telegram', started_at: 4000 })
+    setMessagingSessions([...seed, gone])
+    listAllProfileSessions.mockResolvedValue({ sessions: [...seed, gone, paged], total: MESSAGING_SECTION_LIMIT + 2 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('telegram')
+    })
+
+    expect($messagingSessions.get().map(s => s.id)).toContain('work-tg')
+
+    // The Load more click also deepens recents, whose batched refresh re-seeds messaging at the cap.
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    const ids = $messagingSessions.get().map(s => s.id)
+    // Older than the window's oldest row: the capped page says nothing about it, so it stays.
+    expect(ids).toContain('work-tg')
+    // Inside the window but not listed: the page is authoritative there, so it goes.
+    expect(ids).not.toContain('gone-tg')
+    expect(ids).toHaveLength(MESSAGING_SECTION_LIMIT + 1)
+  })
+})
+
+describe('HADESK-439: settled empty lists do not flash loading skeletons on idle background refreshes', () => {
+  it('keeps $sessionsLoading false on subsequent refreshes after a scope has settled live empty', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    const second = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [] })).mockReturnValueOnce(second.promise)
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessions.get()).toEqual([])
+    expect($sessionsLoading.get()).toBe(false)
+
+    const states: boolean[] = []
+    const off = $sessionsLoading.listen(value => states.push(value))
+
+    try {
+      const idleRefresh = result.current.refreshSessions()
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+
+      await act(async () => {
+        second.resolve(sidebar({ sessions: [] }))
+        await idleRefresh
+      })
+
+      expect($sessionsLoading.get()).toBe(false)
+      expect(states).toEqual([])
+    } finally {
+      off()
+    }
+
+    // A real gateway switch still resets live provenance so the incoming gateway shows skeletons.
+    const token = beginGatewaySwitch()
+
+    try {
+      expect($sessionsLoading.get()).toBe(true)
+    } finally {
+      endGatewaySwitch(token)
+    }
+  })
+
+  it('still surfaces $sessionsLoadError on rejected or retryable-error refreshes over a settled empty list', async () => {
+    setConnection({
+      baseUrl: 'http://127.0.0.1:8787',
+      connectionId: 'local',
+      isFullscreen: false,
+      mode: 'local'
+    } as HermesConnection)
+
+    listSidebarSessions
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockResolvedValueOnce({ ...sidebar({ sessions: [] }), errors: [{ error: 'boom', profile: 'default' }] })
+      .mockResolvedValueOnce(sidebar({ sessions: [] }))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
+
+    // Rejected refresh over a settled empty list still offers Retry without flashing skeletons.
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Retryable scan failure over a settled empty list keeps Retry visible.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(true)
+    expect($sessionsLoading.get()).toBe(false)
+
+    // Subsequent healthy refresh clears the error banner.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessionsLoadError.get()).toBe(false)
   })
 })

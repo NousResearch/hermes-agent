@@ -220,7 +220,7 @@ delegation:
 
 - **Separate terminals** — each subagent gets its own terminal session, which starts in the parent's working directory and tracks its own `cd`s (a separate checkout needs `delegation.worktree_isolation`)
 - **No conversation history** — subagents see only the `goal` and `context` the parent agent passes when calling `delegate_task`
-- **Default 250 iterations** — set `delegation.max_iterations` lower in `config.yaml` for fleets of simple tasks to save cost
+- **No iteration cap by default** — set `delegation.max_iterations` to a positive integer in `config.yaml` to cap each child (e.g. for cost control on fleets of simple tasks); stuck children are stopped by the inactivity guards, not the iteration count
 - **Not durable** — top-level delegation runs in the background and posts its result back later, but it remains tied to the owning session and Hermes process. Session closure, `/stop`, `/new`, or a process restart can cancel or strand in-progress work. Use `cronjob_manage` for work that must survive those boundaries; `terminal(background=true, persist_on_release=true)` survives session closure, and a gateway or host shutdown ends it.
 
 ---

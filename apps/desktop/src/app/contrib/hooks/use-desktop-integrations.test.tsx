@@ -1369,6 +1369,31 @@ describe('useDesktopIntegrations', () => {
         resolveRefresh()
         await Promise.resolve()
         expect($hydratingSecondaryConnections.get().has('local')).toBe(false)
+
+        // HADESK-439: a later transient offline -> online roster flap on an already-hydrated
+        // secondary refreshes sessions silently without flashing "Loading…" again.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', error: 'timed out', kind: 'ssh', label: 'ham.sdhost.cc', reachable: false }
+          ]
+        })
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(3)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
       } finally {
         unmount()
       }

@@ -55,8 +55,8 @@ const ROOT = ":root[data-shell='portal'] [data-portal-composer]"
 const LANDING_MARK = '.portal-composer-body[data-landing]'
 const LANDING_BODY = `${ROOT} ${LANDING_MARK}`
 const LANDING = `${LANDING_BODY}:not([data-dictating], [data-voice-active])`
-const LANDING_SURFACE = `${ROOT}:has(${LANDING_MARK}) [data-slot='composer-surface']`
-const LANDING_FIELD = `${LANDING_BODY} .portal-composer-field`
+const LANDING_SURFACE = `${ROOT}:has(${LANDING_MARK}:not([data-dictating])) [data-slot='composer-surface']`
+const LANDING_FIELD = `${LANDING_BODY}:not([data-dictating]) .portal-composer-field`
 const LANDING_EDITOR = `${LANDING_BODY}:not([data-dictating]) [data-slot='composer-rich-input']`
 const LANDING_PLACEHOLDER = `${LANDING_BODY} .portal-composer-placeholder`
 const COMPACT_BODY = `${ROOT} .portal-composer-body`
@@ -86,7 +86,9 @@ describe('the centered landing composer', () => {
     // 16px card padding, matched to the older taller composer.
     expect(surface).toMatch(/--composer-surface-pad-x: 1rem/)
     expect(surface).toMatch(/--composer-surface-pad-y: 1rem/)
-    expect(surface).toMatch(/--composer-input-max-height: min\(15rem, 40dvh\)/)
+    // The landing must not pin the editor cap: the desktop base sets 15rem/40dvh, and the
+    // portrait-phone / virtual-keyboard rules keep their tight cap.
+    expect(surface).not.toMatch(/--composer-input-max-height/)
     expect(surface).toMatch(/padding: 0/)
 
     // Three lines at every chat-text preset: `lh` follows the editor's scaled line-height.
@@ -101,6 +103,21 @@ describe('the centered landing composer', () => {
     expect(field).toMatch(/margin-block: 0 var\(--portal-space-tight\)/)
     expect(field).toMatch(/min-height: 0/)
     expect(field).toMatch(/padding: 0/)
+  })
+
+  it('leaves the editor cap to the base card, so phones and keyboards keep the tight cap', () => {
+    const base = ruleBody(`${ROOT} [data-slot='composer-surface']`)
+
+    expect(base).toMatch(/--composer-input-max-height: min\(15rem, 40dvh\)/)
+    expect(FLAT).toContain('--composer-input-max-height: var(--composer-input-max-height-tight)')
+  })
+
+  it('hands dictation back to the compact strip, not the landing card', () => {
+    // Starting dictation drops `data-landing` in the component; the CSS carries the same
+    // `:not([data-dictating])` guard on the tall padding and field layout.
+    expect(ruleBody(LANDING_SURFACE)).toBeTruthy()
+    expect(ruleBody(LANDING_FIELD)).toBeTruthy()
+    expect(LANDING_BLOCK).toContain(`${LANDING_MARK}:not([data-dictating])`)
   })
 
   it('keeps three lines at every chat-text scale because the height is in `lh`', () => {

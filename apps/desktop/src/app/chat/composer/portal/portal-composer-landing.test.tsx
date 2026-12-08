@@ -25,7 +25,7 @@ function useRuntime() {
   })
 }
 
-function ComposerHarness({ landing }: { landing: boolean }) {
+function ComposerHarness({ dictating = false, landing }: { dictating?: boolean; landing: boolean }) {
   const runtime = useRuntime()
 
   return (
@@ -52,9 +52,13 @@ function ComposerHarness({ landing }: { landing: boolean }) {
                 status: 'idle'
               }}
               dictation={{
-                activity: { elapsedSeconds: 0, levelStore: atom(0), status: 'idle' },
+                activity: {
+                  elapsedSeconds: dictating ? 3 : 0,
+                  levelStore: atom(dictating ? 0.4 : 0),
+                  status: dictating ? 'recording' : 'idle'
+                },
                 cancel: vi.fn(),
-                status: 'idle',
+                status: dictating ? 'recording' : 'idle',
                 stop: vi.fn(),
                 stopAndSend: vi.fn()
               }}
@@ -128,12 +132,24 @@ describe('Portal composer landing layout', () => {
     ).toBe('Ask Hermes anything')
   })
 
-  it('leaves a docked conversation on the compact single-row body', () => {
+  it('keeps a docked conversation on the compact single-row body', () => {
     const view = render(<ComposerHarness landing={false} />)
     const body = view.container.querySelector<HTMLElement>('.portal-composer-body')
 
     expect(body?.hasAttribute('data-landing')).toBe(false)
     expect(view.container.querySelector("button[aria-label='Add files or links']")).toBeTruthy()
     expect(view.container.querySelector('.portal-composer-talk')).toBeTruthy()
+  })
+
+  it('drops the landing card the moment dictation starts on the empty centered chat', () => {
+    const view = render(<ComposerHarness dictating landing />)
+    const body = view.container.querySelector<HTMLElement>('.portal-composer-body')
+
+    // The tall landing marker stands down so the crisp 54px dictation strip owns the card.
+    expect(body?.hasAttribute('data-landing')).toBe(false)
+    expect(body?.hasAttribute('data-dictating')).toBe(true)
+    expect(body?.hasAttribute('data-empty')).toBe(true)
+    expect(view.container.querySelector('[data-slot="portal-dictation-strip"]')).toBeTruthy()
+    expect(view.container.querySelector("button[aria-label='Cancel dictation']")).toBeTruthy()
   })
 })

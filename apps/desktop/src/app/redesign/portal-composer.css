@@ -1753,11 +1753,10 @@
    keeps the compact row instead of painting a tall card at the bottom edge. */
 @container chat-stage (min-height: 34rem) {
   :root[data-shell='portal']
-    [data-portal-composer]:has(.portal-composer-body[data-landing])
+    [data-portal-composer]:has(.portal-composer-body[data-landing]:not([data-dictating]))
     [data-slot='composer-surface'] {
     --composer-surface-pad-x: 1rem;
     --composer-surface-pad-y: 1rem;
-    --composer-input-max-height: min(15rem, 40dvh);
     padding: 0;
   }
 
@@ -1781,7 +1780,7 @@
   }
 
   /* The writing area sits over the action row, with one gap between them. */
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-landing] .portal-composer-field {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-landing]:not([data-dictating]) .portal-composer-field {
     align-items: stretch;
     min-height: 0;
     margin-block: 0 var(--portal-space-tight);

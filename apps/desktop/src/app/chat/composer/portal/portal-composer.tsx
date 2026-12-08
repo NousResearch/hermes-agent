@@ -166,7 +166,7 @@ export function PortalComposer(props: PortalComposerProps) {
       data-dictating={dataFlag(dictating)}
       data-empty={dataFlag(empty)}
       data-expanded={dataFlag(grown || dictating)}
-      data-landing={dataFlag(landing)}
+      data-landing={dataFlag(landing && !dictating)}
       data-slot="portal-composer-body"
     >
       {view.showQueued && !queuedOverlapsDrawer && (

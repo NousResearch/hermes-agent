@@ -279,6 +279,28 @@ def _refresh_scopes(server):
     return [s["form"].get("scope") for s in server.seen if s["form"].get("grant_type") == "refresh_token"]
 
 
+def test_a_cloud_machine_never_asks_the_portal_for_machine_passes(gateway, portal, monkeypatch):
+    """On a Hermes Cloud machine the install's login is the machine's bootstrap session, which the
+    Portal refuses for passes (invalid_grant: not issued to hermes-cli). Roster polls, opens and the
+    token route answer locally instead of sending one refused exchange each."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    _install_login(home, INSTALL)
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    rows = {r["cloudMachineId"]: r for r in _rows(home).values()}
+    exchanges = lambda: [s for s in server.seen if s["path"] == "/api/oauth/token" and s["form"].get("audience")]
+
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    for background in (True, False):
+        with pytest.raises(relay.Unreachable):
+            asyncio.run(relay.resolve_target(rows["m1"]["id"], background=background))
+    res = http.post("/api/cloud/agents/m1/token?account=user-1:o1")
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "hermes_cloud_machine"
+    assert exchanges() == []
+
+
 def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine(gateway, portal, monkeypatch):
     from hermes_cli.auth import resolve_nous_access_token
     from hermes_cli.auth_nous import nous_install_scope

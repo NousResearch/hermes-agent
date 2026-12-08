@@ -71,10 +71,22 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
     return found
 
 
+#: The refusal a Hermes Cloud machine gives every machine pass, without asking the Portal.
+CLOUD_MACHINE_REFUSED = "hermes_cloud_machine"
+CLOUD_MACHINE_MESSAGE = "This is a Hermes Cloud machine: open your other machines from Nous Portal."
+
+
 def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> MachinePass:
     """The held pass for the machine unless it is near expiry or *rejected*; else one portal mint.
     Short-circuits without calling the portal once this login grant has been refused for missing
-    Cloud scope (:func:`state.CloudAccountStore.pass_refused`). Raises :class:`CloudAgentsError`."""
+    Cloud scope (:func:`state.CloudAccountStore.pass_refused`), and always on a Hermes Cloud machine
+    (:func:`hosting.on_hermes_cloud_machine`): its own login is the machine's bootstrap session, which
+    the Portal never lets mint passes to the owner's other machines, so every Machines-page poll
+    would be one refused exchange. Raises :class:`CloudAgentsError`."""
+    from hermes_cli.hosting import on_hermes_cloud_machine
+
+    if on_hermes_cloud_machine():
+        raise CloudAgentsError(CLOUD_MACHINE_MESSAGE, 409, CLOUD_MACHINE_REFUSED)
     flight = state.store.mint_lock(account_id, machine_id)
     with flight:
         if state.store.pass_refused(account_id, session):

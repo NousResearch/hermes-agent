@@ -53,6 +53,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **NVIDIA Build** | `NVIDIA_API_KEY` in `~/.hermes/.env` (provider: `nvidia`; NIM-hosted models on build.nvidia.com) |
 | **Ollama Cloud** | `hermes model` → "Ollama Cloud" (provider: `ollama-cloud`; cloud-hosted Ollama API) |
 | **Qwen OAuth** | Discontinued: Qwen ended the free tier on 2026-04-15. Use Alibaba Cloud (Token Plan), Alibaba Cloud (Coding Plan) or Qwen Cloud instead (see [Qwen Portal (OAuth)](#qwen-portal-oauth)) |
+| **Qwen Plus/Pro** | `hermes model` → "Qwen Plus/Pro (Qwen CLI login)" (provider: `qwen-subscription`, aliases `qwen-plus`/`qwen-pro`/`qwen-sub`; reuses the Qwen Code CLI subscription login — see [Qwen Plus/Pro (Qwen CLI login)](#qwen-pluspro-qwen-cli-login)) |
 | **MiniMax OAuth** | `hermes model` → "MiniMax (OAuth)" (provider: `minimax-oauth`; browser PKCE login) |
 | **StepFun** | `STEPFUN_API_KEY` in `~/.hermes/.env` (provider: `stepfun`) |
 | **LM Studio** | `hermes model` → "LM Studio" (provider: `lmstudio`, optional `LM_API_KEY`) |

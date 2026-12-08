@@ -81,6 +81,7 @@ Current provider families include (see `plugins/model-providers/` for the comple
 - GMI Cloud
 - StepFun
 - Qwen OAuth
+- Qwen Plus/Pro (`qwen-subscription`)
 - Xiaomi
 - Ollama Cloud
 - LM Studio

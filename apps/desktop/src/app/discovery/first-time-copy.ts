@@ -172,11 +172,11 @@ const en: FirstTimeCopy = {
         violet: 'Violet',
         pink: 'Pink',
         red: 'Red',
+        atom: 'Atom',
         orange: 'Orange',
         yellow: 'Yellow',
         green: 'Green',
         cyan: 'Cyan',
-        atom: 'Atom'
       },
       artwork: {
         title: 'Make it beautiful',
@@ -336,11 +336,11 @@ const fr: FirstTimeCopy = {
         violet: 'Violet',
         pink: 'Rose',
         red: 'Rouge',
+        atom: 'Atom',
         orange: 'Orange',
         yellow: 'Jaune',
         green: 'Vert',
         cyan: 'Cyan',
-        atom: 'Atom'
       },
       artwork: {
         title: 'Rendez-le beau',
@@ -500,11 +500,11 @@ const de: FirstTimeCopy = {
         violet: 'Violett',
         pink: 'Pink',
         red: 'Rot',
+        atom: 'Atom',
         orange: 'Orange',
         yellow: 'Gelb',
         green: 'Grün',
         cyan: 'Cyan',
-        atom: 'Atom'
       },
       artwork: {
         title: 'Mach es schön',
@@ -665,11 +665,11 @@ const es: FirstTimeCopy = {
         violet: 'Violeta',
         pink: 'Rosa',
         red: 'Rojo',
+        atom: 'Atom',
         orange: 'Naranja',
         yellow: 'Amarillo',
         green: 'Verde',
         cyan: 'Cian',
-        atom: 'Atom'
       },
       artwork: {
         title: 'Hazlo bonito',
@@ -829,11 +829,11 @@ const ja: FirstTimeCopy = {
         violet: 'バイオレット',
         pink: 'ピンク',
         red: 'レッド',
+        atom: 'Atom',
         orange: 'オレンジ',
         yellow: 'イエロー',
         green: 'グリーン',
         cyan: 'シアン',
-        atom: 'Atom'
       },
       artwork: {
         title: '美しく彩る',
@@ -993,11 +993,11 @@ const zh: FirstTimeCopy = {
         violet: '紫色',
         pink: '粉色',
         red: '红色',
+        atom: 'Atom',
         orange: '橙色',
         yellow: '黄色',
         green: '绿色',
         cyan: '青色',
-        atom: 'Atom'
       },
       artwork: {
         title: '让它更美',
@@ -1157,11 +1157,11 @@ const zhHant: FirstTimeCopy = {
         violet: '紫色',
         pink: '粉紅色',
         red: '紅色',
+        atom: 'Atom',
         orange: '橘色',
         yellow: '黃色',
         green: '綠色',
         cyan: '青色',
-        atom: 'Atom'
       },
       artwork: {
         title: '讓它更美',
@@ -1321,11 +1321,11 @@ const ru: FirstTimeCopy = {
         violet: 'Фиолетовый',
         pink: 'Розовый',
         red: 'Красный',
+        atom: 'Atom',
         orange: 'Оранжевый',
         yellow: 'Жёлтый',
         green: 'Зелёный',
         cyan: 'Голубой',
-        atom: 'Atom'
       },
       artwork: {
         title: 'Сделайте красиво',
@@ -1485,11 +1485,11 @@ const ar: FirstTimeCopy = {
         violet: 'بنفسجي',
         pink: 'وردي',
         red: 'أحمر',
+        atom: 'Atom',
         orange: 'برتقالي',
         yellow: 'أصفر',
         green: 'أخضر',
         cyan: 'سماوي',
-        atom: 'Atom'
       },
       artwork: {
         title: 'اجعله جميلًا',

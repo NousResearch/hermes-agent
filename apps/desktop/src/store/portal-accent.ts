@@ -15,17 +15,18 @@ import { persistentAtom } from '@/lib/persisted'
 
 import { recordIaAction } from './ia-metrics'
 
-/** In the order the swatches show. Blue is the redesign's own brand. */
+/** In the order the swatches show. Blue is the redesign's own brand; Atom (salmon)
+ *  sits right after red, the hue it reads as. */
 export const PORTAL_ACCENTS = [
   'blue',
   'violet',
   'pink',
   'red',
+  'atom',
   'orange',
   'yellow',
   'green',
-  'cyan',
-  'atom'
+  'cyan'
 ] as const
 
 export type PortalAccent = (typeof PORTAL_ACCENTS)[number]

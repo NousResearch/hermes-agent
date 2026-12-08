@@ -39,32 +39,21 @@ import {
   setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
-import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer } from '@/store/tool-panel-panes'
 const TOOLS = ['files', 'review', 'terminal']
-const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
-/** The redesign's tool panel has ONE width, whatever tool it shows: a user's resize (px), or null for
- *  the token default (tokens/space.css `--portal-tool-panel-width`). Global: it is about this
- *  machine's screen, not a profile or a session. */
-export const $developerToolPanelWidth = persistentAtom<null | number>(
-  'hermes.desktop.developerToolPanelWidth',
-  null,
-  Codecs.json<null | number>(value => (typeof value === 'number' && value > 0 ? value : null))
-)
-
-/** The width every tool pane declares in the redesign. */
-export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-tool-panel-width))`
+/** The width a tool pane declares before it has a per-pane resize override. Tool panes seed from the
+ *  token; each keeps its own drag-resize in `$paneStates`. */
+export const DEVELOPER_TOOL_PANEL_WIDTH = 'var(--portal-tool-panel-width)'
 
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
 // bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
@@ -83,50 +72,11 @@ export const isSidePanelZone = (panes: readonly string[]) =>
   !panes.includes('sessions') &&
   panes.some(id => BUILT_IN_TOOLS.includes(id) || isRegisteredToolPanelPane(id))
 
-/** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
- *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
+/** A tool pane's declared sizing in the redesign: the token width, never under the tool's own minimum
+ *  (the terminal and the browser need more room than the file tree). The pane shell layers a
+ *  per-pane drag override on top, so each tool keeps its own width. */
 export function developerToolSizing(minWidth: string): PaneSizing {
   return { width: DEVELOPER_TOOL_PANEL_WIDTH, minWidth }
-}
-
-/** Mirror the shared width onto the document, and fold a sash resize of whichever tool is showing
- *  (the pane shell writes it to that pane alone) into the one width every tool reads. */
-export function installDeveloperToolPanelWidth(root: HTMLElement = document.documentElement): () => void {
-  const stopWidth = $developerToolPanelWidth.subscribe(width => {
-    if (width === null) {
-      root.style.removeProperty(WIDTH_PROPERTY)
-    } else {
-      root.style.setProperty(WIDTH_PROPERTY, `${width}px`)
-    }
-  })
-
-  const absorb = () => {
-    if (!$portalShell.get()) {
-      return
-    }
-
-    for (const [paneId, state] of Object.entries($paneStates.get())) {
-      if (isTool(paneId) && state.widthOverride !== undefined) {
-        $developerToolPanelWidth.set(Math.round(state.widthOverride))
-        setPaneWidthOverride(paneId, undefined)
-      }
-    }
-  }
-
-  const stopStates = $paneStates.subscribe(absorb)
-  const stopShell = $portalShell.listen(absorb)
-  const stopReset = onPaneWidthReset(paneId => {
-    if ($portalShell.get() && (paneId === null || isTool(paneId))) {
-      $developerToolPanelWidth.set(null)
-    }
-  })
-
-  return () => {
-    stopWidth()
-    stopStates()
-    stopShell()
-    stopReset()
-  }
 }
 
 const builtInTools = (zone: GroupNode) => zone.panes.filter(id => BUILT_IN_TOOLS.includes(id)).length

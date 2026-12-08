@@ -16,7 +16,7 @@ import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
-import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
+import { developerToolSizing } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
@@ -88,6 +88,7 @@ import {
   sidebarSide
 } from '@/store/layout'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { retireDeveloperToolPanelWidth } from '@/store/panes'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
@@ -356,7 +357,7 @@ const toolPanes = (portal: boolean) => [
 ]
 registry.registerMany(toolPanes($portalShell.get()))
 $portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
-installDeveloperToolPanelWidth()
+retireDeveloperToolPanelWidth()
 
 // ---------------------------------------------------------------------------
 // Chrome contributions. The title bar and status bar are fixed chrome outside

@@ -17,7 +17,7 @@ import { Codecs } from '@/lib/persisted'
 import { writeKey } from '@/lib/storage'
 import { type InterfaceMode, modeLayout } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
-import { clearAllPaneSizeOverrides } from '@/store/panes'
+import { clearAllPaneSizeOverrides, retireDeveloperToolPanelWidth } from '@/store/panes'
 import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
@@ -1715,10 +1715,9 @@ export function moveTreePane(paneId: string, target: { groupId: string; pos: Dro
 export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = []) {
   const previous = $layoutTree.get()
 
-  // A preset defines the layout's SIZES too — stale drag overrides from the
-  // previous arrangement would distort it. Same for user-placed pins: picking
-  // a layout hands pane placement back to the app (auto-docking resumes).
-  clearAllPaneSizeOverrides()
+  // A preset no longer wipes pane sizes: each tool keeps the width the user
+  // gave it, and a saved preset's own sizes are restored by
+  // `applyLayoutPreset`. Placement still returns to the app (auto-docking).
   $userPlacedPanes.set(new Set())
   commit(previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree)
   markActivePreset(presetId)
@@ -2220,6 +2219,7 @@ export function persistTree() {
 export function resetLayoutTree() {
   persist(null)
   clearAllPaneSizeOverrides()
+  retireDeveloperToolPanelWidth()
   // Reset restores EVERYTHING — closed panes included — and hands pane
   // placement back to the app (user-placed pins cleared).
   $dismissedPanes.set(new Set())

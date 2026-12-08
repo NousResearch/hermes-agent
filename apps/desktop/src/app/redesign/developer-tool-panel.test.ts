@@ -18,6 +18,7 @@ import {
   isPaneVisible,
   moveTreePane,
   registerPaneCloser,
+  resetLayoutTree,
   revealTreePane,
   setTreePaneHidden
 } from '@/components/pane-shell/tree/store'
@@ -25,21 +26,26 @@ import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { closeOverviewPane } from '@/store/overview-pane'
-import { $paneStates, clearAllPaneSizeOverrides, clearPaneWidthOverride, setPaneWidthOverride } from '@/store/panes'
+import {
+  $paneStates,
+  clearPaneWidthOverride,
+  retireDeveloperToolPanelWidth,
+  setPaneWidthOverride
+} from '@/store/panes'
 import { closeRightRail } from '@/store/preview'
 import { $shellChoice } from '@/store/shell-variant'
 
 import {
-  $developerToolPanelWidth,
+  DEVELOPER_TOOL_PANEL_WIDTH,
   evacuateToolsFromSessions,
   hideDeveloperToolPanel,
-  installDeveloperToolPanelWidth,
   prepareDeveloperToolPanel,
   toggleDeveloperToolPanel
 } from './developer-tool-panel'
 
 afterEach(() => {
   $layoutTree.set(null)
+  $paneStates.set({})
   $collapsedTreeSides.set(new Set())
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
@@ -124,63 +130,44 @@ it.each(['classic', 'narrow'])('keeps the %s layout unchanged', mode => {
   expect(hideDeveloperToolPanel('terminal')).toBe(false)
 })
 
-it('folds a resize of whichever tool shows into the one width every tool panel shares', () => {
+it('seeds tool panes from the token width and keeps each pane independent', () => {
   $shellChoice.set(true)
-  const root = document.createElement('div')
-  const stop = installDeveloperToolPanelWidth(root)
+  expect(DEVELOPER_TOOL_PANEL_WIDTH).toBe('var(--portal-tool-panel-width)')
 
-  setPaneWidthOverride('terminal', 480)
-
-  expect($developerToolPanelWidth.get()).toBe(480)
-  expect($paneStates.get().terminal?.widthOverride).toBeUndefined()
-  expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('480px')
-
-  // Classic keeps sizing each pane on its own.
-  $shellChoice.set(false)
   setPaneWidthOverride('files', 300)
-  expect($paneStates.get().files?.widthOverride).toBe(300)
-  expect($developerToolPanelWidth.get()).toBe(480)
+  setPaneWidthOverride('terminal', 520)
 
-  stop()
-  setPaneWidthOverride('files', undefined)
-  $developerToolPanelWidth.set(null)
+  expect($paneStates.get().files?.widthOverride).toBe(300)
+  expect($paneStates.get().terminal?.widthOverride).toBe(520)
+
+  // Clearing one pane resets only that pane; the other keeps its width and a
+  // pane without an override falls to the token.
+  clearPaneWidthOverride('files')
+  expect($paneStates.get().files?.widthOverride).toBeUndefined()
+  expect($paneStates.get().terminal?.widthOverride).toBe(520)
+
+  clearPaneWidthOverride('terminal')
 })
 
-it('resets the shared tool-panel width when a tool pane or all panes clear width overrides in Portal', () => {
-  $shellChoice.set(true)
-  const root = document.createElement('div')
-  const stop = installDeveloperToolPanelWidth(root)
+it('retires the stored shared width so a reset falls back to the token', () => {
+  window.localStorage.setItem('hermes.desktop.developerToolPanelWidth', '480')
 
-  try {
-    setPaneWidthOverride('portal-overview', 520)
-    expect($developerToolPanelWidth.get()).toBe(520)
-    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('520px')
+  retireDeveloperToolPanelWidth()
 
-    // Clearing a non-tool pane keeps the shared tool-panel width intact.
-    clearPaneWidthOverride('sessions')
-    expect($developerToolPanelWidth.get()).toBe(520)
+  setPaneWidthOverride('files', 480)
+  clearPaneWidthOverride('files')
 
-    // Clearing a tool pane (e.g. sash double-click) resets back to token default.
-    clearPaneWidthOverride('portal-overview')
-    expect($developerToolPanelWidth.get()).toBeNull()
-    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('')
+  expect(window.localStorage.getItem('hermes.desktop.developerToolPanelWidth')).toBeNull()
+  expect($paneStates.get().files?.widthOverride).toBeUndefined()
+  expect(DEVELOPER_TOOL_PANEL_WIDTH).toBe('var(--portal-tool-panel-width)')
+})
 
-    // Classic shell clearing a tool pane does not touch Portal's remembered width.
-    setPaneWidthOverride('files', 490)
-    expect($developerToolPanelWidth.get()).toBe(490)
-    $shellChoice.set(false)
-    clearPaneWidthOverride('files')
-    expect($developerToolPanelWidth.get()).toBe(490)
+it('retires the stored shared width on layout reset', () => {
+  window.localStorage.setItem('hermes.desktop.developerToolPanelWidth', '480')
 
-    // Layout reset in Portal clears the shared tool-panel width as well.
-    $shellChoice.set(true)
-    clearAllPaneSizeOverrides()
-    expect($developerToolPanelWidth.get()).toBeNull()
-    expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('')
-  } finally {
-    stop()
-    $developerToolPanelWidth.set(null)
-  }
+  resetLayoutTree()
+
+  expect(window.localStorage.getItem('hermes.desktop.developerToolPanelWidth')).toBeNull()
 })
 
 it('hides store-bound tools through their stores, so a later Show brings them back', () => {

@@ -2,11 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  $developerToolPanelWidth,
-  developerToolSizing,
-  installDeveloperToolPanelWidth
-} from '@/app/redesign/developer-tool-panel'
+import { developerToolSizing } from '@/app/redesign/developer-tool-panel'
 import { registry } from '@/contrib/registry'
 import { $paneStates } from '@/store/panes'
 import { $shellChoice } from '@/store/shell-variant'
@@ -75,7 +71,6 @@ beforeEach(() => {
   $hiddenTreePanes.set(new Set())
   $paneStates.set({})
   $shellChoice.set(true)
-  $developerToolPanelWidth.set(null)
   fold.mockClear()
   clearZoom()
 })
@@ -87,7 +82,6 @@ afterEach(() => {
   $layoutTree.set(null)
   $paneStates.set({})
   $shellChoice.set(null)
-  $developerToolPanelWidth.set(null)
   disposers.splice(0).forEach(dispose => dispose())
 })
 
@@ -330,30 +324,21 @@ describe('TreeSplit under Webapp CSS zoom (UI scale != 100%)', () => {
     expect(fold).toHaveBeenCalledOnce()
   })
 
-  it('resets the shared Portal tool-panel width on sash double-click', () => {
+  it('resets only the dragged Portal tool pane on sash double-click', () => {
     registerPortalRowPanes()
-    const root = window.document.createElement('div')
-    const stop = installDeveloperToolPanelWidth(root)
+    const { sash } = mountChatAndOverview(1.25)
 
-    try {
-      const { sash } = mountChatAndOverview(1.25)
+    fireEvent.pointerDown(sash, { button: 0, clientX: 775, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerMove(window, { clientX: 675, pointerId: 1, pointerType: 'mouse' })
+    fireEvent.pointerUp(window, { clientX: 675, pointerId: 1, pointerType: 'mouse' })
 
-      fireEvent.pointerDown(sash, { button: 0, clientX: 775, pointerId: 1, pointerType: 'mouse' })
-      fireEvent.pointerMove(window, { clientX: 675, pointerId: 1, pointerType: 'mouse' })
-      fireEvent.pointerUp(window, { clientX: 675, pointerId: 1, pointerType: 'mouse' })
+    expect($paneStates.get()['portal-overview']?.widthOverride).toBe(460)
 
-      expect($developerToolPanelWidth.get()).toBe(460)
-      expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('460px')
+    act(() => {
+      fireEvent.doubleClick(sash)
+    })
 
-      act(() => {
-        fireEvent.doubleClick(sash)
-      })
-
-      expect($developerToolPanelWidth.get()).toBeNull()
-      expect(root.style.getPropertyValue('--developer-tool-panel-width')).toBe('')
-    } finally {
-      stop()
-    }
+    expect($paneStates.get()['portal-overview']?.widthOverride).toBeUndefined()
   })
 
   it('computes mixed flex-zone reset weights in layout CSS px at 125% zoom', () => {

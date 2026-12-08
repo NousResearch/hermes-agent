@@ -1018,9 +1018,13 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE task_events SET kind = ? WHERE kind = ?", (new, old))
 
     _rebuild_drifted_tables(conn)
-    # Build after the legacy event-table rebuild so upgrades keep this index too.
+    # Build after the legacy event-table rebuild so upgrades keep these indexes too.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_non_heartbeat "
                  "ON task_events(task_id, id) WHERE kind != 'heartbeat'")
+    # The dispatcher tick reads these events to find scratch dirs left for a live worker.
+    # The WHERE clause must match kanban_db_workspace._WORKER_CLEANUP_KINDS_SQL.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_worker_cleanup ON task_events(task_id, id) "
+                 "WHERE kind IN ('workspace_cleanup_deferred_worker', 'workspace_cleanup_finished')")
 
 
 def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:

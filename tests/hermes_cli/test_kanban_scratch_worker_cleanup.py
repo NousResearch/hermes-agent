@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import subprocess
 import sys
 from pathlib import Path
@@ -203,6 +204,7 @@ def test_scratch_waits_for_the_bound_interpreter_after_the_submitter_exits(conn)
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
+        assert select.select([bound.stdout], [], [], 30)[0], "bound interpreter did not start"
         assert bound.stdout.readline().strip() == "bound"
         assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
         # The submitter exits and the reaper clears it from the run row.
@@ -256,6 +258,7 @@ def test_last_child_completion_keeps_a_live_parent_scratch(conn, tmp_path):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     )
     try:
+        assert select.select([bound.stdout], [], [], 30)[0], "bound parent did not complete"
         assert bound.stdout.readline().strip() == str(ws)
         assert kb.claim_task(conn, child, claimer=kb._claimer_id()) is not None
         assert kb.complete_task(conn, child, result="done", expected_run_id=kb._current_run_id(conn, child))
@@ -285,3 +288,33 @@ def test_gc_keeps_an_archived_scratch_while_its_worker_is_alive(conn):
     conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 15, run_id))
     kbd.reap_terminal_workers(conn)
     assert not ws.exists()
+
+
+def test_deferred_scratch_reap_cost_does_not_grow_with_event_history(conn):
+    tid = kb.create_task(conn, title="old card", assignee="coder")
+    assert kb.complete_task(conn, tid, result="done") is True
+    steps = 0
+
+    def count_steps():
+        nonlocal steps
+        steps += 100
+        return 0
+
+    def reap_steps():
+        nonlocal steps
+        steps = 0
+        conn.set_progress_handler(count_steps, 100)
+        try:
+            kbw.reap_deferred_scratch_workspaces(conn)
+        finally:
+            conn.set_progress_handler(None, 0)
+        return steps
+
+    before = reap_steps()
+    with kb.write_txn(conn):
+        conn.executemany(
+            "INSERT INTO task_events(task_id, kind, created_at) VALUES (?, 'commented', 1)",
+            [(tid,)] * 5000,
+        )
+    # Count SQLite VM work. One step per old event would exceed this margin.
+    assert reap_steps() <= before + 1000

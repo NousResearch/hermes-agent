@@ -339,13 +339,16 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
 
 _DEFERRED_WORKER_CLEANUP = "workspace_cleanup_deferred_worker"
 _FINISHED_WORKER_CLEANUP = "workspace_cleanup_finished"
+# Written out (not bound) so SQLite can use the partial index
+# idx_events_worker_cleanup, which has the same WHERE clause.
+_WORKER_CLEANUP_KINDS_SQL = f"('{_DEFERRED_WORKER_CLEANUP}', '{_FINISHED_WORKER_CLEANUP}')"
 
 
 def _latest_workspace_event_kind(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
     row = conn.execute(
-        "SELECT kind FROM task_events WHERE task_id = ? AND kind IN (?, ?) "
+        f"SELECT kind FROM task_events WHERE task_id = ? AND kind IN {_WORKER_CLEANUP_KINDS_SQL} "
         "ORDER BY id DESC LIMIT 1",
-        (task_id, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+        (task_id,),
     ).fetchone()
     return row["kind"] if row is not None else None
 
@@ -385,7 +388,7 @@ def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
     ).fetchone()
     if row is None:
         return False
-    # kanban_db_dispatch imports this module at load time; import lazily to avoid a cycle.
+    # kanban_db_dispatch imports this module at load time, so import it here to avoid a cycle.
     from hermes_cli.kanban_db_dispatch import _worker_alive
     if row["worker_pid"] and _worker_alive(int(row["worker_pid"]), row["worker_started_at"]):
         return True
@@ -401,18 +404,16 @@ def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
     return isinstance(payload, dict) and _worker_alive(payload.get("pid"), payload.get("started_at"))
 
 
-def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> bool:
+def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> None:
     """Remove a managed scratch directory, or leave it while its worker is alive.
 
     Every scratch removal goes through here so none skips the worker check.
-    Returns whether the task's worker is still alive.
     """
-    worker_alive = _latest_run_worker_alive(conn, task_id)
     wp = Path(path)
     if not wp.is_dir():
         if _has_pending_deferred_cleanup(conn, task_id):
             _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
-        return worker_alive
+        return
     # Containment guard: a board's ``default_workdir`` can pair
     # ``workspace_kind='scratch'`` with a user path pointing at a real
     # source tree; without this, completion would rmtree the user's data.
@@ -425,10 +426,10 @@ def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> b
             "kanban-managed workspaces root)",
             task_id, wp,
         )
-        return worker_alive
+        return
     if _defer_shared_workspace_cleanup(conn, task_id, path):
-        return worker_alive
-    if worker_alive:
+        return
+    if _latest_run_worker_alive(conn, task_id):
         _record_workspace_event(
             conn, task_id, _DEFERRED_WORKER_CLEANUP, {"path": str(path)},
         )
@@ -436,39 +437,39 @@ def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> b
             "Deferring scratch cleanup for task %s: worker still alive at %s",
             task_id, path,
         )
-        return True
+        return
     release_lsp_clients(str(wp))
     shutil.rmtree(wp, ignore_errors=True)
     if wp.exists():
-        return False
+        return
     if _has_pending_deferred_cleanup(conn, task_id):
         _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
     _kb._log.debug("Removed scratch workspace: %s", wp)
-    return False
 
 
 def reap_deferred_scratch_workspaces(conn: sqlite3.Connection) -> None:
     """Remove scratch dirs held back because the completing worker was still alive.
 
     The dispatcher tick calls this after it reaps terminal workers. A worker
-    that has since exited loses the directory on this pass; one that is still
-    alive keeps it; reopened non-terminal tasks keep their workspace.
+    that has since exited loses the directory on this pass. One that is still
+    alive keeps it, and so does a task that was reopened.
+    The query reads only the partial index of cleanup events, so its cost does
+    not grow with the rest of the board's event history.
     """
     rows = conn.execute(
         f"""
         SELECT e.task_id
           FROM task_events e
-          JOIN tasks t ON t.id = e.task_id
-         WHERE e.kind = ?
-           AND t.status IN {_TERMINAL_STATUSES_SQL}
+         WHERE e.kind IN {_WORKER_CLEANUP_KINDS_SQL}
+           AND e.kind = ?
            AND e.id = (
                SELECT MAX(k.id)
                  FROM task_events k
                 WHERE k.task_id = e.task_id
-                  AND k.kind IN (?, ?)
+                  AND k.kind IN {_WORKER_CLEANUP_KINDS_SQL}
            )
         """,
-        (_DEFERRED_WORKER_CLEANUP, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+        (_DEFERRED_WORKER_CLEANUP,),
     ).fetchall()
     for row in rows:
         if _is_terminal_task(conn, row["task_id"]):
@@ -529,9 +530,7 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
         # A worker that just completed is still inside this directory. Removing
         # it here makes every later step of that same process fail. The
         # dispatcher tick removes the dir once the run's worker is gone.
-        if _discard_scratch_dir(conn, task_id, path):
-            _try_cleanup_parent_workspaces(conn, task_id)
-            return
+        _discard_scratch_dir(conn, task_id, path)
         # Kill the owning worker's tmux session if it is now dead, then let any
         # parent whose children are all done run its deferred cleanup.
         _cleanup_worker_tmux(conn, task_id)

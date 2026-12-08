@@ -48,7 +48,7 @@ def _writers(home: Path, monkeypatch):
     from gateway import pairing
     from hermes_cli import auth as auth_mod
     from hermes_cli import process_identity
-    from tools.mcp import oauth as mcp_oauth
+    from tools.mcp import auth as mcp_oauth
     from plugins.platforms.photon import adapter as photon_adapter
 
     photon_record = home / "runtime" / "photon.json"

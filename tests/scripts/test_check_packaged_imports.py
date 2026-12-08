@@ -103,3 +103,11 @@ def test_imports_an_import_guard_does_not_protect_stay_checked(tmp_path):
         **{f"p{i}/__init__.py": "" for i in range(1, 8)},
     })
     assert unshipped_imports(repo) == [f"p{i}" for i in range(1, 8)]
+
+
+def test_an_import_of_a_package_with_a_non_ascii_name_is_flagged(tmp_path):
+    repo = _repo(tmp_path, {
+        "run_agent.py": "import caf\u00e9\n",
+        "caf\u00e9/__init__.py": "",
+    })
+    assert unshipped_imports(repo) == ["caf\u00e9"]

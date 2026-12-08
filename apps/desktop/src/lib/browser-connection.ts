@@ -1,7 +1,14 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
-import { webappSignInRequired } from '@/lib/browser-launch-session'
+import type {
+  DesktopConnectionKind,
+  DesktopOauthLoginOptions,
+  DesktopRosterAgent,
+  HermesApiRequest,
+  HermesConnection
+} from '@/global'
+import { confirmCloudMachineAwake, reachCloudMachine } from '@/lib/browser-cloud-open'
+import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -9,13 +16,16 @@ import {
   type AudioSocketPath,
   type BrowserBootstrap,
   BrowserReauthRequiredError,
+  CloudSignInRequiredError,
   endpointUrl,
   GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
+  isMachineAsleep,
   navigateToBrowserLogin,
   ticketedWebsocketUrl
 } from '@/lib/browser-transport'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
+import { shellCopy } from '@/lib/shell-copy'
 import { withTimeout } from '@/lib/with-timeout'
 
 /** The serving origin is the only connection a browser-hosted Desktop has. */
@@ -201,6 +211,20 @@ export function createBrowserConnectionBridge({
     }
   }
 
+  const asleepAgent = (row: { id: string; kind: DesktopConnectionKind; label: string }) => ({
+    connectionId: row.id,
+    connectionKind: row.kind,
+    connectionLabel: row.label,
+    handle: 'default',
+    profile: 'default',
+    targetProfile: 'default'
+  })
+
+  // The agents each saved gateway last answered with, by registry id and address: a machine that
+  // has since fallen asleep keeps them listed (as native Desktop keeps its last profile list).
+  const lastAgents = new Map<string, DesktopRosterAgent[]>()
+  const dialKey = (row: { id: string; url?: null | string }) => `${row.id}\n${row.url ?? ''}`
+
   // Every saved gateway's profiles, read through the serving gateway, each its own source keyed by
   // its registry id (the id native Desktop and group-chat records route by); one that cannot
   // answer is listed unreachable rather than failing the roster.
@@ -214,8 +238,26 @@ export function createBrowserConnectionBridge({
     const read = await Promise.all(
       rows.map(async row => {
         try {
-          return { agents: await relays.rosterAgents(row.id), row }
+          const agents = await relays.rosterAgents(row.id)
+          lastAgents.set(dialKey(row), agents)
+
+          return { agents, row }
         } catch (error) {
+          // A sleeping Hermes Cloud machine the relay did not ask (a background read never wakes
+          // it): listed as available with the agents it last answered with (its default agent if it
+          // never did), as native Desktop's roster lists it; opening it wakes it.
+          if (isMachineAsleep(error)) {
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: 'connect-on-demand', reachable: true, row }
+          }
+
+          if (error instanceof CloudSignInRequiredError) {
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: error.message, needsSignIn: true, reachable: true, row }
+          }
+
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }
         }
       })
@@ -227,8 +269,9 @@ export function createBrowserConnectionBridge({
         connectionId: entry.row.id,
         kind: entry.row.kind,
         label: entry.row.label,
-        reachable: !('error' in entry),
-        ...('error' in entry ? { error: entry.error } : {})
+        reachable: !('error' in entry) || entry.reachable === true,
+        ...('error' in entry ? { error: entry.error } : {}),
+        ...('needsSignIn' in entry && entry.needsSignIn ? { needsSignIn: true } : {})
       }))
     }
   }
@@ -237,6 +280,10 @@ export function createBrowserConnectionBridge({
     try {
       return { ok: true as const, wsUrl: await relays!.socketUrl(connectionId, '/api/ws', profile) }
     } catch (error) {
+      if (error instanceof BrowserReauthRequiredError) {
+        return { error: error.message, needsOauthLogin: true, ok: false as const }
+      }
+
       return { error: error instanceof Error ? error.message : String(error), ok: false as const }
     }
   }
@@ -296,12 +343,31 @@ export function createBrowserConnectionBridge({
       connectionId: LOCAL_CONNECTION_ID
     }),
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
-    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
+    getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
-        // A tab restored before this page read its saved connections; an unreadable list names no
-        // connection, which the descriptor read below refuses by id.
+        // A tab restored before this page read its saved connections; surface
+        // sign-in/launch gates directly, while an unreadable list otherwise
+        // names no connection and fails closed by id below.
         if (!relays!.gateway(payload.connectionId)) {
-          await relays!.gateways().catch(() => undefined)
+          try {
+            await relays!.gateways()
+          } catch (error) {
+            if (
+              error instanceof BrowserReauthRequiredError ||
+              (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+            ) {
+              throw error
+            }
+          }
+        }
+
+        // The user's own open (`wake`, the store's foreground dial; the store gives bring-up the
+        // source-switch budget): a Cloud machine is reached first by that request, which wakes a
+        // sleeping one within its cold start, and a refused Nous login comes back as itself instead
+        // of a socket closed before its handshake. No other caller sends anything here, so a
+        // reconnect, probe or boot read never wakes a machine (INTENT rule 3).
+        if (payload.wake === true) {
+          await reachCloudMachine(relays!, payload.connectionId!)
         }
 
         return relays!.connection(payload.connectionId!, payload.profile)
@@ -319,11 +385,18 @@ export function createBrowserConnectionBridge({
     },
     getGatewayWsUrl,
     getGatewayWsUrlFor: async (
-      payload: { connectionId?: null | string; profile?: null | string },
+      payload: { connectionId?: null | string; profile?: null | string; wake?: boolean },
       options?: { signal?: AbortSignal }
     ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
+
+        // The store's automatic dial (`wake: false`: a redial after this gateway restarted, a nudge)
+        // must not wake a sleeping Cloud machine: its socket's ticket mint would. The user's open
+        // (`wake: true`) already reached it (getConnectionFor).
+        if (payload.wake === false) {
+          await confirmCloudMachineAwake(relays!, connectionId)
+        }
 
         // As for this gateway's own: the dial would open, then close without a reason to show. A
         // profile created there since the last roster read is not in the set yet, so the set is read
@@ -363,7 +436,10 @@ export function createBrowserConnectionBridge({
           return {
             baseUrl: remoteUrl,
             connected: false,
-            error: 'Signing in to another gateway is not available here.',
+            error: shellCopy({
+              classic: 'Signing in to another gateway is not available here.',
+              redesign: 'Signing in to another machine is not available here.'
+            }),
             ok: false
           }
         }
@@ -382,7 +458,14 @@ export function createBrowserConnectionBridge({
       if (remoteUrl && new URL(remoteUrl, window.location.origin).origin !== window.location.origin) {
         return relays
           ? signOutSavedConnection(api, relays, remoteUrl)
-          : { connected: false, error: 'Only this gateway can be signed out here.', ok: false }
+          : {
+              connected: false,
+              error: shellCopy({
+                classic: 'Only this gateway can be signed out here.',
+                redesign: 'Only this machine can be signed out here.'
+              }),
+              ok: false
+            }
       }
 
       const response = await fetch(endpointUrl('/auth/logout', bootstrap.basePath), {
@@ -408,6 +491,9 @@ export function createBrowserConnectionBridge({
         return
       }
 
+      // A roster read between the profile's create and its adoption cached it as unserved under
+      // the list that already names it, so the set's 30 s reuse would refuse the pick on that answer.
+      served.invalidate()
       // On a stall or a failed read the cached set stands, so the pick routes on it.
       await withTimeout(installedProfiles(false), SERVED_SET_READ_TIMEOUT_MS, 'served profile refresh timed out').catch(
         () => undefined
@@ -428,7 +514,10 @@ export function createBrowserConnectionBridge({
         ? { baseUrl: own, ok: true, reachable: true, version: null }
         : {
             baseUrl: payload.remoteUrl,
-            error: 'Save this connection, then use Test on its row: the Webapp tests it through this gateway.',
+            error: shellCopy({
+              classic: 'Save this connection, then use Test on its row: the Webapp tests it through this gateway.',
+              redesign: 'Save this connection, then use Test on its row: the web app tests it through this machine.'
+            }),
             ok: false
           }
     }

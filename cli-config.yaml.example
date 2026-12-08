@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 56
+_config_version: 57
 
 # =============================================================================
 # Database Configuration
@@ -1235,10 +1235,10 @@ skills:
 # Agent Behavior
 # =============================================================================
 agent:
-  # Maximum tool-calling iterations per conversation (default: 500)
-  # Higher = more room for complex tasks, but costs more tokens
-  # Recommended: 20-30 for focused tasks, 50-100 for open exploration
-  max_turns: 500
+  # Maximum tool-calling iterations per conversation (default: unlimited).
+  # A positive number caps each turn; stuck runs are stopped by the
+  # inactivity guards instead of a fixed cap.
+  # max_turns: 500
 
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
@@ -1938,7 +1938,9 @@ delegation:
   #     profiles:                             # profile's subagents use ITS credentials, pool, SOUL.md and terminal policy.
   #       - name: coder
   #         description: "Writes and refactors code; runs tests."
-  max_iterations: 250                         # Max tool-calling turns per child (default: 250)
+  # max_iterations: null                      # Tool-calling turns per child (default: null = unlimited, like
+                                              # agent.max_turns; same spellings). A positive int caps each child.
+                                              # Stuck children are stopped by the inactivity guards instead.
   # max_concurrent_children: 10               # Max parallel child agents per batch (default: 10, floor: 1, no ceiling).
                                               # WARNING: values above 10 multiply API cost linearly.
   # max_spawn_depth: 1                        # Delegation tree depth cap (floor: 1, no ceiling, default: 1 = flat).
@@ -2105,9 +2107,9 @@ display:
   # Stream tokens to the terminal as they arrive instead of waiting for the
   # full response. The response box opens on first token and text appears
   # line-by-line. Tool calls are still captured silently.
-  #   true:  Stream tokens as they arrive (default)
+  #   true:  Stream tokens as they arrive (CLI default)
   #   false: Wait for the full response before rendering
-  streaming: true
+  # streaming: true
 
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
@@ -2264,11 +2266,16 @@ display:
 #     shared-metrics directory resets it.
 # See docs/observability/relay-shared-metrics.md (Appendix A) for the full
 # consent, identity, retention, and deletion decisions.
-telemetry:
-  shared_metrics:
-    enabled: false
-    send: false
-    # endpoint: https://telemetry.nousresearch.com/v1/telemetry
+#
+# Left commented on purpose: this file becomes a new install's config.yaml, and
+# any value written here reads as an answer to the "Help improve Hermes?"
+# question. Hermes writes your answer here when you give it (change it any time
+# with `hermes setup telemetry`).
+# telemetry:
+#   shared_metrics:
+#     enabled: false
+#     send: false
+#     # endpoint: https://telemetry.nousresearch.com/v1/telemetry
 
 
 # =============================================================================

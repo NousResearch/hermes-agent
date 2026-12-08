@@ -63,7 +63,7 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
     A quoted bot message sent before its tool-call markup was stripped (#61217) has the markup
     redacted, on every platform, so it never re-enters the model as reply context."""
     from agent.message_sanitization import strip_internal_markup
-    reply_text = strip_internal_markup(reply_text)
+    reply_text = strip_internal_markup(reply_text) or ""
     if not reply_text.lstrip().startswith(CRON_DELIVERY_PREFIX) and replied_to and replied_to[2]:
         from gateway import rich_sent_store
         platform, chat_id, message_id = replied_to

@@ -227,7 +227,9 @@ class TestPipelinesConsultTheBackend:
         from hermes_cli.cli_config_load import load_cli_config
         home, backend = recording
         load_cli_config()
-        assert {"exists", "read"} <= backend.ops(home)
+        # Only the loader's own consults: ``exists`` came from ``import cli``'s launch dotenv load,
+        # so it was present only when this test was the first to import ``cli`` in the process.
+        assert {"version", "read"} <= backend.ops(home)
 
     def test_gateway_yaml_layers(self, recording):
         from gateway.config_loader import read_yaml_layers
@@ -350,6 +352,19 @@ class TestReaderGate:
         with patch.object(guard, "ROOT", tmp_path):
             problems = guard.scan_file(src)
         assert [int(p.split(":")[1]) for p in problems] == [6], problems
+
+    @pytest.mark.parametrize("src", [
+        "from pathlib import Path\n\n\n@deco(Path('config.yaml').read_text())\ndef f():\n    pass\n",
+        "\n\n\n@deco(open('config.yaml'))\nclass C:\n    pass\n",
+    ])
+    def test_a_read_in_a_decorator_is_flagged(self, tmp_path, src):
+        # A decorator sits above its def/class line, outside the scope's own line span.
+        guard = self._guard()
+        bad = tmp_path / "hermes_cli" / "decorated.py"
+        bad.parent.mkdir()
+        bad.write_text(src, encoding="utf-8")
+        with patch.object(guard, "ROOT", tmp_path):
+            assert [int(p.split(":")[1]) for p in guard.scan_file(bad)] == [4]
 
     def test_backend_calls_are_clean(self, tmp_path):
         guard = self._guard()

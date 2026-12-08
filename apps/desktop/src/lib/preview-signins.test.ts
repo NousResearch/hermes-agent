@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PreviewSigninsResult } from '@/global'
@@ -10,9 +11,11 @@ async function load() {
 }
 
 function setBridge(bridge: unknown) {
-  ;(globalThis as { window: { hermesDesktop?: unknown } }).window = bridge
-    ? { hermesDesktop: { syncPreviewSignins: bridge } }
-    : {}
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: bridge ? { syncPreviewSignins: bridge } : undefined,
+    writable: true
+  })
 }
 
 const ok = (status: PreviewSigninsResult['status']): PreviewSigninsResult => ({
@@ -29,7 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  delete (globalThis as { window?: unknown }).window
+  setBridge(null)
 })
 
 describe('syncPreviewSignins lastSynced (P2-8 renderer)', () => {

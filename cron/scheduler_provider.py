@@ -169,6 +169,10 @@ class CronScheduler(ABC):
         report it as scheduled). Built-in: no-op."""
         return
 
+    def unregister_job(self, job_id: str) -> None:
+        """Cancel any external trigger armed for *job_id*; idempotent. Built-in: no-op."""
+        return
+
     def verify_fire(self, token: str) -> dict[str, Any] | None:
         """Claims of a valid inbound fire token, else None. Callers MUST refuse the fire on None and
         call this off the event loop (verifying may fetch signing keys). Built-in: accepts nothing,
@@ -470,11 +474,54 @@ def scheduler_for_profile_mode(
     stores: fail closed to the built-in multiplex ticker until the API carries profile identity."""
     if not multiplex_profiles or isinstance(provider, InProcessCronScheduler):
         return provider
-    logger.warning(
-        "cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
-        provider.name,
-    )
+    # No log here: every job mutation and cron status asks this; gateway start logs the fallback once.
     return InProcessCronScheduler()
+
+
+def cron_registry_profile_count(ticked=()) -> int:
+    """How many profiles one external provider's registry would hold: the *ticked* ones and the active
+    one, plus the profiles a plugin runs elsewhere, which are not ticked here but whose backend may arm
+    its jobs in that registry. By name, as a union: a standalone launch profile is ticked but not
+    listed, a marked default the reverse."""
+    from hermes_cli.profiles import get_active_profile_name, profiles_to_serve
+    try:
+        listed = profiles_to_serve(multiplex=True, include_run_elsewhere=True)
+    except OSError:
+        listed = []
+    return len({name for name, _home in [*ticked, *listed, (get_active_profile_name() or "default", None)]})
+
+
+def effective_cron_scheduler(provider: CronScheduler | None = None, *, ticked=()) -> CronScheduler:
+    """The scheduler this host's gateway runs: *provider* (default ``resolve_cron_scheduler()``), or the
+    built-in ticker once more than one profile shares the external registry. Arming, reconciling and
+    fire admission all ask this, in any process, so a host never arms triggers its gateway rejects."""
+    provider = provider or resolve_cron_scheduler()
+    if isinstance(provider, InProcessCronScheduler):
+        return provider
+    return scheduler_for_profile_mode(provider, multiplex_profiles=cron_registry_profile_count(ticked) > 1)
+
+
+def disarm_external_schedules(provider: CronScheduler, homes) -> None:
+    """Cancel *provider*'s triggers for every job in *homes*' stores, armed before the host fell back
+    to the built-in ticker (which now fires them). Best-effort and idempotent: one failure never stops
+    the rest."""
+    from cron.jobs import load_jobs
+    job_ids: set[str] = set()
+    for name, home in homes:
+        try:
+            with _profile_cron_scope(home):
+                job_ids.update(str(job["id"]) for job in load_jobs() if job.get("id"))
+        except Exception:
+            logger.warning("cron: could not read profile %s's jobs to disarm them", name, exc_info=True)
+    failed = 0
+    for job_id in job_ids:
+        try:
+            provider.unregister_job(job_id)
+        except Exception:
+            failed += 1
+            logger.debug("cron.provider '%s' failed to disarm %s", provider.name, job_id, exc_info=True)
+    logger.info("cron.provider '%s': disarmed %d of %d job trigger(s); the built-in ticker fires them",
+                provider.name, len(job_ids) - failed, len(job_ids))
 
 
 class InProcessCronScheduler(CronScheduler):
@@ -599,6 +646,7 @@ class InProcessCronScheduler(CronScheduler):
         from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
         from cron.scheduler_ownership import register_ticked_homes
         from cron.dispatch_hold import note_dispatching, note_held_profiles
+        from cron.scheduler_preflight import primary_routes_pass
 
         initial_homes = _existing_profile_homes(profile_homes)
         register_ticked_homes([_profile_entry(entry)[1] for entry in initial_homes])
@@ -613,6 +661,30 @@ class InProcessCronScheduler(CronScheduler):
             return profile_delivery_adapters(
                 profile_name, adapters=adapters, default_profile=default_profile,
                 profile_adapters=profile_adapters, profile_bot_platforms=profile_bot_platforms)
+
+        def tick_profiles(cycle_homes, profile_errors) -> BaseException | None:
+            """Tick served profiles against the same primary route snapshot (#138105)."""
+            cycle_exc: BaseException | None = None
+            with primary_routes_pass():
+                for _pname, home in cycle_homes:
+                    try:
+                        with _profile_cron_scope(home):
+                            note_dispatching()
+                            cron_tick(
+                                verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
+                                sync=False, can_dispatch=can_dispatch,
+                            )
+                    except CronTickYielded as e:
+                        # Yield for THIS profile only; one fresh gateway must not stop others.
+                        logger.info("Cron tick yielded for profile at %s: %s", home, e)
+                        profile_errors[str(home)] = f"{type(e).__name__}: {e}"
+                    except BaseException as e:
+                        # THIS profile only; BaseException as in the single-profile loop.
+                        logger.error("Cron tick error for profile at %s: %s", home, e, exc_info=True)
+                        profile_errors[str(home)] = f"{type(e).__name__}: {e}"
+                        if cycle_exc is None or _is_fd_exhaustion(e):
+                            cycle_exc = e
+            return cycle_exc
 
         # Recovery + heartbeat per profile; one broken store must not abort startup for the others.
         # A profile may have been deleted since this snapshot was taken; never recreate a deleted home's
@@ -665,26 +737,7 @@ class InProcessCronScheduler(CronScheduler):
                     logger.debug("Cron dispatch paused while gateway drains existing work")
                     note_held_profiles(cycle_homes)
                 else:
-                    for _pname, home in cycle_homes:
-                        try:
-                            with _profile_cron_scope(home):
-                                note_dispatching()
-                                cron_tick(
-                                    verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
-                                    sync=False, can_dispatch=can_dispatch,
-                                )
-                        except CronTickYielded as e:
-                            # Yield for THIS profile only; one fresh gateway must not stop others.
-                            logger.info("Cron tick yielded for profile at %s: %s", home, e)
-                            _profile_errors[str(home)] = f"{type(e).__name__}: {e}"
-                        except BaseException as e:
-                            # THIS profile only; BaseException as in the single-profile loop.
-                            logger.error(
-                                "Cron tick error for profile at %s: %s", home, e, exc_info=True
-                            )
-                            _profile_errors[str(home)] = f"{type(e).__name__}: {e}"
-                            if _cycle_exc is None or _is_fd_exhaustion(e):
-                                _cycle_exc = e
+                    _cycle_exc = tick_profiles(cycle_homes, _profile_errors)
                     ok = not _profile_errors
                     if _cycle_exc is not None:
                         consecutive_failures = _note_tick_failure(_cycle_exc, consecutive_failures)

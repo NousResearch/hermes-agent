@@ -49,6 +49,8 @@ def install_served_model_capture(agent: Any, client: Any) -> None:
             logger.debug("served-model header capture skipped", exc_info=True)
 
     setattr(_on_response, _HOOK_MARK, True)
+    if http_client is None:
+        return
     try:
         # httpx copies on assignment; rebuild the mapping instead of mutating the live list.
         http_client.event_hooks = {**hooks, "response": [*hooks.get("response", ()), _on_response]}

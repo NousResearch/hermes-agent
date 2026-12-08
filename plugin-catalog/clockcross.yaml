@@ -1,0 +1,41 @@
+name: clockcross
+repo: https://github.com/rodricksz4h5/clockcross
+sha: bf77f0079b3512e1059b758a3a7f9ca4e94e4d0f
+subdir: hermes
+version: "0.1.0"
+title: clockcross
+description: >-
+  Clock-domain and reset-domain crossing (CDC/RDC) checks for local Verilog and
+  SystemVerilog designs, the checks commercial CDC tools sell. cdc_check reports
+  signals that cross clocks without a synchronizer, logic or convergence in
+  front of a synchronizer, buses synchronized bit by bit without Gray coding,
+  reconvergence, asynchronous resets from another clock domain, paths between
+  reset domains, and gated or muxed clocks, with source locations and fix hints;
+  cdc_crossings lists every crossing, safe ones included. Static analysis: the
+  design is read and elaborated by Yosys, never simulated. Honours clockcross.toml
+  project files (clocks, reset order, constants, SDC, waivers with reasons).
+  Disclosure — reads, read-only, the design files, include directories, project
+  file and SDC files you name, plus every file the sources `include and every
+  existing file a string literal names (memory files for $readmemh); each is
+  checked against Hermes' read denylist and a 64 MiB size limit before Yosys
+  starts. Yosys always runs as the yowasp-yosys WebAssembly build (never a
+  native yosys) through the current Python interpreter, as a subprocess with a
+  minimal environment, no stdin and a 10-minute budget, and it can see only a
+  temporary directory holding copies of those admitted files, removed
+  afterwards: a file the sources reach any other way does not exist for it.
+  Yosys messages are returned only for admitted files. The WebAssembly build
+  keeps a compiled cache of about 360 MB in the user cache directory (YoWASP).
+  Installs the clockcross package from PyPI (with yowasp-yosys, an 18 MB
+  download). No network, no credentials, no background work, no self-update.
+maintainer: rodricksz4h5
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/rodricksz4h5/clockcross/tree/bf77f0079b3512e1059b758a3a7f9ca4e94e4d0f/hermes
+capabilities:
+  provides_tools:
+    - cdc_check
+    - cdc_crossings
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

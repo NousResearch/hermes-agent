@@ -257,7 +257,7 @@ hermes uninstall
 :::caution 删除用户数据
 删除前先停止使用所选 `HERMES_HOME` 的全部进程，并备份数据。
 通过 `hermes uninstall --dry-run` 检查范围，再选择数据删除模式。
-不要为了修复一个应用或 profile 而递归删除默认数据根目录。
+不要为了修复一个应用或智能体而递归删除默认数据根目录。
 自定义 `HERMES_HOME` 可以位于其他位置，移除应用包也不会删除这些数据。
 :::
 

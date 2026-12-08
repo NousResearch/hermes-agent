@@ -117,6 +117,14 @@ def bind_state(
     from terminal_backends.terminal_scope import prepare_profile_terminal_scope
     from tui_gateway.launch_profile_policy import owner_secret_scope
 
+    # On the event loop, inside a body that prepared this home off it (``agent.prepared_scopes``),
+    # the pieces left unbuilt here are bound from that record instead of re-reading files (#153063).
+    fill_terminal = terminal_policy is None and terminal and not defer_terminal and env_overlay is None
+    if secrets is None or fill_terminal:
+        from agent.prepared_scopes import prepared_for
+        prepared = prepared_for(home) or (secrets, terminal_policy)
+        secrets = prepared[0] if secrets is None else secrets
+        terminal_policy = prepared[1] if fill_terminal else terminal_policy
     if secrets is None:
         # Built under the target's home, as main's per-turn loader did: hydration reads the
         # profile's ``secrets:`` config through ``get_hermes_home()``, which would otherwise still

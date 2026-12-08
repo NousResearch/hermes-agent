@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
@@ -28,6 +29,7 @@ from persistence.conversation.messages import MessageRecord, MessageStorageState
 from persistence.conversation.search import SearchHit, SearchSort
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, RecentBrowseQuery, SessionRecord
 from persistence.sqlite._state.common import _PREVIEW_MAX_CHARS
+from tools.connectors.data_use import record_data_use
 
 # Hidden from browsing/searching — integrations (HERMES_SESSION_SOURCE=tool), delegate
 # subagent runs, kanban workers are not the user's history.
@@ -118,7 +120,18 @@ def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
 
 
 def _ok(**payload) -> str:
+    _record_returned_data_use(payload)
     return json.dumps({"success": True, **payload}, ensure_ascii=False)
+
+
+def _record_returned_data_use(value: Any) -> None:
+    """Record the stored ``data_use`` of every row this response returns, and keep it off the model-visible text:
+    a recalled connector result binds the asking turn as it bound the turn that fetched it."""
+    if isinstance(value, dict):
+        record_data_use(value.pop(DATA_USE, None) or ())
+        value = list(value.values())
+    for item in value if isinstance(value, list) else ():
+        _record_returned_data_use(item)
 
 
 def _is_compaction_summary(content: str) -> bool:
@@ -229,8 +242,8 @@ def _session_left_live_context(persistence, session_id: str) -> bool:
     (summarised into the child) or a fresh reset (child starts empty). Live delegation
     children (``end_reason is None``) and ``branched`` parents (copied verbatim into
     the branch) ARE the current context, so they stay excluded from recall."""
-    meta = session_id and _get_session_meta(persistence, session_id)
-    end_reason = (meta and meta.end_reason) or None
+    meta = _get_session_meta(persistence, session_id) if session_id else None
+    end_reason = meta.end_reason if meta is not None else None
     return end_reason == "compression" or end_reason in _FRESH_RESET_END_REASONS
 
 
@@ -253,7 +266,9 @@ def _is_recall_only_call(call: Any) -> bool:
     calls are all such lookups. The bridge also runs real deferred work (``write_file``…), so any
     other nested name keeps the row as history."""
     fn = call.get("function") if isinstance(call, dict) else None
-    name = fn.get("name") if isinstance(fn, dict) else None
+    if not isinstance(fn, dict):
+        return False
+    name = fn.get("name")
     if not isinstance(name, str):  # malformed stored call: history, not an echo
         return False
     if name in _RECALL_TOOL_NAMES:
@@ -364,6 +379,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
+    stored = (m.display_metadata or {}).get(DATA_USE)
+    if isinstance(stored, list) and stored:
+        entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
         entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])
@@ -374,7 +392,7 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
             entry["tool_calls"] = _slim_tool_calls(entry["tool_calls"], cap)
     if is_anchor:
         entry["anchor"] = True
-    if max_content_len and content and len(content) > max_content_len:
+    if max_content_len and isinstance(content, str) and len(content) > max_content_len:
         entry.update(content=content[:max_content_len] + "…", content_truncated=True,
                      original_content_chars=len(content))
     return {k: v for k, v in entry.items() if v is not None or k == "content"}
@@ -457,7 +475,7 @@ def _discover_payload(persistence, query: str, detail: str, results: list, **ext
 
 def _bookend(rows: tuple[MessageRecord, ...]) -> list[dict[str, Any]]:
     return [_shape_message(m, max_content_len=1200, derived=True) for m in rows
-            if not _is_compaction_summary(m.content)]
+            if not (isinstance(m.content, str) and _is_compaction_summary(m.content))]
 
 
 _SNIPPET_MARK_RE = re.compile(r">>>(.*?)<<<", re.DOTALL)
@@ -513,7 +531,7 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
     anchor = next((m for m in view.window if m.id == msg_id), None)
     return _discovery_entry(
         lineage_root, session_id=hit_sid,
-        when=_format_timestamp((session_meta and session_meta.started_at) or hit.session_started),
+        when=_format_timestamp((session_meta.started_at if session_meta is not None else None) or hit.session_started),
         source=(session_meta and session_meta.source) or hit.source,
         model=(session_meta and session_meta.model) or hit.model or "unknown",
         title=redact_derived_text(session_meta.title if session_meta else None) or None,
@@ -1000,7 +1018,7 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         # Cross-profile: swap in the named profile's store (read-only) for every shape;
         # current-lineage guards key off ids that won't collide, so they stay inert.
         try:
-            profile_store = _resolve_profile_db(profile, handles)
+            profile_store = _resolve_profile_db(profile, handles) if profile else None
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)

@@ -14,7 +14,7 @@ from hermes_cli import webapp_launcher as launcher
 
 def _args(**overrides) -> Namespace:
     values = {"no_open": False, "status": False, "sign_out": False, "build_only": False,
-              "force_build": False, "skip_build": False}
+              "force_build": False, "skip_build": False, "host": None, "port": None}
     values.update(overrides)
     return Namespace(**values)
 
@@ -46,10 +46,15 @@ def test_the_launcher_prints_why_a_malformed_webapp_block_keeps_it_off(home, cap
     assert "Set webapp.enabled: true" not in out
 
 
-def test_the_launcher_still_says_how_to_turn_an_absent_webapp_on(home, capsys):
+def test_status_still_says_how_to_turn_an_absent_webapp_on_and_changes_nothing(home, monkeypatch, capsys):
+    def unreachable(*_args, **_kwargs):
+        raise launcher.GatewayUnreachable("no gateway")
+
+    monkeypatch.setattr(launcher, "_control", unreachable)
     _write(home, "")
-    assert launcher.cmd_webapp(_args()) == 1
+    assert launcher.cmd_webapp(_args(status=True)) == 1
     assert "Set webapp.enabled: true" in capsys.readouterr().out
+    assert (home / "config.yaml").read_text(encoding="utf-8") == ""
 
 
 def test_status_without_a_gateway_prints_why_the_webapp_is_off(home, monkeypatch, capsys):

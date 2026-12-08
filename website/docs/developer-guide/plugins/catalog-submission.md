@@ -106,6 +106,25 @@ the same file. The README at the pinned commit renders there by default, and
    appear as warnings in the CI log and the reviewer reads them before merging.
    In exchange, installs at the pinned SHA accept `caution` without a prompt
    (`dangerous` still blocks). Review the warnings; do not merge past them.
+   When a maintainer reads a finding at the pin and judges it harmless (a
+   vendor key sent to that vendor's own API, say), they record it in the
+   entry's `reviewed_scan_findings`: one item per `pattern_id` and `file`
+   the scan reports, with the exact `lines` (1-based, as the scan prints
+   them) they read and a one-line `reason`. The pin fixes the file's bytes,
+   so it fixes those lines too: only a finding matching `pattern_id`, `file`
+   and one of its `lines` leaves the verdict, and the same pattern at any
+   other line of that file (a broadened scanner pattern, an occurrence the
+   maintainer never read) keeps its severity. Those exact findings leave the
+   verdict only in catalog CI for this
+   entry and in installs and updates from the catalog at the entry's `sha`;
+   each is still printed with its reason ("reviewed by catalog maintainers"),
+   every other finding keeps its severity, and the same code installed from
+   a URL, a local path or another commit is judged on every finding. The
+   field is maintainer-only: authors do not add it, and a PR that leaves an
+   entry carrying it with any change beyond display-only keys (the list
+   itself, `repo`, `sha`, `subdir`, ...) needs the same named approval as a
+   trusted tier. A listed line where the finding no longer occurs
+   at the pin is a CI warning; drop it from the entry.
 8. **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs
    in the Desktop renderer with the app's full authority (the loader isolates
    errors, not capabilities), so a listed one may only use the plugin SDK:
@@ -152,8 +171,8 @@ the same file. The README at the pinned commit renders there by default, and
 11. **Credentials come through Hermes, never from files.** A plugin gets
    secrets only through Hermes's routes. Its declared `requires_env` and
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active profile (a bare `os.environ` read can pick up another
-   profile's key under multiplexing). A subscription sign-in (Codex / ChatGPT
+   which honours the active agent (a bare `os.environ` read can pick up another
+   agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
    today) is used only through `credentialed_provider_request` with
    `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
    OAuth client for a third-party API (the user's own Google Cloud client, for

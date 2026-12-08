@@ -5,12 +5,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from persistence.authority.webhooks import StoreIncarnation
-
+import builtins
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Sequence, overload
 
 from persistence.authority.admissions import (
     ANY_HEAD,
@@ -37,10 +34,23 @@ from ._runtime import refused, retry_terminal_admission
 
 if TYPE_CHECKING:
     from persistence.gateway.hosted_rooms import HostedMemberGuard
+    from persistence.authority.webhooks import StoreIncarnation
 
 __all__ = ["SQLiteAdmissionRepository"]
 
 _RECORD_FIELDS = tuple(f.name for f in fields(AdmissionRecord))
+
+
+@overload
+def _record(row: Mapping[str, Any]) -> AdmissionRecord: ...
+
+
+@overload
+def _record(row: None) -> None: ...
+
+
+@overload
+def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None: ...
 
 
 def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None:
@@ -119,13 +129,13 @@ class SQLiteAdmissionRepository:
             return owner._mark_unknown(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                        generation=generation, transfers=transfers)
 
-    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> list[str]:
+    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
         with refused():
             return store.rehome_queued_inputs(self._store.holder(), epoch=epoch, old_session_id=old_session_id,
                                               new_session_id=new_session_id, principal_prefix=principal_prefix)
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str],
-                                  new_target: str) -> list[str]:
+                                  new_target: str) -> builtins.list[str]:
         with refused():
             return store.retarget_local_automation(self._store.holder(), epoch=epoch, session_id=session_id,
                                                    principal_id=principal_id, old_targets=list(old_targets),
@@ -172,13 +182,13 @@ class SQLiteAdmissionRepository:
                                                         session_id=session_id, request_id=request_id))
 
     def match(self, *, request_id: str | None = None, admission_id: str | None = None, principal_id: str | None = None,
-              session_id: str | None = None, include_retired: bool = False) -> list[AdmissionRecord]:
+              session_id: str | None = None, include_retired: bool = False) -> builtins.list[AdmissionRecord]:
         with refused():
             rows = owner.match_admissions(self._store.holder(), include_retired=include_retired, request_id=request_id,
                                           admission_id=admission_id, principal_id=principal_id, session_id=session_id)
         return [_record(row) for row in rows]
 
-    def list(self, *, session_id: str, pending_only: bool = True) -> list[AdmissionRecord]:
+    def list(self, *, session_id: str, pending_only: bool = True) -> builtins.list[AdmissionRecord]:
         with refused():
             rows = store.list_session_admissions(self._store.holder(), session_id=session_id, pending_only=pending_only)
         return [_record(row) for row in rows]
@@ -216,7 +226,7 @@ class SQLiteAdmissionRepository:
         with refused():
             return owner.pending_targets(self._store.holder(), statuses=statuses, principal_id=principal_id)
 
-    def list_unknown(self) -> list[AdmissionRecord]:
+    def list_unknown(self) -> builtins.list[AdmissionRecord]:
         with refused():
             return [_record(row) for row in owner.list_unknown(self._store.holder())]
 
@@ -228,11 +238,11 @@ class SQLiteAdmissionRepository:
         with refused():
             return owner._busy(self._store.holder(), session_id, target)
 
-    def webhook_ingress_payloads(self, *, chat_id: str) -> list[Mapping[str, Any]]:
+    def webhook_ingress_payloads(self, *, chat_id: str) -> builtins.list[Mapping[str, Any]]:
         with refused():
             return owner.webhook_ingress_payloads(self._store.holder(), chat_id)
 
-    def unfinalized_webhook_admissions(self) -> list[str]:
+    def unfinalized_webhook_admissions(self) -> builtins.list[str]:
         with refused():
             return owner.unfinalized_webhook_admissions(self._store.holder())
 
@@ -240,7 +250,7 @@ class SQLiteAdmissionRepository:
         with refused():
             return owner.terminal_ids(self._store.holder(), admission_ids)
 
-    def api_compaction_candidates(self) -> list[str]:
+    def api_compaction_candidates(self) -> builtins.list[str]:
         with refused():
             return owner.api_compaction_candidates(self._store.holder())
 
@@ -249,11 +259,11 @@ class SQLiteAdmissionRepository:
             watermark, mentioned = media.history_mentions(self._store.holder(), list(references))
         return watermark, frozenset(mentioned)
 
-    def settled_media(self) -> list[Sequence[Mapping[str, Any]]]:
+    def settled_media(self) -> builtins.list[Sequence[Mapping[str, Any]]]:
         with refused():
             return media.settled_media(self._store.holder())
 
-    def retired_candidates(self, kind: Literal["media", "spillover"]) -> list[tuple[str, Any]]:
+    def retired_candidates(self, kind: Literal["media", "spillover"]) -> builtins.list[tuple[str, Any]]:
         with refused():
             return media.retired_candidates(self._store.holder(), kind)
 

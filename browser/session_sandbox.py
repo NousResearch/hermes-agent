@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from agent.deadline import poll_until
+
 logger = logging.getLogger(__name__)
 
 _LAUNCH_TIMEOUT_S = 60.0
@@ -131,15 +133,14 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
 
 
 def _wait_for_port(env, user, udd: str) -> tuple[int, str]:
-    deadline = time.monotonic() + _LAUNCH_TIMEOUT_S
-    while time.monotonic() < deadline:
+    def _probe() -> Optional[tuple[int, str]]:
         try:
-            found = _read_devtools(env, user, udd)
+            return _read_devtools(env, user, udd)
         except subprocess.TimeoutExpired:
-            found = None  # one slow exec is another not-ready answer; the deadline decides readiness
-        if found:
-            return found
-        time.sleep(0.5)
+            return None  # one slow exec is another not-ready answer; the deadline decides readiness
+
+    if found := poll_until(_probe, _LAUNCH_TIMEOUT_S, 0.5):
+        return found
     raise RuntimeError("Chromium in the sandbox did not expose a DevTools endpoint in time")
 
 

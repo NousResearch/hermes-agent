@@ -129,11 +129,11 @@ def _cmd_configure(cfg: dict, args) -> None:
     current = moa["presets"].get(preset_name, moa["presets"][moa["default_preset"]])
     print(f"Configure MoA preset: {preset_name}")
     print("Pick at least one reference model; choose Done when finished.")
-    refs: list[dict[str, str]] = []
+    refs: list[dict[str, Any]] = []
     existing = list(current.get("reference_models") or [])
     while True:
         base = existing[len(refs)] if len(refs) < len(existing) else None
-        picked = _pick_slot(base)
+        picked: dict[str, Any] = dict(_pick_slot(base))
         picked["enabled"] = bool((base or {}).get("enabled", True))
         refs.append(picked)
         if _prompt_choice("Add another reference model?", ["Add another", "Done"], 1) == 1:

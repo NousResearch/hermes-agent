@@ -1,19 +1,12 @@
 'use client'
 
 import type { Unstable_DirectiveFormatter, Unstable_DirectiveSegment, Unstable_TriggerItem } from '@assistant-ui/core'
-import type { TextMessagePartComponent, TextMessagePartProps } from '@assistant-ui/react'
-import type { FC } from 'react'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import type { FC, MouseEvent } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
-import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { type I18nContextValue, useI18n } from '@/i18n'
-import { isReadFileErrorResult } from '@/lib/desktop-fs'
-import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
-import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
-import { gatewayMediaDataUrl, isRemoteGateway } from '@/lib/media'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
 import { parseSessionRefValue, sessionRefFallbackLabel } from '@/lib/session-refs'
 import { cn } from '@/lib/utils'
@@ -328,163 +321,6 @@ export function refChipLabel(type: string, id: string): string {
   return id.replace(/^\.\//, '') || id
 }
 
-function safeEmbeddedImages(text: string) {
-  try {
-    return extractEmbeddedImages(text)
-  } catch {
-    return { cleanedText: text, images: [] as string[] }
-  }
-}
-
-function safeDirectiveSegments(text: string): Unstable_DirectiveSegment[] {
-  try {
-    return [...hermesDirectiveFormatter.parse(text)]
-  } catch {
-    return [{ kind: 'text', text }]
-  }
-}
-
-/**
- * Renders text containing Hermes directives (`@file:...`, `@image:...`) as
- * inline chips. Embedded MEDIA images render below as a thumbnail row.
- */
-export function DirectiveContent({ text }: { text: string }) {
-  const { cleanedText, images } = useMemo(() => safeEmbeddedImages(text ?? ''), [text])
-  const segments = useMemo(() => safeDirectiveSegments(cleanedText), [cleanedText])
-
-  // `@image:<path>` directives render as a block-level thumbnail row (like
-  // embedded base64 images below), not inline mid-text — otherwise a large
-  // thumbnail gets wedged between words and breaks the text's line flow.
-  const imageSegments = useMemo(
-    () =>
-      segments.filter(
-        (segment): segment is Extract<Unstable_DirectiveSegment, { kind: 'mention' }> =>
-          segment.kind === 'mention' && segment.type === 'image'
-      ),
-    [segments]
-  )
-
-  return (
-    <span className="whitespace-pre-line" data-slot="aui_directive-text">
-      {segments.map((segment, index) =>
-        segment.kind === 'text' ? (
-          <Fragment key={`t-${index}`}>{segment.text}</Fragment>
-        ) : segment.type === 'image' ? null : segment.type === 'session' ? (
-          <SessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
-        ) : segment.type === 'skill' ? (
-          <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
-        ) : (
-          <DirectiveChip id={segment.id} key={`m-${index}-${segment.id}`} label={segment.label} type={segment.type} />
-        )
-      )}
-      {(imageSegments.length > 0 || images.length > 0) && (
-        <span className="mt-2 flex flex-wrap gap-2" data-slot="aui_embedded-images">
-          {imageSegments.map((segment, index) => (
-            <DirectiveImage id={segment.id} key={`img-ref-${index}-${segment.id}`} label={segment.label} />
-          ))}
-          {images.map((src, index) => (
-            <ZoomableImage
-              alt=""
-              className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
-              draggable={false}
-              key={`img-${index}`}
-              slot="aui_embedded-image"
-              src={src}
-            />
-          ))}
-        </span>
-      )}
-    </span>
-  )
-}
-
-/** assistant-ui adapter: same renderer, exposed as a TextMessagePartComponent. */
-export const DirectiveText: TextMessagePartComponent = ({ text }: TextMessagePartProps) => (
-  <DirectiveContent text={text ?? ''} />
-)
-
-/** Image refs render as a thumbnail rather than a chip — matches how persisted
- * messages render after the backend embeds the data URL, so the UX is stable
- * across initial send and refresh. */
-const DirectiveImage: FC<{ id: string; label: string }> = ({ id, label }) => {
-  // `blob:` joins the direct-URL set: the object URL is already renderer-local
-  // (the whole point of the OS-drop preview path), so painting it is free of
-  // the IPC read the path branch would issue.
-  const isUrl = /^(?:https?|data|blob):/i.test(id)
-  // `src` is the bounded thumbnail painted inline; `zoomSrc` is the full-
-  // resolution source the lightbox and download use. Keeping inline bounded is
-  // what lets the in-flight bubble render an `@image:<path>` ref without the
-  // multi-image paint freeze the 512px cap exists to prevent (#93204).
-  const [src, setSrc] = useState<string | null>(isUrl ? id : null)
-  const [zoomSrc, setZoomSrc] = useState<string | null>(isUrl ? id : null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    if (isUrl || !id) {
-      return
-    }
-
-    let alive = true
-
-    // Remote gateway: the image lives on the gateway's disk, not ours — fetch
-    // it over the authenticated API. Local: read it straight off this disk.
-    const load =
-      window.hermesDesktop && isRemoteGateway() ? gatewayMediaDataUrl(id) : window.hermesDesktop?.readFileDataUrl(id)
-
-    void Promise.resolve(load)
-      .then(async url => {
-        if (!alive) {
-          return
-        }
-
-        if (isReadFileErrorResult(url) || !url) {
-          return
-        }
-
-        // Full resolution powers the click-to-zoom lightbox and Save; the inline
-        // <img> gets a bounded thumbnail so a turn full of screenshots does not
-        // hand Chromium multi-MB paint sources.
-        setZoomSrc(url)
-        const thumbnail = await downscaleDataUrlForPreview(url)
-
-        if (!alive) {
-          return
-        }
-
-        setSrc(thumbnail && thumbnail !== FALLBACK_PLACEHOLDER ? thumbnail : url)
-      })
-      .catch(() => alive && setFailed(true))
-
-    return () => {
-      alive = false
-    }
-  }, [id, isUrl])
-
-  if (failed) {
-    return <DirectiveChip id={id} label={label} type="image" />
-  }
-
-  if (!src) {
-    return (
-      <span
-        aria-hidden
-        className="inline-block size-12 shrink-0 animate-pulse rounded-md bg-[color-mix(in_srgb,currentColor_8%,transparent)]"
-      />
-    )
-  }
-
-  return (
-    <ZoomableImage
-      alt={label}
-      className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
-      draggable={false}
-      slot="aui_directive-image"
-      src={src}
-      zoomSrc={zoomSrc ?? undefined}
-    />
-  )
-}
-
 /** Opens the referenced session the way a sidebar ⌘-click would: jump to it if
  *  it's already a tile/main, otherwise open a stacked tab (never steals main
  *  from under the chat you're reading). Lazy-imports so the composer's rich
@@ -575,7 +411,7 @@ export const SessionRefLink: FC<{
 
 /** A skill referenced inside a sent message — the rendered twin of the
  *  composer's slash pill, so a picked skill stays a chip after send. */
-const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ kind, label, value }) => (
+export const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ kind, label, value }) => (
   <span {...refAttrs(kind)} data-slot="aui_slash-chip" title={value}>
     <DirectiveIcon type={kind} />
     {label}
@@ -587,12 +423,13 @@ const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ 
  *  come from `ExternalLink` and the context-menu coordinator. An action
  *  without an `href` (a session, or an `onClick` override) stays a button;
  *  a kind with no action is an inert span. */
-const DirectiveChip: FC<{
+export const DirectiveChip: FC<{
   type: string
   label: string
   id: string
+  nested?: boolean
   onClick?: () => void
-}> = ({ type, label, id, onClick }) => {
+}> = ({ type, label, id, nested, onClick }) => {
   const { t } = useI18n()
   // An `onClick` override is a bespoke activation, not the kind's link action —
   // an override must not turn its carrier into a link.
@@ -624,11 +461,37 @@ const DirectiveChip: FC<{
     )
   }
 
-  return activate ? (
-    <button {...props} onClick={activate} type="button">
+  if (!activate) {
+    return <span {...props}>{body}</span>
+  }
+
+  // Stopping the event keeps a chip click from also opening the bubble's edit composer.
+  const onClickChip = (event: MouseEvent) => {
+    event.stopPropagation()
+    activate()
+  }
+
+  // `nested`: a file-only turn renders its chips inside the bubble's own edit button, where a
+  // <button> is invalid markup, so the chip is a focusable span with button semantics.
+  return nested ? (
+    <span
+      {...props}
+      onClick={onClickChip}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          event.stopPropagation()
+          activate()
+        }
+      }}
+      role="button"
+      tabIndex={0}
+    >
+      {body}
+    </span>
+  ) : (
+    <button {...props} onClick={onClickChip} type="button">
       {body}
     </button>
-  ) : (
-    <span {...props}>{body}</span>
   )
 }

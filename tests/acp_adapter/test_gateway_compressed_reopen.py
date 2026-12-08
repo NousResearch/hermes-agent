@@ -8,6 +8,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from gateway.owner_identity import host_owner_subject
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_seed import seed_messages
@@ -56,7 +57,7 @@ async def test_compressed_acp_chat_lists_and_reopens_under_its_logical_id(tmp_pa
     authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='owner')
     db = authority.persistence
     try:
-        connection = AuthorityConnection(authority, object(), {'user_id': 'human', 'profile_id': 'fixture'})
+        connection = AuthorityConnection(authority, object(), {'user_id': host_owner_subject(), 'provider': 'local', 'profile_id': 'fixture'})
         ref = create_local_session(authority, connection.actor, {
             'request_id': 'editor', 'source': 'acp', 'cwd': str(tmp_path), 'model': 'frozen', 'toolsets': []})
         seed_messages(db, ref.session_id, {'role': 'user', 'content': 'before compression'})

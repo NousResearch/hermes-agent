@@ -16,17 +16,50 @@ def read_catalog_rows(home):
     scope = _store_scope(home)
     if not store_exists(scope):
         return {}
-    from hermes_cli.gateway_session_store import SurfaceLabelReader
     from persistence.conversation.sessions import SessionQuery, SessionWindow
-    # The owner stores an editor thread as ``local`` with ``created_source='acp'``; the surface
-    # labels match both in SQL, before the LIMIT.
+    # Only interactive local histories have a writable cross-surface resume path.
     with open_persistence_reader(scope.profile_dir) as persistence:
-        expanded = SurfaceLabelReader(persistence)._expand(["acp"])
-        query = (SessionQuery(sources=("acp",)) if expanded is None
-                 else SessionQuery(sources=tuple(expanded[0]), local_created_sources=tuple(expanded[1])))
-        entries = persistence.sessions.list_sessions(query, SessionWindow(limit=1000))
-        rows = [entry.as_list_row() for entry in entries]
+        query = SessionQuery(sources=("acp", "cli", "tui", "gui", "desktop", "local"),
+                             local_created_sources=("acp", "cli", "tui", "gui", "desktop"))
+        owners = _local_owners(persistence)
+        rows = []
+        offset = 0
+        while True:
+            entries = persistence.sessions.list_sessions(query, SessionWindow(limit=1000, offset=offset))
+            rows.extend(entry.as_list_row() for entry in entries
+                        if _owned_interactive_row(persistence, entry.session, owners))
+            if len(entries) < 1000:
+                break
+            offset += len(entries)
         return {str(row["id"]): dict(row) for row in rows}
+
+
+def _owned_interactive_row(persistence, row, owners):
+    """Use resume's existing owner rules without adopting or restoring a session."""
+    from gateway.session_local_migration import legacy_row
+    from gateway.session_persistence import owner_rule
+    from persistence.core.errors import AuthorityRefusal
+    from session_rules.legacy_local import binding_names, same_owner, validate_legacy_row
+    from persistence_assembly import store_owner_name
+
+    rule = owner_rule()
+    own_profile = store_owner_name(persistence.scope.profile_dir) or 'default'
+    if row.profile_name not in (None, '', own_profile):
+        return False
+    owner = owners.get(row.session_id)
+    marks = persistence.bindings.binding_marks(row.chat_id or row.session_id)
+    if row.source == 'local' or owner is not None or marks.policy:
+        owner = owner or row.chat_id or row.session_id
+        if not persistence.bindings.binding_marks(owner).policy:
+            return False
+        receipt = persistence.bindings.receipt(owner)
+        return same_owner(receipt.principal_id, rule.host_subject, rule)
+    try:
+        validate_legacy_row(own_profile, legacy_row(row), subject=rule.host_subject, rule=rule)
+    except AuthorityRefusal:
+        return False
+    binding = persistence.bindings.history_binding(row.session_id)
+    return binding is None or binding_names(binding, rule.host_subject, rule)
 
 
 def _local_owners(persistence):

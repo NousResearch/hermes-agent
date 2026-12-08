@@ -66,6 +66,8 @@ For setup with your **Google AI Ultra plan** or a **Gemini API key**, see the de
 
 :::tip Model key alias
 In the `model:` config section, you can use either `default:` or `model:` as the key name for your model ID. Both `model: { default: my-model }` and `model: { model: my-model }` work identically.
+
+`model.default` still needs to be a real provider model ID (or a provider-published alias such as `gemini-pro-latest`). Hermes does not implement generic pseudo-values like `latest` or `auto`, so those will just be passed through as literal model names.
 :::
 
 

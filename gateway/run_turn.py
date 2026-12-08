@@ -1466,7 +1466,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return None, None
         if result and adapter and session_key:
             pending_event = _dequeue_pending_event(adapter, session_key)
-            if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):
+            if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return None, None
             # /queue overflow: promote the next queued event into the consumed "next-up" slot so the
             # recursive drain sees it (keeps FIFO order; a mid-chain /queue can't jump the queue).
@@ -1500,7 +1500,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Leftover /steer (arrived after the last tool batch): deliver as the next user turn.
         pending_event, pending = self._merge_leftover_steer(result, adapter, source, session_key, pending_event, pending)
 
-        pending_event, pending = self._discard_pending_command(result, pending_event, pending)
+        pending_event, pending = self._discard_pending_command(result, pending_event, pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         if self._draining and getattr(pending_event, "_admitted_before_drain", False) is not True:
             if pending_event or pending:

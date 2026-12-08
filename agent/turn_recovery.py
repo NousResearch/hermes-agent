@@ -1412,13 +1412,10 @@ def abort_turn_on_interrupt(
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
     # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
-    from agent.interrupt_control import is_user_stop
-    user_stop = is_user_stop(agent)
-    if not user_stop:
-        _leftover_steer = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
-        if _leftover_steer:
-            result["pending_steer"] = _leftover_steer
-    agent.clear_interrupt(hard_cancel=user_stop)
+    from agent.interrupt_control import settle_turn_end_steer
+    _leftover_steer = settle_turn_end_steer(agent)
+    if _leftover_steer:
+        result["pending_steer"] = _leftover_steer
     return result
 
 

@@ -10,6 +10,7 @@ buffered for that owner.
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -146,5 +147,48 @@ def test_soft_interrupt_during_finalizer_cleanup_still_hands_back(tmp_path):
         assert agent._pending_steer == "accepted steer"
         assert agent.withdraw_steer("transfer-1") is True
         assert agent._pending_steer is None
+    finally:
+        db.close()
+
+
+
+def _backoff_exit(agent):
+    from agent.turn_recovery import interruptible_backoff_sleep
+
+    agent.steer(TEXT)
+    agent.steer(TEXT, ticket="transfer-1")
+    INTERRUPTS["incoming-message"](agent)
+    return interruptible_backoff_sleep(
+        agent, 5.0, None, messages=[{"role": "user", "content": "do the task"}],
+        conversation_history=[], api_call_count=1, abort_message="Interrupted during backoff.",
+        interrupt_text="Operation interrupted: retrying API call.", activity_label="backoff",
+    )
+
+
+@pytest.mark.parametrize("end_turn", [
+    lambda agent: _stopped_during_model_call(agent, "incoming-message"), _backoff_exit,
+], ids=["finalizer", "abort"])
+def test_stop_arriving_during_turn_end_settlement_is_not_cleared(tmp_path, end_turn):
+    """A soft interrupt ends the turn; the user's Stop is issued from another thread while the turn-end
+    drain runs (after the Stop check, before the interrupt clear). It must stay pending, not be cleared."""
+    from agent.interrupt_control import is_user_stop
+
+    db = SessionDB(tmp_path / "state.db")
+    try:
+        agent = _agent(db)
+        drain = agent._drain_leftover_steer
+        stopper = threading.Thread(target=agent.hard_interrupt, daemon=True)
+
+        def drain_with_stop():
+            stopper.start()
+            stopper.join(0.3)  # a Stop that has to wait for the settlement is still waiting here
+            return drain()
+
+        agent._drain_leftover_steer = drain_with_stop
+        result = end_turn(agent)
+        stopper.join(5)
+        assert result.get("pending_steer") == TEXT  # the soft interrupt came first: one hand-back
+        assert is_user_stop(agent) is True
+        assert agent.withdraw_steer("transfer-1") is True  # never read: its owner still withdraws it
     finally:
         db.close()

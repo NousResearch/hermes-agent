@@ -14,6 +14,7 @@ bug). Two cooperating fixes:
 """
 
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -129,6 +130,22 @@ async def test_senders_own_reference_next_to_a_mention_stays_live():
         "<@U1> see @file:notes.txt", chat_id="C1")
     assert out == "@Bob see @file:notes.txt"
     assert [r.raw for r in parse_context_references(out)] == ["@file:notes.txt"]
+
+
+@pytest.mark.parametrize("text", [
+    "@a:" * 100_000 + " <!here|x>",  # one run of nested starts, a labelled special mention after it
+    "<!" * 60_000,  # special-label openers that never close
+    "<@U|" * 20_000,  # user-mention openers that never close
+    "<@U1> @a:" * 20_000,  # many inserted names, each next to a start
+], ids=["nested-starts", "special-openers", "user-openers", "names-next-to-starts"])
+@pytest.mark.asyncio
+async def test_large_text_is_humanized_in_one_pass(text):
+    """An inlined text file (up to 100 KB) joins the message before this runs on the gateway's event
+    loop; quadratic scans of these shapes took over ten seconds each."""
+    adapter = _adapter_with_names({"U1": "Bob"})
+    started = time.perf_counter()
+    await adapter._humanize_user_mentions(text, chat_id="C1")
+    assert time.perf_counter() - started < 2
 
 
 @pytest.mark.asyncio

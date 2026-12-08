@@ -658,8 +658,11 @@ _SLACK_MRKDWN_LINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>
 #: Optional label Slack adds to a mention in flat text while blocks carry the bare id
 #: (``<@U…|name>``, ``<#C…|general>``, ``<!subteam^S…|@marketing>``, ``<!here|@here>``).
 _SLACK_ENTITY_LABEL_RE = re.compile(r"<([@#!][^>|]*)\|[^>]*>")
-#: A labelled special mention (``<!subteam^S…|@handle>``, ``<!here|@here>``): Slack fills in the label.
-_SLACK_SPECIAL_LABEL_RE = re.compile(r"<![^>|]*\|[^>]*>")
+#: A labelled special mention (``<!subteam^S…|@handle>``, ``<!here|@here>``): Slack fills in the label. No ``<``
+#: inside (Slack sends it as ``&lt;``), so a token that never closes is scanned only up to the next one.
+_SLACK_SPECIAL_LABEL_RE = re.compile(r"<![^<>|]*\|[^<>]*>")
+#: A user mention, optionally labelled (``<@U123|alice>``); bounded the same way.
+_SLACK_USER_MENTION_RE = re.compile(r"<@([A-Z0-9]+)(?:\|[^<>]*)?>")
 
 
 def _special_label_spans(text: str) -> list[tuple[int, int]]:
@@ -3322,9 +3325,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         (``<!subteam^S…|@handle>``, a handle the group's creator picked) stays as sent, inert."""
         if not text or ("<@" not in text and "<!" not in text):
             return text
-        token = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")  # tokens may carry a label like <@U123|alice>
+        matches = list(_SLACK_USER_MENTION_RE.finditer(text))
         names: dict[str, str] = {}
-        for uid in set(token.findall(text)):
+        for uid in {match.group(1) for match in matches}:
             name = await self._resolve_user_name(uid, chat_id=chat_id, team_id=team_id)
             names[uid] = (name or uid).strip() or uid
         # The member picks the name: ``file:notes.txt``, ``diff``, or ``file:`` next to the sender's
@@ -3333,7 +3336,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         pieces: list[str] = []
         spans: list[tuple[int, int]] = []
         pos = length = 0
-        for match in token.finditer(text):
+        for match in matches:
             mention = f"@{names[match.group(1)]}"
             pieces += [text[pos:match.start()], mention]
             length += match.start() - pos

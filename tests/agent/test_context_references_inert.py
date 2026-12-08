@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import random
+import time
 
 import pytest
 
@@ -99,3 +100,19 @@ def test_the_senders_own_reference_beside_spliced_text_stays_live():
                                   "https://x.example/@user", "@here"])
 def test_ordinary_at_signs_are_left_alone(text):
     assert inert_references(text) == text
+
+
+@pytest.mark.parametrize("within", [None, [], [(0, 1)], [(5, 6), (150_000, 150_010)]])
+def test_one_long_run_of_starts_is_scanned_once(within):
+    """Adapters run this on the gateway's event loop over text up to an inlined 100 KB file. A run of
+    nested starts (``@a:@a:…``) must cost one pass, not a rescan of the rest of the run per ``@``:
+    quadratic, this input took tens of seconds."""
+    text = "@a:" * 100_000 + " @file:x.txt " + "@a:" * 1000
+    started = time.perf_counter()
+    out = inert_references(text, within=within)
+    assert time.perf_counter() - started < 2
+    assert len(out) == len(text)
+    if within is None:
+        assert parse_context_references(out) == []
+    else:  # the sender's own reference touches no span
+        assert "@file:x.txt" in out

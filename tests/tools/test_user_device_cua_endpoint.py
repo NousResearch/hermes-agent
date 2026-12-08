@@ -68,9 +68,13 @@ def test_windows_capture_and_click_share_one_pipe():
     session.start()
     session.call_tool("get_window_state", {"pid": 1, "window_id": 2})
     session.call_tool("click", {"pid": 1, "x": 3, "y": 4})
-    used = {s for script in scripts for s in _sockets(script)}
-    assert len(used) == 1 and next(iter(used)).startswith("//./pipe/hcua-")
-    assert any("get_window_state" in s for s in scripts) and any(" click " in s for s in scripts)
+    expected_pipe = session._socket
+    assert expected_pipe.startswith("//./pipe/hcua-")
+    capture = [s for s in scripts if "get_window_state" in s]
+    click = [s for s in scripts if " click " in s]
+    assert capture and click
+    for script in capture + click:
+        assert _sockets(script) == [expected_pipe]
 
 
 def test_backend_defaults_to_a_unix_socket():

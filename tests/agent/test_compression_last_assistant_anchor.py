@@ -374,3 +374,58 @@ def test_merged_summary_tail_reply_counts_as_present(caplog):
     with caplog.at_level("WARNING", logger="agent.conversation_compression_reply_anchor"):
         assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is None
     assert not caplog.records
+
+
+@pytest.mark.parametrize("reuse_dict", [False, True], ids=["distinct_dicts", "reused_dict"])
+def test_older_turn_text_twin_does_not_steal_reply_anchor(reuse_dict):
+    """A surviving earlier-turn reply with identical text (e.g. 'Done.') must not count as the
+    latest reply or anchor reinsertion of the latest turn's tool work into the older turn."""
+    old = {"role": "user", "content": "Old task"}
+    done = {"role": "assistant", "content": "Done."}
+    lead = {
+        "role": "assistant", "content": "Checking current task",
+        "tool_calls": [{"id": "c", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+    }
+    result = {"role": "tool", "content": "ok", "tool_call_id": "c"}
+    nextq = {"role": "user", "content": "Next question"}
+    original = [
+        old, done,
+        {"role": "user", "content": "omitted " + "x" * 2000}, {"role": "assistant", "content": "omitted"},
+        {"role": "user", "content": "Current task"}, lead, result,
+        done if reuse_dict else dict(done), nextq,
+    ]
+    compressed = [old, done, {"role": "user", "content": "summary"}, nextq]
+
+    inserted = _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+
+    assert inserted is not None
+    assert [m["content"] for m in compressed] == [
+        "Old task", "Done.", "summary", "Checking current task", "ok", "Done.", "Next question",
+    ]
+    _assert_no_same_role_adjacency(compressed)
+
+
+def test_responses_api_tool_call_id_variant_pairs_in_reply_slice():
+    """Responses API tool calls carrying call_id + id/response_item_id pair with results keyed by
+    any variant (e.g. fc_c), consuming one pending call per matching tool result."""
+    call = {
+        "call_id": "call_c", "id": "fc_c", "response_item_id": "fc_c",
+        "type": "function", "function": {"name": "read", "arguments": "{}"},
+    }
+    lead = {"role": "assistant", "content": "Checking current task", "tool_calls": [call]}
+    result = {"role": "tool", "content": "ok", "tool_call_id": "fc_c"}
+    done = {"role": "assistant", "content": "Done."}
+    nextq = {"role": "user", "content": "Next question"}
+    original = [
+        {"role": "user", "content": "omitted " + "x" * 2000}, {"role": "assistant", "content": "omitted"},
+        {"role": "user", "content": "Current task"}, lead, result, done, nextq,
+    ]
+    compressed = [{"role": "user", "content": "summary"}, dict(done), nextq]
+
+    inserted = _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+
+    assert inserted is not None
+    assert [m["content"] for m in compressed] == [
+        "summary", "Checking current task", "ok", "Done.", "Next question",
+    ]
+    _assert_no_same_role_adjacency(compressed)

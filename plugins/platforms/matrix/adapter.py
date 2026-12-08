@@ -82,7 +82,7 @@ from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, downloa
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
-from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
+from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error, _is_rejected_sync_cursor
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -1694,13 +1694,25 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _sync_loop(self) -> None:
         client = self._client
         next_batch = await client.sync_store.get_next_batch()  # resume from the initial sync
+        cursor_resets, max_cursor_resets = 0, 3
+        recovering_cursor = False
         while not self._closing:
+            sent_since = None if recovering_cursor else next_batch
             try:
                 # 45s outer cap guards TCP-level hangs the 30s long-poll timeout cannot catch.
                 # mautrix raises on every non-2xx, so a non-dict here is never an error object.
-                sync_data = await asyncio.wait_for(client.sync(since=next_batch, timeout=30000), timeout=45.0)
+                sync_data = await asyncio.wait_for(client.sync(since=sent_since, timeout=30000), timeout=45.0)
                 if isinstance(sync_data, dict):
-                    next_batch = await self._absorb_sync(client, sync_data) or next_batch
+                    nb = await self._absorb_sync(
+                        client, sync_data, initial=not sent_since, recovery=recovering_cursor,
+                    )
+                    if nb:
+                        next_batch = nb
+                        if recovering_cursor:
+                            recovering_cursor = False
+                    # A recovery snapshot has no since; only a successful incremental sync clears the budget.
+                    if sent_since and nb:
+                        cursor_resets = 0
                     self._catch_up.flush_backlog()  # quiet room: most startup decrypts are done (a slow one may undercount)
                     await asyncio.sleep(0)  # let fresh invite joins start before the next sync
             except asyncio.CancelledError:
@@ -1708,6 +1720,16 @@ class MatrixAdapter(BasePlatformAdapter):
             except Exception as exc:
                 if self._closing:
                     return
+                if _is_rejected_sync_cursor(exc, has_cursor=bool(sent_since)):
+                    cursor_resets += 1
+                    if cursor_resets > max_cursor_resets:
+                        logger.error("Matrix: sync cursor rejected %d times — stopping after reset budget", cursor_resets)
+                        return
+                    logger.warning("Matrix: sync cursor rejected (%s) — scheduling cursorless recovery sync (%d/%d)", exc, cursor_resets, max_cursor_resets)
+                    # Keep the stored cursor on disk until a cursorless recovery sync returns a replacement next_batch.
+                    recovering_cursor = True
+                    await asyncio.sleep(5)
+                    continue
                 # Detect permanent auth/permission failures. Transient 5xx outages must retry.
                 if _is_permanent_matrix_auth_error(exc):
                     logger.error("Matrix: permanent auth error, stopping sync: %s", describe_proxy_error(exc, matrix_redaction_proxy(self._proxy_url, self._homeserver)) or exc)
@@ -1715,24 +1737,40 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.warning("Matrix: sync error: %s — retrying in 5s", describe_proxy_error(exc, matrix_redaction_proxy(self._proxy_url, self._homeserver)) or exc)
                 await asyncio.sleep(5)
 
-    async def _absorb_sync(self, client: Any, sync_data: dict[str, Any], *, initial: bool = False) -> Optional[str]:
+    async def _absorb_sync(
+        self, client: Any, sync_data: dict[str, Any], *, initial: bool = False, recovery: bool = False,
+    ) -> Optional[str]:
         """Apply one sync response: joined rooms, next_batch, event dispatch, pending invites. Returns next_batch.
         The initial (full-state) sync also seeds the DM cache and dispatches so the OlmMachine sees
-        to-device key shares queued while offline."""
+        to-device key shares queued while offline. A mid-run cursor-recovery snapshot updates room state
+        and next_batch and lets E2EE to-device events dispatch, but strips room timelines so historical
+        events are never replayed as live traffic."""
         self._last_sync_ts = time.time()
-        rooms_join = sync_data.get("rooms", {}).get("join", {})
+        joined = (sync_data.get("rooms", {}) or {}).get("join") or {}
+        left = (sync_data.get("rooms", {}) or {}).get("leave") or {}
+        rooms_join, rooms_leave = set(joined), set(left)
+        if initial:
+            # A sync without since is a fresh snapshot, including after cursor recovery;
+            # departed rooms may be absent rather than listed in leave.
+            rooms_leave.update(self._joined_rooms.difference(rooms_join))
+            rooms_leave.update(set(self._dm_rooms.keys()) - rooms_join)
         if rooms_join or initial:
-            self._joined_rooms.update(rooms_join.keys())
+            self._joined_rooms.update(rooms_join)
             self._invalidate_room_identities()
-        self._warn_encrypted_drops(rooms_join, client)
+        self._warn_encrypted_drops(joined if isinstance(joined, dict) else {}, client)
         nb = sync_data.get("next_batch")  # incremental syncs resume from here
         if nb:
             await client.sync_store.put_next_batch(nb)
+        self._joined_rooms.difference_update(rooms_leave)
+        for room_id in rooms_leave:
+            self._dm_rooms.pop(room_id, None)
+            self._invalidate_room_identities(room_id)
         if initial:
-            logger.info("Matrix: initial sync complete, joined %d rooms", len(self._joined_rooms))
+            logger.info("Matrix: %s sync complete, joined %d rooms", "recovery" if recovery else "initial", len(self._joined_rooms))
             await self._refresh_dm_cache()
+        dispatch_payload = {k: v for k, v in sync_data.items() if k != "rooms"} if recovery else sync_data
         try:
-            await self._dispatch_sync(sync_data)
+            await self._dispatch_sync(dispatch_payload)
         except Exception as exc:
             logger.warning("Matrix: %s: %s", "initial sync event dispatch error" if initial else "sync event dispatch error", exc)
         self._schedule_pending_invite_joins(sync_data)

@@ -528,6 +528,17 @@ def _endpoint_row(
     }
 
 
+def _endpoint_context_length(entry: dict[str, Any], model: str) -> Any:
+    """The override the editor must show: the entry-level pin, else the endpoint model's own
+    ``models.<model>.context_length``. Hiding a per-model-only pin made the panel open blank and
+    the next Save (which sends the field's value) erase a limit the user never saw."""
+    if entry.get("context_length"):
+        return entry.get("context_length")
+    models = entry.get("models")
+    row = models.get(model) if isinstance(models, dict) else None
+    return row.get("context_length") if isinstance(row, dict) else None
+
+
 def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
     """True when ``model.provider`` points at this ``providers`` entry.
 
@@ -560,10 +571,10 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 continue
             endpoint_id = str(provider_id)
             models = _models_from_custom_endpoint_entry(raw_entry)
+            model = str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else ""))
             endpoints.append(_endpoint_row(
-                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url,
-                str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else "")),
-                models, raw_entry.get("context_length"), bool(raw_entry.get("discover_models", True)),
+                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
+                models, _endpoint_context_length(raw_entry, model), bool(raw_entry.get("discover_models", True)),
                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
             ))
 
@@ -584,10 +595,10 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
         seen_ids.add(endpoint_id)
         models = _models_from_custom_endpoint_entry(entry)
         is_current = is_bare_custom and entry["base_url"].rstrip("/") == current_base_url.rstrip("/")
+        model = str(entry.get("model") or (models[0] if models else ""))
         endpoints.append(_endpoint_row(
-            endpoint_id, entry["name"], entry["base_url"],
-            str(entry.get("model") or (models[0] if models else "")), models,
-            entry.get("context_length"), bool(entry.get("discover_models", True)),
+            endpoint_id, entry["name"], entry["base_url"], model, models,
+            _endpoint_context_length(entry, model), bool(entry.get("discover_models", True)),
             entry, is_current, "custom_providers",
         ))
 

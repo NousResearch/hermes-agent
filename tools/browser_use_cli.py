@@ -28,6 +28,7 @@ from hermes_cli.process_identity import (
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from agent.redact import redact_sensitive_text
+from agent.redaction.cdp_path import mask_cdp_path_tokens
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
@@ -341,7 +342,8 @@ _WORKSPACE_ASSIGNMENT_RE = re.compile(
     r'''(?P<separator>[ \t]*[:=][ \t]*)(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)'''
 )
 _WORKSPACE_SECRET_KEY_RE = re.compile(
-    r"(?:api[_. -]?key|token|secret|password|passwd|credential|auth)", re.IGNORECASE
+    r"(?:^|[_ .-])(?:api[_ .-]?key|key|token|secret|password|passwd|credential|auth)(?:$|[_ .-])",
+    re.IGNORECASE,
 )
 _WORKSPACE_NETRC_LINE_RE = re.compile(
     r"^[ \t]*machine\s+\S+.*\blogin\s+\S+.*\bpassword\s+\S+", re.IGNORECASE
@@ -350,24 +352,38 @@ _WORKSPACE_PGPASS_LINE_RE = re.compile(
     r"^[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:[^:\s=#]+:\S+\s*$"
 )
 _WORKSPACE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization\s*:\s*bearer\s+)(\S+)")
+_WORKSPACE_JSON_AUTH_RE = re.compile(
+    r'(?i)("(?:proxy-)?authorization"\s*:\s*")((?:bearer|basic|token|oauth)\s+)?([^"\\]+)(")'
+)
+_WORKSPACE_REDACTED_VALUE = "«redacted-secret»"
 
 
 def _redact_workspace_log(text: str) -> str:
     """Redact mixed workspace logs without treating arbitrary diagnostics as credential stores."""
+    def _redact_url(url: str) -> str:
+        redacted = redact_sensitive_text(url, force=True, file_read=True, redact_url_credentials=True)
+        return mask_cdp_path_tokens(redacted)
+
+    def _mask_opaque_value(value: str) -> str:
+        """Return an unmistakably non-reusable mask even for opaque, unprefixed credentials."""
+        if not value or value in {"***", _WORKSPACE_REDACTED_VALUE} or value.startswith("«redacted:"):
+            return value
+        return _WORKSPACE_REDACTED_VALUE
+
     def _redact_plain_segment(segment: str) -> str:
         if not segment:
             return segment
         # netrc has no assignment syntax. Classify only a complete credential record, not any line
-        # whose prose happens to start with words such as ``default``, ``login`` or ``password``.
+        # whose prose happens to start with words such as ``default``, ``login" or ``password".
         if _WORKSPACE_NETRC_LINE_RE.search(segment):
-            return redact_sensitive_text(segment, force=True, file_read=True, secret_file=True,
-                                         redact_url_credentials=True)
+            segment = re.sub(
+                r"(?i)(\bpassword\s+)(\S+)",
+                lambda match: match.group(1) + _mask_opaque_value(match.group(2)),
+                segment,
+            )
         if _WORKSPACE_PGPASS_LINE_RE.fullmatch(segment.strip()):
             fields = segment.strip().split(":", maxsplit=4)
-            fields[-1] = redact_sensitive_text(
-                f"password={fields[-1]}", force=True, file_read=True, secret_file=True,
-                redact_url_credentials=True,
-            ).removeprefix("password=")
+            fields[-1] = _mask_opaque_value(fields[-1])
             return segment[:len(segment) - len(segment.lstrip())] + ":".join(fields)
 
         def _redact_assignment(match: re.Match) -> str:
@@ -375,17 +391,12 @@ def _redact_workspace_log(text: str) -> str:
             # Metadata such as token_url/auth_url names an endpoint, not a credential value.
             if not _WORKSPACE_SECRET_KEY_RE.search(key) or key.lower().endswith("url"):
                 return match.group(0)
-            # Isolate the field before invoking secret-file classification, so its credential-store
-            # passes cannot consume timestamps, ports, or the remainder of a log line.
-            key = match.group("key")
             raw_value = match.group("value")
             quote = raw_value[0] if raw_value[:1] in {"\"", "'"} else ""
             bare_value = raw_value[1:-1] if quote and raw_value.endswith(quote) else raw_value
-            redacted_value = redact_sensitive_text(
-                f"{key}={bare_value}",
-                force=True, file_read=True, secret_file=True, redact_url_credentials=True,
-            )
-            masked_value = redacted_value[len(key) + 1:]
+            # Prefix recognition alone is insufficient for opaque local keys: mask any non-empty
+            # value under a credential-shaped key, not only values the generic detector knows.
+            masked_value = _mask_opaque_value(bare_value)
             if quote and masked_value != bare_value:
                 masked_value = f"{quote}{masked_value}{quote}"
             return (f"{match.group('key_quote')}{key}{match.group('key_quote')}"
@@ -393,21 +404,23 @@ def _redact_workspace_log(text: str) -> str:
 
         redacted = _WORKSPACE_ASSIGNMENT_RE.sub(_redact_assignment, segment)
         redacted = _WORKSPACE_AUTH_HEADER_RE.sub(
-            lambda match: match.group(1) + redact_sensitive_text(
-                f"api_key={match.group(2)}", force=True, file_read=True, secret_file=True,
-                redact_url_credentials=True,
-            ).removeprefix("api_key="),
-            redacted,
-        )
+            lambda match: match.group(1) + _mask_opaque_value(match.group(2)), redacted)
+        redacted = _WORKSPACE_JSON_AUTH_RE.sub(
+            lambda match: match.group(1) + (match.group(2) or "") + _mask_opaque_value(match.group(3))
+            + match.group(4), redacted)
         return redact_sensitive_text(redacted, force=True, file_read=True, redact_url_credentials=True)
 
     pieces: list[str] = []
     for line in text.splitlines(keepends=True):
+        # A netrc record whose machine is a URL must be masked before the line is split around that
+        # URL, or the password after it is no longer part of a netrc-shaped segment.
+        if _WORKSPACE_NETRC_LINE_RE.search(line):
+            line = re.sub(r"(?i)(\bpassword\s+)(\S+)",
+                          lambda match: match.group(1) + _mask_opaque_value(match.group(2)), line)
         cursor = 0
         for match in _WORKSPACE_URL_RE.finditer(line):
             pieces.append(_redact_plain_segment(line[cursor:match.start()]))
-            pieces.append(redact_sensitive_text(match.group(0), force=True, file_read=True,
-                                                redact_url_credentials=True))
+            pieces.append(_redact_url(match.group(0)))
             cursor = match.end()
         pieces.append(_redact_plain_segment(line[cursor:]))
     return "".join(pieces)
@@ -418,7 +431,9 @@ def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str
     if not workspace:
         return ""
     try:
-        candidates = sorted((p for p in Path(workspace).rglob("*") if p.is_file() and
+        root = Path(workspace).resolve()
+        candidates = sorted((p for p in root.rglob("*") if not p.is_symlink() and p.is_file() and
+                             p.resolve().is_relative_to(root) and
                              ("stderr" in p.name.lower() or p.suffix.lower() == ".log") and
                              p.stat().st_mtime >= since - 1),
                             key=lambda p: p.stat().st_mtime, reverse=True)

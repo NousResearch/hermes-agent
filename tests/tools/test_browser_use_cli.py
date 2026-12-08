@@ -1283,3 +1283,19 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert self.local_keys == ["t::local", "t::local"]
+
+
+class TestWorkspaceLogRedactionEdges:
+    """Regressions for the diagnostic workspace-log redactor (reviewer findings on #165081)."""
+
+    def test_json_authorization_without_scheme_does_not_crash_and_is_masked(self):
+        text = '{"Proxy-Authorization": "xyzOPAQUE987"}'
+        out = bu_cli._redact_workspace_log(text)
+        assert "xyzOPAQUE987" not in out
+        assert '"Proxy-Authorization": "' in out
+
+    def test_netrc_password_after_url_machine_is_masked(self):
+        text = "machine https://example.com login bob password P4ssSECRET"
+        out = bu_cli._redact_workspace_log(text)
+        assert "P4ssSECRET" not in out
+        assert "login bob" in out

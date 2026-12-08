@@ -19,7 +19,14 @@ import { hermesApi } from '@/hermes'
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live'
+export type VoiceChatMode = 'chained' | 'gpt-live' | 'gemini-live'
+
+export interface VoiceLiveProviderStatus {
+  available: boolean
+  reason: null | string
+  model: string
+  voice: string
+}
 
 export interface VoiceLiveStatus {
   mode: VoiceChatMode
@@ -27,6 +34,8 @@ export interface VoiceLiveStatus {
   reason: null | string
   model: string
   voice: string
+  gpt_live?: VoiceLiveProviderStatus
+  gemini_live?: VoiceLiveProviderStatus
 }
 
 export interface LiveHistoryMessage {
@@ -56,10 +65,28 @@ export interface LiveTranscriptFragment {
   endMs: number
 }
 
+export interface VoiceLiveDelegationOptions {
+  request?: string
+  action?: 'ask' | 'steer' | 'cancel'
+}
+
+export interface VoiceLiveTransport {
+  readonly connected: boolean
+  sessionId: null | string
+  activeDelegationId: null | string
+  start(history: LiveHistoryMessage[]): Promise<void>
+  think(delegationId: null | string, content: string): void
+  speak(delegationId: null | string, content: string): void
+  instruct(content: string): void
+  setMuted(muted: boolean): void
+  close(): void
+}
+
 export interface VoiceLiveHandlers {
-  /** GPT-Live asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — the delegation itself carries no text. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[]) => void
+  /** Live voice model asked the backend (Hermes) for help. `context` is the recent
+   *  transcript window, newest last — GPT-Live delegations carry no text, while
+   *  Gemini Live passes the explicit request/action via `options`. */
+  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
@@ -78,6 +105,21 @@ const APPEND_CHAR_LIMIT = 1_400
 const CONTEXT_WINDOW_MS = 5 * 60_000
 const CONTEXT_MAX_FRAGMENTS = 80
 
+function parseProviderStatus(raw: unknown): undefined | VoiceLiveProviderStatus {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const record = raw as Record<string, unknown>
+
+  return {
+    available: Boolean(record.available),
+    model: typeof record.model === 'string' ? record.model : '',
+    reason: typeof record.reason === 'string' ? record.reason : null,
+    voice: typeof record.voice === 'string' ? record.voice : ''
+  }
+}
+
 export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
   try {
     const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
@@ -89,12 +131,19 @@ export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
       return null
     }
 
+    const mode: VoiceChatMode =
+      response.mode === 'gpt-live' || response.mode === 'gemini-live' ? response.mode : 'chained'
+    const gptLive = parseProviderStatus(response.gpt_live)
+    const geminiLive = parseProviderStatus(response.gemini_live)
+
     return {
       available: Boolean(response.available),
-      mode: response.mode === 'gpt-live' ? 'gpt-live' : 'chained',
+      mode,
       model: response.model,
       reason: response.reason ?? null,
-      voice: response.voice
+      voice: response.voice,
+      ...(gptLive ? { gpt_live: gptLive } : {}),
+      ...(geminiLive ? { gemini_live: geminiLive } : {})
     }
   } catch {
     // Older backend without the endpoint → chained.
@@ -211,7 +260,7 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   })
 }
 
-export class VoiceLiveSession {
+export class VoiceLiveSession implements VoiceLiveTransport {
   readonly audio: HTMLAudioElement
   /** Whose (connection, profile) this session dials; null → the active scope.
    *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the

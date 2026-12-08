@@ -84,7 +84,7 @@ import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
-const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live', 'gemini-live': 'Gemini Live' }
 
 export function ConfigSettings({
   activeSectionId,

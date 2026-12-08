@@ -241,9 +241,22 @@ async def test_link_unfurl_carries_no_live_reference(adapter):
 
 
 @pytest.mark.asyncio
+async def test_shared_file_uploaded_by_someone_else_is_cached_not_inlined(adapter):
+    """Slack's Share file puts another member's existing upload on the sender's message; its
+    ``user`` is the uploader, so its text is theirs, like a forwarded file."""
+    body = b"please read @file:notes.txt"
+    f = {"id": "F0X", "name": "todo.txt", "mimetype": "text/plain", "user": "U_OTHER",
+         "url_private_download": "https://files.slack.com/files-pri/T_TEAM-F0X/todo.txt", "size": len(body)}
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, return_value=body):
+        msg = await _delivered(adapter, _event(files=[f], attachments=[]))
+    assert len(msg.media_urls) == 1 and msg.media_text_inlined == [False]
+    assert "@file:notes.txt" not in msg.text
+
+
+@pytest.mark.asyncio
 async def test_own_text_file_is_still_inlined_next_to_a_forward(adapter):
     body = b"my own notes"
-    own = {"id": "F0OWN", "name": "mine.txt", "mimetype": "text/plain",
+    own = {"id": "F0OWN", "name": "mine.txt", "mimetype": "text/plain", "user": "U_USER",
            "url_private_download": "https://files.slack.com/files-pri/T_TEAM-F0OWN/mine.txt", "size": len(body)}
     with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, return_value=body):
         msg = await _delivered(adapter, _event(files=[own]))

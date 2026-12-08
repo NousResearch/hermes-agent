@@ -20,7 +20,6 @@ import { OnboardingSkip } from '@/components/onboarding/skip-setup'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
-import { createTouchImeBreak, type TouchImeBreak } from './touch-ime-break'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
@@ -61,10 +60,10 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { resolveEnterIntent } from './enter-intent'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
-import { resolveEnterIntent } from './enter-intent'
 import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
@@ -103,7 +102,6 @@ import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
   deleteChipBeforeCaret,
-  composerPlainText,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
   insertComposerLineBreak,
@@ -114,6 +112,7 @@ import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
+import { createTouchImeBreak, type TouchImeBreak } from './touch-ime-break'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'

@@ -6,20 +6,22 @@
 // that keep a composition open indefinitely (Gboard), so the key never looks
 // dead.
 //
-// Counted, not a boolean: two Returns inside one fallback window are two lines,
-// and a boolean would let the second timer find the flag already cleared by the
-// first — two presses, one line.
+// Each press owns a token, not a slot in a shared count: a timer armed by an
+// earlier press must not land a *later* press's break before that press's own
+// composition ends. `note` → `compositionend` lands the press and its timer then
+// finds the token gone; a press made 5 ms earlier still waits for its own
+// deadline, on its own composition.
 
 export const TOUCH_BREAK_FALLBACK_MS = 220
 
 export interface TouchImeBreak {
-  /** Outstanding breaks waiting for the buffer to empty. */
+  /** Presses still waiting to land (or to be cancelled). */
   readonly pending: number
   /** Remember a break and arm the fallback for `land`. */
   note: (land: () => void) => void
   /** The buffer is empty: land every outstanding break now. Returns how many. */
   flush: (land: () => void) => number
-  /** Drop the intent (blur, send, a dead editor). */
+  /** Drop every intent (blur, send, a dead editor). */
   cancel: () => void
 }
 
@@ -29,26 +31,32 @@ export function createTouchImeBreak(
     window.setTimeout(run, ms)
   }
 ): TouchImeBreak {
-  let pending = 0
+  let nextToken = 0
+  const outstanding = new Set<number>()
 
   return {
     get pending() {
-      return pending
+      return outstanding.size
     },
     note(land) {
-      pending += 1
+      nextToken += 1
+      const token = nextToken
+      outstanding.add(token)
+
       schedule(() => {
-        if (pending === 0) {
+        // An earlier `flush`, a `cancel`, or this press's own `flush` already
+        // retired the token: nothing is owed to it. Tokens make that check
+        // per-press, so one press's timer cannot land another press's break.
+        if (!outstanding.delete(token)) {
           return
         }
 
-        pending -= 1
         land()
       }, TOUCH_BREAK_FALLBACK_MS)
     },
     flush(land) {
-      const count = pending
-      pending = 0
+      const count = outstanding.size
+      outstanding.clear()
 
       for (let i = 0; i < count; i += 1) {
         land()
@@ -57,7 +65,7 @@ export function createTouchImeBreak(
       return count
     },
     cancel() {
-      pending = 0
+      outstanding.clear()
     }
   }
 }

@@ -689,7 +689,11 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
       throw new Error('New transcript pair disappeared before the turn completed')
     }
 
-    await page.screenshot({ path: screenshot })
+    // The turn is already proven above; the picture is evidence, not a check. A stalled
+    // compositor frame on a macOS runner times this capture out after a passing chat.
+    await page.screenshot({ path: screenshot }).catch((error: unknown): void => {
+      console.warn(`desktop chat smoke: screenshot skipped after a passing turn: ${String(error)}`)
+    })
 
     const receipt: DesktopChatReceipt = {
       status: 'passed', phase, expectedCommit: expectCommit ?? null, identity, provenanceCommit: options.provenanceCommit ?? null, prompt,

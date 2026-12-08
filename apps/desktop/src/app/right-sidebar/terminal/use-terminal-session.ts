@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
+import { isSashDragging, onSashDragSettled } from '@/components/pane-shell/geometry'
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { $previewTarget } from '@/store/preview'
@@ -356,9 +357,19 @@ export function useTerminalSession({
     // Coalesce ResizeObserver bursts through rAF — running fit.fit()
     // synchronously while sibling panes are mid-transition (e.g. file browser
     // collapsing to 0px) crashes the WebGL renderer mid texture-atlas rebuild.
+    // A sash drag rewrites the host box every frame, so hold the fit (scrollback
+    // rewrap + WebGL atlas rebuild + PTY SIGWINCH) until the gesture settles and
+    // fit once against the final size.
     let pendingFrame = 0
+    let resizeWhileDragging = false
 
     const scheduleResize = () => {
+      if (isSashDragging()) {
+        resizeWhileDragging = true
+
+        return
+      }
+
       if (pendingFrame) {
         return
       }
@@ -366,11 +377,28 @@ export function useTerminalSession({
       pendingFrame = window.requestAnimationFrame(() => {
         pendingFrame = 0
 
-        if (!disposed) {
-          fitAndResize()
+        if (disposed) {
+          return
         }
+
+        if (isSashDragging()) {
+          resizeWhileDragging = true
+
+          return
+        }
+
+        fitAndResize()
       })
     }
+
+    cleanup.push(
+      onSashDragSettled(() => {
+        if (resizeWhileDragging) {
+          resizeWhileDragging = false
+          scheduleResize()
+        }
+      })
+    )
 
     const resizeObserver = new ResizeObserver(scheduleResize)
     resizeObserver.observe(host)

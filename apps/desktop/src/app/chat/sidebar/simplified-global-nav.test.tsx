@@ -396,6 +396,16 @@ function moveTo(clientX: number, buttons = 1) {
   fireEvent.pointerMove(window, { buttons, clientX })
 }
 
+/** Let a pointermove's coalesced preview frame paint. */
+async function flushPreviewFrame() {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  requestAnimationFrame(() => resolve())
+
+  await act(async () => {
+    await promise
+  })
+}
+
 const failingRoutine = {
   deliver: 'local',
   enabled: true,
@@ -436,20 +446,23 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.getAttribute('data-collapsed')).toBe('false')
   })
 
-  it('fades labels out earlier while collapsing than it fades them in while expanding', () => {
+  it('fades labels out earlier while collapsing than it fades them in while expanding', async () => {
     document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
     mount('/')
     const nav = screen.getByRole('navigation')
 
     startDrag(200)
     moveTo(160)
-    const collapsing = Number(nav.style.getPropertyValue('--nav-label-opacity'))
+    await flushPreviewFrame()
+    const labelOpacity = () => Number(nav.style.getPropertyValue('--nav-label-opacity'))
+    const collapsing = labelOpacity()
     fireEvent.pointerUp(window)
 
     act(() => $globalNavCollapsed.set(true))
     startDrag(0)
     moveTo(80)
-    const expanding = Number(nav.style.getPropertyValue('--nav-label-opacity'))
+    await flushPreviewFrame()
+    const expanding = labelOpacity()
     fireEvent.pointerUp(window)
 
     expect(collapsing).toBeGreaterThan(0)
@@ -471,7 +484,7 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(icon.querySelector('[data-slot="rail-alert"]')).toBe(dot)
   })
 
-  it('caps the expanded width at 240px and rubber-bands over-drag to at most 16px', () => {
+  it('caps the expanded width at 240px and rubber-bands over-drag to at most 16px', async () => {
     expect(GLOBAL_NAV_MAX_WIDTH).toBe(240)
     expect(globalNavRubberWidth(280)).toBeGreaterThan(240)
     expect(globalNavRubberWidth(280)).toBeLessThan(240 + 16)
@@ -481,32 +494,53 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     mount('/')
     startDrag()
     moveTo(1200)
+    await flushPreviewFrame()
     const nav = screen.getByRole('navigation')
-    const dragged = Number.parseFloat(nav.style.width)
+    const dragged = Number.parseFloat(nav.style.getPropertyValue('--global-nav-drag-width'))
     expect(dragged).toBeGreaterThan(240)
     expect(dragged).toBeLessThanOrEqual(256)
     fireEvent.pointerUp(window)
     expect(nav.style.width).toBe('240px')
+    // The :root preview write must not survive the rubber-band settle.
+    expect(document.documentElement.style.getPropertyValue('--portal-rail-width')).toBe('240px')
   })
 
-  it('applies the rubber band once: 280px paints 250px and an endless over-drag asymptotes at 256px', () => {
+  it('applies the rubber band once: 280px paints 250px and an endless over-drag asymptotes at 256px', async () => {
     document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
     mount('/')
     const nav = screen.getByRole('navigation')
-
     startDrag(200)
     moveTo(280)
-    expect(Number.parseFloat(nav.style.width)).toBe(250)
-    expect($globalNavDragWidth.get()).toBeGreaterThan(240)
-    expect($globalNavDragWidth.get()).toBeLessThan(256)
+    await flushPreviewFrame()
+    expect(Number.parseFloat(nav.style.getPropertyValue('--global-nav-drag-width'))).toBe(250)
+    // The transient width atom stays untouched until release: one React commit per gesture.
+    expect($globalNavDragWidth.get()).toBeNull()
     // Release hands the already rubber-banded width to the snap: no second fold on the way out.
     fireEvent.pointerUp(window)
     expect(nav.style.width).toBe('240px')
 
     startDrag(200)
     moveTo(10_000)
-    expect(Number.parseFloat(nav.style.width)).toBe(256)
+    await flushPreviewFrame()
+    expect(Number.parseFloat(nav.style.getPropertyValue('--global-nav-drag-width'))).toBe(256)
     fireEvent.pointerUp(window)
+  })
+
+  it('restores the committed rail vars after a collapsed drag snaps back', async () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    $globalNavCollapsed.set(true)
+    mount('/')
+    const nav = screen.getByRole('navigation')
+
+    // 80px → 105px stays under the expand snap, so release collapses back to 80px.
+    startDrag(80)
+    moveTo(105)
+    await flushPreviewFrame()
+    expect(Number(nav.style.getPropertyValue('--nav-p'))).toBeGreaterThan(0)
+
+    fireEvent.pointerUp(window)
+    expect(nav.style.getPropertyValue('--nav-p')).toBe('0')
+    expect(document.documentElement.style.getPropertyValue('--portal-rail-width')).toBe('80px')
   })
 
   it('opens the resize hint on hover and drops it the instant the pointer leaves the strip', async () => {

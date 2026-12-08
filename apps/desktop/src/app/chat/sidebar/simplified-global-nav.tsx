@@ -24,6 +24,7 @@ import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
 import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
+import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
 import { $cronJobs } from '@/store/cron'
@@ -355,16 +356,19 @@ function useGlobalNavResize() {
   const compact = widthClass === 'compact'
   const storedCollapsed = useStore($globalNavCollapsed)
   const collapsed = compact || storedCollapsed
-  const dragWidth = useStore($globalNavDragWidth)
   const storedEffectiveWidth = useStore($globalNavEffectiveWidth)
   const effectiveWidth = compact ? GLOBAL_NAV_COLLAPSED_WIDTH : storedEffectiveWidth
   const progress = globalNavProgress(effectiveWidth)
   const [dragging, setDragging] = useState(false)
   const [direction, setDirection] = useState<NavDirection>('expanding')
+  const [previewCollapsing, setPreviewCollapsing] = useState(false)
   const [suppressHover, setSuppressHover] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [ariaValueText, setAriaValueText] = useState(() => describeNavWidth(collapsed, effectiveWidth))
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
+  const dragPreviewRef = useRef<null | { direction: NavDirection; width: number }>(null)
+  const previewCollapsingRef = useRef(false)
+  const wasDraggingRef = useRef(false)
   const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<number | null>(null)
@@ -518,6 +522,24 @@ function useGlobalNavResize() {
     }
   }, [cancelSnap, cancelTipTimer])
 
+  /** Paint one live drag frame without React: width plus every interpolated rail dimension. */
+  const paintDragPreview = useCallback((width: number, previewDirection: NavDirection) => {
+    const nav = navRef.current
+
+    if (!nav) {
+      return
+    }
+
+    const painted = Math.round(width)
+    nav.style.setProperty('--global-nav-drag-width', `${painted}px`)
+
+    for (const [property, value] of Object.entries(navProgressStyle(painted, previewDirection))) {
+      nav.style.setProperty(property, String(value))
+    }
+
+    document.documentElement.style.setProperty('--portal-rail-width', `${painted}px`)
+  }, [])
+
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
     const root = document.documentElement
@@ -528,7 +550,29 @@ function useGlobalNavResize() {
       root.style.removeProperty('--portal-rail-width')
       delete root.dataset.globalNavCollapsed
     }
-  }, [collapsed, effectiveWidth])
+  }, [collapsed, dragging, effectiveWidth])
+
+  // Direction/announcement/threshold state commits rewrite the inline style object
+  // from the stored width; repaint the frozen preview in the same commit so the
+  // rail never snaps back mid-gesture.
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    const preview = dragPreviewRef.current
+
+    if (dragging && preview) {
+      paintDragPreview(preview.width, preview.direction)
+    } else if (wasDraggingRef.current && nav) {
+      // React's style diff skips a property whose VDOM value did not change, so an
+      // imperative preview write can outlive a settle that lands on the same width
+      // (over-drag rubber band, or a collapsed drag that snaps back). Restore the
+      // committed geometry ourselves.
+      for (const [property, value] of Object.entries(navProgressStyle(effectiveWidth, direction))) {
+        nav.style.setProperty(property, String(value))
+      }
+    }
+
+    wasDraggingRef.current = dragging
+  })
 
   // `[` toggles the global nav sidebar between collapsed (80px) and remembered expanded width (§4).
   // Capture phase runs ahead of chat type-to-focus in use-keybinds.ts so `[` works on Chat too.
@@ -602,6 +646,16 @@ function useGlobalNavResize() {
     const startWidth = $globalNavEffectiveWidth.get()
     const wasCollapsed = startWidth <= GLOBAL_NAV_COLLAPSED_WIDTH
     let lastPillY: null | number = null
+    let previewWidth = startWidth
+    // Seed from the last gesture's settled direction, so an expanding drag after a
+    // collapse still updates `data-nav-direction` and the label reveal curve.
+    let previewDirection: NavDirection = direction
+    // The pointer stream paints one frame at a time; the width atom stays null
+    // until release, so the nav tree never re-renders mid-gesture.
+    const preview = rafCoalesce<number>(width => {
+      dragPreviewRef.current = { direction: previewDirection, width }
+      paintDragPreview(width, previewDirection)
+    })
 
     const updateDragPillY = (clientY: number) => {
       if (wasCollapsed || !nav) {
@@ -617,7 +671,6 @@ function useGlobalNavResize() {
     }
 
     dragRef.current = { moved: false, startX: event.clientX, startWidth }
-    $globalNavDragWidth.set(startWidth)
     updateDragPillY(event.clientY)
     setDragging(true)
     setSuppressHover(false)
@@ -647,24 +700,45 @@ function useGlobalNavResize() {
         drag.moved = true
       }
 
-      const previous = $globalNavDragWidth.get() ?? drag.startWidth
+      const previous = previewWidth
       const next = clampGlobalNavDragWidth(drag.startWidth + delta)
+      previewWidth = next
 
       if (next !== previous) {
-        setDirection(next < previous ? 'collapsing' : 'expanding')
+        const nextDirection: NavDirection = next < previous ? 'collapsing' : 'expanding'
+
+        if (nextDirection !== previewDirection) {
+          previewDirection = nextDirection
+          setDirection(nextDirection)
+        }
       }
 
-      $globalNavDragWidth.set(next)
+      dragPreviewRef.current = { direction: previewDirection, width: next }
+      preview.push(next)
 
-      if (!wasCollapsed && next < GLOBAL_NAV_COLLAPSE_SNAP_PX && !crossedCollapseSnap.current) {
-        crossedCollapseSnap.current = true
-        setAnnouncement('Release to collapse')
+      const collapsing = !wasCollapsed && next < GLOBAL_NAV_COLLAPSE_SNAP_PX
+
+      if (collapsing !== previewCollapsingRef.current) {
+        previewCollapsingRef.current = collapsing
+        setPreviewCollapsing(collapsing)
+
+        if (collapsing && !crossedCollapseSnap.current) {
+          crossedCollapseSnap.current = true
+          setAnnouncement('Release to collapse')
+        }
       }
     }
 
     const detach = () => {
+      // Land the last frame before dropping the preview var, so nothing schedules
+      // a write against the released element.
+      preview.finish()
       dragRef.current = null
       cleanupDragRef.current = null
+      dragPreviewRef.current = null
+      previewCollapsingRef.current = false
+      setPreviewCollapsing(false)
+      nav?.style.removeProperty('--global-nav-drag-width')
       nav?.style.removeProperty('--nav-drag-pill-y')
       setDragging(false)
       window.removeEventListener('pointermove', onMove)
@@ -686,7 +760,7 @@ function useGlobalNavResize() {
       }
 
       // Already rubber-banded once in onMove: releasing hands the painted width straight to the snap.
-      const finalWidth = $globalNavDragWidth.get() ?? drag.startWidth
+      const finalWidth = previewWidth
       detach()
       // Hide the blue line and its hint until the pointer leaves and comes back.
       suppressHoverRef.current = true
@@ -795,7 +869,7 @@ function useGlobalNavResize() {
     closeResizeTip()
   }
 
-  const collapsingPreview = !collapsed && dragging && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
+  const collapsingPreview = !collapsed && dragging && previewCollapsing
   const resizeHint = collapsed ? 'Drag to resize · click to expand' : 'Drag to resize · click to collapse'
 
   return {
@@ -1018,7 +1092,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       data-suppress-hover={suppressHover ? 'true' : undefined}
       id={navId}
       ref={navRef}
-      style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
+      style={{
+        ...navProgressStyle(effectiveWidth, direction),
+        width: dragging ? `var(--global-nav-drag-width, ${effectiveWidth}px)` : `${effectiveWidth}px`
+      }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
         <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />

@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from 'react'
@@ -17,6 +18,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import {
   $paneHeightOverride,
@@ -80,6 +82,7 @@ export function MasterDetail({
   // Unconditional hook (rules of hooks) — the '' atom is inert when no id.
   const override = useStore($paneWidthOverride(resizeId ?? ''))
   const [dragging, setDragging] = useState(false)
+  const cleanupDragRef = useRef<null | (() => void)>(null)
 
   const startSplitDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const grid = gridRef.current
@@ -89,32 +92,70 @@ export function MasterDetail({
     }
 
     event.preventDefault()
+    // A second pointerdown (or a stale gesture) must not stack listeners.
+    cleanupDragRef.current?.()
+
     const gridRect = grid.getBoundingClientRect()
     const scale = browserUiScale(grid, gridRect)
     const startX = event.clientX
-    const startWidth = (grid.children[0] as HTMLElement).getBoundingClientRect().width / scale
+    const startWidth = grid.children[0].getBoundingClientRect().width / scale
     const max = Math.max(SPLIT_MIN_LEFT_PX, gridRect.width / scale - SPLIT_MIN_RIGHT_PX)
+    let width = startWidth
+    let moved = false
+    let active = true
+    const preview = rafCoalesce<number>(next => {
+      if (active) {
+        grid.style.setProperty('--md-split-drag', `${next}px`)
+      }
+    })
+    // The temporary track lives on its own var: clearing it can never delete the
+    // React-owned persisted `--md-split`, even when the settle commits nothing.
+    grid.style.setProperty('--md-split-drag', `${startWidth}px`)
     setDragging(true)
 
     const onMove = (move: globalThis.PointerEvent) => {
-      setPaneWidthOverride(
-        resizeId,
-        Math.round(Math.min(max, Math.max(SPLIT_MIN_LEFT_PX, startWidth + (move.clientX - startX) / scale)))
-      )
+      moved = true
+      width = Math.round(Math.min(max, Math.max(SPLIT_MIN_LEFT_PX, startWidth + (move.clientX - startX) / scale)))
+      preview.push(width)
     }
 
-    const onUp = () => {
+    const detach = () => {
+      active = false
+      preview.finish()
       window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('pointerup', finish)
+      grid.style.removeProperty('--md-split-drag')
+      cleanupDragRef.current = null
+    }
+
+    const finish = () => {
+      detach()
+
+      if (moved) {
+        setPaneWidthOverride(resizeId, Math.round(width))
+      }
+
       setDragging(false)
     }
 
+    cleanupDragRef.current = detach
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp, { once: true })
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('pointerup', finish)
   }
+
+  useEffect(() => () => cleanupDragRef.current?.(), [])
 
   // With a sash the detail side gets a relative wrapper so the seam handle can
   // sit on the boundary itself (junction-owned, like the shell's sashes).
-  const [list, ...rest] = Children.toArray(children)
+  // Keep the cloned child identity across drag-preview renders; only new
+  // children from the parent rebuild it.
+  const [list, rest] = useMemo(() => {
+    const [first, ...others] = Children.toArray(children)
+
+    return [first, others] as const
+  }, [children])
 
   return (
     <div className="master-detail flex h-full min-h-0 flex-col">
@@ -124,7 +165,13 @@ export function MasterDetail({
           split === 'wide' ? MASTER_DETAIL_WIDE_COLS : 'sm:grid-cols-[14rem_minmax(0,1fr)]'
         )}
         ref={gridRef}
-        style={override !== undefined ? ({ '--md-split': `${override}px` } as CSSProperties) : undefined}
+        style={
+          dragging
+            ? ({ '--md-split': 'var(--md-split-drag)' } as CSSProperties)
+            : override !== undefined
+              ? ({ '--md-split': `${override}px` } as CSSProperties)
+              : undefined
+        }
       >
         {resizeId ? (
           <>
@@ -253,33 +300,74 @@ export function DetailPane({
   // Sash drag mirrors the shell's y-axis pane resize: pointer capture on the
   // top edge, clamped to [0, 70vh]; double-click resets to the default.
   const [dragging, setDragging] = useState(false)
+  const sectionRef = useRef<HTMLElement>(null)
+  const cleanupDragRef = useRef<null | (() => void)>(null)
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
+    const section = sectionRef.current
+
+    if (!section) {
+      return
+    }
+
+    cleanupDragRef.current?.()
+
     const scale = browserUiScale(event.currentTarget)
-    const startY = event.clientY
     const startHeight = height
+    const startY = event.clientY
     const max = Math.round((window.innerHeight / scale) * DETAIL_PANE_MAX_VH)
+    let nextHeight = startHeight
+    let moved = false
+    let active = true
+    const preview = rafCoalesce<number>(value => {
+      if (active) {
+        section.style.setProperty('--detail-pane-h', `${value}px`)
+      }
+    })
+    // Paint the starting height before the first move so the var is never empty.
+    section.style.setProperty('--detail-pane-h', `${startHeight}px`)
     setDragging(true)
 
     const onMove = (move: globalThis.PointerEvent) => {
-      setPaneHeightOverride(
-        id,
-        Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY) / scale)))
-      )
+      moved = true
+      nextHeight = Math.min(max, Math.max(0, Math.round(startHeight + (startY - move.clientY) / scale)))
+      preview.push(nextHeight)
     }
 
-    const onUp = () => {
+    const detach = () => {
+      active = false
+      preview.finish()
       window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('pointerup', finish)
+      section.style.removeProperty('--detail-pane-h')
+      cleanupDragRef.current = null
+    }
+
+    const finish = () => {
+      detach()
+
+      if (moved) {
+        setPaneHeightOverride(id, nextHeight)
+      }
+
       setDragging(false)
     }
 
+    cleanupDragRef.current = detach
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp, { once: true })
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('pointerup', finish)
   }
 
+  useEffect(() => () => cleanupDragRef.current?.(), [])
+
   return (
-    <section className="relative flex shrink-0 flex-col border-t border-(--ui-stroke-tertiary) bg-(--ui-chat-surface-background)">
+    <section
+      className="relative flex shrink-0 flex-col border-t border-(--ui-stroke-tertiary) bg-(--ui-chat-surface-background)"
+      ref={sectionRef}
+    >
       <div
         className="group/sash absolute inset-x-0 top-0 z-10 h-1 -translate-y-1/2 cursor-row-resize"
         onDoubleClick={() => setPaneHeightOverride(id, undefined)}
@@ -315,7 +403,10 @@ export function DetailPane({
           )}
         </div>
       </header>
-      <div className="min-h-0 overflow-hidden" style={{ height: collapsed ? 0 : height }}>
+      <div
+        className="min-h-0 overflow-hidden"
+        style={{ height: dragging ? `var(--detail-pane-h, ${height}px)` : collapsed ? 0 : height }}
+      >
         {children}
       </div>
     </section>

@@ -212,6 +212,7 @@ function sameRect(a: Rect | null, b: Rect | null) {
 // chrome — republishing once on release is visually identical.
 let sashDragDepth = 0
 let onSashDragEnd: null | (() => void) = null
+const sashDragSettledListeners = new Set<() => void>()
 
 export function beginSashDrag() {
   sashDragDepth += 1
@@ -222,6 +223,21 @@ export function endSashDrag() {
 
   if (sashDragDepth === 0) {
     onSashDragEnd?.()
+    ;[...sashDragSettledListeners].forEach(listener => listener())
+  }
+}
+
+/** True between the first `beginSashDrag` and the last matching `endSashDrag`. */
+export function isSashDragging() {
+  return sashDragDepth > 0
+}
+
+/** Run `listener` once when the outermost sash drag ends. Returns the unsubscriber. */
+export function onSashDragSettled(listener: () => void) {
+  sashDragSettledListeners.add(listener)
+
+  return () => {
+    sashDragSettledListeners.delete(listener)
   }
 }
 

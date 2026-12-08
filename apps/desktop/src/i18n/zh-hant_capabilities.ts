@@ -97,6 +97,7 @@ export const zhHantCapabilities = {
     lock: '鎖定',
     locked: '已鎖定',
     lockHint: '鎖定期間，代理程式無法變更此技能。你仍可自行編輯。',
+    files: '檔案',
     unlockedHint: '鎖定後，代理程式將無法變更此技能。你仍可自行編輯。',
     archive: '封存',
     skillArchivedTitle: '技能已封存',

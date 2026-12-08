@@ -2578,6 +2578,7 @@ export const frOverrides = {
     locked: 'Verrouillé',
     lockHint:
       'L’agent ne peut pas modifier ce skill tant qu’il est verrouillé. Vous pouvez toujours le modifier vous-même.',
+    files: 'Fichiers',
     unlockedHint:
       'Verrouillez-le pour que l’agent ne puisse pas modifier ce skill. Vous pouvez toujours le modifier vous-même.',
     archive: 'Archiver',

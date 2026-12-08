@@ -2173,6 +2173,7 @@ export const zhOverrides = {
     lock: '锁定',
     locked: '已锁定',
     lockHint: '锁定期间，智能体无法更改此技能。你仍可以自己编辑。',
+    files: '文件',
     unlockedHint: '锁定后，智能体将无法更改此技能。你仍可以自己编辑。',
     archive: '归档',
     skillArchivedTitle: '技能已归档',

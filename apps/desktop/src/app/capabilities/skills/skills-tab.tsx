@@ -4,7 +4,15 @@ import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-
 import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
-import { editLearningNode, getLearningNode, type ProfileScope, profileScopeKey, setSkillEnabled } from '@/hermes'
+import {
+  editLearningNode,
+  getLearningNode,
+  getSkillContent,
+  type ProfileScope,
+  profileScopeKey,
+  saveSkillFile,
+  setSkillEnabled
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Lock } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
@@ -65,13 +73,15 @@ function ScopedSkillsTab({
   const mounted = useRef(true)
   const mutationBusy = useRef(false)
   const editorRequest = useRef(0)
+  // `name` or `name/file` of the editor being opened (SKILL.md and each supporting file are distinct).
   const openingName = useRef<string | null>(null)
   const editorApi = useRef<CodeEditorApi | null>(null)
   const editorContainer = useRef<HTMLElement | null>(null)
   const saving = useRef(false)
   const [busy, setBusy] = useState(false)
   const [editorLoading, setEditorLoading] = useState(false)
-  const [skillEditor, setSkillEditor] = useState<null | { name: string }>(null)
+  // `file` = a supporting file (`references/…`); null = SKILL.md.
+  const [skillEditor, setSkillEditor] = useState<null | { file: null | string; name: string }>(null)
   const [skillDraft, setSkillDraft] = useState('')
   const [skillSaving, setSkillSaving] = useState(false)
   const [archiveTarget, setArchiveTarget] = useState<null | string>(null)
@@ -188,27 +198,31 @@ function ScopedSkillsTab({
     }
   }, [skillEditor])
 
-  const openSkillEditor = async (name: string, inDialog: boolean) => {
+  const openSkillEditor = async (name: string, inDialog: boolean, file: null | string = null) => {
     if (saving.current) {
       return
     }
 
-    if (skillEditor?.name === name) {
+    if (skillEditor?.name === name && skillEditor.file === file) {
       focusSkillEditor(inDialog)
 
       return
     }
 
-    if (openingName.current === name) {
+    const opening = file ? `${name}/${file}` : name
+
+    if (openingName.current === opening) {
       return
     }
 
     const request = ++editorRequest.current
-    openingName.current = name
+    openingName.current = opening
     setEditorLoading(true)
 
     try {
-      const node = await getLearningNode(name, profile)
+      const content = file
+        ? (await getSkillContent(name, profile, file)).content
+        : (await getLearningNode(name, profile)).content
 
       if (!mounted.current || request !== editorRequest.current) {
         return
@@ -218,14 +232,14 @@ function ScopedSkillsTab({
         expandSkillPaneIfCollapsed()
       }
 
-      setSkillEditor({ name })
-      setSkillDraft(node.content)
+      setSkillEditor({ file, name })
+      setSkillDraft(content)
     } catch (err) {
       if (mounted.current && request === editorRequest.current) {
-        notifyError(err, name)
+        notifyError(err, file ? `${name}/${file}` : name)
       }
     } finally {
-      if (openingName.current === name) {
+      if (openingName.current === opening) {
         openingName.current = null
       }
 
@@ -253,10 +267,18 @@ function ScopedSkillsTab({
     setSkillSaving(true)
 
     try {
-      const result = await editLearningNode(editor.name, skillDraft, profile)
+      if (editor.file) {
+        const result = await saveSkillFile(editor.name, editor.file, skillDraft, profile)
 
-      if (!result.ok) {
-        throw new Error(result.message)
+        if (!result.success) {
+          throw new Error(result.message)
+        }
+      } else {
+        const result = await editLearningNode(editor.name, skillDraft, profile)
+
+        if (!result.ok) {
+          throw new Error(result.message)
+        }
       }
 
       void queryClient.invalidateQueries({ queryKey: ['skill-content', editor.name, profileScopeKey(profile)] })
@@ -344,6 +366,7 @@ function ScopedSkillsTab({
             <SkillEditor
               apiRef={editorApi}
               draft={skillDraft}
+              file={skillEditor.file}
               mode="pane"
               name={skill.name}
               onCancel={closeSkillEditor}
@@ -389,6 +412,7 @@ function ScopedSkillsTab({
         }}
         renderInstalledDetail={(skill, inDialog) => {
           const editing = skillEditor?.name === skill.name
+          const openFile = editing ? skillEditor.file : null
 
           const inlineEditor =
             inDialog && editing ? (
@@ -396,6 +420,7 @@ function ScopedSkillsTab({
                 apiRef={editorApi}
                 containerRef={editorContainer}
                 draft={skillDraft}
+                file={openFile}
                 mode="inline"
                 name={skill.name}
                 onCancel={closeSkillEditor}
@@ -411,7 +436,7 @@ function ScopedSkillsTab({
                 <p className="text-xs text-(--ui-text-tertiary)">{t.skills.usageCount(usageOf(skill))}</p>
               )}
               <SkillDetail
-                editing={editing}
+                editing={editing && !openFile}
                 editLoading={editorLoading}
                 editor={inlineEditor}
                 onArchive={() => {
@@ -420,6 +445,8 @@ function ScopedSkillsTab({
                   }
                 }}
                 onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
+                onEditFile={file => void openSkillEditor(skill.name, Boolean(inDialog), file)}
+                openFile={openFile}
                 profile={profile}
                 skill={skill}
               />
@@ -484,6 +511,8 @@ interface SkillEditorProps {
   apiRef: RefObject<CodeEditorApi | null>
   containerRef?: RefObject<HTMLElement | null>
   draft: string
+  /** A supporting file (`references/…`); null = SKILL.md. */
+  file: null | string
   mode: 'inline' | 'pane'
   name: string
   onCancel: () => void
@@ -496,6 +525,7 @@ function SkillEditor({
   apiRef,
   containerRef,
   draft,
+  file,
   mode,
   name,
   onCancel,
@@ -504,7 +534,8 @@ function SkillEditor({
   saving
 }: SkillEditorProps) {
   const { t } = useI18n()
-  const title = `${name}/SKILL.md`
+  const filePath = file ?? 'SKILL.md'
+  const title = `${name}/${filePath}`
   const saveButton = (
     <Button disabled={saving} onClick={onSave} size="xs">
       {saving ? t.common.saving : t.common.save}
@@ -514,10 +545,10 @@ function SkillEditor({
     <CodeEditor
       apiRef={apiRef}
       disabled={saving}
-      filePath="SKILL.md"
+      filePath={filePath}
       framed={mode === 'inline'}
       initialValue={draft}
-      key={name}
+      key={title}
       onCancel={onCancel}
       onChange={onChange}
       onSave={onSave}

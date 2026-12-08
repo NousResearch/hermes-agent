@@ -565,6 +565,7 @@ class SkillCreate(BaseModel):
 class SkillContentUpdate(BaseModel):
     name: str
     content: str
+    file_path: Optional[str] = None  # a supporting file (references/…); omitted = SKILL.md
     profile: Optional[str] = None
 
 class ToolsetToggle(BaseModel):

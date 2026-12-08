@@ -5368,6 +5368,7 @@
     "skills.emptyNothingMatches",
     "skills.enableAll",
     "skills.failedToUpdate",
+    "skills.files",
     "skills.hub.actionFailed",
     "skills.hub.actionLog",
     "skills.hub.alreadyInstalled",

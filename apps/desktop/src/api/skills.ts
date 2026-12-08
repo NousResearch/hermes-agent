@@ -18,15 +18,38 @@ export function getSkills(profile?: ProfileScope): Promise<SkillInfo[]> {
   })
 }
 
+export interface SkillContent {
+  content: string
+  /** The skill's supporting files (`references/…`, `templates/…`, `scripts/…`, `assets/…`); older backends omit it. */
+  files?: string[]
+  name: string
+  path: string
+}
+
 /** Raw SKILL.md text (frontmatter included) for ANY skill — bundled, hub, or
- *  learned — backing the Capabilities detail pane's full-skill view. */
-export function getSkillContent(
-  name: string,
-  profile?: ProfileScope
-): Promise<{ content: string; name: string; path: string }> {
-  return window.hermesDesktop.api<{ content: string; name: string; path: string }>({
+ *  learned — backing the Capabilities detail pane's full-skill view. With
+ *  `file`, one of its supporting files instead. */
+export function getSkillContent(name: string, profile?: ProfileScope, file?: string): Promise<SkillContent> {
+  const fileParam = file ? `&file=${encodeURIComponent(file)}` : ''
+
+  return window.hermesDesktop.api<SkillContent>({
     ...capabilityScoped(profile),
-    path: `/api/skills/content?name=${encodeURIComponent(name)}`
+    path: `/api/skills/content?name=${encodeURIComponent(name)}${fileParam}`
+  })
+}
+
+/** Overwrite one supporting file of a skill (the user's own edit: no approval gate). */
+export function saveSkillFile(
+  name: string,
+  file: string,
+  content: string,
+  profile?: ProfileScope
+): Promise<{ message?: string; success: boolean }> {
+  return window.hermesDesktop.api<{ message?: string; success: boolean }>({
+    ...capabilityScoped(profile),
+    path: '/api/skills/content',
+    method: 'PUT',
+    body: { name, file_path: file, content }
   })
 }
 

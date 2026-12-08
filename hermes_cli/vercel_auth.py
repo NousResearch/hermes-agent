@@ -7,8 +7,8 @@ from dataclasses import dataclass, replace
 from typing import Optional
 
 from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
-from hermes_cli.profiles import profile_is_standalone
-from hermes_constants import get_default_hermes_root, get_hermes_home
+from hermes_cli.profiles import profiles_to_serve
+from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key
 from hermes_yaml import YAMLError
 from terminal_backends.vercel_sandbox import RoutedCredentialsMissing, multiplexed_gateway_credentials
 
@@ -32,10 +32,14 @@ class VercelAuthStatus:
 def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     """The triple names the backend's routed create finds unset for this profile when the default profile's
     multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
-    serve it (single-profile, or ``gateway.standalone: true``) and the session's own resolution applies.
+    serve it (single-profile, or a profile ``profiles_to_serve`` leaves out: ``gateway.standalone: true``,
+    parked, or run elsewhere by a plugin) and the session's own resolution applies.
     Raises the default ``config.yaml``'s read or parse error."""
     home = get_hermes_home()
-    if profile_is_standalone(home) or not default_gateway_multiplexes():
+    key = hermes_home_key(home)
+    if not any(hermes_home_key(served) == key for _name, served in profiles_to_serve(True)):
+        return None
+    if not default_gateway_multiplexes():
         return None
     try:
         multiplexed_gateway_credentials(home)

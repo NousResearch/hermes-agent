@@ -604,6 +604,21 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener(channel, listener)
     }
   },
+  userDevice: {
+    state: () => ipcRenderer.invoke('hermes:user-device:state'),
+    setMode: mode => ipcRenderer.invoke('hermes:user-device:set-mode', mode),
+    authorize: params => ipcRenderer.invoke('hermes:user-device:authorize', params),
+    grant: (sessionId, scope) => ipcRenderer.invoke('hermes:user-device:grant', sessionId, scope),
+    exec: params => ipcRenderer.invoke('hermes:user-device:exec', params),
+    cancel: params => ipcRenderer.invoke('hermes:user-device:cancel', params),
+    release: params => ipcRenderer.invoke('hermes:user-device:release', params),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:user-device:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:user-device:changed', listener)
+    }
+  },
   onClosePreviewRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:close-preview-requested', listener)

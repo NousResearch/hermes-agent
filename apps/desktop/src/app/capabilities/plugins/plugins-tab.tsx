@@ -59,6 +59,7 @@ import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
+import { PageStickySecondaryTrailing } from '../../page-search-shell'
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
@@ -711,56 +712,58 @@ export function PluginActions({
             <span>{d.installModal.installFromGit}</span>
           </Button>
         )}
-        <DropdownMenu>
-          <Tip label={t.catalog.more}>
-            <DropdownMenuTrigger asChild>
-              <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-          </Tip>
-          <DropdownMenuContent align="end">
-            {autoForScope && (
-              <>
-                <DropdownMenuCheckboxItem
-                  checked={autoForScope.autoApply}
-                  onCheckedChange={enable =>
-                    void setPluginAutoUpdate(requestGateway, scope, enable).catch(err =>
-                      notifyError(err, p.autoUpdateFailed)
-                    )
-                  }
-                  onSelect={event => event.preventDefault()}
-                >
-                  {p.autoUpdate}
-                </DropdownMenuCheckboxItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
-              <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
-              <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
-              <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
-              <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
-            </DropdownMenuItem>
-            {!requestGateway.ownerKey && (
-              <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
-                <FolderOpen className="size-3.5" />
-                <span>{d.openFolder}</span>
+        <PageStickySecondaryTrailing>
+          <DropdownMenu>
+            <Tip label={t.catalog.more}>
+              <DropdownMenuTrigger asChild>
+                <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+            </Tip>
+            <DropdownMenuContent align="end">
+              {autoForScope && (
+                <>
+                  <DropdownMenuCheckboxItem
+                    checked={autoForScope.autoApply}
+                    onCheckedChange={enable =>
+                      void setPluginAutoUpdate(requestGateway, scope, enable).catch(err =>
+                        notifyError(err, p.autoUpdateFailed)
+                      )
+                    }
+                    onSelect={event => event.preventDefault()}
+                  >
+                    {p.autoUpdate}
+                  </DropdownMenuCheckboxItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>
+                <RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />
+                <span>{checking ? p.checkingForUpdates : p.checkForUpdates}</span>
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              onSelect={() => {
-                triggerHaptic('selection')
-                void rescanAll(requestGateway, scope, owner)
-              }}
-            >
-              <RefreshCw className="size-3.5" />
-              <span>{d.rescan}</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
+                <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
+                <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
+              </DropdownMenuItem>
+              {!requestGateway.ownerKey && (
+                <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
+                  <FolderOpen className="size-3.5" />
+                  <span>{d.openFolder}</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                onSelect={() => {
+                  triggerHaptic('selection')
+                  void rescanAll(requestGateway, scope, owner)
+                }}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>{d.rescan}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </PageStickySecondaryTrailing>
       </>
     )
   }

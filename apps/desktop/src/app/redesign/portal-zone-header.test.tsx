@@ -5,7 +5,6 @@ import { afterEach, beforeAll, expect, it } from 'vitest'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
-import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
@@ -80,7 +79,7 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
   try {
     const { container } = renderZone()
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
@@ -172,7 +171,7 @@ it('a second side-panel tab opens its own tab row in Simple mode', () => {
     // A tool zone (not a chat column): its strip is the side panel's own tab row.
     const { container } = renderZone(group(['test-tool', 'workspace'], { id: 'tools', active: 'test-tool' }))
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     expect(screen.getByRole('tab', { name: /Tool/ })).toBeTruthy()
   } finally {
     dispose()
@@ -221,7 +220,7 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
         <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
   } finally {
     disposeGroup()

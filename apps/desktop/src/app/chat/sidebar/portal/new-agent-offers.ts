@@ -3,10 +3,11 @@ import { useStore } from '@nanostores/react'
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { agentMachine } from '@/app/agent-settings/landing'
 import { useI18n } from '@/i18n'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { machineState, type MachineState } from '@/store/machine-status'
+import { machineRowFacts, machineState, type MachineState } from '@/store/machine-status'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -50,6 +51,7 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const activeConnection = useStore($activeConnectionId)
   const gatewayState = useStore($gatewayState)
   const registry = useStore($connectionsRegistry)
+  const failures = useStore($cloudDialFailures)
   const machines = new Map<string, { connectionId: null | string; label: string }>()
 
   for (const agent of agents) {
@@ -69,8 +71,13 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
 
   return [...machines].map(([machineKey, { connectionId, label }]) => {
     const selected = machineKey === activeMachineKey
-    const saved = registry?.connections.find(row => row.id === connectionId)
-    const state = machineState(connectionId, selected, gatewayState, roster, Boolean(saved?.cloudMachineId))
+    const state = machineState(
+      connectionId,
+      selected,
+      gatewayState,
+      roster,
+      machineRowFacts(connectionId, registry, failures)
+    )
     const machine = { connectionId, label, selected, state }
     const waitingFor = (waiting: string) => ({ ...machine, tip: `${t.profiles.newProfile} · ${waiting}`, waiting })
 

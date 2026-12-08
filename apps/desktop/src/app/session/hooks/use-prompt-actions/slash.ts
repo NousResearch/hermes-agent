@@ -76,6 +76,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
@@ -157,7 +158,8 @@ interface SlashCommandDeps {
     text: string,
     storedSessionId?: string | null
   ) => void
-  branchCurrentSession: () => Promise<boolean>
+  // Forks the chat the command resolved against, never the foreground one.
+  branchCurrentSession: (target?: BranchTarget) => Promise<boolean>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
   createBackendSessionForSend: (preview?: string | null) => Promise<string | null>
@@ -686,8 +688,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           startFreshSessionDraft({ title: arg })
         },
-        branch: async () => {
-          await branchCurrentSession()
+        // Same target ladder as every other session command: a split tile's
+        // `/branch` forks the tile's chat on the tile's machine and profile, not
+        // the foreground's. Never mints a session: a bare draft has nothing to fork.
+        branch: async ({ sessionHint }) => {
+          await branchCurrentSession(
+            sessionHint
+              ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
+              : undefined
+          )
         },
         // Desktop owns the active turn, while the historical slash worker
         // only stops background terminal processes. Interrupt the exact chat

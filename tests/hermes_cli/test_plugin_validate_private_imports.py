@@ -228,6 +228,26 @@ def test_retry_after_parser_is_public_but_the_rest_of_retry_utils_is_not(tmp_pat
     assert "agent.retry_utils.jittered_backoff" in warning
 
 
+def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not(tmp_path):
+    """A platform plugin's confirm card (Feishu, hermes-official-plugins#673) answers a slash-command
+    confirm through ``resolve``: the guide's example and the pre-0.23.6 spelling validate clean, while
+    the pending store's other names still warn."""
+    import re
+
+    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/adding-platform-adapters.md"
+    [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+               if "slash_confirm import resolve" in b]
+    clean = _plugin(tmp_path / "confirmcard", {
+        "adapter.py": block,
+        "legacy.py": "from tools.slash_confirm import resolve\n",
+    })
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    store = _plugin(tmp_path / "store", {"adapter.py": "from approval.slash_confirm import register\n"})
+    [warning] = _private_warnings(validate_plugin_dir(store))
+    assert "approval.slash_confirm.register" in warning
+
+
 def test_silence_helpers_are_public_text_checks_and_the_rest_of_response_filters_is_not(tmp_path):
     """A plugin that imports Hermes's silence-marker text helpers gets no private-import warning;
     delivery-policy helpers from the same module (such as ``silence_allowed``) still warn. The

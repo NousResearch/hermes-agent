@@ -40,7 +40,8 @@ export const deOverrides = {
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
     clearSearch: 'Suche löschen',
-    showAllCategories: (count: number) => `Alle ${count} anzeigen`
+    showAllCategories: (count: number) => `Alle ${count} anzeigen`,
+    relevance: 'Relevanz'
   },
   githubPrLink: {
     stateMerged: 'Gemergt',
@@ -4185,6 +4186,7 @@ export const deOverrides = {
     todos: (done, total) => `Aufgaben ${done}/${total}`,
     previousTodos: (done, total) => `Frühere Aufgaben ${done}/${total}`,
     running: 'Läuft',
+    tasksRunning: count => (count === 1 ? '1 Aufgabe läuft' : `${count} Aufgaben laufen`),
     stop: 'Stopp',
     dismiss: 'Verwerfen',
     exit: code => `exit ${code}`,
@@ -5043,6 +5045,12 @@ export const deOverrides = {
     advanced: {
       label: 'Erweitert',
       description: 'Für Entwickler. Terminal, Dateien, Diffs, Statusleiste und Layouts – so, wie Sie sie einrichten.'
+    },
+    actions: {
+      switchToAdvanced: 'Zum erweiterten Modus wechseln',
+      switchToSimple: 'Zum einfachen Modus wechseln',
+      currentlySimple: 'Derzeit einfach',
+      currentlyAdvanced: 'Derzeit erweitert'
     }
   },
   zones: {
@@ -5136,6 +5144,8 @@ export const deOverrides = {
       thought: 'Gedanke',
       thoughtBriefly: 'Kurz nachgedacht',
       thoughtFor: duration => `${duration} nachgedacht`,
+      worked: 'Gearbeitet',
+      workedFor: duration => `${duration} gearbeitet`,
       turnDuration: duration => `Dieser Turn dauerte ${duration}`,
       today: time => `Heute, ${time}`,
       yesterday: time => `Gestern, ${time}`,
@@ -5362,6 +5372,11 @@ export const deOverrides = {
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
       contentRefusedNotice:
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      failedTurnRetry: {
+        before: 'Ihre Anfrage wurde nicht verarbeitet. ',
+        action: 'Senden Sie sie erneut',
+        after: ', wenn ich sie noch ausführen soll.'
+      },
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       pinPrompts: 'Prompts anheften',

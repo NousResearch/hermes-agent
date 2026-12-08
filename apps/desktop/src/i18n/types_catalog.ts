@@ -9,6 +9,7 @@ export interface CatalogTranslations {
   newest: string
   recentlyUpdated: string
   mostUsed: string
+  relevance: string
   updateAvailable: string
   updatesAvailable: (count: number) => string
   alphabetical: string

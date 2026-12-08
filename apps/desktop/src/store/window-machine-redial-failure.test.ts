@@ -41,7 +41,10 @@ it("a real failure ends the user's one attempt with its reason, no retry storm",
   setGatewayState('closed')
   // The primary attempt meets a stopped machine (as use-gateway-boot's attemptReconnect records it).
   attempts.fail = () => {
-    notePrimaryDialOutcome(new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'))
+    notePrimaryDialOutcome(
+      new Error('This Hermes Cloud machine is stopped. Start it in Hermes Cloud, then try again.'),
+      'night-owl'
+    )
     setGatewayState('closed')
   }
 
@@ -55,7 +58,7 @@ it("a real failure ends the user's one attempt with its reason, no retry storm",
   )
 })
 
-it("switching the window to another machine ends the old wake: it never reconnects the new one", async () => {
+it('switching the window to another machine ends the old wake: it never reconnects the new one', async () => {
   vi.useFakeTimers()
   $connectionsRegistry.set({
     connections: [

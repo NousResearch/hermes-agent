@@ -43,6 +43,8 @@ export const zhHantAssistant = {
       thought: '已思考',
       thoughtBriefly: '思考了片刻',
       thoughtFor: duration => `思考了 ${duration}`,
+      worked: '已工作',
+      workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本輪耗時 ${duration}`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
@@ -279,6 +281,11 @@ export const zhHantAssistant = {
       copyFullResponse: '複製完整回覆',
       readAloudFullResponseHint: '按住 Shift 點擊：朗讀完整回覆',
       contentRefusedNotice: '此訊息被模型的安全篩選器拒絕 — 請改用其他問題重試。',
+      failedTurnRetry: {
+        before: '你的請求未被處理。',
+        action: '再次傳送',
+        after: '，如果你仍希望我執行它。'
+      },
       editMessage: '編輯訊息',
       pinPrompts: '固定提示',
       unpinPrompts: '取消固定提示',
@@ -326,6 +333,15 @@ export const zhHantAssistant = {
         timedOut: site => `要求已逾時 — 未授予 ${site} 的存取權。請讓 Hermes 重試。`,
         alwaysTitle: '一律允許此網站？',
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
+      },
+      device: {
+        title: '在你的電腦上執行？',
+        allowOnce: '允許一次',
+        allowSession: '在此對話中允許',
+        deny: '拒絕',
+        badge: '你的電腦',
+        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
+        sendFailed: '無法傳送你的回答'
       }
     },
     clarify: {

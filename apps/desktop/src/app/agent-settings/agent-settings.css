@@ -844,6 +844,21 @@
   background: var(--portal-surface-elevated);
 }
 
+/* Self-drawn window controls (Windows/Linux/WSLg) paint over the sheet's top-right corner. The
+   sheet keeps its full height; only its top row moves down. 5px sheet inset + (34px bar + 11px)
+   padding puts the 30px × at y = 50px, i.e. 16px below the bar — the sheet's own 1rem rhythm. */
+:root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+  padding-block-start: calc(2.125rem + 0.6875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: 6px card inset + 48px chat bar = 54px; 5px sheet top + 65px padding puts
+     the × at y = 70px, exactly 16px (1rem) below the cluster. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.6875rem);
+  }
+}
+
 .agent-sheet-toprow {
   display: flex;
   height: 1.875rem;
@@ -1199,6 +1214,11 @@
     border: 0;
     border-radius: 0;
     padding: 1.25rem 1rem;
+  }
+
+  /* Compact is flush with the window top: 34px bar + 16px rhythm. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(2.125rem + 1rem);
   }
 
   .agent-sheet-header {

@@ -114,10 +114,10 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
     secondary profile's jobs silently stopped firing until the user next opened it ("tasks on the
     sleeping profile could be idle" — community report, Aug 2026).
     """
-    from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+    from cron.scheduler_provider import InProcessCronScheduler, effective_cron_scheduler
     from hermes_constants import get_hermes_home, profile_name_for_home
 
-    provider = resolve_cron_scheduler()
+    provider = effective_cron_scheduler()
     own_home = Path(get_hermes_home())
     own_name = profile_name_for_home(own_home) or "default"
     # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
@@ -941,16 +941,21 @@ def _no_auth_provider_message(host: str) -> str:
         gate_reason = f"the auth gate engages on non-loopback binds ({host})"
         fix_hint = ""
 
-    fix_hint += (
-        "Configure an auth provider before exposing the dashboard:\n"
-        "  • Password: set dashboard.basic_auth.username + "
-        "password_hash in config.yaml\n"
-        "    (hash with: python -c \"from "
-        "plugins.dashboard_auth.basic import hash_password; "
-        "print(hash_password('your-password'))\")\n"
-        "  • OAuth: run `hermes dashboard register` (Nous Portal) or "
+    oauth_hint = (
+        "  • OAuth: run `hermes webapp register` (Nous Portal) or "
         "install a DashboardAuthProvider plugin.\n"
-        "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
+        if own_url is not None
+        else "  • OAuth: set dashboard.oauth.client_id / HERMES_DASHBOARD_OAUTH_CLIENT_ID "
+        "(or run `hermes dashboard register` for the legacy standalone dashboard, or "
+        "`hermes webapp register` for the gateway Webapp), or install a "
+        "DashboardAuthProvider plugin.\n"
+    )
+    fix_hint += (
+        "Configure an auth provider before exposing the Webapp or dashboard:\n"
+        "  • Password: run `hermes webapp password` (stores a password hash "
+        "under dashboard.basic_auth in config.yaml).\n"
+        + oauth_hint
+        + "  • Deployment token: provision HERMES_DASHBOARD_SESSION_TOKEN "
         "(a literal token, or 'file:<path>' naming a secret-manager-decrypted "
         "token file) — the bundled session-token provider then authorizes "
         "bearer REST + /api/ws ?token= for token-mode clients such as the "

@@ -34,15 +34,6 @@
   display: none;
 }
 
-/* Simple mode's floating panel-reveal button sits at the stage's leading edge;
-   push the chip past it so the two never overlap while the sidebar is folded. */
-:root[data-shell='portal'] .portal-simple-chip-host[data-reveal] {
-  margin-inline-start: calc(
-    var(--portal-panel-reveal-inset) + var(--portal-panel-reveal-width) + var(--portal-space-tight) -
-      var(--portal-space-compact)
-  );
-}
-
 :root[data-shell='portal'] .chat-agent-chip {
   display: inline-flex;
   align-items: center;
@@ -206,6 +197,6 @@
 
 :root[data-shell='portal'] .chat-agent-chip-menu-item:hover,
 :root[data-shell='portal'] .chat-agent-chip-menu-item:focus-visible {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
   outline: none;
 }

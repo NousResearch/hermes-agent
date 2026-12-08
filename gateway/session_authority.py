@@ -26,6 +26,7 @@ from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
+from gateway.user_device_bridge import note_connection as note_device_connection
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
@@ -242,6 +243,10 @@ class SessionAuthority:
         # route -> the compression-exhaustion auto-reset its LOCAL turn deferred: the store refuses a
         # reset while that turn's admission is started, so the drain runs it once the turn settles.
         self.deferred_resets = {}
+        # Bounded LRU + single-flight for ``session_inventory`` (banner/toolset projection): a
+        # reconnect or retry must not re-run full toolset/check_fn assembly (#165070).
+        self._inventory_cache = collections.OrderedDict()
+        self._inventory_inflight = {}
 
     def authorize(self, actor, ref, capability):
         """Every handler calls this first, so a later ``self.sessions[ref.session_id]`` is
@@ -470,6 +475,7 @@ class SessionAuthority:
                 live.event_stream.catch_up(transport, *replay_from)
             live.event_stream.fanout.attach(transport)
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
+            note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's
         active_generation = handle.execution_generation if handle.execution_state == "running" else None
         prompts = live.controls.snapshot(ref.session_id, active_generation)
         epoch, sequence = live.event_stream.watermark()
@@ -937,6 +943,8 @@ class SessionAuthority:
         ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
         (``session_queue_hold``) when, and only when, this write admitted it as new."""
         self.authorize(actor, request.ref, 'session:submit')
+        if (transport := self.events.get(actor.transport_id)) is not None:
+            note_device_connection(self, request.ref.session_id, transport)
         async with self.sessions[request.ref.session_id].mutation_lock:
             # Deletion can retire this session while the caller waits on its writer.
             self.authorize(actor, request.ref, 'session:submit')

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 
 # The owner's protocol name; session_contract is dependency-free (no config/plugins load).
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL as GATEWAY_WS_PROTOCOL
@@ -47,6 +48,14 @@ def gateway_ws_target(endpoint, ticket):
     latter; callers check ``ws.subprotocol == GATEWAY_WS_PROTOCOL`` after the upgrade."""
     url = endpoint.api_origin.replace("https:", "wss:").replace("http:", "ws:") + "/api/ws"
     return url, [GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX + ticket]
+
+
+def gateway_owner_keepalive(url: str) -> dict[str, None]:
+    """Suppress client pings on loopback owner dials, where a busy loop can starve pongs."""
+    from agent.proxy_bypass import is_loopback_host
+
+    host = (urlsplit(url).hostname or "").removesuffix(".")
+    return {"ping_interval": None, "ping_timeout": None} if is_loopback_host(host) else {}
 
 
 class GatewayClientError(ValueError):
@@ -345,7 +354,6 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     from hermes_cli.gateway_runtime import (attachable, ensure_gateway_runtime, gateway_profile_home,
                                            run_elsewhere_verdict)
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
-    from urllib.parse import urlsplit
 
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
     protocols = None
@@ -383,12 +391,14 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
             raise GatewayUnavailableError(f"Gateway inaccessible: {exc.reason}" + (f" ({detail})" if detail else ""),
                                           "inaccessible", exc.reason) from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
+    # Explicit URLs can be tunnel entrances even when their address is loopback.
+    keepalive = {} if remote else gateway_owner_keepalive(url)
     try:
         # The gateway is a loopback (or explicitly named) peer, never something to route through the
         # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
         # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
         async with connect(url, subprotocols=protocols, open_timeout=10, max_size=max_size,
-                           proxy=None) as ws:
+                           proxy=None, **keepalive) as ws:
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
             async with GatewayClient(ws) as client:

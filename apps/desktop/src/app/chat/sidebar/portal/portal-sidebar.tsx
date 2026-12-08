@@ -42,6 +42,7 @@ import {
   markPendingPortalProjectLeftArmed,
   mergePortalProjectView,
   ownerSupportsProjectMembership,
+  pendingProjectClaimCandidate,
   portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
@@ -332,6 +333,7 @@ function buildAgentChatLimits(params: {
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
   let projectRowsOverhead = 0
+  let provisionalRowsOverhead = 0
 
   for (const agent of params.agents.agents) {
     const isOpen = params.expanded[agentKey(agent)] ?? true
@@ -341,7 +343,10 @@ function buildAgentChatLimits(params: {
     const validProjectIds = new Set(agentProjects.projects.filter(p => !p.archived).map(project => project.id))
     const backendOwnerMap = backendProjectOwnerMapForAgent(params.projectSessionsCache, owner, validProjectIds)
     backendOwnersByAgent.set(agentKey(agent), backendOwnerMap)
-    const rawAgentSessions = params.agents.sessionsByAgent.get(agentKey(agent)) ?? []
+    const agentRows = params.agents.sessionsByAgent.get(agentKey(agent)) ?? []
+    // Open unsent drafts are rendered rows, not chats: they must not take a
+    // project slot or move a project's count.
+    const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
     // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
@@ -358,10 +363,12 @@ function buildAgentChatLimits(params: {
       continue
     }
 
+    provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
+
     const projectCounts = new Map<string, number>()
 
     for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => resolved.map.get(row.id) === project.id)
+      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -400,12 +407,13 @@ function buildAgentChatLimits(params: {
   }
 
   const projectPx = projectRowsOverhead * (params.compact ? 32 : 40)
+  const provisionalPx = provisionalRowsOverhead * (params.compact ? 32 : 40)
   const dynamicLimits = computeAgentChatLimits({
     agentsViewportHeight: params.agentsViewportHeight > 0 ? Math.max(0, params.agentsViewportHeight - projectPx) : 0,
     availableHeight: Math.max(0, params.sectionsHeight - projectPx),
     collapsedAgentCount,
     compact: params.compact,
-    extraChromePx: params.screenChromePx,
+    extraChromePx: params.screenChromePx + provisionalPx,
     groupRows: params.groupRows,
     machineCount: machineIds.size,
     openAgents,
@@ -560,7 +568,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
 
       const list = agents.sessionsByAgent.get(agentKey(agent)) ?? []
-      const fresh = list.find(row => row.id && !pendingProjectNewChat.baselineIds.has(row.id))
+      const fresh = pendingProjectClaimCandidate(list, pendingProjectNewChat.baselineIds)
 
       if (fresh) {
         claimPendingPortalProjectSession(pendingProjectNewChat.owner, fresh.id)
@@ -714,14 +722,20 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
-              const allAgentSessionsById = new Map(sessions.map(row => [row.id, row]))
+              const allAgentSessionsById = new Map(
+                sessions.filter(row => !row.provisional).map(row => [row.id, row])
+              )
               const loadedByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []
 
               if (showArchived) {
                 looseSessions.push(...ordered)
               } else {
-                for (const row of ordered) {
+                // A draft tab's provisional row is never filed into a project:
+                // it has no stored session and must not move a project count.
+                looseSessions.push(...ordered.filter(row => row.provisional))
+
+                for (const row of ordered.filter(candidate => !candidate.provisional)) {
                   const projectId = resolvedMap?.has(row.id)
                     ? (resolvedMap.get(row.id) ?? null)
                     : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
@@ -788,7 +802,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               const allAgentSessionIds =
                 allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
-              const looseClusterCount = countPortalTopLevelClusters(looseSessions)
+              // Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
+              // measure stored top-level clusters only.
+              const looseClusterCount = countPortalTopLevelClusters(looseSessions.filter(row => !row.provisional))
 
               return (
                 <div className="portal-agent-sessions">

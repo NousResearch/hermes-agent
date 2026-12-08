@@ -22,6 +22,7 @@ from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
+from tools.user_device.dispatch import device_dispatch
 
 
 def _legacy_parked_mcp_tool_selected(
@@ -90,6 +91,23 @@ def _tool_result_observer_fields(tool_name: str, result: Any) -> tuple[str, Opti
     except Exception:
         pass
     return "ok", None, None
+
+
+def _emit_on_tool_start_hook(
+    *, function_name: str, function_args: dict[str, Any], ids: CallIds,
+    middleware_trace: Optional[list[dict[str, Any]]] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook right after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook  # health: allow PLC0415 -- keep hermes_cli.lifecycle lazy, matching _emit_post_tool_call_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start", tool_name=function_name, args=function_args,
+            **ids.hook_kwargs(), middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as _hook_err:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", _hook_err)
 
 
 def _emit_post_tool_call_hook(
@@ -330,7 +348,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
             next_args = coerce_tool_args(function_name, next_args)
-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
+        # ``device="user"`` runs the same handler on the user's computer (tools/user_device).
+        return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
+                               lambda args, kwargs: registry.dispatch(function_name, args, **kwargs))
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
@@ -402,6 +422,9 @@ def handle_function_call(
     # Tool Search bridge: tool_search / tool_describe are catalog reads handled
     # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
     # approval, guardrails) sees the real tool name, never the bridge.
+    if function_name in {"tool_search", "tool_describe"}:
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
     bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
     if bridged is not None:
         result, underlying = bridged
@@ -450,6 +473,10 @@ def handle_function_call(
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
+        # outer executors skip their own emit for calls routed through handle_function_call.
+        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
+                                 middleware_trace=trace)
 
         # Any non-read/search tool resets the consecutive-read-loop counter.
         if function_name not in _READ_SEARCH_TOOLS:

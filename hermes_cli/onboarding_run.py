@@ -58,9 +58,12 @@ def set_run(value: bool, *, mark_profile_offered: bool = False, step: str | None
         raise ValueError("Unknown setup step")
     from agent.onboarding import PROFILE_BUILD_FLAG
     from hermes_cli import config as config_mod
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_version_stamp import stamp_new_config
 
     path = _root_config()
     with config_mod._CONFIG_LOCK:
+        created = not config_exists(path)
         config = config_mod.read_user_config_raw(path)
         section = config_mod._ensure_dict(config, "onboarding")
         # Late first-start and Next/Back requests must not reopen a completed guide.
@@ -74,6 +77,8 @@ def set_run(value: bool, *, mark_profile_offered: bool = False, step: str | None
             section["step"] = step
         if mark_profile_offered:
             config_mod._ensure_dict(section, "seen")[PROFILE_BUILD_FLAG] = True
+        if created:
+            stamp_new_config(path.parent, config)
         config_mod.atomic_config_write(path, config)
     from hermes_cli import onboarding_due
     onboarding_due.invalidate()

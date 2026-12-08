@@ -3,7 +3,8 @@
 
 import { type ChangedFile, combineChangedFileDiffs } from '@/components/assistant-ui/thread/changed-files'
 import type { HermesReviewFile } from '@/global'
-import { desktopGitRoot, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { type DesktopFsSessionScope, desktopGitRoot, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { hostHas } from '@/lib/host-capabilities'
 import { cleanPath, comparisonPath } from '@/lib/path-compare'
 
 export type ReviewScopeSource = 'session' | 'tile' | 'turn'
@@ -45,9 +46,17 @@ export function resolvePathAgainstBase(filePath: string, baseCwd: null | string)
   return base ? `${base}/${trimmed.replace(/^[/\\]+/, '')}` : trimmed
 }
 
-/** True when the active host/bridge can answer `desktopGitRoot` probes. */
-export function canProbeGitRoot(): boolean {
-  if (isDesktopFsRemoteMode()) {
+/** True when the targeted host/bridge can answer `desktopGitRoot` probes. */
+export function canProbeGitRoot(scope?: DesktopFsSessionScope): boolean {
+  const explicitConnectionId = scope?.owner?.connectionId?.trim() || ''
+  const explicitLocal = explicitConnectionId === 'local' && hostHas('nativeHostFiles')
+  const explicitRemote = Boolean(explicitConnectionId && explicitConnectionId !== 'local')
+
+  if (explicitRemote) {
+    return true
+  }
+
+  if (!explicitLocal && isDesktopFsRemoteMode()) {
     return true
   }
 
@@ -59,13 +68,13 @@ export function canProbeGitRoot(): boolean {
  * Returns `null` when the probe is unavailable or failed transiently so callers
  * can distinguish a confirmed non-repo (`false`) from an unknown probe (`null`).
  */
-export async function probeIsGitRepo(cwd: string): Promise<boolean | null> {
-  if (!canProbeGitRoot()) {
+export async function probeIsGitRepo(cwd: string, scope?: DesktopFsSessionScope): Promise<boolean | null> {
+  if (!canProbeGitRoot(scope)) {
     return null
   }
 
   try {
-    return (await desktopGitRoot(cwd)) !== null
+    return (await desktopGitRoot(cwd, scope)) !== null
   } catch {
     return null
   }
@@ -92,9 +101,10 @@ const LOOKUP_FAILED = Symbol('lookup-failed')
  */
 export async function resolveTurnFileRepos(
   files: readonly ChangedFile[],
-  baseCwd: null | string
+  baseCwd: null | string,
+  scope?: DesktopFsSessionScope
 ): Promise<TurnRepoDiscovery> {
-  if (!canProbeGitRoot() || files.length === 0) {
+  if (!canProbeGitRoot(scope) || files.length === 0) {
     return { failed: [], repos: [], rootByPath: {} }
   }
 
@@ -104,7 +114,7 @@ export async function resolveTurnFileRepos(
     let pending = probeCache.get(probePath)
 
     if (!pending) {
-      pending = desktopGitRoot(probePath).then(
+      pending = desktopGitRoot(probePath, scope).then(
         root => root?.trim() || null,
         () => LOOKUP_FAILED
       )

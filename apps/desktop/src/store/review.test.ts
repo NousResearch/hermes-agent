@@ -49,8 +49,8 @@ import {
   toggleReview,
   unstageReviewFile
 } from './review'
-import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId } from './session'
-import { $sessionStates } from './session-states'
+import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $sessionStates, $sessionTiles } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
 // reaches the gateway); everything else routes through window.hermesDesktop.git,
@@ -136,6 +136,8 @@ beforeEach(() => {
   $currentCwd.set('/repo')
   $selectedStoredSessionId.set(null)
   $activeSessionId.set(null)
+  $sessions.set([])
+  $sessionTiles.set([])
   $busy.set(false)
   $sessionStates.set({})
 })
@@ -1796,6 +1798,137 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
       await pending
 
       expect($reviewScopeCwd.get()).toBeNull()
+    })
+  })
+
+  describe('session-owner gateway routing', () => {
+    it('routes git-root and review.list to the owning remote gateway on a remote-primary window', async () => {
+      const calls: Array<{ connectionId?: string; path: string; profile?: string }> = []
+      const api = vi.fn(async (req: { connectionId?: string; path: string; profile?: string }) => {
+        calls.push({ connectionId: req.connectionId, path: req.path, profile: req.profile })
+
+        if (req.path.startsWith('/api/fs/git-root')) {
+          return { root: req.connectionId === 'gateway-b' ? '/home/user/project' : null }
+        }
+
+        if (req.path.startsWith('/api/git/review/list')) {
+          return req.connectionId === 'gateway-b'
+            ? { files: [file('src/app.ts')], base: 'abc1234' }
+            : { files: [], base: null }
+        }
+
+        return {}
+      })
+
+      ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+        api,
+        gitRoot: vi.fn(async () => null),
+        openExternal: vi.fn()
+      }
+      $connection.set({ mode: 'remote', remote: { url: 'https://gateway-a.example' } } as never)
+      $sessions.set([
+        {
+          id: 'sess-b',
+          connection_id: 'gateway-b',
+          profile: 'default',
+          cwd: '/home/user/project'
+        } as never
+      ])
+      $selectedStoredSessionId.set('sess-b')
+      $currentCwd.set('/home/user/project')
+
+      openReview()
+      await refreshReview()
+
+      expect($reviewIsRepo.get()).toBe(true)
+      expect($reviewFiles.get().map(f => f.path)).toEqual(['src/app.ts'])
+      expect(calls.some(c => c.path.startsWith('/api/fs/git-root') && c.connectionId === 'gateway-b')).toBe(true)
+      expect(calls.some(c => c.path.startsWith('/api/git/review/list') && c.connectionId === 'gateway-b')).toBe(true)
+    })
+
+    it('routes git-root and review.list to a remote session owner without touching the local bridge', async () => {
+      const localList = vi.fn(async () => ({ files: [file('local.ts')] }))
+      const localGitRoot = vi.fn(async () => '/local/repo')
+      const api = vi.fn(async (req: { connectionId?: string; path: string }) => {
+        if (req.path.startsWith('/api/fs/git-root')) {
+          return { root: '/remote/repo' }
+        }
+
+        if (req.path.startsWith('/api/git/review/list')) {
+          return { files: [file('remote.ts')], base: null }
+        }
+
+        return {}
+      })
+
+      ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+        api,
+        git: { review: { list: localList, diff: vi.fn(async () => '') } },
+        gitRoot: localGitRoot,
+        openExternal: vi.fn()
+      }
+      $connection.set({ mode: 'local' } as never)
+      $sessions.set([
+        {
+          id: 'sess-remote',
+          connection_id: 'gateway-b',
+          profile: 'work',
+          cwd: '/remote/repo'
+        } as never
+      ])
+      $selectedStoredSessionId.set('sess-remote')
+      $currentCwd.set('/remote/repo')
+
+      openReview()
+      await refreshReview()
+
+      expect($reviewIsRepo.get()).toBe(true)
+      expect($reviewFiles.get().map(f => f.path)).toEqual(['remote.ts'])
+      expect(localList).not.toHaveBeenCalled()
+      expect(localGitRoot).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'gateway-b', profile: 'work' }))
+    })
+
+    it('re-reads from the owning gateway once $sessions hydrates after cold boot', async () => {
+      vi.useFakeTimers()
+      const api = vi.fn(async (req: { connectionId?: string; path: string }) => {
+        if (req.path.startsWith('/api/fs/git-root')) {
+          return { root: req.connectionId === 'gateway-b' ? '/home/user/project' : null }
+        }
+
+        if (req.path.startsWith('/api/git/review/list')) {
+          return req.connectionId === 'gateway-b'
+            ? { files: [file('hydrated.ts')], base: 'def5678' }
+            : { files: [], base: null }
+        }
+
+        return {}
+      })
+
+      ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+        api,
+        openExternal: vi.fn()
+      }
+      $connection.set({ mode: 'remote', remote: { url: 'https://gateway-a.example' } } as never)
+      $selectedStoredSessionId.set('sess-late')
+      $currentCwd.set('/home/user/project')
+
+      openReview()
+      await refreshReview()
+      expect($reviewIsRepo.get()).toBe(false)
+
+      $sessions.set([
+        {
+          id: 'sess-late',
+          connection_id: 'gateway-b',
+          profile: 'default',
+          cwd: '/home/user/project'
+        } as never
+      ])
+      await vi.advanceTimersByTimeAsync(250)
+
+      expect($reviewIsRepo.get()).toBe(true)
+      expect($reviewFiles.get().map(f => f.path)).toEqual(['hydrated.ts'])
     })
   })
 })

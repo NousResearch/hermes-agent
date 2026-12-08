@@ -284,14 +284,20 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string): Promise<string | null> {
-  if (!isDesktopFsRemoteMode()) {
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
+  const explicitConnectionId = scope?.owner?.connectionId?.trim() || ''
+  const explicitLocal = explicitConnectionId === 'local' && hostHas('nativeHostFiles')
+  const explicitRemote = Boolean(explicitConnectionId && explicitConnectionId !== 'local')
+
+  if (explicitLocal || (!isDesktopFsRemoteMode() && !explicitRemote)) {
     const desktop = typeof window === 'undefined' ? undefined : window.hermesDesktop
 
     return desktop?.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
+  const route = fsRoute(scope)
+
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, route.owner)).root
 }
 
 export async function desktopDefaultCwd(): Promise<{ branch: string; cwd: string } | null> {

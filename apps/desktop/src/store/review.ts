@@ -4,9 +4,10 @@ import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
-import { desktopFsCacheKey, desktopGitRoot } from '@/lib/desktop-fs'
-import { desktopGit } from '@/lib/desktop-git'
+import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
+import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
+import { hostHas } from '@/lib/host-capabilities'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
@@ -31,8 +32,8 @@ import {
   turnFilesToReviewFiles,
   type TurnRepoDiscovery
 } from './review-helpers'
-import { $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from './review-helpers'
@@ -205,7 +206,79 @@ export const reviewRepoCwd = (): null | string => $reviewScopeCwd.get()?.trim() 
 
 const repoCwd = reviewRepoCwd
 
-type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>['git']>['review']>
+type GitBridge = NonNullable<NonNullable<Window['hermesDesktop']>['git']>
+type ReviewBridge = NonNullable<GitBridge['review']>
+
+interface ReviewOwnerTarget {
+  gitOwner?: GitOwnerRoute
+  local?: boolean
+}
+
+function sessionIdForTarget(target: string): null | string {
+  if (target.startsWith('tile:')) {
+    const tileStoredId = target.slice('tile:'.length).trim()
+
+    if (tileStoredId) {
+      return tileStoredId
+    }
+  }
+
+  return $selectedStoredSessionId.get() ?? $activeSessionId.get()
+}
+
+function ownerTargetForSession(sessionId: null | string | undefined): ReviewOwnerTarget {
+  const owner = knownOwnerForSession(sessionId)
+
+  if (!owner || typeof owner === 'string') {
+    return {}
+  }
+
+  const mode = ownerConnectionMode(owner)
+  const connectionId = owner.connectionId?.trim()
+
+  if (mode === 'local' || connectionId === 'local') {
+    return { local: true }
+  }
+
+  if (connectionId) {
+    return {
+      gitOwner: {
+        connectionId,
+        profile: (owner.targetProfile ?? owner.profile)?.trim() || 'default'
+      }
+    }
+  }
+
+  return {}
+}
+
+function activeReviewOwnerTarget(): ReviewOwnerTarget {
+  return ownerTargetForSession(sessionIdForTarget($reviewScopeTarget.get()))
+}
+
+function reviewGit(target = activeReviewOwnerTarget()): GitBridge | undefined {
+  if (target.gitOwner) {
+    return desktopGitFor(target.gitOwner)
+  }
+
+  if (target.local && hostHas('nativeHostFiles')) {
+    return typeof window === 'undefined' ? undefined : window.hermesDesktop?.git
+  }
+
+  return desktopGit()
+}
+
+function reviewFsScope(target = activeReviewOwnerTarget()): DesktopFsSessionScope | undefined {
+  if (target.gitOwner) {
+    return { owner: target.gitOwner }
+  }
+
+  if (target.local) {
+    return { owner: { connectionId: 'local' } }
+  }
+
+  return undefined
+}
 let reviewRefreshSeq = 0
 let reviewOpenSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -255,7 +328,7 @@ function setScopeCwdSilently(next: null | string): void {
 
 function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
   const cwd = repoCwd()
-  const review = desktopGit()?.review
+  const review = reviewGit()?.review
 
   return cwd && review ? { cwd, review } : null
 }
@@ -440,10 +513,15 @@ export async function refreshReview(): Promise<boolean> {
   cancelPendingRefresh()
 
   const intentCwd = repoCwd()
-  const ctx = reviewCtx()
+  const intentGatewayKey = currentGatewayKey()
+  const ownerTarget = activeReviewOwnerTarget()
+  const fsScope = reviewFsScope(ownerTarget)
+  const review = reviewGit(ownerTarget)?.review
+  const ctx = intentCwd && review ? { cwd: intentCwd, review } : null
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd
+  const ownsList = () =>
+    seq === reviewRefreshSeq && repoCwd() === intentCwd && currentGatewayKey() === intentGatewayKey
 
   if (!$reviewOpen.get()) {
     if (ownsList()) {
@@ -467,8 +545,8 @@ export async function refreshReview(): Promise<boolean> {
     return ownsList()
   }
 
-  const { cwd, review } = ctx
-  const probeAvailable = canProbeGitRoot()
+  const { cwd, review: activeReview } = ctx
+  const probeAvailable = canProbeGitRoot(fsScope)
 
   if (!probeAvailable) {
     $reviewIsRepo.set(true)
@@ -476,11 +554,11 @@ export async function refreshReview(): Promise<boolean> {
 
   $reviewLoading.set(true)
 
-  const repoProbe = probeAvailable ? probeIsGitRepo(cwd) : Promise.resolve<boolean | null>(null)
+  const repoProbe = probeAvailable ? probeIsGitRepo(cwd, fsScope) : Promise.resolve<boolean | null>(null)
   const { scope, baseRef } = reviewReadParams()
 
   try {
-    const [probedIsRepo, result] = await Promise.all([repoProbe, review.list(cwd, scope, baseRef)])
+    const [probedIsRepo, result] = await Promise.all([repoProbe, activeReview.list(cwd, scope, baseRef)])
 
     // Ignore a result that resolved after the cwd moved on.
     if (!ownsList()) {
@@ -930,17 +1008,18 @@ function pickTargetRepo(params: {
 
 async function discoverTurnRepos(params: {
   clickedPath: null | string
+  fsScope?: DesktopFsSessionScope
   probeAvailable: boolean
   rawTurnFiles: NonNullable<ReviewTurnOpenOptions['turnFiles']>
 }): Promise<TurnRepoDiscovery> {
-  const { clickedPath, probeAvailable, rawTurnFiles } = params
+  const { clickedPath, fsScope, probeAvailable, rawTurnFiles } = params
 
   if (!probeAvailable) {
     return { failed: [], repos: [], rootByPath: {} }
   }
 
   if (rawTurnFiles.length > 0) {
-    return resolveTurnFileRepos(rawTurnFiles, null)
+    return resolveTurnFileRepos(rawTurnFiles, null, fsScope)
   }
 
   if (!clickedPath) {
@@ -948,7 +1027,7 @@ async function discoverTurnRepos(params: {
   }
 
   try {
-    const trimmedRoot = (await desktopGitRoot(clickedPath))?.trim() || null
+    const trimmedRoot = (await desktopGitRoot(clickedPath, fsScope))?.trim() || null
 
     return { failed: [], repos: trimmedRoot ? [trimmedRoot] : [], rootByPath: { [clickedPath]: trimmedRoot } }
   } catch {
@@ -1029,8 +1108,9 @@ async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<voi
   const rawTurnFiles = resolveTurnFilePaths(options?.turnFiles ?? [], baseCwd)
   const clickedPath = params.clickedPath ? resolvePathAgainstBase(params.clickedPath, baseCwd) : null
   const turnFiles = toReviewTurnFiles(rawTurnFiles)
-  const probeAvailable = canProbeGitRoot()
-  const { failed, repos, rootByPath } = await discoverTurnRepos({ clickedPath, probeAvailable, rawTurnFiles })
+  const fsScope = reviewFsScope(ownerTargetForSession(sessionIdForTarget(target)))
+  const probeAvailable = canProbeGitRoot(fsScope)
+  const { failed, repos, rootByPath } = await discoverTurnRepos({ clickedPath, fsScope, probeAvailable, rawTurnFiles })
 
   if (openSeq !== reviewOpenSeq || !$reviewOpen.get()) {
     return
@@ -1236,7 +1316,7 @@ export async function stageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.stage(repoCwd() ?? '', path)
+  await reviewGit()?.review?.stage(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -1245,7 +1325,7 @@ export async function unstageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.unstage(repoCwd() ?? '', path)
+  await reviewGit()?.review?.unstage(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -1254,7 +1334,7 @@ export async function revertReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.revert(repoCwd() ?? '', path)
+  await reviewGit()?.review?.revert(repoCwd() ?? '', path)
   await afterMutation()
 }
 
@@ -1464,9 +1544,11 @@ function recordTurnBaseInOrder(key: string, sha: string, seq: number): void {
 // repo root, by the root too: an open from the changed-files card pins the pane
 // to the edited file's git root and reads the lastTurn baseline there. The cwd
 // entry is published as soon as HEAD resolves, before the root lookup.
-async function captureTurnBase(cwd: string): Promise<void> {
+async function captureTurnBase(cwd: string, runtimeId?: string): Promise<void> {
   const seq = (turnBaseCaptureSeq += 1)
-  const sha = await desktopGit()?.review?.revParse(cwd, 'HEAD')
+  const target = ownerTargetForSession(runtimeId)
+  const fsScope = reviewFsScope(target)
+  const sha = await reviewGit(target)?.review?.revParse(cwd, 'HEAD')
 
   if (!sha) {
     return
@@ -1474,7 +1556,7 @@ async function captureTurnBase(cwd: string): Promise<void> {
 
   recordTurnBaseInOrder(cwd, sha, seq)
 
-  const root = canProbeGitRoot() ? (await desktopGitRoot(cwd).catch(() => null))?.trim() : null
+  const root = canProbeGitRoot(fsScope) ? (await desktopGitRoot(cwd, fsScope).catch(() => null))?.trim() : null
 
   if (root && root !== cwd) {
     recordTurnBaseInOrder(root, sha, seq)
@@ -1502,7 +1584,7 @@ $sessionStates.subscribe(states => {
       const cwd = state.cwd?.trim()
 
       if (cwd) {
-        void captureTurnBase(cwd)
+        void captureTurnBase(cwd, runtimeId)
       }
     }
   }
@@ -1550,10 +1632,16 @@ function handlePrimarySessionChanged(): void {
   }
 
   // The git list and the open diff of the same repo stay valid across chats, and a
-  // cwd change re-homes the pane through $currentCwd. Re-read only when the pane
-  // shows the previous chat's captured turn diff, or the current card open is
-  // still running with that chat's turn files.
-  const needsReread = $reviewFallbackMode.get() || $reviewDiffFromTurn.get() || pendingTurnOpenSeq === reviewOpenSeq
+  // cwd change re-homes the pane through $currentCwd. Re-read when the chat
+  // lives on another gateway, shows the previous chat's captured turn diff, or
+  // the current card open is still running with that chat's turn files.
+  const nextGatewayKey = currentGatewayKey()
+  const gatewayChanged = nextGatewayKey !== prevGatewayKey
+
+  prevGatewayKey = nextGatewayKey
+
+  const needsReread =
+    gatewayChanged || $reviewFallbackMode.get() || $reviewDiffFromTurn.get() || pendingTurnOpenSeq === reviewOpenSeq
 
   reviewOpenSeq += 1
   resetTurnContext()
@@ -1640,6 +1728,16 @@ $reviewOpen.subscribe(open => {
 })
 
 const currentGatewayKey = (): string => {
+  const target = activeReviewOwnerTarget()
+
+  if (target.gitOwner) {
+    return `owner-remote\0${target.gitOwner.connectionId}\0${target.gitOwner.profile}`
+  }
+
+  if (target.local) {
+    return 'owner-local'
+  }
+
   const scope = $apiRequestScope.get()
 
   return `${desktopFsCacheKey($connection.get())}\0${scope.connectionId ?? ''}\0${scope.profile ?? ''}`
@@ -1663,6 +1761,8 @@ function onGatewayScopeChanged(): void {
 
 $connection.subscribe(onGatewayScopeChanged)
 $apiRequestScope.subscribe(onGatewayScopeChanged)
+$sessions.subscribe(onGatewayScopeChanged)
+$sessionTiles.subscribe(onGatewayScopeChanged)
 
 if (typeof window !== 'undefined') {
   window.addEventListener('focus', () => {

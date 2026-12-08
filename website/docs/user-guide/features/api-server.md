@@ -306,6 +306,34 @@ Use the `conversation` parameter instead of tracking response IDs:
 
 The server automatically chains to the latest response in that conversation. Like the `/title` command for gateway sessions.
 
+#### Client-owned function tools (experimental)
+
+Set `gateway.api_server.responses_client_tools: true` on the profile that launches
+the Gateway when a Responses client owns function execution. It is off by default.
+For a named profile, use its standalone Gateway. Shared-listener requests for other
+profiles retain their normal execution mode.
+
+```yaml
+gateway:
+  api_server:
+    responses_client_tools: true
+```
+
+In this mode, `/v1/responses` performs one inference with the selected profile's model route.
+Send the function definitions in `tools`, and replay each `function_call` with its matching
+`function_call_output` in the next request's `input`. Hermes preserves the `call_id` and does
+not execute the function. A function name such as `terminal` belongs to the client that declared it.
+
+This mode supports stateless text and function calls via Chat Completions and Codex Responses
+upstreams. Use `store: false` and replay the full input history. Stored-response continuation,
+Hermes session headers, server tools and non-function tools are unavailable in this mode.
+JSON and SSE output use the same Responses items. An original streaming request receives text
+and function arguments incrementally, before the upstream turn completes. Identical requests
+with the same profile, credentials, and `Idempotency-Key` are deduplicated in the current process.
+A duplicate can replay the completed response. Use a fresh key if the input changes. There is one
+configured upstream attempt, without agent-managed retries or failover after that attempt.
+Other API routes continue using their existing execution mode.
+
 ### GET /v1/responses/\{id\}
 
 Retrieve a previously stored response by ID.

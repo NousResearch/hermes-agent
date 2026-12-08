@@ -1426,6 +1426,11 @@ agent:
 # Gateway Lifecycle
 # =============================================================================
 gateway:
+  # Opt-in for stateless Responses clients that execute their own function tools.
+  # This applies only to the launch Profile (or a Profile's standalone Gateway).
+  # api_server:
+  #   responses_client_tools: false
+
   # Post-interrupt grace for running agents during an unexpected SIGTERM.
   # Adapter, bridge, and database teardown starts after this many seconds even
   # if an agent has not unwound. Keep it below the service-manager stop budget.

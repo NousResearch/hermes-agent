@@ -1331,6 +1331,13 @@ class OpenAICompatRoutesMixin:
             await response.write(_sse_frame(data, event=event_type))
         return response
 
+    async def _run_client_responses_inference(self, client_input, *, route, overrides, emit=None):
+        from gateway.platforms.client_responses.inference import infer, infer_stream
+
+        if emit is not None:
+            return await infer_stream(self, client_input, route=route, overrides=overrides, emit=emit)
+        return await infer(self, client_input, route=route, overrides=overrides)
+
     async def _responses_durable_replay(self, request: web.Request, body: dict[str, Any], stream: bool) -> tuple:
         """Canonical Idempotency-Key record for POST /v1/responses ->
         ``(durable_key, idempotency_scope, idempotency_key, replayed_response_or_None)``."""
@@ -1372,9 +1379,7 @@ class OpenAICompatRoutesMixin:
     async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
-            ThreadSafeAsyncQueue, _coerce_request_bool,
-            _error_response, _invalid_request, _redact_api_error_text,
-            _resolve_media_to_data_urls, _responses_usage_payload)
+            _api_request_profile, _coerce_request_bool, _error_response, _invalid_request, _names_launch_profile)
         # Bound total in-flight agent runs (configurable; #7483).
         limited = self._concurrency_limited_response()
         if limited is not None:
@@ -1386,9 +1391,24 @@ class OpenAICompatRoutesMixin:
             body = await request.json()
         except Exception:
             return _invalid_request("Invalid JSON in request body")
+        if not isinstance(body, dict):
+            return _invalid_request("Responses request body must be an object")
         raw_input = body.get("input")
         if raw_input is None:
             return _error_response("Missing 'input' field", 400)
+        target_profile = _api_request_profile.get()
+        enabled = _coerce_request_bool((self.config.extra or {}).get("responses_client_tools"), default=False)
+        if enabled and (not target_profile or _names_launch_profile(target_profile)):
+            from gateway.platforms.client_responses.route import handle_client_responses
+
+            return await handle_client_responses(self, request, body)
+        return await self._handle_native_responses(request, body, raw_input, gateway_session_key)
+
+    async def _handle_native_responses(self, request, body, raw_input, gateway_session_key) -> web.StreamResponse:
+        from gateway.platforms.api_server import (
+            ThreadSafeAsyncQueue, _coerce_request_bool, _error_response, _invalid_request,
+            _redact_api_error_text, _resolve_media_to_data_urls, _responses_usage_payload)
+
         instructions = body.get("instructions")
         previous_response_id = body.get("previous_response_id")
         conversation = body.get("conversation")

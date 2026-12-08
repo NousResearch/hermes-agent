@@ -926,7 +926,7 @@ class SessionPersistenceMixin:
 
     def _save_entry(
         self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None,
-        lock_held: bool = False) -> None:
+        lock_held: bool = False, revision: Optional[int] = None) -> bool:
         """Persist ONE routing entry via UPSERT — the per-turn fast path (a full rewrite fsyncs a
         multi-MB sessions.json). The key -> session_id mapping never changes here: structural
         transitions use the full rewrite (which also refreshes the sessions.json mirror; it may lag
@@ -936,35 +936,41 @@ class SessionPersistenceMixin:
         upsert falls back to the full rewrite. ``entry_data`` persists a candidate BEFORE it is
         published to the live entry (failure-atomic transitions); the fallback carries it too."""
         guard = contextlib.nullcontext() if lock_held else self._lock
-        with guard:
-            entry = self._entries.get(session_key)
-            if entry is None:
-                return
-            serialized = dict(entry_data) if entry_data is not None else entry.to_dict()
-            # The O(n) full snapshot is deferred to the fallback branch.
-            entry_json, revision = json.dumps(serialized), self._next_routing_generation_locked()
+        if revision is not None and entry_data is not None:
+            entry_json = json.dumps(dict(entry_data))
+        else:
+            with guard:
+                entry = self._entries.get(session_key)
+                if entry is None:
+                    return False
+                serialized = dict(entry_data) if entry_data is not None else entry.to_dict()
+                # The O(n) full snapshot is deferred to the fallback branch.
+                entry_json, revision = json.dumps(serialized), self._next_routing_generation_locked()
         store = self._routing_persistence
         if store is not None:
             try:
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
-                        return
+                        return False
                     fast_persisted = self._lazy("_fast_persisted_entries", dict)
                     persisted = fast_persisted.get(session_key)
                     if persisted is not None and persisted[0] >= revision:
-                        return
+                        return False
                     store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=self._routing_scope())
                     fast_persisted[session_key] = (revision, entry_json)
-                return
+                return True
             except Exception as exc:
                 logger.warning(
                     "gateway.session: single-entry routing save failed for %r (%s); falling back "
                     "to full index rewrite", session_key, exc)
         if entry_data is not None:
-            # Full-snapshot fallback carrying the candidate transition.
+            # Full-snapshot fallback carrying the candidate transition (fenced by revision).
             with guard:
+                if getattr(self, "_routing_generation", 0) != revision:
+                    return False
                 fallback_data = self._routing_data_locked()
             fallback_data[session_key] = dict(entry_data)
             self._persist_routing_data(fallback_data, revision)
-        else:
-            self._save_entries()
+            return True
+        self._save_entries()
+        return True

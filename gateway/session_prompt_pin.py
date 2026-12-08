@@ -53,7 +53,8 @@ class SessionPromptPinMixin:
         def _lazy(self, name: str, factory: Any) -> Any: ...
         def _ensure_loaded(self) -> None: ...
         def _entry_locked(self, session_key: str) -> Any: ...
-        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False) -> None: ...
+        def _next_routing_generation_locked(self) -> int: ...
+        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False, revision: Optional[int] = None) -> bool: ...
 
     def set_prompt_pin(
         self, session_key: str, pin: dict[str, Any], *, expected_session_id: Optional[str] = None,
@@ -69,21 +70,25 @@ class SessionPromptPinMixin:
             return False
         with self._lazy("_entry_write_lock", threading.Lock):
             self._ensure_loaded()
-            with self._lock:
-                entry = self._entries.get(session_key)
-                if entry is None or (expected_session_id is not None and entry.session_id != expected_session_id):
-                    return False
-                if entry.prompt_pin == cleaned:
-                    return True
-                candidate = replace(entry, prompt_pin=cleaned).to_dict()
-                observed = entry
-            self._save_entry(session_key, entry_data=candidate)
-            with self._lock:
-                current = self._entries.get(session_key)
-                if current is not observed or (expected_session_id is not None and current.session_id != expected_session_id):
-                    return False
-                current.prompt_pin = cleaned
-            return True
+            while True:
+                with self._lock:
+                    entry = self._entries.get(session_key)
+                    if entry is None or (expected_session_id is not None and entry.session_id != expected_session_id):
+                        return False
+                    if entry.prompt_pin == cleaned:
+                        return True
+                    candidate = replace(entry, prompt_pin=cleaned).to_dict()
+                    observed = entry
+                    revision = self._next_routing_generation_locked()
+                saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                with self._lock:
+                    current = self._entries.get(session_key)
+                    if current is not observed or (expected_session_id is not None and current.session_id != expected_session_id):
+                        return False
+                    if saved is False or getattr(self, "_routing_generation", 0) != revision:
+                        continue  # concurrent save on same entry; re-snapshot and retry cleanly
+                    current.prompt_pin = cleaned
+                return True
 
     def get_prompt_pin(
         self, session_key: str, *, expected_session_id: Optional[str] = None,

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
@@ -108,10 +109,12 @@ describe('settings subpage routing', () => {
   })
 
   it('makes every manifest row a routed, translated palette hit on a real page', () => {
+    const manifestViews: SettingsView[] = [...views, 'system']
+
     for (const viewKey of Object.keys(SETTINGS_MANIFEST) as ManifestViewKey[]) {
       const view = manifestView(viewKey)
       const subpages = settingsSubpages(view).map(page => page.id)
-      expect(views).toContain(view)
+      expect(manifestViews).toContain(view)
 
       for (const [key, setting] of Object.entries(SETTINGS_MANIFEST[viewKey])) {
         const id = SETTING_IDS[viewKey][key as keyof (typeof SETTING_IDS)[typeof viewKey]]

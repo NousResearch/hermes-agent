@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple, overload
 from urllib.parse import urlparse
 
 from agent.auxiliary_unavailable import no_provider_message_for_profile
@@ -924,16 +924,14 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
     return True
 
 
-def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any]:
-    """Return the persisted credential pool, or one provider slice.
-
-    In profile mode the global-root ``auth.json`` is a read-only fallback per provider ONLY when the profile has
-    zero entries for it (``hermes auth add`` there shadows global); never for agent-CLI logins."""
-    pool = _load_auth_store().get("credential_pool")
-    pool = pool if isinstance(pool, dict) else {}
-    global_pool = _load_global_auth_store().get("credential_pool")
-    global_pool = global_pool if isinstance(global_pool, dict) else {}
-
+@overload
+def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
+@overload
+def read_credential_pool(provider_id: str) -> list[Any]: ...
+def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
+    """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
+    pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
+    global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
         merged = dict(pool)
         for gp_key, gp_entries in global_pool.items():
@@ -1008,11 +1006,11 @@ def _merge_pool_row_generation(
     def _take_from_disk(fields: Iterable[str]) -> None:
         # Absent-on-disk fields are popped, not set to None: a None would make the
         # UPDATE-only root merge see a changed row and force a spurious save.
-        for field in fields:
-            if field in disk_entry:
-                merged[field] = disk_entry[field]
+        for name in fields:
+            if name in disk_entry:
+                merged[name] = disk_entry[name]
             else:
-                merged.pop(field, None)
+                merged.pop(name, None)
 
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
     if not status_cleared and entry.get("last_status") == STATUS_DEAD:

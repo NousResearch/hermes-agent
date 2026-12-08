@@ -135,7 +135,7 @@ export function terminalSelectionAnchor(host: HTMLDivElement): CSSProperties | n
   const parentRect = parent?.getBoundingClientRect()
   const anchor = parent && parentRect && parentRect.width > 0 && parentRect.height > 0 ? parent : host
   const anchorRect = anchor === parent && parentRect ? parentRect : host.getBoundingClientRect()
-  const scale = browserUiScale(anchor)
+  const scale = browserUiScale(anchor, anchorRect)
   const width = anchorRect.width > 0 ? anchorRect.width / scale : host.clientWidth
   const height = anchorRect.height > 0 ? anchorRect.height / scale : host.clientHeight
   const buttonWidth = 128

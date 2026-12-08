@@ -328,9 +328,9 @@ google-chrome \
 
 - [在 Hermes 中使用 MCP](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Bot Desktop 屏幕
+## 智能体屏幕 {#bot-desktop-屏幕}
 
-当 gateway 运行 [Bot Desktop 屏幕](bot-screen.md)时，机器人的浏览器与 Dock 上的 **Browser** 图标是同一个有头 Chromium，每个机器人一个持久 profile，因此您可以接管、登录某个网站，再把会话交还给 Agent。profile 位置以及 `browser.executable_path` / `browser.user_data_dir` 在那里的作用，请参阅该页面。
+当机器运行[智能体屏幕](bot-screen.md)时，智能体的浏览器与 Dock 上的 **Browser** 图标是同一个有头 Chromium，每个智能体一个持久浏览器 profile，因此您可以接管、登录某个网站，再把会话交还给 Agent。profile 位置以及 `browser.executable_path` / `browser.user_data_dir` 在那里的作用，请参阅该页面。
 
 ## 配套工具
 

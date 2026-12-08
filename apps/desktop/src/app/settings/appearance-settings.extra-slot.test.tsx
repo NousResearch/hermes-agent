@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { en } from '@/i18n/en'
 import { $chatTextScale } from '@/store/chat-text-scale'
+import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tipsEnabled } from '@/store/tips'
@@ -79,8 +81,50 @@ describe('AppearanceSettings extra slot', () => {
 })
 
 describe('Appearance overview', () => {
+  it('shows the Simple / Advanced interface mode control on the overview itself', () => {
+    setInterfaceMode('simple')
+
+    try {
+      const { container } = renderPage('general')
+      const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))
+
+      expect(row).not.toBeNull()
+      const simple = within(row!).getByRole('button', { name: en.interfaceMode.simple.label })
+      const advanced = within(row!).getByRole('button', { name: en.interfaceMode.advanced.label })
+
+      expect(simple.getAttribute('aria-pressed')).toBe('true')
+      fireEvent.click(advanced)
+      expect($interfaceMode.get()).toBe('advanced')
+      expect(advanced.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      setInterfaceMode('advanced')
+    }
+  })
+
+  it('renders one interface mode control even with Advanced expanded', () => {
+    const { container } = renderPage('general')
+    const advanced = container.querySelector('details')!
+
+    fireEvent.click(advanced.querySelector('summary')!)
+    expect(advanced.open).toBe(true)
+
+    const controls = container.ownerDocument.querySelectorAll(
+      `[id="${settingElementId(SETTING_IDS.appearance.interfaceMode)}"]`
+    )
+
+    expect(controls).toHaveLength(1)
+  })
+
+  it('keeps the interface mode control on Classic’s window-layout page', () => {
+    $shellChoice.set(false)
+
+    const { container } = renderPage('window-layout')
+
+    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+  })
+
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
-    renderPage('general')
+    const { container } = renderPage('general')
 
     for (const name of ['Dark', 'Light']) {
       const radio = screen.getByRole('radio', { name }) as HTMLInputElement
@@ -88,12 +132,11 @@ describe('Appearance overview', () => {
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
     }
-    for (const [name, scale] of [
-      ['Small', 100],
-      ['Large', 125],
-      ['Default', 110]
-    ] as const) {
-      fireEvent.click(screen.getByRole('button', { name }))
+    const textSizeRow = container.ownerDocument.getElementById(
+      settingElementId(SETTING_IDS.appearance.chatTextScale)
+    )!
+    for (const scale of [90, 100, 110, 125, 150, 175] as const) {
+      fireEvent.click(within(textSizeRow).getByRole('button', { name: `${scale}%` }))
       expect($chatTextScale.get()).toBe(scale)
     }
 
@@ -122,7 +165,7 @@ describe('Appearance overview', () => {
   })
 
   it('renders one text-size control in the redesign and keeps the classic percentage row', () => {
-    // Redesign: the single text-size control is the overview's three named steps.
+    // Redesign: the single text-size control is the same six Classic percentage presets.
     const redesign = renderPage()
     const redesignRow = redesign.container.ownerDocument.getElementById(
       settingElementId(SETTING_IDS.appearance.chatTextScale)
@@ -130,7 +173,7 @@ describe('Appearance overview', () => {
     const redesignOptions = within(redesignRow)
       .getAllByRole('button')
       .map(button => button.textContent)
-    expect(redesignOptions).toEqual(['Small', 'Default', 'Large'])
+    expect(redesignOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
     fireEvent.click(redesign.container.querySelector('details summary')!)
     expect(screen.queryByText('Chat Text Size')).toBeNull()
     redesign.unmount()

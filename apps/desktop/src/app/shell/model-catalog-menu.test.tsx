@@ -1033,3 +1033,103 @@ describe('row speed chip gating', () => {
     expect(paramRow.textContent).not.toContain('Fast')
   })
 })
+
+// Codex's `<model>-900k` sibling is the same model with the account's larger
+// window, not a second model: one row, and a context toggle in its Options that
+// swaps the session between the two ids the way a `-fast` variant does.
+describe('large-context (-900k) siblings', () => {
+  const codex = {
+    capabilities: {
+      'gpt-6-sol': { fast: true, reasoning: true },
+      'gpt-6-sol-900k': { context_window: 872_000, fast: true, reasoning: true }
+    },
+    models: ['gpt-6-sol', 'gpt-6-sol-900k', 'gpt-6-luna-900k'],
+    name: 'OpenAI Codex',
+    slug: 'openai-codex'
+  }
+
+  const openOptions = async () => {
+    const input = await screen.findByRole('textbox', { name: 'Search models' })
+
+    await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
+    fireEvent.keyDown(input, { key: 'ArrowRight' })
+
+    return screen.findByRole('switch', { name: '872K context' })
+  }
+
+  const rowNames = () =>
+    screen
+      .queryAllByRole('menuitem')
+      .filter(row => row.dataset.slot === 'dropdown-menu-sub-trigger')
+      .map(row => row.textContent ?? '')
+
+  it('collapses X-900k into X and toggles the session onto the large-context id', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    const select = renderMenu({ model: 'gpt-6-sol', provider: 'openai-codex' })
+
+    const toggle = await openOptions()
+
+    // X-900k is folded into X; a lone -900k without its base stays a normal row.
+    expect(rowNames().filter(name => /6-sol/i.test(name))).toHaveLength(1)
+    expect(rowNames().some(name => /6-luna/i.test(name))).toBe(true)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(toggle)
+
+    expect(select).toHaveBeenCalledWith('gpt-6-sol-900k', 'openai-codex')
+  })
+
+  it('shows X selected with the toggle on while the session runs X-900k, and toggles back', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    const select = renderMenu({ model: 'gpt-6-sol-900k', provider: 'openai-codex' })
+
+    const toggle = await openOptions()
+    const row = rowNames().find(name => /6-sol/i.test(name))
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(row).toContain('872K')
+
+    fireEvent.click(toggle)
+
+    expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
+  })
+
+  it("offers the active sibling's own declared effort levels, not the base model's", async () => {
+    const declared = {
+      ...codex,
+      capabilities: {
+        'gpt-6-sol': { ...codex.capabilities['gpt-6-sol'], reasoning_efforts: ['none', 'low', 'high'] },
+        'gpt-6-sol-900k': { ...codex.capabilities['gpt-6-sol-900k'], reasoning_efforts: ['none', 'high'] }
+      }
+    }
+
+    getGlobalModelOptions.mockResolvedValue({ providers: [declared] })
+    renderMenu({ model: 'gpt-6-sol-900k', provider: 'openai-codex' })
+    await openOptions()
+
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['High'])
+  })
+
+  it('keeps a family shown when only its -900k row was kept visible before the fold', async () => {
+    setVisibleModels(new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')]))
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
+  })
+
+  it('folds a favourite saved on the -900k row onto its base row, where its star clears it', async () => {
+    $favoriteModels.set([favoriteModelKey('openai-codex', 'gpt-6-sol-900k')])
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await screen.findByText('Favorites')
+    const star = await screen.findByRole('button', { name: 'Remove from favorites' })
+
+    expect(star.closest('[data-slot="dropdown-menu-sub-trigger"]')?.textContent).toMatch(/6-sol/i)
+
+    fireEvent.click(star)
+
+    expect($favoriteModels.get()).toEqual([])
+  })
+})

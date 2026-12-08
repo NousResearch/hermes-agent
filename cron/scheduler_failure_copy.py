@@ -164,6 +164,17 @@ def generic_failure_notice(job_name: str, job_id: str, cleaned_error: str) -> st
     )
 
 
+def delivery_failed_notice(job_name: str, job_id: str, reason: str, *, uncertain: bool = False) -> str:
+    """The run finished, but its result did not reach the target (the run itself did not fail).
+    ``uncertain``: the sender died mid-send, so the result may have arrived after all."""
+    outcome = "its result may not have been delivered" if uncertain else "delivering its result failed"
+    return (
+        f"⚠️ Cron '{job_name}' ran, but {outcome}: {reason}. "
+        f"The output is saved under {cron_output_dir_display(job_id)}; see `hermes cron runs {job_id}`, "
+        f"or change where it goes with `hermes cron edit {job_id} --deliver <target>`."
+    )
+
+
 def script_timeout_notice(job_name: str, job_id: str) -> str:
     return (
         f"⚠️ Cron '{job_name}' failed: its script timed out. No model was invoked. "

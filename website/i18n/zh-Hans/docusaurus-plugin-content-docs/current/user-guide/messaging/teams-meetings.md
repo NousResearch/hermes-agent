@@ -31,7 +31,7 @@ description: "使用 Microsoft Graph webhook 配置 Microsoft Teams 会议摘要
 hermes plugins install teams-pipeline --enable
 ```
 
-已启用原内置 `teams_pipeline` 插件的配置文件会在 `hermes update`（或下一次 agent / gateway 启动）时自动安装并启用该目录插件；`teams_pipeline` 在 `plugins.enabled` / `plugins.disabled` 中继续作为别名生效。
+已启用原内置 `teams_pipeline` 插件的智能体会在 `hermes update`（或下一次 agent / gateway 启动）时自动安装并启用该目录插件；`teams_pipeline` 在 `plugins.enabled` / `plugins.disabled` 中继续作为别名生效。
 
 运维操作通过 CLI 完成：
 

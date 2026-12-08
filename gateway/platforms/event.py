@@ -159,6 +159,11 @@ class MessageEvent:
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # The validated external targets a webhook route delivers this turn's reply to, set by the webhook
+    # adapter and by restoring its committed admission (``set_webhook_delivery_platforms``); ``None``
+    # for any other turn. Run-owned: never ingress metadata and never part of the admission envelope.
+    _webhook_delivery_platforms: Optional[tuple[str, ...]] = field(
+        default=None, init=False, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
     # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
@@ -182,6 +187,32 @@ class MessageEvent:
         while event is not None:
             if event._turn_origin is not None:
                 return event._turn_origin
+            event = getattr(event, "_rewritten_from", None)
+        return None
+
+    def set_webhook_delivery_platforms(self, deliver: Any) -> None:
+        """Record where the webhook route that produced this event delivers its reply: a target
+        name or a list of them. Names are stripped, lower-cased and kept once each, in order; empty
+        names and ``"log"`` (no external target) are dropped, so a log-only route records ``()``.
+        ``None`` (or any value that is not a string or a list of strings) records nothing."""
+        if isinstance(deliver, str):
+            names: Any = (deliver,)
+        elif isinstance(deliver, (list, tuple)) and all(isinstance(name, str) for name in deliver):
+            names = deliver
+        else:
+            self._webhook_delivery_platforms = None
+            return
+        cleaned = (name.strip().lower() for name in names)
+        self._webhook_delivery_platforms = tuple(dict.fromkeys(
+            name for name in cleaned if name and name != "log"))
+
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        """The targets ``set_webhook_delivery_platforms`` recorded for this event, or for the event a
+        plugin rewrote into it; ``None`` when this is not a webhook turn."""
+        event: Optional[MessageEvent] = self
+        while event is not None:
+            if event._webhook_delivery_platforms is not None:
+                return event._webhook_delivery_platforms
             event = getattr(event, "_rewritten_from", None)
         return None
 

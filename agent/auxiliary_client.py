@@ -629,8 +629,8 @@ def _is_codex_gpt54_or_gpt55(model: Optional[str], provider: Optional[str] = Non
     bare = _codex_route_bare_model(model, provider)
     if bare is None:
         return False
-    from agent.model_metadata import is_codex_context_variant
-    if is_codex_context_variant(bare):
+    from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX
+    if bare.endswith(CODEX_CONTEXT_VARIANT_SUFFIX):  # an opted-in large window keeps the global threshold
         return False
     if "astra" in bare:
         return "900k" not in bare
@@ -6479,7 +6479,7 @@ def _build_call_kwargs(
     # ``extra_body.reasoning`` fallback. Clamp Hermes-internal levels (``ultra``) to the
     # OpenAI-compat wire ONCE here, before either path sees the config — the same entry clamp the
     # main transport applies (#89503); MoA aggregator/reference and aux calls 400'd without it (#112010).
-    from agent.reasoning_effort import chat_endpoint_efforts, clamp_reasoning_config
+    from agent.reasoning_effort import clamp_chat_reasoning
     from agent.auxiliary_reasoning_floor import known_reasoning_floor
     if isinstance(extra_body, dict):
         task_reasoning = extra_body.get("reasoning")
@@ -6489,7 +6489,7 @@ def _build_call_kwargs(
             if reasoning_config is None:
                 reasoning_config = task_reasoning
     caller_disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
-    reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base))
+    reasoning_config = clamp_chat_reasoning(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), model, effective_base)
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
     merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm, caller_disabled=caller_disabled)

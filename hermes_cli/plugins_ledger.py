@@ -227,7 +227,7 @@ class PluginLedgerMixin:
         if hook_source is None:
             return context.register_hook(hook_name, callback, hold_stream=hold_stream)
         owned = any(loaded.enabled and _hook_source_of(loaded.manifest.name, loaded.module) == hook_source
-                    for loaded in self._plugins.values())
+                    for loaded in list(self._plugins.values()))
         handle = (context._track("hook", hook_name, lambda: None) if owned
                   else context.register_hook(hook_name, callback, hold_stream=hold_stream))
         self._memory_hook_registrations.setdefault(hook_source, []).append(handle)
@@ -304,7 +304,7 @@ class PluginLedgerMixin:
         # Ledger-owned tool names are excluded: their handles already restored the previous entry, and blanket
         # deregistration would remove what the ledger just restored.
         ledger_tool_names = {r.key for r in registrations if r.kind == "tool"}
-        preledger_tools = tuple(n for n in self._plugin_tool_names if n not in ledger_tool_names)
+        preledger_tools = tuple(n for n in list(self._plugin_tool_names) if n not in ledger_tool_names)
         if preledger_tools:
             try:
                 from tools.registry import registry as tool_registry

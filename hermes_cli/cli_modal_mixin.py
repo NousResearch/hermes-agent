@@ -409,7 +409,7 @@ class CLIModalMixin:
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
-            self._slash_confirm_deadline = 0
+            self._slash_confirm_deadline = 0.0
             self._restore_modal_input_snapshot()
             self._sync_program_status()
             self._invalidate()
@@ -451,7 +451,7 @@ class CLIModalMixin:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
-        self._slash_confirm_deadline = 0
+        self._slash_confirm_deadline = 0.0
         self._invalidate()
 
     def _normalize_slash_confirm_choice(

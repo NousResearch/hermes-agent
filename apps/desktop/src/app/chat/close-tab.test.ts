@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,6 +7,21 @@ const closeFocusedToolTab = vi.fn(() => false)
 const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
 const closeSessionTile = vi.fn()
 const requestFreshSession = vi.fn()
+const { runtimeSessionOwner, sessionTilesAtom } = await vi.hoisted(async () => {
+  const { atom: createAtom } = await import('nanostores')
+
+  return {
+    runtimeSessionOwner: vi.fn<(sessionId?: null | string) => unknown>(() => undefined),
+    sessionTilesAtom: createAtom<
+      Array<{
+        ownerProfile?: string
+        ownerRoute?: { connectionId: string; profile: string }
+        runtimeId?: string
+        storedSessionId: string
+      }>
+    >([])
+  }
+})
 
 const closeActiveTerminal = vi.fn()
 
@@ -28,8 +44,10 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
 }))
 
 vi.mock('@/store/session-states', () => ({
+  $sessionTiles: sessionTilesAtom,
   closeSessionTile: (...args: unknown[]) => closeSessionTile(...args),
-  nextSessionTileForWorkspace: () => nextSessionTileForWorkspace()
+  nextSessionTileForWorkspace: () => nextSessionTileForWorkspace(),
+  runtimeSessionOwner: (sessionId?: null | string) => runtimeSessionOwner(sessionId)
 }))
 
 vi.mock('@/store/profile', () => ({
@@ -43,6 +61,7 @@ vi.mock('@/store/profile', () => ({
 import { $previewTabs, closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
+import { promoteSessionToMain } from '../open-session'
 import { $workspaceIsPage } from '../routes'
 
 import { closeActiveTab, closeWorkspaceTab } from './close-tab'
@@ -74,6 +93,8 @@ beforeEach(() => {
   closeFocusedSessionTab.mockReturnValue(false)
   closeFocusedToolTab.mockReturnValue(false)
   nextSessionTileForWorkspace.mockReturnValue(null)
+  sessionTilesAtom.set([])
+  runtimeSessionOwner.mockReturnValue(undefined)
   vi.clearAllMocks()
 })
 
@@ -115,6 +136,38 @@ describe('closeWorkspaceTab', () => {
     expect(load).toHaveBeenCalledWith('stored-b')
     // Promotion refills main — it must not ALSO blank it.
     expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('captures and forwards a promoted remote tile owner before closing the tile', () => {
+    loadedMainOnly()
+    const miniOwner = { connectionId: 'mini', profile: 'research' }
+    sessionTilesAtom.set([{ ownerRoute: miniOwner, storedSessionId: 'stored-mini' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-mini')
+    const navigate = vi.fn()
+    vi.unstubAllGlobals()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/stored-a')
+
+    try {
+      expect(closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner))).toBe(true)
+      expect(closeSessionTile).toHaveBeenCalledWith('stored-mini')
+      expect(navigate).toHaveBeenCalledWith('/stored-mini?connection=mini&profile=research')
+      expect(window.location.search).toBe('')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('does not coerce a legacy profile-only tile into an explicit local route on promotion', () => {
+    loadedMainOnly()
+    sessionTilesAtom.set([{ ownerProfile: 'work', storedSessionId: 'stored-legacy' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-legacy')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(closeSessionTile).toHaveBeenCalledWith('stored-legacy')
+    expect(load).toHaveBeenCalledWith('stored-legacy')
   })
 
   it('drops a lone loaded main to a fresh draft', () => {

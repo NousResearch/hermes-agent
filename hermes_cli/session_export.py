@@ -22,7 +22,7 @@ from storage_limits import resolved_max_export_messages
 ExportFormat = Literal["jsonl", "markdown"]
 ExportOnly = Literal["user-prompts"]
 
-_EXPORT_FORMATS = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
+_EXPORT_FORMATS: dict[str, ExportFormat] = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
 _ONLY_ALIASES = {"user", "prompts", "user-prompts", "user_prompts"}
 
 
@@ -31,7 +31,7 @@ def normalize_export_format(fmt: str) -> ExportFormat:
     value = _EXPORT_FORMATS.get((fmt or "jsonl").strip().lower())
     if value is None:
         raise ValueError(f"Unsupported session export format: {fmt}")
-    return value  # type: ignore[return-value]
+    return value
 
 
 def normalize_export_only(only: Optional[str]) -> Optional[ExportOnly]:

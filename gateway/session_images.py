@@ -1,7 +1,8 @@
-"""Staging-only image uploads on the authenticated session authority."""
+"""Image uploads staged on the authenticated session authority for the next prompt.submit."""
 import asyncio
 from pathlib import Path
 
+from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -11,13 +12,32 @@ async def attach_bytes(connection, ref, params):
             or any(not isinstance(value, str) for value in params.values())):
         raise AuthorityRefusal('invalid_params')
     if ref.session_id not in connection.subscriptions:
-        raise AuthorityRefusal('permission_denied')
+        raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
     # The declared ``profile`` selector names this owner's own home or is refused (dokterdok N73).
     from gateway.session_busy_controls import authorize
     authorize(connection, ref, params, 'session:submit')
+    queue_for_plain_submit = not connection.explicit_attachments_client()
+    from gateway.session_ingress_media import _ATTACHMENT_LIMIT
+    if queue_for_plain_submit and len(connection.staged_images.get(ref.session_id, ())) >= _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params')
     # The owner, never the caller or ambient process profile, selects staging.
     directory = Path(connection.authority.profile_id) / 'cache' / 'images'
-    return await asyncio.to_thread(_stage, directory, params)
+    result = await asyncio.to_thread(_stage, directory, params)
+    if ref.session_id not in connection.subscriptions:
+        await asyncio.to_thread(_discard, result['path'])
+        raise AuthorityRefusal('permission_denied')
+    if queue_for_plain_submit:
+        staged = connection.staged_images.setdefault(ref.session_id, [])
+        if len(staged) >= _ATTACHMENT_LIMIT:
+            await asyncio.to_thread(_discard, result['path'])
+            raise AuthorityRefusal('invalid_params')
+        staged.append({'path': result['path'], 'mime': result['mime']})
+        result['count'] = len(staged)
+    return result
+
+
+def _discard(path):
+    Path(path).unlink(missing_ok=True)
 
 
 def _stage(directory, params):

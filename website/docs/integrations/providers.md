@@ -213,7 +213,7 @@ The GitHub Copilot providers (`copilot` for the Copilot API, `copilot-acp` for t
 hermes plugins install github-copilot
 ```
 
-Profiles that already use `copilot` or `copilot-acp` (main model, fallback, auxiliary, delegation, MoA or cron) get the plugin installed automatically by `hermes update` or at their next agent or gateway start.
+Agents that already use `copilot` or `copilot-acp` (main model, fallback, auxiliary, delegation, MoA or cron) get the plugin installed automatically by `hermes update` or at their next agent or gateway start.
 
 Sign in with `hermes auth add copilot` (device-code login), or set `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`. Logins made with the `gh` CLI or the Copilot CLI are no longer read: if you relied on them, run `hermes auth add copilot`.
 
@@ -330,8 +330,10 @@ is clamped to `low`; disabling reasoning omits the unsupported disable field.
 
 The direct API has a 1,050,000-token window, a 922,000-token input cap, and 128,000 maximum
 output tokens. Codex uses its account catalog's window instead, with offline defaults of
-272,000 for Astra and 500,000 for Sol from OpenAI's Codex catalog. Hermes does not invent
-`-900k` or `-pro` picker variants for either model.
+272,000 for Astra and 500,000 for Sol from OpenAI's Codex catalog. On a ChatGPT subscription,
+the opt-in `gpt-6.2-sol-900k` and `gpt-6.2-astra-900k` picker choices raise the local window to the
+account catalog's maximum (872,000 today); the suffix never reaches OpenAI. There are no `-pro`
+picker variants.
 
 `/fast` supports both models. Fast supports US and EU processing; Ultrafast supports US
 processing only and remains account-gated on Codex. Direct API cost estimates use the served
@@ -1464,6 +1466,19 @@ model:
 ```
 
 The same key is honored on per-named-provider models (`providers.<name>.models.<id>.supports_vision`) and accepts standard YAML booleans (`true/false/yes/no/on/off/1/0`).
+
+**Reasoning levels a custom model accepts.** Some chat templates accept only part of the effort ladder: a llama.cpp Qwen template, for example, takes `low`, `high` and `xhigh` and answers HTTP 400 to `medium`, which is Hermes' default for custom endpoints. Declare the levels the model accepts and Hermes sends only those:
+
+```yaml
+providers:
+  qwen-local:
+    base_url: http://localhost:8080/v1
+    models:
+      Qwen4-35B-A3B:
+        reasoning_efforts: [low, high, xhigh]
+```
+
+The legacy form `custom_providers: [{name: ..., models: {<id>: {reasoning_efforts: [...]}}}]` works the same way. Allowed values are `minimal`, `low`, `medium`, `high`, `xhigh` and `max`; anything else is ignored, so a typo never reaches the wire. `none` (Thinking off) always stays available. A requested level the model does not list is sent as the nearest weaker declared level (`medium` → `low`, `max` → `xhigh`), or the weakest declared level when nothing weaker exists. The declaration is looked up for the endpoint the request goes to, so two endpoints serving the same model id can declare different lists. The Desktop effort menu and its step shortcut, `/reasoning` in the CLI and in messaging chats offer only the declared levels. A model you do not declare keeps the full ladder.
 
 A `model_overrides` entry that only corrects metadata (for example `context_window`) for a model the catalog does not know leaves vision and reasoning capability and the output-token limit **unknown** — `vision_analyze`, `video_analyze` and the reasoning-effort picker stay available. Only an explicit `supports_vision: false` / `supports_reasoning: false` in the override marks the model as text-only or non-reasoning.
 

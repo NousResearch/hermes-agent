@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import fnmatch
 import json
 import os
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path, PurePosixPath
 
 from scripts.releases import r2
 from scripts.releases.semver import is_release_version
+
+FETCH_MAX_WORKERS = 4
 
 
 class MissingReceipt(ValueError):
@@ -243,6 +248,100 @@ def fetch_commit_build(commit: str, names: list[str], root: Path,
     return _fetch_receipts(receipts, root, includes, public_base=public_base)
 
 
+def _download_receipt_file(
+    number: int,
+    total_files: int,
+    row: dict,
+    key: str,
+    root: Path,
+    credentials: tuple[dict[str, str], str, str] | None,
+    public_base: str | None,
+) -> None:
+    from scripts.releases.progress import log
+
+    size_mb = row["size"] / 1e6
+    log(f"  [{number}/{total_files}] {key} ({size_mb:.0f} MB)")
+    started = time.monotonic()
+    try:
+        if credentials is not None:
+            creds, base, bucket = credentials
+            r2.download_object(
+                creds, base, bucket, key, root / row["path"], r2.amz_timestamp(),
+                expected_size=row["size"], expected_sha256=row["sha256"], ranged=True,
+            )
+        else:
+            assert public_base is not None
+            r2.download_public_object(
+                public_base, key, root / row["path"],
+                expected_size=row["size"], expected_sha256=row["sha256"], ranged=True,
+            )
+    except r2._DownloadCancelled:
+        raise
+    except BaseException as exc:
+        elapsed = time.monotonic() - started
+        log(f"  ✗ [{number}/{total_files}] {key} failed after {elapsed:.1f}s: {type(exc).__name__}: {exc}")
+        raise
+    elapsed = max(time.monotonic() - started, 1e-6)
+    log(f"  ✓ [{number}/{total_files}] {key} ({size_mb:.0f} MB in {elapsed:.1f}s, {size_mb / elapsed:.1f} MB/s)")
+
+
+def _fetch_selected_files(
+    items: list[tuple[dict, str]],
+    root: Path,
+    credentials: tuple[dict[str, str], str, str] | None,
+    public_base: str | None,
+    *,
+    max_workers: int = FETCH_MAX_WORKERS,
+) -> None:
+    from scripts.releases import r2_multipart
+
+    total_files = len(items)
+    if total_files == 0:
+        return
+    if total_files == 1 or max_workers <= 1:
+        for number, (row, key) in enumerate(items, start=1):
+            _download_receipt_file(number, total_files, row, key, root, credentials, public_base)
+        return
+
+    parent_budget = r2._ACTIVE_BUDGET.get()
+    parent_cancels = r2._ACTIVE_CANCELS.get()
+    batch_cancel = threading.Event()
+
+    def run_one(number: int, row: dict, key: str) -> None:
+        budget_token = r2._ACTIVE_BUDGET.set(parent_budget)
+        cancel_token = r2._ACTIVE_CANCELS.set((*parent_cancels, batch_cancel))
+        try:
+            if r2._is_cancelled():
+                raise r2._DownloadCancelled()
+            _download_receipt_file(number, total_files, row, key, root, credentials, public_base)
+        finally:
+            r2._ACTIVE_CANCELS.reset(cancel_token)
+            r2._ACTIVE_BUDGET.reset(budget_token)
+
+    pool = ThreadPoolExecutor(max_workers=min(max_workers, total_files))
+    first_cancel: r2._DownloadCancelled | None = None
+    try:
+        futures = [
+            pool.submit(run_one, number, row, key)
+            for number, (row, key) in enumerate(items, start=1)
+        ]
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except r2._DownloadCancelled as exc:
+                if first_cancel is None:
+                    first_cancel = exc
+        if first_cancel is not None:
+            raise first_cancel
+    except BaseException:
+        batch_cancel.set()
+        r2_multipart.wake_slots()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+
+
 def _fetch_receipts(receipts: list[dict], root: Path,
                     includes: list[str] | None = None, *, public_base: str | None = None,
                     require_files: bool = True) -> list[dict]:
@@ -270,17 +369,11 @@ def _fetch_receipts(receipts: list[dict], root: Path,
 
     total = sum(row["size"] for row, _key in selected.values())
     log(f"Downloading {len(selected)} receipt-bound files ({total / 1e9:.1f} GB)")
-    for number, (row, key) in enumerate(selected.values(), start=1):
-        log(f"  [{number}/{len(selected)}] {key} ({row['size'] / 1e6:.0f} MB)")
-        if credentials is not None:
-            creds, base, bucket = credentials
-            r2.download_object(creds, base, bucket, key,
-                               root / row["path"], r2.amz_timestamp(),
-                               expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
-        else:
-            assert public_base is not None
-            r2.download_public_object(public_base, key, root / row["path"],
-                                      expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
+    started = time.monotonic()
+    _fetch_selected_files(list(selected.values()), root, credentials, public_base)
+    if selected:
+        elapsed = max(time.monotonic() - started, 1e-6)
+        log(f"Downloaded {len(selected)} receipt-bound files ({total / 1e9:.1f} GB in {elapsed:.1f}s, {total / 1e6 / elapsed:.1f} MB/s)")
     for receipt in receipts:
         (root / receipt_name(receipt["name"])).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipts

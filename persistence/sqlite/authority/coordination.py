@@ -315,6 +315,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             ).fetchone()
         return float(row[0]) if row else None
 
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        now = time.time()
+        try:
+            store = self._store.holder()
+            with translated(), store._read_ctx() as conn:
+                rows = conn.execute(
+                    "SELECT conversation_id, holder FROM session_turn_leases WHERE expires_at > ?",
+                    (now,),
+                ).fetchall()
+            return tuple(
+                SessionId(str(conv_id))
+                for conv_id, holder in rows
+                if conv_id and not holder_process_is_dead(str(holder or ""))
+            )
+        except Exception:
+            logger.warning("list_active_turn_lease_ids failed; returning empty set", exc_info=True)
+            return ()
+
     # ── hygiene streak ──────────────────────────────────────────────────────
 
     def increment_hygiene_failure_streak(self, *, session_key: str) -> int:

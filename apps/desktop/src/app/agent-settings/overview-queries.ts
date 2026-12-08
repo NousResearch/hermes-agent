@@ -16,7 +16,6 @@ import {
   agentSettingsKey,
   type AgentSettingsOwner,
   getAgentMessaging,
-  getAgentRecentSessions,
   getAgentRoutines
 } from './data'
 import { $lastViewedAgent, agentMachine } from './landing'
@@ -31,10 +30,6 @@ export const agentOverviewQueries = {
   messaging: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'messaging'],
     queryFn: () => getAgentMessaging(owner)
-  }),
-  recent: (owner: AgentSettingsOwner) => ({
-    queryKey: [...agentSettingsKey(owner), 'recent', 5],
-    queryFn: () => getAgentRecentSessions(owner)
   }),
   soul: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'soul'],

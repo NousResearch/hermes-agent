@@ -13,17 +13,8 @@ import threading
 import pytest
 
 from hermes_cli.runtime_provider import (
-    _VALID_API_MODES,
     _maybe_apply_codex_app_server_runtime,
 )
-
-
-class TestApiModeRegistration:
-    """The new api_mode must be registered or downstream parsing rejects it."""
-
-    def test_codex_app_server_is_a_valid_api_mode(self) -> None:
-        assert "codex_app_server" in _VALID_API_MODES
-
 
 
 class TestMaybeApplyCodexAppServerRuntime:

@@ -37,10 +37,18 @@ import {
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
   $sidebarShowArchived,
+  $sidebarStatusFilter,
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
-import { $portalCarriedSessions, carryPortalSession } from '@/store/portal-projects-carried'
+import {
+  $portalCarriedSessions,
+  $portalDetachedSessionIds,
+  $portalNoProjectPreviewSessions,
+  carryPortalSession,
+  setPortalNoProjectPreviewSessions
+} from '@/store/portal-projects-carried'
+import { resetDetachedPortalSessionHydration } from '@/store/portal-projects-sync'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -64,6 +72,7 @@ import {
   $sessionsLoadError,
   $sessionsLoading
 } from '@/store/session'
+import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { $settingsScopeProfile } from '@/store/settings-scope'
@@ -175,6 +184,9 @@ describe('Portal sidebar', () => {
     $sessionListPinDragging.set(false)
     $worktreeDialog.set(null)
     $portalCarriedSessions.set({})
+    $portalDetachedSessionIds.set({})
+    $portalNoProjectPreviewSessions.set({})
+    resetDetachedPortalSessionHydration()
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
@@ -191,6 +203,8 @@ describe('Portal sidebar', () => {
     setTimeout(resolve, 0)
     await promise
     $simplifiedPinnedRows.set(new Map())
+    // A sidebar pin write records module-global pin-sync state (guards, the local pin set).
+    resetSessionPinMirror()
     $pluginRecords.set({})
     $botMeta.set({})
     $groupChats.set({})
@@ -239,6 +253,33 @@ describe('Portal sidebar', () => {
     untombstoneSessions(['moved-older'])
   })
 
+  it('lists an older detached chat from __no_project__ preview after reload without duplicating once loaded', () => {
+    const olderDetached = makeSessionInfo({
+      id: 'older-detached',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Detached after reload'
+    })
+
+    setPortalNoProjectPreviewSessions({ connectionId: null, profile: 'default' }, [olderDetached])
+    mount()
+
+    expect(screen.getAllByText('Detached after reload')).toHaveLength(1)
+
+    // When Load more later loads the same session into $sessions with an updated title, it deduplicates cleanly.
+    act(() => {
+      $sessions.set([
+        ...$sessions.get(),
+        { ...olderDetached, title: 'Detached after reload (loaded)' }
+      ])
+    })
+
+    expect(screen.queryByText('Detached after reload')).toBeNull()
+    expect(screen.getAllByText('Detached after reload (loaded)')).toHaveLength(1)
+  })
+
   it('does not list a carried chat of this machine under a remote one', () => {
     $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
 
@@ -255,6 +296,36 @@ describe('Portal sidebar', () => {
 
     expect(screen.getByText('Regular chat')).toBeTruthy()
     expect(screen.queryByText('Carried local chat')).toBeNull()
+  })
+
+  it('does not list a __no_project__ preview chat of this machine under a remote one', () => {
+    $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+
+    const olderLocal = makeSessionInfo({
+      id: 'preview-local',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Local loose preview'
+    })
+    const olderRemote = makeSessionInfo({
+      connection_id: 'remote-b',
+      id: 'preview-remote',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Remote loose preview'
+    })
+
+    setPortalNoProjectPreviewSessions({ connectionId: null, profile: 'default' }, [olderLocal])
+    setPortalNoProjectPreviewSessions({ connectionId: 'remote-b', profile: 'default' }, [olderRemote])
+    mount()
+
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.getByText('Remote loose preview')).toBeTruthy()
+    expect(screen.queryByText('Local loose preview')).toBeNull()
   })
 
   it('mounts the one Worktree dialog, so ⌘⇧B and the git row open it in the redesign', async () => {
@@ -399,6 +470,90 @@ describe('Portal sidebar', () => {
     expect(screen.getAllByText('Alpha notes')).toHaveLength(1)
     expect($hiddenSidebarAgents.get()).toEqual([])
     expect($sessions.get()).toBe(original)
+  })
+
+  it('pages older chats only inside the expanded agent whose list is truncated (HADESK-268)', async () => {
+    $sessions.set([
+      ...$sessions.get(),
+      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
+    ])
+    $sessionProfilesTruncated.set({ default: true })
+    const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    // The one Load more sits in the truncated agent's own list, not at the foot of the sidebar.
+    expect(await screen.findAllByRole('button', { name: 'Load more' })).toHaveLength(1)
+    expect(within(hermes()).getByRole('button', { name: 'Load more' })).toBeTruthy()
+    expect(
+      within(screen.getByRole('group', { name: /^Research ·/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
+    fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    // A collapsed agent offers its Expand toggle, never paging.
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
+    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {
+    // Research's only loaded chat is pinned, so its own list starts empty: the page still waiting on
+    // the backend is what the list holds, and the agent folds over it.
+    $sessionProfilesTruncated.set({ research: true })
+    mount()
+    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Collapse: Research' }))
+    expect(within(research()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Expand: Research' }))
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  it('keeps an unloaded messaging page reachable from the agents that may own it', async () => {
+    $sessions.set([
+      ...$sessions.get(),
+      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
+    ])
+    const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local', profile: 'default' })
+    $messagingSessions.set([telegram])
+    $messagingTruncated.set(true)
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      sessions: [telegram],
+      total: 2,
+      profile_totals: { default: 1, research: 1 }
+    })
+    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+
+    // Which profile the unloaded Telegram chats belong to is not known yet: folding the agent whose
+    // chat was loaded hands the pager to the agents still open.
+    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+
+    // A page reports each profile's share: the other Telegram chat is Research's, so its pager stays
+    // with Research even after Hermes opens again.
+    fireEvent.click(within(research()).getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect($messagingPlatformTotals.get()).toMatchObject({ 'research:telegram': 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
+    await waitFor(() =>
+      expect(within(research()).getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false)
+    )
+    expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('offers Show less after a page only when folding would hide a chat', async () => {
+    $sessionProfilesTruncated.set({ default: true })
+    mount()
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    fireEvent.click(await within(hermes()).findByRole('button', { name: 'Load more' }))
+    expect(within(hermes()).queryByRole('button', { name: 'Show less' })).toBeNull()
   })
 
   it('retains agent expansion across navigation remounts and hide/show', () => {
@@ -855,15 +1010,14 @@ describe('Portal sidebar', () => {
     expect(alpha.textContent).not.toContain('hidden')
     expect(alpha.getAttribute('aria-current')).toBe('true')
     expect(beta.hasAttribute('aria-current')).toBe(false)
-    expect(within(alpha).getByText('Connected')).toBeTruthy()
-    expect(within(beta).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connected')
+    expect(beta.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('closed'))
-    expect(within(alpha).queryByText('Connected')).toBeNull()
-    expect(within(alpha).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('connecting'))
-    expect(within(alpha).getByText('Connecting')).toBeTruthy()
-    const alphaToggle = within(alpha).getByRole('button', { name: 'Collapse: Alpha' })
-    const betaToggle = within(beta).getByRole('button', { name: 'Collapse: Beta' })
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connecting')
+    const alphaToggle = within(alpha).getAllByRole('button', { name: 'Collapse agents for Alpha' })[0]!
+    const betaToggle = within(beta).getAllByRole('button', { name: 'Collapse agents for Beta' })[0]!
     fireEvent.click(alphaToggle)
     fireEvent.click(betaToggle)
     fireEvent.click(screen.getByText('Pinned plan'))
@@ -1039,7 +1193,7 @@ describe('Portal sidebar', () => {
     expect(fold.hasAttribute('disabled')).toBe(true)
     fireEvent.click(fold)
 
-    const machine = screen.getAllByRole('button', { name: /^Collapse: / }).find(button => button !== fold)!
+    const machine = screen.getAllByRole('button', { name: /^Collapse agents for / })[0]!
     expect(machine.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(machine)
     expect($sidebarAgentExpanded.get()).toEqual({})
@@ -1411,5 +1565,61 @@ describe('Portal sidebar', () => {
     mount()
     fireEvent.click(screen.getByRole('button', { name: 'Pinned', expanded: false }))
     expect(pinnedList()).toBeTruthy()
+  })
+
+  it('HADESK-439: never flashes session skeletons when a filter narrows an already-populated list while revalidating', () => {
+    $sessionsLoading.set(true)
+    $sidebarStatusFilter.set(['needs-input'])
+
+    try {
+      const view = mount()
+      expect(view.container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0)
+    } finally {
+      $sidebarStatusFilter.set([])
+      $sessionsLoading.set(false)
+    }
+  })
+
+  it('HADESK-439: never renders session skeletons beneath search results while the unarchived pool is empty and loading', async () => {
+    $sessions.set([])
+    $cronSessions.set([])
+    $messagingSessions.set([])
+    $sessionsLoading.set(true)
+    const apiSpy = vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        {
+          last_active: 1000,
+          message_count: 2,
+          profile: 'default',
+          session_id: 'search-hit-1',
+          source: 'desktop',
+          started_at: 900,
+          title: 'Search match'
+        }
+      ]
+    })
+
+    try {
+      const view = mount()
+      searchFor('Search match')
+      await waitFor(() => expect(screen.getAllByText('Search match').length).toBeGreaterThan(0))
+      expect(view.container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0)
+    } finally {
+      apiSpy.mockRestore()
+      $sessionsLoading.set(false)
+    }
+  })
+
+  it('HADESK-439: clicking an untagged pin re-expands a collapsed local device heading under canonical key', () => {
+    const view = mount()
+    const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
+
+    // Collapse the local device heading (writes canonical ["gateway","local"]: false).
+    fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
+    expect(heading()?.getAttribute('data-open')).toBe('false')
+
+    // Clicking the untagged pinned chat must re-expand the local device heading.
+    fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
+    expect(heading()?.getAttribute('data-open')).toBe('true')
   })
 })

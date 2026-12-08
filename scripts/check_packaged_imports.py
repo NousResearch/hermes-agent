@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
@@ -116,12 +117,22 @@ def _unshipped_hits(name: str, unshipped: set[str]) -> set[str]:
     return {".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in unshipped}
 
 
-def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text=None, parse_ast=None) -> list[str]:
+def unshipped_imports(
+    root: Path,
+    *,
+    tracked: list[str] | None = None,
+    only_files: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> list[str]:
     tracked = list(tracked) if tracked is not None else _tracked_py(root)
     shipped = shipped_packages(root, tracked)
     shipped_files = [rel for rel in tracked
                      if ("/" not in rel and rel != "setup.py")
                      or ".".join(PurePosixPath(rel).parent.parts) in shipped]
+    if only_files is not None:
+        wanted = {rel.replace("\\", "/") for rel in only_files}
+        shipped_files = [rel for rel in shipped_files if rel in wanted]
     regular = {PurePosixPath(rel).parent.parts for rel in tracked
                if PurePosixPath(rel).name == "__init__.py"} - {()}
     # The outermost regular package on each chain that the wheel lacks; its parents are shipped or
@@ -166,8 +177,17 @@ def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text
     return sorted(missing)
 
 
-def run_check(root: Path = ROOT, *, tracked: list[str] | None = None, read_text=None, parse_ast=None) -> tuple[int, str]:
-    missing = unshipped_imports(root, tracked=tracked, read_text=read_text, parse_ast=parse_ast)
+def run_check(
+    root: Path = ROOT,
+    *,
+    tracked: list[str] | None = None,
+    only_files: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    missing = unshipped_imports(
+        root, tracked=tracked, only_files=only_files, read_text=read_text, parse_ast=parse_ast
+    )
     if missing:
         lines = [
             "Packaged code imports packages the wheel would not ship; add each to"

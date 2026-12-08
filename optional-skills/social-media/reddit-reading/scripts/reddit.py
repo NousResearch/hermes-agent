@@ -37,6 +37,11 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
+try:  # hardened parser wherever defusedxml is installed (every Hermes environment)
+    from defusedxml.ElementTree import fromstring as _xml_fromstring
+except ImportError:  # a bare Python: stdlib, which never fetches external entities
+    from xml.etree.ElementTree import fromstring as _xml_fromstring
+
 USER_AGENT = "hermes-agent/1.0 (reddit-reading skill; +https://github.com/NousResearch/hermes-agent)"
 TIMEOUT = 25
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
@@ -158,7 +163,7 @@ def api_thread(token: str, sub: str, post_id: str, limit: int) -> dict:
 
 def _entries(url: str) -> list[dict]:
     data, _ = _get(url)
-    root = ET.fromstring(data)
+    root = _xml_fromstring(data)  # noqa: S314 -- defusedxml when installed; the stdlib fallback runs only on a Python without it
     out = []
     for e in root.findall("a:entry", ATOM):
         link = e.find("a:link", ATOM)
@@ -300,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     except urllib.error.HTTPError as exc:
         print(f"HTTP {exc.code} for {exc.url}", file=sys.stderr)
         return 2
-    except (urllib.error.URLError, ET.ParseError, json.JSONDecodeError, KeyError) as exc:
+    # ValueError also covers json.JSONDecodeError and defusedxml refusing entity declarations.
+    except (urllib.error.URLError, ET.ParseError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2, ensure_ascii=False) if args.json else render(args.cmd, result))

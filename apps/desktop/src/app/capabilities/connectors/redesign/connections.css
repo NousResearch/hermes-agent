@@ -168,21 +168,13 @@
   flex: 1 1 20rem;
   align-items: center;
   gap: 0.625rem;
-  height: 2.5rem;
+  min-height: 2.25rem;
   padding-inline: 0.75rem;
-  border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border: 1px solid var(--portal-stroke-field);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-field);
   color: var(--portal-text-secondary);
   transition: border-color var(--portal-motion-fast) var(--portal-ease);
-}
-
-:root[data-shell='portal'].dark .conn-search {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 5%, transparent);
-}
-
-:root[data-shell='portal']:not(.dark) .conn-search {
-  border-color: var(--portal-stroke-field);
 }
 
 :root[data-shell='portal'] .conn-search:focus-within {
@@ -216,8 +208,8 @@
 :root[data-shell='portal'] .conn-search-clear {
   display: grid;
   flex-shrink: 0;
-  width: 1.25rem;
-  height: 1.25rem;
+  width: var(--portal-target-min);
+  height: var(--portal-target-min);
   place-items: center;
   padding: 0;
   border: 0;
@@ -259,7 +251,7 @@
   gap: 0.5rem;
   padding-inline: 1rem;
   border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-control);
   box-shadow: none;
   color: var(--portal-text-primary);
@@ -320,7 +312,7 @@
   gap: 0.375rem;
   padding-inline: 0.875rem;
   border: 1px solid transparent;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-control);
   box-shadow: none;
   color: var(--portal-text-primary);
@@ -434,6 +426,7 @@
   display: inline-flex;
   align-items: center;
   height: auto;
+  min-height: var(--portal-target-min);
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -496,6 +489,9 @@
 }
 
 :root[data-shell='portal'] .conn-filter-clear {
+  display: inline-flex;
+  min-height: var(--portal-target-min);
+  align-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);
@@ -664,7 +660,7 @@
   margin-top: 0.25rem;
   padding: 0.375rem;
   border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: var(--portal-surface-field);
 }
 
@@ -688,7 +684,7 @@
   background: none;
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-type-body-size);
   letter-spacing: var(--portal-tracking-ui);
   outline: none;
 }
@@ -777,7 +773,7 @@
   width: 100%;
   height: 2.5rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
   font-family: var(--portal-font-body);
@@ -793,7 +789,7 @@
 :root[data-shell='portal'] .conn-primary {
   height: 2.5rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
   font-family: var(--portal-font-body);
@@ -884,6 +880,11 @@
   flex-direction: column;
   gap: 2.25rem;
   min-width: 0;
+  /* The directory follows the pane, not the window: with the sidebar open or a split stage the
+     card narrows while the viewport stays wide, so the grid asks its own wrapper how much room
+     it has. (A named `container` here establishes layout containment; `.conn-sections` holds no
+     fixed or sticky descendants — the sheet portals to `<body>` — so that is inert.) */
+  container: conn-sections / inline-size;
 }
 
 :root[data-shell='portal'] .conn-section-link {
@@ -911,11 +912,31 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+:root[data-shell='portal'] .conn-section-note {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.3;
+}
+
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 2rem;
   row-gap: 0.25rem;
+}
+
+/* Two-up holds while the card can seat two readable rows. Below 40rem of pane the card is
+   narrower than two comfortable columns and every name truncates, so it folds to one column.
+   The breakpoint is the wrapper's inline size, not the viewport's, so a wide window with the
+   sidebar open (or a split stage) collapses exactly as a narrow window does. A one-item
+   section keeps its half-width card in the wide grid, and the fold leaves it full width, as
+   the 640px viewport rule below already does. */
+@container conn-sections (max-width: 40rem) {
+  :root[data-shell='portal'] .conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 :root[data-shell='portal'] .conn-app-row {
@@ -927,7 +948,7 @@
   gap: 0.875rem;
   margin-inline: 0;
   padding: var(--portal-settings-row-pad) 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
 }
 
 :root[data-shell='portal'] .conn-app-row::before {
@@ -935,7 +956,7 @@
   position: absolute;
   z-index: -1;
   inset: 0.25rem -0.5rem;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: transparent;
   pointer-events: none;
   transition: background-color var(--portal-motion-fast) var(--portal-ease);
@@ -954,7 +975,7 @@
   gap: 0.875rem;
   padding: 0;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: none;
   color: inherit;
   cursor: pointer;
@@ -1028,7 +1049,7 @@
 
 :root[data-shell='portal'] .conn-cta-btn,
 :root[data-shell='portal'] :is(button, a)[data-size][data-variant][data-variant='secondary'].conn-cta-btn {
-  height: 1.5rem;
+  height: var(--portal-target-min);
   flex-shrink: 0;
   padding-inline: 0.5625rem;
   border: 0;

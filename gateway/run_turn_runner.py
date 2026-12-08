@@ -276,6 +276,23 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
 
 
 
+def _wrap_current_message_with_channel_context(message: Any, channel_context: Optional[str]) -> Any:
+    """Prepend adapter history backfill to the API-only current user turn."""
+    if not channel_context:
+        return message
+    prefix = f"{channel_context}\n\n[New message]\n"
+    if isinstance(message, str):
+        return f"{prefix}{message}"
+    if isinstance(message, list):
+        wrapped = [dict(part) if isinstance(part, dict) else part for part in message]
+        for part in wrapped:
+            if isinstance(part, dict) and part.get("type") == "text":
+                part["text"] = f"{prefix}{part.get('text', '')}"
+                return wrapped
+        return [{"type": "text", "text": prefix.rstrip()}] + wrapped
+    return message
+
+
 def _observed_turn_persist_message(run_message, override, live_text):
     """The durable user row for an observed-group turn: the clean text, or for a native image turn the
     pre-wrap content-part list (a str override cannot replace list content, so the wrapped list would be
@@ -1147,7 +1164,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         register_gateway_notify(session_key, approval_transport(self))
         try:
             run_message = self._native_image_run_message()
-            api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
+            api_message = _wrap_current_message_with_channel_context(run_message, ctx.channel_context)
+            api_message = _wrap_current_message_with_observed_context(api_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
@@ -1161,8 +1179,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                                "is_bot": bool(getattr(ctx.source, "is_bot", False))})
             if ctx.title_user_message is not None:
                 kwargs["title_user_message"] = ctx.title_user_message
-            if observed_group_context:
-                # The observed wrapper is API-only: persist the PRE-wrap turn (#137627).
+            if observed_group_context or ctx.channel_context:
+                # Observed group context and adapter channel_context are API-only: persist the PRE-wrap turn (#137627).
                 kwargs["persist_user_message"] = _observed_turn_persist_message(
                     run_message, persist_user_message_override, ctx.message)
             elif persist_user_message_override is not None:

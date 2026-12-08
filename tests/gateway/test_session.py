@@ -238,19 +238,25 @@ class TestSenderPrefixWithBackfill:
 
     @pytest.mark.asyncio
     async def test_backfill_preserves_context_block(self, runner, source):
-        """The backfill block should pass through unchanged — no double-prefixing."""
+        """The backfill block stays out of inbound prep and wraps cleanly at the API boundary."""
+        from gateway.run_turn_runner import _wrap_current_message_with_channel_context
+
         context = "[Recent channel messages]\n[Bob] first\n[Charlie [bot]] second"
         event = MessageEvent(
             text="hey everyone", source=source, channel_context=context,
         )
-        result = await runner._prepare_inbound_message_text(
+        prepared = await runner._prepare_inbound_message_text(
             event=event, source=source, history=[],
         )
-        assert result.startswith(context)
-        assert "[Alice] hey everyone" in result
-        assert "[Alice] [Bob]" not in result
-        assert "[Alice] [Charlie" not in result
-        assert "[Alice] [Recent" not in result
+        assert prepared == "[Alice] hey everyone"
+        assert context not in prepared
+
+        wrapped = _wrap_current_message_with_channel_context(prepared, event.channel_context)
+        assert wrapped.startswith(context)
+        assert "[Alice] hey everyone" in wrapped
+        assert "[Alice] [Bob]" not in wrapped
+        assert "[Alice] [Charlie" not in wrapped
+        assert "[Alice] [Recent" not in wrapped
 
     @pytest.mark.asyncio
     async def test_malicious_display_name_cannot_inject_markdown_section(self, runner):

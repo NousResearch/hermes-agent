@@ -638,7 +638,7 @@ def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path
     top = rev_parse("--show-toplevel")
     if top is None:
         raise ValueError("this git repository has no work tree and cannot be attached here")
-    trees = {top}
+    trees = {top, common}  # the git dir itself: a ``.git`` file may point into another profile
     if rev_parse("--git-dir") != common:
         # A linked worktree reads the main repository's history. Only ``<checkout>/.git`` names
         # that checkout; a bare or separate git dir does not record it.

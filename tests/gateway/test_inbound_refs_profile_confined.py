@@ -125,12 +125,20 @@ async def test_git_references_refuse_a_repository_that_holds_other_profiles(home
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("layout", ["linked-sibling-repo", "dotfiles-worktree", "git-dir"])
+@pytest.mark.parametrize("layout", ["linked-sibling-repo", "dotfiles-worktree", "git-dir", "gitfile-into-sibling"])
 async def test_git_references_refuse_other_layouts_holding_other_profiles(homes, tmp_path, monkeypatch, layout):
     def git(cwd, *args):
         subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                        check=True, capture_output=True)
-    if layout == "linked-sibling-repo":
+    if layout == "gitfile-into-sibling":
+        # A checkout outside every profile whose ``.git`` file points at a repository in alice's home.
+        cwd = tmp_path / "checkout"
+        cwd.mkdir()
+        git(tmp_path, "init", "-q", f"--separate-git-dir={homes / 'profiles' / 'alice' / 'repo.git'}", str(cwd))
+        (cwd / "MEMORY.md").write_text("ALICE-SECRET\n")
+        git(cwd, "add", "MEMORY.md")
+        git(cwd, "commit", "-qm", "alice")
+    elif layout == "linked-sibling-repo":
         data = tmp_path / "alice-data"
         (homes / "profiles" / "alice").rename(data)
         (homes / "profiles" / "alice").symlink_to(data, target_is_directory=True)

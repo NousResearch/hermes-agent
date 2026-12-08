@@ -29,6 +29,7 @@ from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
+from hermes_cli.providers import user_provider_labels
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -332,6 +333,7 @@ async def get_env_vars(profile: Optional[str] = None):
 def _get_env_vars_sync(profile: Optional[str] = None):
     with _profile_scope(profile):
         env_on_disk = load_env()
+        user_labels = user_provider_labels()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
 
@@ -355,11 +357,13 @@ def _get_env_vars_sync(profile: Optional[str] = None):
             # Provider grouping from the unified catalog, so the desktop groups
             # by the SAME provider identity the CLI `hermes model` picker uses.
             "provider": cat_meta.get("provider", ""),
-            "provider_label": cat_meta.get("provider_label", ""),
+            # A ``display.provider_labels`` entry names the card the way the picker shows it.
+            "provider_label": user_labels.get(cat_meta.get("provider", "")) or cat_meta.get("provider_label", ""),
             # One credential can intentionally serve multiple built-in routes.
             # Preserve those identities so Desktop can render distinct cards
             # that edit the same underlying env var.
-            "provider_profiles": cat_meta.get("provider_profiles", []),
+            "provider_profiles": [{**entry, "provider_label": user_labels.get(entry["provider"]) or entry["provider_label"]}
+                                  for entry in cat_meta.get("provider_profiles", [])],
             # The provider's own index-0 credential flag. Desktop picks a card's
             # main "Paste key" field from this FIRST, so a shared alias that a
             # peer profile contributes (DASHSCOPE_API_KEY for the CN Coding /

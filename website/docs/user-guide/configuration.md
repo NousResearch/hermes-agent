@@ -2461,6 +2461,7 @@ display:
   show_commentary: true   # Codex models: deliver commentary-channel progress narration as visible mid-turn updates
   skin: default           # Built-in or custom CLI skin (see user-guide/features/skins)
   personality: ""         # Legacy cosmetic field still surfaced in some summaries
+  provider_labels: {}     # Your own display names for providers, e.g. {anthropic: "Claude API"} (see below)
   compact: false          # Compact output mode (less whitespace)
   cli_multiline_shortcuts: true  # CLI: Ctrl+J, \ + Enter, and supported Shift+Enter insert newlines (false = legacy c-j submit fallback)
   resume_display: full    # full (show previous messages on resume) | minimal (one-liner only)
@@ -2493,6 +2494,20 @@ display:
   cli_rebuild_scrollback_on_redraw: false  # Classic CLI: also wipe terminal scrollback (CSI 3J) on /redraw / Ctrl+L / width-change resize recovery. Enable when a terminal/tmux stack stamps stale prompt chrome into scrollback on maximize/restore.
   language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
 ```
+
+### Provider display labels
+
+`display.provider_labels` gives a provider id your own name for this profile. The same id can mean different things on different installs (`anthropic` backed by an `ANTHROPIC_API_KEY` on one machine, by a Claude subscription login on another), and the built-in label cannot tell them apart:
+
+```yaml
+display:
+  provider_labels:
+    anthropic: Claude API
+    openai-codex: Codex account
+    openrouter: OpenRouter API
+```
+
+Keys are provider ids as shown by `hermes status` and `model.provider`; an alias (`claude`, `chatgpt`) labels its canonical provider. The label replaces the built-in name in the CLI (`hermes status`, `/model`), the model picker rows of the TUI, the desktop app and the dashboard, and the desktop provider cards. It is display-only: routing, credentials and `model.provider` still use the id. Each profile has its own map. An empty or non-string label is ignored and reported by `hermes doctor` and the startup config check.
 
 ### Per-turn summary and spinner token flow
 

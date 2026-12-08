@@ -813,6 +813,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # calls: ...]` lines; False shows them inline.
         "resume_skip_tool_only": True,
         "busy_input_mode": "interrupt",  # interrupt | queue | steer
+        "provider_labels": {},  # {provider id or alias: display name}; display-only, wins over built-ins
         # steer mode: false hides only the "Steered into current run" bubble; steering itself still
         # happens.
         "busy_steer_ack_enabled": True,
@@ -833,8 +834,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "resume_last_session": True,
         # One-time TUI hint ("subagents working · /agents to watch live") on first delegation.
         "tui_agents_nudge": True,
-        "bell_on_complete": False,
-        "bell_on_prompt": False,   # bell when a blocking prompt opens (clarify/approval/sudo)
+        "bell_on_complete": False, "bell_on_prompt": False,  # prompt: a blocking prompt opens (clarify/approval/sudo)
         "program_status": True, "program_resume": True,  # OSC 7501 status & OSC 7577 resume reports
         # Stream reasoning live before the response; otherwise thinking models show a bare spinner.
         "show_reasoning": True,

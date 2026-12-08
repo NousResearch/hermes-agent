@@ -14,7 +14,7 @@ import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label, user_provider_labels
 from utils import base_url_host_matches, same_base_url_origin
 
 # Log-record parity with the origin module.
@@ -727,6 +727,8 @@ class _PickerBuild:
     builtin_endpoints: set = field(default_factory=set)
     # (display_name, base_url) pairs from section 3 so section 4 skips overlapping rows.
     section3_pairs: set = field(default_factory=set)
+    # ``display.provider_labels``, read once per build: a user label beats every built-in name.
+    user_labels: dict = field(default_factory=user_provider_labels)
 
     @property
     def current_provider_norm(self) -> str:
@@ -761,7 +763,8 @@ class _PickerBuild:
         self, slug: str, name: str, is_current: bool, model_ids: list, source: str, *, uncapped_ok: bool = True,
     ) -> None:
         row = {
-            "slug": slug, "name": name, "is_current": is_current, "is_user_defined": False,
+            "slug": slug, "name": self.user_labels.get(slug.lower()) or name, "is_current": is_current,
+            "is_user_defined": False,
             "models": _cap_models(model_ids, self.max_models, slug if uncapped_ok else ""),
             "total_models": len(model_ids), "source": source}
         if slug == "nous":

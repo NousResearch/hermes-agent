@@ -367,9 +367,50 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
 
 
+def parse_provider_labels(raw: Any) -> tuple[dict[str, str], list[str]]:
+    """``display.provider_labels`` as ``({canonical id: label}, [problem, ...])``.
+
+    Keys go through :func:`normalize_provider`, so an alias (``claude``) labels its canonical
+    provider. A non-mapping value, a blank key or a non-string/blank label is reported as a
+    problem and never applied."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [f"display.provider_labels must map provider ids to labels, got {type(raw).__name__}"]
+    labels: dict[str, str] = {}
+    problems: list[str] = []
+    for key, value in raw.items():
+        canonical = normalize_provider(str(key))
+        if not canonical:
+            problems.append("display.provider_labels has an empty provider id")
+        elif not isinstance(value, str) or not value.strip():
+            problems.append(f"display.provider_labels.{key} must be a non-empty string, got {value!r}")
+        else:
+            labels[canonical] = value.strip()
+    return labels, problems
+
+
+def user_provider_labels() -> dict[str, str]:
+    """The active profile's ``display.provider_labels``, read per call so an edit or a profile
+    switch applies without a restart. Invalid entries are skipped here; ``hermes doctor`` and the
+    startup config check report them (``config_value_checks._validate_provider_labels``)."""
+    from hermes_cli.config import load_config_readonly
+    display = load_config_readonly().get("display")
+    return parse_provider_labels(display.get("provider_labels") if isinstance(display, dict) else None)[0]
+
+
+def user_provider_label(provider_id: str) -> str:
+    """The user's ``display.provider_labels`` entry for *provider_id* (id or alias), else ``""``."""
+    return user_provider_labels().get(normalize_provider(provider_id or ""), "")
+
+
 def get_label(provider_id: str) -> str:
-    """Human-readable display name: label override, else models.dev name, else the id."""
+    """Human-readable display name: the user's ``display.provider_labels`` entry, then the
+    built-in label override, else models.dev name, else the id."""
     canonical = normalize_provider(provider_id)
+    user_label = user_provider_labels().get(canonical)
+    if user_label:
+        return user_label
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]
     pdef = get_provider(canonical)

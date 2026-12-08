@@ -36,6 +36,8 @@ def _latest_reply_region(
     original_messages: list, compressed: list, span_end: int, *, reused_ids: frozenset,
 ) -> tuple[int, int]:
     """Bounds ``[start, end)`` in ``compressed`` where surviving rows of the latest reply may sit."""
+    from agent.conversation_compression import _is_real_user_message
+
     followers = original_messages[span_end + 1:]
     summary_floor = 0
     if not any(isinstance(f, dict) and is_compaction_summary_message(f) for f in followers):
@@ -50,6 +52,20 @@ def _latest_reply_region(
                 break
     tail_end = _reply_insertion_index(followers, compressed, reused_ids=reused_ids, min_pos=summary_floor)
     region_end = len(compressed) if tail_end is None else tail_end
+    if (
+        tail_end == len(compressed)
+        and region_end > summary_floor
+        and isinstance(compressed[region_end - 1], dict)
+        and compressed[region_end - 1].get("role") == "user"
+    ):
+        region_end -= 1
+    while (
+        region_end > summary_floor
+        and isinstance(compressed[region_end - 1], dict)
+        and compressed[region_end - 1].get("role") == "user"
+        and not _is_real_user_message(compressed[region_end - 1])
+    ):
+        region_end -= 1
     region_start = summary_floor
     for pos in range(region_end - 1, summary_floor - 1, -1):
         msg = compressed[pos]

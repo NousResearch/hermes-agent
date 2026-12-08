@@ -76,6 +76,19 @@ def _clarify_expired_notice() -> str:
     return t("gateway.clarify.expired")
 
 
+# API turn usage: (wire key, session counter). The gateway keeps one agent per session, so an
+# API turn reports the change in each counter, not the session's running total.
+_API_USAGE_COUNTERS = (
+    ("input_tokens", "session_prompt_tokens"), ("output_tokens", "session_completion_tokens"),
+    ("cache_read_tokens", "session_cache_read_tokens"), ("cache_write_tokens", "session_cache_write_tokens"))
+
+
+def _session_counter(agent, attr: str) -> int:
+    """A session usage counter; a missing or non-numeric one (test doubles) reads as ``0``."""
+    value = getattr(agent, attr, 0)
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
 # run_conversation result keys the gateway projection carries verbatim so a finite viewer's
 # `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS) reads what the in-process path did.
 _LEDGER_PASSTHROUGH_KEYS = (
@@ -1188,8 +1201,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from agent.notification_presentation import notification_turn
             from gateway.session_results import execution_result
             captured = execution_result.get()
-            before = (getattr(agent, 'session_prompt_tokens', 0) or 0,
-                      getattr(agent, 'session_completion_tokens', 0) or 0)
+            before = {key: _session_counter(agent, attr) for key, attr in _API_USAGE_COUNTERS}
             with notification_turn(agent, muted=ctx.mute_notification_reply, session_id=ctx.session_id or ""):
                 from gateway.response_filters import silence_allowed
                 # Where a bare marker would become the "needed a reply" warning, the agent ends a
@@ -1201,10 +1213,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:
-                incoming = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
-                outgoing = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
-                captured['usage'] = {'input_tokens': incoming, 'output_tokens': outgoing,
-                                     'total_tokens': incoming + outgoing}
+                # This turn's share of the session counters, in the direct /v1/runs wire shape: the
+                # cache reads and writes are subsets of input_tokens, carried so a cost poller does not
+                # book them as full-price input (#102101).
+                usage = {key: max(0, _session_counter(agent, attr) - before[key])
+                         for key, attr in _API_USAGE_COUNTERS}
+                captured['usage'] = {'input_tokens': usage['input_tokens'], 'output_tokens': usage['output_tokens'],
+                                     'total_tokens': usage['input_tokens'] + usage['output_tokens'],
+                                     'cache_read_tokens': usage['cache_read_tokens'],
+                                     'cache_write_tokens': usage['cache_write_tokens']}
                 _settle_api_runtime_lock(agent, result, captured)
             return result
         finally:

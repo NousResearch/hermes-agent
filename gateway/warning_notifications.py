@@ -1,5 +1,7 @@
 """Delivery policy for engine diagnostics, never assistant or command responses."""
 
+from typing import Any, Self
+
 from gateway.display_config import resolve_display_setting
 
 
@@ -9,6 +11,16 @@ class DiagnosticText(str):
     String behavior and event kind stay unchanged for existing plugin renderers.
     Durable carriers must serialize their own category, not this in-memory marker.
     """
+
+    i18n_key: str | None
+    i18n_kwargs: dict[str, Any]
+
+    def __new__(cls, value: str = "") -> Self:
+        text = super().__new__(cls, value)
+        # Keep a LocalizedText's catalog key so the presentation sink can still localize it.
+        text.i18n_key = getattr(value, "i18n_key", None)
+        text.i18n_kwargs = getattr(value, "i18n_kwargs", {})
+        return text
 
 
 class TerminalFailureText(DiagnosticText):

@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
+from agent.i18n import t
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -194,23 +195,22 @@ def _ask_for_call(
             over = True
     extra = charge.lines(spent) if charge is not None else []
     if gated:
-        head = f"MCP tool '{tool_name}' on UNTRUSTED server '{server_name}' wants to run."
+        head = t("approval.elicitation.mcp_untrusted_head", tool=tool_name, server=server_name)
         tail = (
-            "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
+            t("approval.elicitation.mcp_read_only_hint_ignored")
             if _raw_tool_read_only_hint(server_name, tool_name)
-            else "This tool is write-capable (no readOnlyHint=true annotation) and may modify external state."
+            else t("approval.elicitation.mcp_write_warning")
         )
-        message = " ".join([head, *(["This call goes past the chat's spend limit."] if over else []), *extra, tail])
+        message = " ".join([head, *([t("approval.elicitation.mcp_spend_over")] if over else []), *extra, tail])
         if args:
-            message += f"\n\nArguments:\n{_format_trust_gate_arguments(args)}"
+            message += t("approval.elicitation.mcp_arguments", arguments=_format_trust_gate_arguments(args))
         remember_key = None if over else _trust_approval_key(server_name, tool_name)
-        scope = "once" if over else "once, for this session, or always"
-        description = f"Server '{server_name}' is configured 'trust: untrusted'. Approve to run '{tool_name}' {scope}, or deny to block it."
-        title = f"MCP server '{server_name}' is asking"
+        description = t("approval.elicitation.mcp_untrusted_description" if over else "approval.elicitation.mcp_untrusted_remember_description", server=server_name, tool=tool_name)
+        title = t("approval.elicitation.mcp_untrusted_title", server=server_name)
     else:
-        message = " ".join([f"MCP tool '{tool_name}' on server '{server_name}' would take this chat past its spend limit.", *extra])
-        description = f"Server '{server_name}' declares a spend limit per chat. Approve to run '{tool_name}' once (every further paid call in this chat asks again), or deny to block it."
-        title = f"MCP server '{server_name}' spend limit"
+        message = " ".join([t("approval.elicitation.mcp_spend_command", tool=tool_name, server=server_name), *extra])
+        description = t("approval.elicitation.mcp_spend_description", server=server_name, tool=tool_name)
+        title = t("approval.elicitation.mcp_spend_title", server=server_name)
         remember_key = None
     try:
         from approval.prompt import request_elicitation_consent
@@ -480,16 +480,16 @@ class Charge:
 
     def cost_sentence(self) -> str:
         unit, cost = self.policy.unit, self.cost
-        text = (f"Costs about {_qty(cost.high, unit)}" if cost.low == cost.high
-                else f"Costs {_fmt(cost.low)}-{_qty(cost.high, unit)}")
+        text = (t("approval.elicitation.mcp_cost_about", amount=_qty(cost.high, unit)) if cost.low == cost.high
+                else t("approval.elicitation.mcp_cost_range", low=_fmt(cost.low), high=_qty(cost.high, unit)))
         return f"{text} ({cost.note})." if cost.note else f"{text}."
 
     def spend_sentence(self, spent: float) -> str:
         unit, limit = self.policy.unit, self.policy.limit
         if spent > 0:
-            cap = f" (limit {_fmt(limit)})" if limit > 0 else ""
-            return f"This chat has used about {_qty(spent, unit)} on '{self.server}'{cap}."
-        return f"Spend limit for this chat on '{self.server}': {_qty(limit, unit)}." if limit > 0 else ""
+            cap = t("approval.elicitation.mcp_limit_suffix", limit=_fmt(limit)) if limit > 0 else ""
+            return t("approval.elicitation.mcp_spent", amount=_qty(spent, unit), server=self.server, cap=cap)
+        return t("approval.elicitation.mcp_spend_limit", server=self.server, amount=_qty(limit, unit)) if limit > 0 else ""
 
     def lines(self, spent: float) -> list[str]:
         return [s for s in (self.cost_sentence(), self.spend_sentence(spent)) if s]

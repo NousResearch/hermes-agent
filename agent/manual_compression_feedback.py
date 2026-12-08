@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from agent.i18n import tl
 from agent.redact import redact_sensitive_text
 
 
@@ -41,12 +42,8 @@ def summary_blocked_by_data_policy(failure_reason: Any) -> bool:
 
 def compression_aborted_warning(summary_error: Any) -> str:
     if summary_blocked_by_data_policy(summary_error):
-        return f"⚠ Compression skipped. {DATA_POLICY_COMPRESSION_NOTE} No messages were dropped."
-    return (
-        f"⚠ Compression aborted: {summary_error or 'unknown error'}. "
-        "No messages were dropped — conversation continues unchanged. "
-        "Run /compress to retry, or /new to start a fresh session."
-    )
+        return tl("display.status.compress.data_policy_skipped")
+    return tl("display.status.compress.aborted", error=summary_error or "unknown error")
 
 
 def summarize_manual_compression(
